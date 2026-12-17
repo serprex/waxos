@@ -1,0 +1,801 @@
+// Runs WASI preview1 programs: /bin/NAME.wasm or /bin/NAME.wat, started at _start.
+// Only the calls simple tools need. Paths are plain host paths: a relative path is
+// relative to the current dir, whichever dir fd it's opened from.
+// The waxos module adds what WASI lacks: spawn, wait, pipe & chdir for a shell, & making
+// modules at run time for compilers & for shims that run a language runtime, see CONSOLIDATE.md
+use crate::Exit;
+use crate::proc::{End, In, Out, Stdio};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex, OnceLock};
+use wasmtime::{AsContextMut, Caller, Engine, Extern, ExternType, Func, Instance, Linker, Memory, Module, Result, Store};
+
+enum Fd {
+	In,
+	Out,
+	Err,
+	// a preopened dir, given to the program by name
+	Pre(&'static str),
+	Dir(PathBuf),
+	// shared, as a command started with this file as its stdin or stdout has it too
+	File(Arc<Mutex<File>>),
+	PipeR(End),
+	PipeW(End),
+}
+
+struct Wasi {
+	args: Vec<String>,
+	env: Vec<String>,
+	fds: Vec<Option<Fd>>,
+	// the program's exported memory, set once it's made
+	mem: Option<Memory>,
+	// commands it started: each sends its pid & status on tx when it ends.
+	// live are those not waited for yet, done those that ended but weren't waited for
+	tx: Sender<(i32, i32)>,
+	rx: Receiver<(i32, i32)>,
+	live: BTreeSet<i32>,
+	done: BTreeMap<i32, i32>,
+	// modules, their errors & instances made with waxos calls. Handle h is objs[h - 1]
+	objs: Vec<Option<Obj>>,
+	// the system's imports
+	sys: Linker<Wasi>,
+	// the instance making the system call now, if known
+	cur: Option<Instance>,
+}
+
+enum Obj {
+	Mod(Module),
+	Err(String),
+	// an instance & its first exported memory
+	Inst(Instance, Option<Memory>),
+}
+
+// Import modules the system gives. Others come from instances, see link
+const SYSTEM: [&str; 3] = ["wasi_snapshot_preview1", "waxos", "math"];
+
+// WASI errno values
+const EBADF: i32 = 8;
+const ECHILD: i32 = 12;
+const ENOENT: i32 = 44;
+const EINVAL: i32 = 28;
+const EFAULT: i32 = 21;
+const EIO: i32 = 29;
+const ENOTDIR: i32 = 54;
+
+fn errno(e: &std::io::Error) -> i32 {
+	if e.kind() == std::io::ErrorKind::BrokenPipe {
+		return 64;
+	}
+	// Linux errno to WASI errno
+	match e.raw_os_error().unwrap_or(0) {
+		1 => 63,
+		2 => 44,
+		9 => EBADF,
+		13 => 2,
+		17 => 20,
+		20 => ENOTDIR,
+		21 => 31,
+		22 => EINVAL,
+		28 => 51,
+		38 => 52,
+		39 => 55,
+		_ => EIO,
+	}
+}
+
+fn mem(c: &mut Caller<Wasi>) -> Result<Memory> {
+	match c.data().mem {
+		Some(m) => Ok(m),
+		None => wasmtime::bail!("program exports no memory"),
+	}
+}
+
+fn bytes(c: &mut Caller<Wasi>, p: i32, n: i32) -> Result<Vec<u8>> {
+	let m = mem(c)?;
+	let mut b = vec![0; n as u32 as usize];
+	m.read(&*c, p as u32 as usize, &mut b)?;
+	Ok(b)
+}
+
+fn put(c: &mut Caller<Wasi>, p: i32, b: &[u8]) -> Result<()> {
+	let m = mem(c)?;
+	m.write(c, p as u32 as usize, b)?;
+	Ok(())
+}
+
+fn put32(c: &mut Caller<Wasi>, p: i32, v: u32) -> Result<()> {
+	put(c, p, &v.to_le_bytes())
+}
+
+fn put64(c: &mut Caller<Wasi>, p: i32, v: u64) -> Result<()> {
+	put(c, p, &v.to_le_bytes())
+}
+
+// The (ptr, len) pairs of an iovec list
+fn iovs(c: &mut Caller<Wasi>, p: i32, n: i32) -> Result<Vec<(i32, i32)>> {
+	let b = bytes(c, p, n * 8)?;
+	Ok(b.chunks(8)
+		.map(|v| (i32::from_le_bytes(v[0..4].try_into().unwrap()), i32::from_le_bytes(v[4..8].try_into().unwrap())))
+		.collect())
+}
+
+fn path(c: &mut Caller<Wasi>, dir: i32, p: i32, n: i32) -> Result<std::result::Result<PathBuf, i32>> {
+	let name = String::from_utf8_lossy(&bytes(c, p, n)?).into_owned();
+	Ok(match c.data().fds.get(dir as usize) {
+		Some(Some(Fd::Pre(base))) => Ok(PathBuf::from(base).join(name)),
+		Some(Some(Fd::Dir(base))) => Ok(base.join(name)),
+		Some(Some(_)) => Err(ENOTDIR),
+		_ => Err(EBADF),
+	})
+}
+
+// A list of strings as args_get & environ_get give them: pointers, then the text
+fn strings(c: &mut Caller<Wasi>, list: &[String], ptrs: i32, buf: i32) -> Result<i32> {
+	let mut at = buf;
+	for (i, s) in list.iter().enumerate() {
+		put32(c, ptrs + 4 * i as i32, at as u32)?;
+		let mut b = s.as_bytes().to_vec();
+		b.push(0);
+		put(c, at, &b)?;
+		at += b.len() as i32;
+	}
+	Ok(0)
+}
+
+fn sizes(c: &mut Caller<Wasi>, list: &[String], count: i32, size: i32) -> Result<i32> {
+	put32(c, count, list.len() as u32)?;
+	put32(c, size, list.iter().map(|s| s.len() as u32 + 1).sum())?;
+	Ok(0)
+}
+
+const FT_DIR: u8 = 3;
+const FT_FILE: u8 = 4;
+const FT_CHAR: u8 = 2;
+
+fn filetype(m: &std::fs::Metadata) -> u8 {
+	if m.is_dir() { FT_DIR } else { FT_FILE }
+}
+
+// A 64 byte filestat
+fn filestat(c: &mut Caller<Wasi>, p: i32, m: &std::fs::Metadata) -> Result<i32> {
+	use std::os::unix::fs::MetadataExt;
+	let mut b = [0u8; 64];
+	b[8..16].copy_from_slice(&m.ino().to_le_bytes());
+	b[16] = filetype(m);
+	b[24..32].copy_from_slice(&m.nlink().to_le_bytes());
+	b[32..40].copy_from_slice(&m.size().to_le_bytes());
+	let ns = |s: i64, n: i64| (s as u64).wrapping_mul(1_000_000_000).wrapping_add(n as u64).to_le_bytes();
+	b[40..48].copy_from_slice(&ns(m.atime(), m.atime_nsec()));
+	b[48..56].copy_from_slice(&ns(m.mtime(), m.mtime_nsec()));
+	b[56..64].copy_from_slice(&ns(m.ctime(), m.ctime_nsec()));
+	put(c, p, &b)?;
+	Ok(0)
+}
+
+fn linker(engine: &Engine) -> Result<Linker<Wasi>> {
+	let mut l = Linker::new(engine);
+	let m = "wasi_snapshot_preview1";
+	l.func_wrap(m, "args_sizes_get", |mut c: Caller<Wasi>, n: i32, s: i32| {
+		let a = c.data().args.clone();
+		sizes(&mut c, &a, n, s)
+	})?;
+	l.func_wrap(m, "args_get", |mut c: Caller<Wasi>, p: i32, b: i32| {
+		let a = c.data().args.clone();
+		strings(&mut c, &a, p, b)
+	})?;
+	l.func_wrap(m, "environ_sizes_get", |mut c: Caller<Wasi>, n: i32, s: i32| {
+		let a = c.data().env.clone();
+		sizes(&mut c, &a, n, s)
+	})?;
+	l.func_wrap(m, "environ_get", |mut c: Caller<Wasi>, p: i32, b: i32| {
+		let a = c.data().env.clone();
+		strings(&mut c, &a, p, b)
+	})?;
+	l.func_wrap(m, "proc_exit", |_: Caller<Wasi>, code: i32| -> Result<()> { Err(Exit(code).into()) })?;
+	l.func_wrap(m, "sched_yield", || 0)?;
+	l.func_wrap(m, "clock_time_get", |mut c: Caller<Wasi>, id: i32, _prec: i64, p: i32| {
+		let t = if id == 0 {
+			std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64)
+		} else {
+			static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+			START.get_or_init(std::time::Instant::now).elapsed().as_nanos() as u64
+		};
+		put64(&mut c, p, t)?;
+		Ok(0)
+	})?;
+	l.func_wrap(m, "random_get", |mut c: Caller<Wasi>, p: i32, n: i32| {
+		let mut b = vec![0u8; n as u32 as usize];
+		if File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).is_err() {
+			// no urandom: a counter mixed up is enough for hash seeds
+			let mut x = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1;
+			for v in &mut b {
+				x ^= x << 13;
+				x ^= x >> 7;
+				x ^= x << 17;
+				*v = x as u8;
+			}
+		}
+		put(&mut c, p, &b)?;
+		Ok(0)
+	})?;
+	l.func_wrap(m, "fd_write", |mut c: Caller<Wasi>, fd: i32, iv: i32, n: i32, res: i32| {
+		let mut all = Vec::new();
+		for (p, len) in iovs(&mut c, iv, n)? {
+			all.extend(bytes(&mut c, p, len)?);
+		}
+		let r = match c.data_mut().fds.get_mut(fd as usize) {
+			Some(Some(Fd::Out)) => crate::proc::write(&all),
+			Some(Some(Fd::Err)) => crate::proc::write_err(&all),
+			Some(Some(Fd::File(f))) => f.lock().unwrap().write_all(&all),
+			Some(Some(Fd::PipeW(p))) => p.write(&all),
+			_ => return Ok(EBADF),
+		};
+		if let Err(e) = r {
+			return Ok(errno(&e));
+		}
+		put32(&mut c, res, all.len() as u32)?;
+		Ok(0)
+	})?;
+	l.func_wrap(m, "fd_read", |mut c: Caller<Wasi>, fd: i32, iv: i32, n: i32, res: i32| {
+		let mut total = 0;
+		for (p, len) in iovs(&mut c, iv, n)? {
+			let mut b = vec![0u8; len as u32 as usize];
+			let w = c.data_mut();
+			let r = match w.fds.get_mut(fd as usize) {
+				Some(Some(Fd::In)) => crate::proc::read(&mut b),
+				Some(Some(Fd::File(f))) => f.lock().unwrap().read(&mut b),
+				Some(Some(Fd::PipeR(p))) => p.read(&mut b),
+				_ => return Ok(EBADF),
+			};
+			let k = match r {
+				Ok(k) => k,
+				Err(e) => return Ok(errno(&e)),
+			};
+			put(&mut c, p, &b[..k])?;
+			total += k;
+			// a short read ends it, as readv does
+			if k < b.len() {
+				break;
+			}
+		}
+		put32(&mut c, res, total as u32)?;
+		Ok(0)
+	})?;
+	l.func_wrap(m, "fd_seek", |mut c: Caller<Wasi>, fd: i32, off: i64, whence: i32, res: i32| {
+		let to = match whence {
+			0 => SeekFrom::Start(off as u64),
+			1 => SeekFrom::Current(off),
+			2 => SeekFrom::End(off),
+			_ => return Ok(EINVAL),
+		};
+		let r = match c.data_mut().fds.get_mut(fd as usize) {
+			Some(Some(Fd::File(f))) => f.lock().unwrap().seek(to),
+			Some(Some(_)) => return Ok(70), // ESPIPE
+			_ => return Ok(EBADF),
+		};
+		match r {
+			Ok(p) => {
+				put64(&mut c, res, p)?;
+				Ok(0)
+			}
+			Err(e) => Ok(errno(&e)),
+		}
+	})?;
+	l.func_wrap(m, "fd_close", |mut c: Caller<Wasi>, fd: i32| {
+		match c.data_mut().fds.get_mut(fd as usize) {
+			Some(f @ Some(_)) => {
+				*f = None;
+				0
+			}
+			_ => EBADF,
+		}
+	})?;
+	l.func_wrap(m, "fd_fdstat_get", |mut c: Caller<Wasi>, fd: i32, p: i32| {
+		let ft = match c.data().fds.get(fd as usize) {
+			// stdout is a char device only on a terminal, so programs know to line buffer it
+			Some(Some(Fd::Out)) if !crate::proc::tty_out() => 0,
+			Some(Some(Fd::In | Fd::Out | Fd::Err)) => FT_CHAR,
+			Some(Some(Fd::Pre(_) | Fd::Dir(_))) => FT_DIR,
+			Some(Some(Fd::File(_))) => FT_FILE,
+			Some(Some(Fd::PipeR(_) | Fd::PipeW(_))) => 0,
+			_ => return Ok(EBADF),
+		};
+		let mut b = [0u8; 24];
+		b[0] = ft;
+		// all rights
+		b[8..24].fill(0xff);
+		put(&mut c, p, &b)?;
+		Ok(0)
+	})?;
+	l.func_wrap(m, "fd_fdstat_set_flags", |_: Caller<Wasi>, _: i32, _: i32| 0)?;
+	l.func_wrap(m, "fd_filestat_get", |mut c: Caller<Wasi>, fd: i32, p: i32| {
+		let r = match c.data().fds.get(fd as usize) {
+			Some(Some(Fd::File(f))) => f.lock().unwrap().metadata(),
+			Some(Some(Fd::Dir(d))) => std::fs::metadata(d),
+			Some(Some(Fd::Pre(d))) => std::fs::metadata(d),
+			Some(Some(_)) => {
+				let mut b = [0u8; 64];
+				b[16] = FT_CHAR;
+				put(&mut c, p, &b)?;
+				return Ok(0);
+			}
+			_ => return Ok(EBADF),
+		};
+		match r {
+			Ok(m) => filestat(&mut c, p, &m),
+			Err(e) => Ok(errno(&e)),
+		}
+	})?;
+	l.func_wrap(m, "path_filestat_get", |mut c: Caller<Wasi>, dir: i32, flags: i32, p: i32, n: i32, res: i32| {
+		let path = match path(&mut c, dir, p, n)? {
+			Ok(p) => p,
+			Err(e) => return Ok(e),
+		};
+		// flag 1 follows symlinks
+		let r = if flags & 1 != 0 { std::fs::metadata(path) } else { std::fs::symlink_metadata(path) };
+		match r {
+			Ok(m) => filestat(&mut c, res, &m),
+			Err(e) => Ok(errno(&e)),
+		}
+	})?;
+	l.func_wrap(m, "fd_prestat_get", |mut c: Caller<Wasi>, fd: i32, p: i32| {
+		let Some(Some(Fd::Pre(name))) = c.data().fds.get(fd as usize) else { return Ok(EBADF) };
+		let n = name.len() as u32;
+		put32(&mut c, p, 0)?;
+		put32(&mut c, p + 4, n)?;
+		Ok(0)
+	})?;
+	l.func_wrap(m, "fd_prestat_dir_name", |mut c: Caller<Wasi>, fd: i32, p: i32, n: i32| {
+		let Some(Some(Fd::Pre(name))) = c.data().fds.get(fd as usize) else { return Ok(EBADF) };
+		let b = &name.as_bytes()[..name.len().min(n as usize)];
+		put(&mut c, p, b)?;
+		Ok(0)
+	})?;
+	l.func_wrap(
+		m,
+		"path_open",
+		|mut c: Caller<Wasi>, dir: i32, _df: i32, p: i32, n: i32, of: i32, rights: i64, _ri: i64, ff: i32, res: i32| {
+			let path = match path(&mut c, dir, p, n)? {
+				Ok(p) => p,
+				Err(e) => return Ok(e),
+			};
+			// oflags: 1 create, 2 directory, 4 excl, 8 trunc. fdflags 1 append. rights 2 read, 64 write
+			let fd = if of & 2 != 0 || (of & 1 == 0 && path.is_dir()) {
+				match std::fs::read_dir(&path) {
+					Ok(_) => Fd::Dir(path),
+					Err(e) => return Ok(errno(&e)),
+				}
+			} else {
+				let w = rights & 64 != 0 || of & 9 != 0 || ff & 1 != 0;
+				let r = OpenOptions::new()
+					.read(rights & 2 != 0 || !w)
+					.write(w && ff & 1 == 0)
+					.append(ff & 1 != 0)
+					.create(of & 1 != 0 && of & 4 == 0)
+					.create_new(of & 5 == 5)
+					.truncate(of & 8 != 0)
+					.open(&path);
+				match r {
+					Ok(f) => Fd::File(Arc::new(Mutex::new(f))),
+					Err(e) => return Ok(errno(&e)),
+				}
+			};
+			let i = add_fd(c.data_mut(), fd);
+			put32(&mut c, res, i as u32)?;
+			Ok(0)
+		},
+	)?;
+	l.func_wrap(m, "fd_readdir", |mut c: Caller<Wasi>, fd: i32, buf: i32, len: i32, cookie: i64, res: i32| {
+		let dir = match c.data().fds.get(fd as usize) {
+			Some(Some(Fd::Dir(d))) => d.clone(),
+			Some(Some(Fd::Pre(d))) => PathBuf::from(d),
+			Some(Some(_)) => return Ok(ENOTDIR),
+			_ => return Ok(EBADF),
+		};
+		let mut names: Vec<(String, u8, u64)> = match std::fs::read_dir(&dir) {
+			Ok(rd) => rd
+				.flatten()
+				.map(|e| {
+					use std::os::unix::fs::DirEntryExt;
+					let ft = if e.file_type().is_ok_and(|t| t.is_dir()) { FT_DIR } else { FT_FILE };
+					(e.file_name().to_string_lossy().into_owned(), ft, e.ino())
+				})
+				.collect(),
+			Err(e) => return Ok(errno(&e)),
+		};
+		// sorted, so cookies stay put between calls
+		names.sort();
+		// each entry: next cookie u64, inode u64, name length u32, type u8, 3 pad, the name
+		let mut out = Vec::new();
+		for (i, (name, ft, ino)) in names.iter().enumerate().skip(cookie as usize) {
+			out.extend((i as u64 + 1).to_le_bytes());
+			out.extend(ino.to_le_bytes());
+			out.extend((name.len() as u32).to_le_bytes());
+			out.extend([*ft, 0, 0, 0]);
+			out.extend(name.as_bytes());
+			if out.len() >= len as usize {
+				break;
+			}
+		}
+		// a full buffer tells the caller there may be more
+		out.truncate(len as usize);
+		put(&mut c, buf, &out)?;
+		put32(&mut c, res, out.len() as u32)?;
+		Ok(0)
+	})?;
+	let simple: [(&str, fn(PathBuf) -> std::io::Result<()>); 3] = [
+		("path_create_directory", |p| std::fs::create_dir(p)),
+		("path_unlink_file", |p| std::fs::remove_file(p)),
+		("path_remove_directory", |p| std::fs::remove_dir(p)),
+	];
+	for (name, f) in simple {
+		l.func_wrap(m, name, move |mut c: Caller<Wasi>, dir: i32, p: i32, n: i32| {
+			match path(&mut c, dir, p, n)? {
+				Ok(p) => Ok(f(p).map_or_else(|e| errno(&e), |_| 0)),
+				Err(e) => Ok(e),
+			}
+		})?;
+	}
+	l.func_wrap(m, "path_rename", |mut c: Caller<Wasi>, d1: i32, p1: i32, n1: i32, d2: i32, p2: i32, n2: i32| {
+		let a = match path(&mut c, d1, p1, n1)? {
+			Ok(p) => p,
+			Err(e) => return Ok(e),
+		};
+		let b = match path(&mut c, d2, p2, n2)? {
+			Ok(p) => p,
+			Err(e) => return Ok(e),
+		};
+		Ok(std::fs::rename(a, b).map_or_else(|e| errno(&e), |_| 0))
+	})?;
+	waxos(&mut l)?;
+	math(&mut l)?;
+	Ok(l)
+}
+
+// Puts fd in the lowest free slot, giving its number
+fn add_fd(w: &mut Wasi, fd: Fd) -> i32 {
+	let i = w.fds.iter().position(Option::is_none).unwrap_or(w.fds.len());
+	if i == w.fds.len() {
+		w.fds.push(None);
+	}
+	w.fds[i] = Some(fd);
+	i as i32
+}
+
+// What a command started by this program reads, if given our fd
+fn fd_in(w: &Wasi, fd: i32) -> Option<In> {
+	match w.fds.get(fd as usize)? {
+		Some(Fd::In) => Some(crate::proc::stdio().0),
+		Some(Fd::File(f)) => Some(In::File(f.clone())),
+		Some(Fd::PipeR(p)) => Some(In::Pipe(p.clone())),
+		_ => None,
+	}
+}
+
+// Where a command started by this program writes, if given our fd
+fn fd_out(w: &Wasi, fd: i32) -> Option<Out> {
+	match w.fds.get(fd as usize)? {
+		Some(Fd::Out) => Some(crate::proc::stdio().1),
+		Some(Fd::Err) => Some(crate::proc::stdio().2),
+		Some(Fd::File(f)) => Some(Out::File(f.clone())),
+		Some(Fd::PipeW(p)) => Some(Out::Pipe(p.clone())),
+		_ => None,
+	}
+}
+
+fn get32(c: &mut Caller<Wasi>, p: i32) -> Result<i32> {
+	let b = bytes(c, p, 4)?;
+	Ok(i32::from_le_bytes(b.try_into().unwrap()))
+}
+
+// The waxos module: what a shell needs that WASI lacks. Each gives 0 or a WASI errno
+fn waxos(l: &mut Linker<Wasi>) -> Result<()> {
+	let m = "waxos";
+	// spawn(argv, len, fds, res): runs a command on a thread of its own. argv is len bytes of words,
+	// each ending in a 0. fds is 3 i32s: our fds that become its stdin, stdout & stderr.
+	// Puts its pid at res. ENOENT when there's no such command
+	l.func_wrap(m, "spawn", |mut c: Caller<Wasi>, argv: i32, len: i32, fds: i32, res: i32| {
+		let b = bytes(&mut c, argv, len)?;
+		let mut words: Vec<String> = b.split(|&x| x == 0).map(|w| String::from_utf8_lossy(w).into_owned()).collect();
+		if b.last() == Some(&0) {
+			words.pop();
+		}
+		let (f0, f1, f2) = (get32(&mut c, fds)?, get32(&mut c, fds + 4)?, get32(&mut c, fds + 8)?);
+		let w = c.data();
+		let (Some(i), Some(o), Some(e)) = (fd_in(w, f0), fd_out(w, f1), fd_out(w, f2)) else { return Ok(EBADF) };
+		if words.is_empty() || find(&words[0]).is_none() {
+			return Ok(ENOENT);
+		}
+		let pid = crate::proc::next_pid();
+		let tx = w.tx.clone();
+		if crate::proc::spawn(words, Stdio(i, o, e), move |code| { let _ = tx.send((pid, code)); }).is_err() {
+			return Ok(11); // EAGAIN
+		}
+		c.data_mut().live.insert(pid);
+		put32(&mut c, res, pid as u32)?;
+		Ok(0)
+	})?;
+	// wait(pid, nohang, res): waits for that command to end, or any with pid -1.
+	// Puts its pid at res & its status at res+4. With nohang, when none has ended the pid is 0.
+	// ECHILD when there's none to wait for
+	l.func_wrap(m, "wait", |mut c: Caller<Wasi>, pid: i32, nohang: i32, res: i32| {
+		loop {
+			let w = c.data_mut();
+			let hit = if pid < 0 { w.done.keys().next().copied() } else { w.done.contains_key(&pid).then_some(pid) };
+			if let Some(p) = hit {
+				let st = w.done.remove(&p).unwrap();
+				w.live.remove(&p);
+				put32(&mut c, res, p as u32)?;
+				put32(&mut c, res + 4, st as u32)?;
+				return Ok(0);
+			}
+			if if pid < 0 { w.live.is_empty() } else { !w.live.contains(&pid) } {
+				return Ok(ECHILD);
+			}
+			let got = if nohang != 0 { w.rx.try_recv().ok() } else { w.rx.recv().ok() };
+			match got {
+				Some((p, st)) => {
+					w.done.insert(p, st);
+				}
+				None => {
+					put32(&mut c, res, 0)?;
+					return Ok(0);
+				}
+			}
+		}
+	})?;
+	// pipe(res): puts a pipe's read fd at res & its write fd at res+4
+	l.func_wrap(m, "pipe", |mut c: Caller<Wasi>, res: i32| {
+		let (r, w) = crate::proc::pipe();
+		let r = add_fd(c.data_mut(), Fd::PipeR(r));
+		let w = add_fd(c.data_mut(), Fd::PipeW(w));
+		put32(&mut c, res, r as u32)?;
+		put32(&mut c, res + 4, w as u32)?;
+		Ok(0)
+	})?;
+	// chdir(path, len): changes the current dir, which all commands share for now
+	l.func_wrap(m, "chdir", |mut c: Caller<Wasi>, p: i32, n: i32| {
+		let b = bytes(&mut c, p, n)?;
+		Ok(std::env::set_current_dir(String::from_utf8_lossy(&b).as_ref()).map_or_else(|e| errno(&e), |_| 0))
+	})?;
+	// module_new(ptr, len): compiles the wasm at ptr. Gives its handle, or less than 0 on an error
+	l.func_wrap(m, "module_new", |mut c: Caller<Wasi>, p: i32, n: i32| {
+		let b = bytes(&mut c, p, n)?;
+		let o = compile(c.engine(), &b).map_or_else(|e| Obj::Err(format!("{e:?}")), Obj::Mod);
+		Ok(add_obj(c.data_mut(), o))
+	})?;
+	// module_error(h, ptr, len): why module_new or instantiate failed, given what they gave.
+	// Puts up to len bytes at ptr & gives the whole length
+	l.func_wrap(m, "module_error", |mut c: Caller<Wasi>, h: i32, p: i32, n: i32| {
+		let Some(Obj::Err(e)) = obj(c.data(), h.abs()) else { return Ok(0) };
+		let e = e.clone().into_bytes();
+		put(&mut c, p, &e[..e.len().min(n.max(0) as usize)])?;
+		Ok(e.len() as i32)
+	})?;
+	// instantiate(h, rt): makes an instance of module h. Imports from the system's modules are the system's,
+	// rt.* are instance rt's exports, & the rest are the caller's exports, by name. With rt 0, rt.* are
+	// the caller's too. Gives its handle, or less than 0 on an error
+	l.func_wrap(m, "instantiate", |mut c: Caller<Wasi>, h: i32, rt: i32| -> Result<i32> {
+		let Some(Obj::Mod(module)) = obj(c.data(), h) else { return Ok(add_obj(c.data_mut(), Obj::Err("not a module".into()))) };
+		let module = module.clone();
+		let rt = match rt {
+			0 => None,
+			_ => match obj(c.data(), rt) {
+				Some(Obj::Inst(i, _)) => Some(*i),
+				_ => return Ok(add_obj(c.data_mut(), Obj::Err("rt is not an instance".into()))),
+			},
+		};
+		let from = c.data().cur;
+		match link(&mut c, &module, rt, from) {
+			Ok(i) => {
+				let mem = i.exports(&mut c).find_map(|e| e.into_memory());
+				Ok(add_obj(c.data_mut(), Obj::Inst(i, mem)))
+			}
+			Err(e) if e.is::<Exit>() => Err(e),
+			Err(e) => Ok(add_obj(c.data_mut(), Obj::Err(format!("{e:?}")))),
+		}
+	})?;
+	// export_func(inst, ptr, len, like): the func inst exports by that name, null if none.
+	// With like not null, it's a func of like's type that calls the export, so the caller can cast it
+	// to a type of its own when the export's type is in a rec group the caller can't name
+	l.func_wrap(m, "export_func", |mut c: Caller<Wasi>, h: i32, p: i32, n: i32, like: Option<Func>| -> Result<Option<Func>> {
+		let Some(Obj::Inst(i, _)) = obj(c.data(), h) else { return Ok(None) };
+		let i = *i;
+		let name = String::from_utf8_lossy(&bytes(&mut c, p, n)?).into_owned();
+		let Some(f) = i.get_func(&mut c, &name) else { return Ok(None) };
+		Ok(Some(match like {
+			None => f,
+			Some(l) => {
+				let ty = l.ty(&c);
+				Func::new(&mut c, ty, move |mut c, a, r| f.call(&mut c, a, r))
+			}
+		}))
+	})?;
+	// mem_read(inst, from, to, len): copies len bytes at from in inst's memory to ours at to
+	l.func_wrap(m, "mem_read", |mut c: Caller<Wasi>, h: i32, from: i32, to: i32, n: i32| -> Result<i32> {
+		let Some(Obj::Inst(_, Some(im))) = obj(c.data(), h) else { return Ok(EBADF) };
+		let im = *im;
+		let mut b = vec![0u8; n as u32 as usize];
+		if im.read(&c, from as u32 as usize, &mut b).is_err() {
+			return Ok(EFAULT);
+		}
+		let m = mem(&mut c)?;
+		Ok(m.write(&mut c, to as u32 as usize, &b).map_or(EFAULT, |_| 0))
+	})?;
+	// mem_write(inst, to, from, len): copies len bytes at from in our memory to inst's at to,
+	// growing inst's memory if it's too small
+	l.func_wrap(m, "mem_write", |mut c: Caller<Wasi>, h: i32, to: i32, from: i32, n: i32| -> Result<i32> {
+		let Some(Obj::Inst(_, Some(im))) = obj(c.data(), h) else { return Ok(EBADF) };
+		let im = *im;
+		let b = bytes(&mut c, from, n)?;
+		let end = to as u32 as usize + b.len();
+		let have = im.data_size(&c);
+		if end > have && im.grow(&mut c, (end - have).div_ceil(65536) as u64).is_err() {
+			return Ok(EFAULT);
+		}
+		Ok(im.write(&mut c, to as u32 as usize, &b).map_or(EFAULT, |_| 0))
+	})?;
+	// drop(h): forgets a module, error or instance
+	l.func_wrap(m, "drop", |mut c: Caller<Wasi>, h: i32| {
+		if let Some(o) = c.data_mut().objs.get_mut((h as usize).wrapping_sub(1)) {
+			*o = None;
+		}
+	})?;
+	Ok(())
+}
+
+// The math module: what libm gives, for runtimes that don't carry their own
+fn math(l: &mut Linker<Wasi>) -> Result<()> {
+	let m = "math";
+	let math1: [(&str, fn(f64) -> f64); 8] = [
+		("sin", f64::sin),
+		("cos", f64::cos),
+		("tan", f64::tan),
+		("asin", f64::asin),
+		("acos", f64::acos),
+		("atan", f64::atan),
+		("exp", f64::exp),
+		("log", f64::ln),
+	];
+	for (name, f) in math1 {
+		l.func_wrap(m, name, f)?;
+	}
+	l.func_wrap(m, "atan2", f64::atan2)?;
+	l.func_wrap(m, "fmod", |a: f64, b: f64| a % b)?;
+	// like JS's Math.pow, which wawk & luwa were written against
+	l.func_wrap(m, "pow", |a: f64, b: f64| if b.is_nan() || (a.abs() == 1.0 && b.is_infinite()) { f64::NAN } else { a.powf(b) })?;
+	Ok(())
+}
+
+fn obj(w: &Wasi, h: i32) -> Option<&Obj> {
+	w.objs.get((h as usize).wrapping_sub(1))?.as_ref()
+}
+
+// Keeps o, giving its handle. An error's handle is given as less than 0
+fn add_obj(w: &mut Wasi, o: Obj) -> i32 {
+	let neg = matches!(o, Obj::Err(_));
+	let i = w.objs.iter().position(Option::is_none).unwrap_or(w.objs.len());
+	if i == w.objs.len() {
+		w.objs.push(None);
+	}
+	w.objs[i] = Some(o);
+	if neg { -(i as i32 + 1) } else { i as i32 + 1 }
+}
+
+// Compiles wasm or wat, or gives the module compiled before from the same bytes
+pub fn compile(engine: &Engine, wasm: &[u8]) -> Result<Module> {
+	static CACHE: Mutex<BTreeMap<Vec<u8>, Module>> = Mutex::new(BTreeMap::new());
+	if let Some(m) = CACHE.lock().unwrap().get(wasm) {
+		return Ok(m.clone());
+	}
+	let m = Module::new(engine, wasm)?;
+	let mut c = CACHE.lock().unwrap();
+	// programs wawk compiles go in too, so it's kept small
+	if c.len() >= 64 {
+		c.clear();
+	}
+	c.insert(wasm.to_vec(), m.clone());
+	Ok(m)
+}
+
+// Gives e as an extern of type ty. A func whose type differs, as when wawk's assembler puts all
+// of a module's types in one rec group, is wrapped in a func of type ty that calls it
+fn fit(mut s: impl AsContextMut<Data = Wasi>, e: Extern, ty: &ExternType) -> Extern {
+	match (e, ty) {
+		(Extern::Func(f), ExternType::Func(ft)) if !f.ty(&s).matches(ft) => {
+			Func::new(&mut s, ft.clone(), move |mut c, a, r| f.call(&mut c, a, r)).into()
+		}
+		(e, _) => e,
+	}
+}
+
+// Makes an instance of module. Imports from the system's modules are the system's, rt.* are rt's exports,
+// & the rest are from's. With no rt, rt.* are from's too
+fn link(mut s: impl AsContextMut<Data = Wasi>, module: &Module, rt: Option<Instance>, from: Option<Instance>) -> Result<Instance> {
+	let sys = s.as_context_mut().data().sys.clone();
+	// set once the instance is made, so system calls know who called
+	let me: Arc<OnceLock<Instance>> = Arc::new(OnceLock::new());
+	let mut ext = Vec::new();
+	for imp in module.imports() {
+		let (m, n, ty) = (imp.module(), imp.name(), imp.ty());
+		let e = if SYSTEM.contains(&m) {
+			match sys.get(&mut s, m, n).ok() {
+				Some(Extern::Func(f)) => {
+					let (me, ExternType::Func(ft)) = (me.clone(), &ty) else { wasmtime::bail!("{m}.{n} is a func") };
+					// a system call is always wrapped, to note which instance made it
+					Some(Extern::from(Func::new(&mut s, ft.clone(), move |mut c, a, r| {
+						let prev = std::mem::replace(&mut c.data_mut().cur, me.get().copied());
+						let res = f.call(&mut c, a, r);
+						c.data_mut().cur = prev;
+						res
+					})))
+				}
+				e => e,
+			}
+		} else {
+			let i = if m == "rt" { rt.or(from) } else { from };
+			match i.and_then(|i| i.get_export(&mut s, n)) {
+				Some(e) => Some(fit(&mut s, e, &ty)),
+				None => None,
+			}
+		};
+		match e {
+			Some(e) => ext.push(e),
+			None => wasmtime::bail!("no import {m}.{n}"),
+		}
+	}
+	let i = Instance::new(&mut s, module, &ext)?;
+	let _ = me.set(i);
+	Ok(i)
+}
+
+// The program file for a command name: /bin/NAME.wasm, else /bin/NAME.wat
+pub fn find(name: &str) -> Option<PathBuf> {
+	if name.contains('/') {
+		let p = PathBuf::from(name);
+		return p.is_file().then_some(p);
+	}
+	let bin = crate::bin();
+	["wasm", "wat"].iter().map(|ext| bin.join(format!("{name}.{ext}"))).find(|p| p.is_file())
+}
+
+// Runs a program to its end, giving its exit status
+pub fn run(engine: &Engine, file: &PathBuf, args: &[String]) -> Result<i32> {
+	let module = compile(engine, &std::fs::read(file)?)?;
+	let (tx, rx) = channel();
+	let wasi = Wasi {
+		args: args.to_vec(),
+		env: std::env::vars().map(|(k, v)| format!("{k}={v}")).collect(),
+		fds: vec![Some(Fd::In), Some(Fd::Out), Some(Fd::Err), Some(Fd::Pre(".")), Some(Fd::Pre("/"))],
+		mem: None,
+		tx,
+		rx,
+		live: BTreeSet::new(),
+		done: BTreeMap::new(),
+		objs: Vec::new(),
+		sys: linker(engine)?,
+		cur: None,
+	};
+	let mut store = Store::new(engine, wasi);
+	let r = link(&mut store, &module, None, None)
+		.and_then(|i| {
+			store.data_mut().mem = i.get_memory(&mut store, "memory");
+			i.get_typed_func::<(), ()>(&mut store, "_start")
+		})
+		.and_then(|f| f.call(&mut store, ()));
+	crate::proc::flush();
+	let code = match r {
+		Ok(()) => 0,
+		Err(e) => match e.downcast_ref::<Exit>() {
+			Some(Exit(c)) => *c,
+			None => {
+				eprintln!("{}: {e:?}", args[0]);
+				1
+			}
+		},
+	};
+	Ok(code)
+}

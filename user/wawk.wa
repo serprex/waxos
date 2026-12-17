@@ -1,0 +1,516 @@
+# wawk [-F fs] [-v var=value] ['program' | -f progfile ..] [file ..]
+# Runs wawk's runtime, $WAXLIB/wawk.wasm (default /lib), unchanged. It imports host.* funcs that
+# move bytes through its memory; we export those, made of WASI & waxos calls, so waxos needs
+# nothing of wawk's own. waxos.instantiate links wawk's host.* to our exports, & the program
+# wawk compiles gets wawk's exports as rt.*. waxos.mem_read & mem_write copy between its memory & ours.
+include "wasi.wa"
+
+import func environ_sizes_get "wasi_snapshot_preview1" "environ_sizes_get" n:i32 size:i32 -> i32
+import func environ_get "wasi_snapshot_preview1" "environ_get" p:i32 buf:i32 -> i32
+import func clock_time_get "wasi_snapshot_preview1" "clock_time_get" id:i32 prec:i64 res:i32 -> i32
+import func spawn "waxos" "spawn" argv:i32 len:i32 fds:i32 res:i32 -> i32
+import func wait "waxos" "wait" pid:i32 nohang:i32 res:i32 -> i32
+import func pipe "waxos" "pipe" res:i32 -> i32
+import func module_new "waxos" "module_new" p:i32 n:i32 -> i32
+import func module_error "waxos" "module_error" h:i32 p:i32 n:i32 -> i32
+import func instantiate "waxos" "instantiate" h:i32 rt:i32 -> i32
+import func export_func "waxos" "export_func" h:i32 p:i32 n:i32 like:funcref -> funcref
+import func mem_read "waxos" "mem_read" h:i32 from:i32 to:i32 n:i32 -> i32
+import func mem_write "waxos" "mem_write" h:i32 to:i32 from:i32 n:i32 -> i32
+import func mfmod "math" "fmod" a:f64 b:f64 -> f64
+import func mpow "math" "pow" a:f64 b:f64 -> f64
+import func msin "math" "sin" a:f64 -> f64
+import func mcos "math" "cos" a:f64 -> f64
+import func matan2 "math" "atan2" a:f64 b:f64 -> f64
+import func mexp "math" "exp" a:f64 -> f64
+import func mlog "math" "log" a:f64 -> f64
+
+# types of wawk's exports as we call them, see export_func
+type fii func i32 -> i32
+type fvi func -> i32
+type fiv func i32
+type fvv func
+type flink func funcref funcref funcref funcref
+
+const RES 16
+const FDS 32
+# argv for wash -c is built in BUF, as are paths to open
+const CMD BUF
+# pid of the command each fd reads or writes, 0 for a file
+const PIDS 1024
+const MAXFD 512
+# the heap, where files & wawk's compiled program go
+const HEAP 131072
+
+const m_wawk 3072
+data d_m_wawk at=3072 "wawk: \0"
+const m_usage 3088
+data d_m_usage at=3088 "usage: wawk [-F fs] [-v var=value] ['program' | -f progfile ...] [file ...]\n\0"
+const m_nofs 3200
+data d_m_nofs at=3200 "no field separator\0"
+const m_nov 3224
+data d_m_nov at=3224 "-v wants var=value\0"
+const m_nof 3248
+data d_m_nof at=3248 "no program filename\0"
+const m_cantopen 3272
+data d_m_cantopen at=3272 "can't open file \0"
+const m_unknown 3296
+data d_m_unknown at=3296 "unknown option \0"
+const m_got 3320
+data d_m_got at=3320 ", got \0"
+const m_werr 3336
+data d_m_werr at=3336 "write error\0"
+const s_ast 3360
+data d_s_ast at=3360 "--ast\0"
+const s_dump 3368
+data d_s_dump at=3368 "--dump\0"
+const s_stdin 3376
+data d_s_stdin at=3376 "/dev/stdin\0"
+const s_waxlib 3392
+data d_s_waxlib at=3392 "WAXLIB=\0"
+const s_lib 3400
+data d_s_lib at=3400 "/lib\0"
+const s_wasm 3408
+data d_s_wasm at=3408 "/wawk.wasm\0"
+const s_fs 3424
+data d_s_fs at=3424 "FS=\0"
+const s_parse 3432
+data d_s_parse at=3432 "parse\0"
+const s_assign 3440
+data d_s_assign at=3440 "assign\0"
+const s_addarg 3448
+data d_s_addarg at=3448 "addarg\0"
+const s_compile 3456
+data d_s_compile at=3456 "compile\0"
+const s_run 3464
+data d_s_run at=3464 "run\0"
+const s_dumpf 3472
+data d_s_dumpf at=3472 "dump\0"
+const s_link 3480
+data d_s_link at=3480 "link\0"
+const s_begin 3488
+data d_s_begin at=3488 "begin\0"
+const s_main 3496
+data d_s_main at=3496 "main\0"
+const s_end 3504
+data d_s_end at=3504 "end\0"
+const s_setvar 3512
+data d_s_setvar at=3512 "setvar\0"
+const s_wash 3520
+data d_s_wash at=3520 "wash\0-c\0"
+const s_tab 3528
+data d_s_tab at=3528 "\t\0"
+# the path of the runtime is built here
+const LIBPATH 3584
+
+global rt mut i32
+global top mut i32 = HEAP end
+global fparse mut ?fii
+global fassign mut ?fii
+global faddarg mut ?fiv
+global fcompile mut ?fvi
+global frun mut ?fvi
+
+# funcs whose types export_func copies
+func like_ii a:i32 -> i32 0 end
+func like_vi -> i32 0 end
+func like_iv a:i32 end
+func like_vv end
+func like_link a:funcref b:funcref c:funcref d:funcref end
+
+func streq a:i32 b:i32 -> i32
+	while a i32.load8_u b i32.load8_u i32.eq do
+		a i32.load8_u i32.eqz if 1 return end
+		inc a inc b
+	end
+	0
+end
+
+# makes room for n bytes at top
+func room n:i32
+	local need:i32
+	top n i32.add 65535 i32.add 16 i32.shr_u memory.size i32.sub =need
+	need 0 i32.gt_s if
+		need memory.grow -1 i32.eq if unreachable end
+	end
+end
+
+# n bytes on the heap
+func alloc n:i32 -> i32
+	local p:i32
+	n room
+	top =p
+	top n i32.add =top
+	p
+end
+
+func say p:i32
+	2 m_wawk puts
+	2 p puts
+end
+
+func die p:i32
+	p say 2 newline 2 proc_exit
+end
+
+# reads fd to its end, onto the heap at top. Gives how many bytes, or -1
+func slurp fd:i32 -> i32
+	local n:i32 e:i32
+	loop $l
+		n BUFLEN i32.add room
+		0 top n i32.add i32.store
+		4 BUFLEN i32.store
+		fd 0 1 8 fd_read :=e
+		if -1 return end
+		8 i32.load if n 8 i32.load i32.add =n br $l end
+	end
+	top n i32.add =top
+	n
+end
+
+# appends the file named at p to the heap, or stdin for -. Gives how many bytes, or -1
+func readfile p:i32 -> i32
+	local fd:i32 n:i32
+	p i32.load16_u '-' i32.eq if 0 slurp return end
+	p 0 open :=fd
+	-1 i32.eq if -1 return end
+	fd slurp =n
+	fd fd_close drop
+	n
+end
+
+# the value of env var name, given with its =, or 0
+func getenv name:i32 -> i32
+	local n:i32 i:i32 ptrs:i32 k:i32 p:i32
+	RES RES 4 i32.add environ_sizes_get drop
+	RES i32.load =n
+	n 4 i32.mul alloc =ptrs
+	ptrs RES 4 i32.add i32.load alloc environ_get drop
+	name strlen =k
+	for i n do
+		ptrs i 4 i32.mul i32.add i32.load =p
+		p name k memeq if p k i32.add return end
+	end
+	0
+end
+
+func memeq a:i32 b:i32 n:i32 -> i32
+	local i:i32
+	for i n do
+		a i32.load8_u b i32.load8_u i32.ne if 0 return end
+		inc a inc b
+	end
+	1
+end
+
+# copies the text at p, ending in 0, to the heap at top, without the 0
+func append p:i32
+	local n:i32
+	p strlen =n
+	n room
+	top p n memory.copy
+	top n i32.add =top
+end
+
+# says why module_new or instantiate failed, & exits
+func modfail h:i32
+	local n:i32
+	h BUF BUFLEN module_error =n
+	2 m_wawk puts
+	2 BUF BUFLEN n n BUFLEN i32.gt_u select write drop
+	2 newline
+	2 proc_exit
+end
+
+# one of wawk's exports
+func ex name:i32 like:funcref -> funcref
+	rt name name strlen like export_func
+end
+
+# copies the text at p, ending in 0, to wawk's memory at 0. Gives its length
+func towawk p:i32 -> i32
+	local n:i32
+	p strlen =n
+	rt 0 p n mem_write drop
+	n
+end
+
+# runs wash -c with the n bytes at p in wawk's memory, with fds in at FDS. Gives its pid, or -1
+func sh p:i32 n:i32 -> i32
+	CMD s_wash 8 memory.copy
+	n 0 i32.lt_s if -1 return end
+	n 65536 i32.gt_u if -1 return end
+	rt p CMD 8 i32.add n mem_read drop
+	CMD 8 i32.add n i32.add 0 i32.store8
+	CMD n 9 i32.add FDS RES spawn if -1 return end
+	RES i32.load
+end
+
+# waits for pid, giving its status
+func waitfor pid:i32 -> i32
+	pid 0 RES wait if -1 return end
+	RES 4 i32.add i32.load
+end
+
+func fds a:i32 b:i32 c:i32
+	FDS a i32.store
+	FDS 4 i32.add b i32.store
+	FDS 8 i32.add c i32.store
+end
+
+func pidat fd:i32 -> i32
+	PIDS fd 4 i32.mul i32.add
+end
+
+# awk's files close when it ends, commands written to run now
+func finish
+	local fd:i32
+	for fd MAXFD do
+		fd pidat i32.load if fd hclose drop end
+	end
+end
+
+### wawk's host imports
+
+func hwrite fd:i32 p:i32 n:i32
+	local k:i32
+	while n 0 i32.gt_s do
+		BUFLEN n n BUFLEN i32.gt_u select =k
+		rt p BUF k mem_read drop
+		fd BUF k write if m_werr die end
+		p k i32.add =p
+		n k i32.sub =n
+	end
+end
+export hwrite "write"
+
+func hfail
+	finish
+	2 proc_exit
+end
+export hfail "fail"
+
+func hread fd:i32 p:i32 n:i32 -> i32
+	n BUFLEN i32.gt_u if BUFLEN =n end
+	0 BUF i32.store
+	4 n i32.store
+	fd 0 1 8 fd_read if -1 return end
+	rt p BUF 8 i32.load mem_write drop
+	8 i32.load
+end
+export hread "read"
+
+# kind: 0 < file, 1 > file, 2 >> file, 3 | cmd, 4 cmd |
+func hopen p:i32 n:i32 kind:i32 -> i32
+	local pid:i32 of:i32 rights:i64 ff:i32 r:i32 w:i32
+	kind 3 i32.ge_u if
+		RES pipe if -1 return end
+		RES i32.load =r
+		RES 4 i32.add i32.load =w
+		# | cmd: it reads the pipe & we write it. cmd |: the other way round
+		kind 3 i32.eq if r 1 2 fds else 0 w 2 fds end
+		p n sh =pid
+		kind 3 i32.eq if r fd_close drop w =p else w fd_close drop r =p end
+		pid -1 i32.eq if p fd_close drop -1 return end
+		p MAXFD i32.ge_u if p fd_close drop -1 return end
+		p pidat pid i32.store
+		p return
+	end
+	n 4096 i32.ge_u if -1 return end
+	rt p BUF n mem_read drop
+	BUF n i32.add 0 i32.store8
+	kind i32.eqz if
+		BUF i32.load16_u '-' i32.eq if 0 return end
+		BUF s_stdin streq if 0 return end
+		i64.const 2 =rights
+	else
+		i64.const 64 =rights
+		kind 1 i32.eq if 9 =of else 1 =of 1 =ff end
+	end
+	CWD 1 BUF n of rights i64.const 0 ff RES path_open if -1 return end
+	RES i32.load
+end
+export hopen "open"
+
+func hclose fd:i32 -> i32
+	local pid:i32
+	fd 3 i32.lt_u if 0 return end
+	fd MAXFD i32.lt_u if fd pidat i32.load =pid end
+	fd fd_close drop
+	pid if
+		fd pidat 0 i32.store
+		pid waitfor return
+	end
+	0
+end
+export hclose "close"
+
+func hsystem p:i32 n:i32 -> i32
+	local pid:i32
+	0 1 2 fds
+	p n sh :=pid
+	-1 i32.eq if -1 return end
+	pid waitfor
+end
+export hsystem "system"
+
+# puts the environment at 0 in wawk's memory, each var=value ending in 0. Gives its length
+func henv -> i32
+	local n:i32 buf:i32
+	RES RES 4 i32.add environ_sizes_get drop
+	RES 4 i32.add i32.load =n
+	RES i32.load 4 i32.mul alloc n alloc :=buf
+	environ_get drop
+	rt 0 buf n mem_write drop
+	n
+end
+export henv "env"
+
+func hfmod a:f64 b:f64 -> f64 a b mfmod end
+func hpow a:f64 b:f64 -> f64 a b mpow end
+func hsin a:f64 -> f64 a msin end
+func hcos a:f64 -> f64 a mcos end
+func hatan2 a:f64 b:f64 -> f64 a b matan2 end
+func hexp a:f64 -> f64 a mexp end
+func hlog a:f64 -> f64 a mlog end
+export hfmod "fmod"
+export hpow "pow"
+export hsin "sin"
+export hcos "cos"
+export hatan2 "atan2"
+export hexp "exp"
+export hlog "log"
+
+# seconds since 1970
+func htime -> f64
+	0 i64.const 1 RES clock_time_get drop
+	RES i64.load i64.const 1000000000 i64.div_u f64.convert_i64_u
+end
+export htime "time"
+
+### the command line
+
+func usage
+	2 m_usage puts
+	2 proc_exit
+end
+
+# an option's value: the rest of arg i after 2 bytes, or arg i+1. Gives its pointer & the next i
+func optval i:i32 missing:i32 -> i32 i32
+	i arg 2 i32.add i32.load8_u if i arg 2 i32.add i 1 i32.add return end
+	i 1 i32.add argc i32.ge_s if missing die end
+	i 1 i32.add arg i 2 i32.add
+end
+
+func main
+	local i:i32 a:i32 ast:i32 dump:i32 fs:i32 vars:i32 nv:i32 src:i32 n:i32 h:i32 prog:i32 st:i32 v:i32 c:i32
+	getargs
+	256 alloc =vars
+	-1 =src
+	1 =i
+	block $opts
+	while i argc i32.lt_s do
+		i arg =a
+		a i32.load8_u '-' i32.ne br_if $opts
+		a i32.load16_u '-' i32.eq br_if $opts
+		a i32.load16_u 0x2d2d i32.eq a 2 i32.add i32.load8_u i32.eqz i32.and if inc i br $opts end
+		inc i
+		a i32.load8_u offset=1 =c
+		a s_ast streq if 1 =ast
+		else a s_dump streq then
+			i argc i32.ge_s if usage end
+			i arg =dump inc i
+		else c 'F' i32.eq then
+			i 1 i32.sub m_nofs optval =i =fs
+			fs i32.load16_u 't' i32.eq if s_tab =fs end
+		else c 'v' i32.eq then
+			i 1 i32.sub m_nov optval =i =v
+			nv 64 i32.lt_u if vars nv 4 i32.mul i32.add v i32.store inc nv end
+		else c 'f' i32.eq then
+			i 1 i32.sub m_nof optval =i =v
+			src -1 i32.eq if top =src else 1 alloc 10 i32.store8 end
+			v readfile -1 i32.eq if
+				m_cantopen say 2 v puts 2 newline 2 proc_exit
+			end
+		else
+			m_unknown say 2 a puts 2 newline 2 proc_exit
+		end
+	end
+	end
+	src -1 i32.eq if
+		i argc i32.ge_s if usage end
+		top =src
+		i arg append
+		inc i
+	end
+	top src i32.sub =n
+
+	# load wawk's runtime
+	s_waxlib getenv =v
+	top =a
+	v if v append else s_lib append end
+	s_wasm append
+	1 alloc 0 i32.store8
+	a 0 open :=h
+	-1 i32.eq if m_cantopen say 2 a puts 2 newline 2 proc_exit end
+	top =a
+	h slurp =v
+	h fd_close drop
+	a v module_new :=h
+	0 i32.lt_s if h modfail end
+	h 0 instantiate =rt
+	rt 0 i32.lt_s if rt modfail end
+	s_parse ref.func like_ii ex ref.cast ?fii =fparse
+	s_assign ref.func like_ii ex ref.cast ?fii =fassign
+	s_addarg ref.func like_iv ex ref.cast ?fiv =faddarg
+	s_compile ref.func like_vi ex ref.cast ?fvi =fcompile
+	s_run ref.func like_vi ex ref.cast ?fvi =frun
+
+	rt 0 src n mem_write drop
+	n fparse call_ref fii 1 i32.ne if 2 proc_exit end
+	ast if
+		s_dumpf ref.func like_vv ex ref.cast ?fvv call_ref fvv
+		0 proc_exit
+	end
+	fcompile call_ref fvi =n
+	n alloc =a
+	rt 0 a n mem_read drop
+	dump if
+		CWD 1 dump dump strlen 9 i64.const 64 i64.const 0 0 RES path_open if
+			m_cantopen say 2 dump puts 2 newline 2 proc_exit
+		end
+		RES i32.load a n write drop
+		RES i32.load fd_close drop
+	end
+	a n module_new :=h
+	0 i32.lt_s if h modfail end
+	h rt instantiate :=prog
+	0 i32.lt_s if prog modfail end
+	prog s_begin s_begin strlen ref.null func export_func
+	prog s_main s_main strlen ref.null func export_func
+	prog s_end s_end strlen ref.null func export_func
+	prog s_setvar s_setvar strlen ref.null func export_func
+	s_link ref.func like_link ex ref.cast ?flink call_ref flink
+
+	fs if
+		top =a
+		s_fs append fs append
+		1 alloc 0 i32.store8
+		a towawk fassign call_ref fii 1 i32.ne if 2 proc_exit end
+	end
+	0 =c
+	for c nv do
+		vars c 4 i32.mul i32.add i32.load =v
+		v towawk fassign call_ref fii 1 i32.ne if
+			m_nov say 2 m_got puts 2 v puts 2 newline 2 proc_exit
+		end
+	end
+	while i argc i32.lt_s do
+		i arg towawk faddarg call_ref fiv
+		inc i
+	end
+	frun call_ref fvi =st
+	finish
+	st proc_exit
+end
+export main "_start"

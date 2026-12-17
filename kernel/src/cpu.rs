@@ -1,0 +1,91 @@
+// What each CPU needs set up for interrupts: a GDT with a TSS, whose IST gives interrupts
+// a stack of their own, & its local APIC, whose timer interrupts the running thread.
+// Interrupts can't use the thread's stack: in ring 0 they'd push over its red zone
+use crate::{mem, serial, time};
+use core::arch::asm;
+
+const APIC: usize = 0xfee0_0000;
+const APIC_EOI: usize = 0xb0;
+const APIC_SVR: usize = 0xf0;
+const APIC_TIMER: usize = 0x320;
+const APIC_INIT: usize = 0x380;
+const APIC_COUNT: usize = 0x390;
+const APIC_DIV: usize = 0x3e0;
+
+pub const TIMER_VECTOR: usize = 32;
+const SPURIOUS_VECTOR: usize = 0xff;
+// how often the running thread is switched out
+const SLICE_MS: u64 = 10;
+const IST_SIZE: usize = 16 << 10;
+
+#[repr(C, packed)]
+struct Tss {
+	_r0: u32,
+	rsp: [u64; 3],
+	_r1: u64,
+	ist: [u64; 7],
+	_r2: u64,
+	_r3: u16,
+	iomap: u16,
+}
+
+static mut TSS: Tss = Tss { _r0: 0, rsp: [0; 3], _r1: 0, ist: [0; 7], _r2: 0, _r3: 0, iomap: 104 };
+// null, code 0x08, data 0x10, the TSS at 0x18 (two entries)
+static mut GDT: [u64; 5] = [0, 0x00af9a000000ffff, 0x00cf92000000ffff, 0, 0];
+
+fn apic(reg: usize) -> *mut u32 {
+	(APIC + reg) as *mut u32
+}
+
+pub fn eoi() {
+	unsafe { apic(APIC_EOI).write_volatile(0) };
+}
+
+core::arch::global_asm!(
+	r#"
+.section .text
+spurious:
+	iretq
+"#,
+	options(att_syntax)
+);
+
+unsafe extern "C" {
+	fn spurious();
+}
+
+// Sets up this CPU & starts its timer. timer is where the timer interrupt goes
+pub fn init(timer: u64) {
+	unsafe {
+		let ist = mem::alloc(IST_SIZE).expect("no memory for the interrupt stack");
+		let tss = &raw mut TSS;
+		(*tss).ist[0] = (ist + IST_SIZE) as u64;
+		let a = tss as u64;
+		let gdt = &mut *(&raw mut GDT);
+		// a 64 bit TSS: present, type 9, limit 103
+		gdt[3] = 103 | (a & 0xff_ffff) << 16 | 0x89 << 40 | (a >> 24 & 0xff) << 56;
+		gdt[4] = a >> 32;
+		let mut ptr = [0u8; 10];
+		ptr[..2].copy_from_slice(&(size_of::<[u64; 5]>() as u16 - 1).to_le_bytes());
+		ptr[2..].copy_from_slice(&(gdt.as_ptr() as u64).to_le_bytes());
+		asm!("lgdt [{}]", "ltr {:x}", in(reg) ptr.as_ptr(), in(reg) 0x18u16);
+
+		// the old PICs stay quiet
+		serial::outb(0x21, 0xff);
+		serial::outb(0xa1, 0xff);
+
+		crate::idt::set(TIMER_VECTOR, timer, 1);
+		crate::idt::set(SPURIOUS_VECTOR, spurious as *const () as u64, 1);
+		apic(APIC_SVR).write_volatile(0x100 | SPURIOUS_VECTOR as u32);
+		apic(APIC_DIV).write_volatile(3); // count every 16 bus cycles
+		// count down for a while to learn the rate, with the timer masked
+		apic(APIC_TIMER).write_volatile(1 << 16);
+		apic(APIC_INIT).write_volatile(u32::MAX);
+		let t0 = time::rdtsc();
+		while time::rdtsc() - t0 < time::hz() / 100 {}
+		let per_10ms = u32::MAX - apic(APIC_COUNT).read_volatile();
+		// periodic
+		apic(APIC_TIMER).write_volatile(1 << 17 | TIMER_VECTOR as u32);
+		apic(APIC_INIT).write_volatile((per_10ms as u64 * SLICE_MS / 10).max(1) as u32);
+	}
+}
