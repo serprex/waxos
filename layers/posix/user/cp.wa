@@ -1,0 +1,118 @@
+# cp [-Pfip] source target, cp [-Pfip] source .. dir, cp -R [-H|-L|-P] [-fip] source .. target
+# Copies each source to target, or into dir with its last name.
+#   -R  copies dirs & all in them; -P (the default) copies symlinks as symlinks, -H follows
+#       those that are operands, -L all. Fifos are made anew. Without -R, -P copies a symlink
+#       operand as a symlink, else what it points at is copied
+#   -f  when a target can't be opened, removes it & tries again    -i  asks before replacing
+#   -p  keeps the mode, owner & times; else a new file gets source's mode less the umask
+include "../lib/fs.wa"
+
+data spec at=3072 "PfipRHL\0"
+data m_use at=3080 "usage: cp [-Pfip] source target, or cp [-Pfip] source .. dir, or cp -R [-H|-L|-P] [-fip] source .. target\0"
+data m_notdir at=3192 "not a dir: \0"
+data m_same at=3204 "same file: \0"
+data q_over at=3216 "replace \0"
+
+global force mut i32
+global inter mut i32
+global pres mut i32
+global rec mut i32
+global walk mut i32
+global mask mut i32
+# the stat of the dir made for the operand being copied, which may be inside source
+const MADE 3240
+
+# keeps what -p keeps, from the stat at sb
+func keep dst:i32 sb:i32 follow:i32
+	follow if dst sb i32.load offset=16 4095 i32.and chmod drop end
+	dst sb i64.load offset=40 sb i64.load offset=48 5 follow utimes drop
+	dst dst strlen sb i32.load offset=24 sb i32.load offset=28 follow wchown drop
+end
+
+func copy src:i32 dst:i32 top:i32
+	local follow:i32 e:i32 sb:i32 have:i32 k:i32 list:i32 i:i32 made:i32 t:i32
+	rec if -> i32 walk 'L' i32.eq walk 'H' i32.eq top i32.and i32.or else walk 'P' i32.ne end =follow
+	80 alloc =sb
+	src follow sb statto :=e if src e ffail return end
+	dst 0 stat i32.eqz =have
+	have if
+		dst 1 stat i32.eqz if ST sb samefile if 3204 warn 2 src puts 2 newline 1 =status return end end
+	end
+	sb kind =k
+	k S_IFDIR i32.eq if
+		rec i32.eqz if src 31 ffail return end
+		# a copy into itself leaves the copy out
+		top i32.eqz sb MADE samefile i32.and if return end
+		# the names are read before dst is made, so a copy into itself ends
+		src dirnames :=list i32.eqz if src 8 i32.load ffail return end
+		have if
+			dst dirp i32.eqz if dst 54 ffail return end
+		else
+			dst mkdir :=e if dst e ffail return end
+			1 =made
+			top if dst 1 MADE statto drop end
+		end
+		1 =i
+		while i list i32.load i32.le_s do
+			list i 4 i32.mul i32.add i32.load =t
+			src t join dst t join 0 copy
+			inc i
+		end
+		made if dst sb i32.load offset=16 mask -1 i32.xor i32.and 4095 i32.and chmod drop end
+		pres if dst sb 1 keep end
+		return
+	end
+	k S_IFLNK i32.eq if
+		src readlink :=t i32.eqz if src 8 i32.load ffail return end
+		have if dst unlink drop end
+		t dst symlink :=e if dst e ffail return end
+		pres if dst sb 0 keep end
+		return
+	end
+	rec k S_IFIFO i32.eq i32.and if
+		have if dst unlink drop end
+		dst dst strlen sb i32.load offset=16 4095 i32.and wmkfifo :=e if dst e ffail return end
+		pres if dst sb 1 keep end
+		return
+	end
+	have inter i32.and if 3216 dst ask i32.eqz if return end end
+	src dst copyfile :=e if
+		force have i32.and e 44 i32.ne i32.and if
+			dst unlink drop
+			0 =have
+			src dst copyfile =e
+		end
+		e if dst e ffail return end
+	end
+	have i32.eqz if dst sb i32.load offset=16 mask -1 i32.xor i32.and 4095 i32.and chmod drop end
+	pres if dst sb 1 keep end
+end
+
+func main
+	local c:i32 t:i32 dir:i32
+	init
+	getumask =mask
+	loop $o
+		3072 getopt :=c
+		-1 i32.ne if
+			c 'f' i32.eq if 1 =force 0 =inter end
+			c 'i' i32.eq if 1 =inter 0 =force end
+			c 'p' i32.eq if 1 =pres end
+			c 'R' i32.eq if 1 =rec end
+			c 'P' i32.eq c 'H' i32.eq i32.or c 'L' i32.eq i32.or if c =walk end
+			br $o
+		end
+	end
+	rec walk i32.eqz i32.and if 'P' =walk end
+	argc optind i32.sub 2 i32.lt_s if 3080 0 2 die end
+	argc 1 i32.sub arg =t
+	t dirp =dir
+	argc optind i32.sub 2 i32.gt_s dir i32.eqz i32.and if 3192 t 1 die end
+	while optind argc 1 i32.sub i32.lt_s do
+		MADE 0 72 memory.fill
+		optind arg dir if -> i32 t optind arg lastname join else t end 1 copy
+		inc optind
+	end
+	done
+end
+export main "_start"

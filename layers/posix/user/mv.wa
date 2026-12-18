@@ -1,0 +1,52 @@
+# mv [-if] source target, or mv [-if] source .. dir: renames each source to target, or into dir
+# with its last name. -i asks before replacing a file, -f doesn't (the last given counts).
+# Between file systems a regular file is copied & removed; a dir there isn't moved
+include "../lib/fs.wa"
+
+data spec at=3072 "if\0"
+data m_use at=3076 "usage: mv [-if] source target, or mv [-if] source .. dir\0"
+data m_notdir at=3136 "not a dir: \0"
+data m_same at=3148 "same file: \0"
+data q_over at=3160 "replace \0"
+
+global inter mut i32
+
+func mv src:i32 dst:i32
+	local e:i32 m:i32
+	src 0 stat :=e if src e ffail return end
+	ST i32.load offset=16 =m
+	ST2 ST 72 memory.copy
+	dst 0 stat i32.eqz if
+		ST2 ST samefile if 3148 warn 2 src puts 2 newline 1 =status return end
+		inter if 3160 dst ask i32.eqz if return end end
+	end
+	src dst rename :=e
+	i32.eqz if return end
+	# another file system: a regular file is copied
+	e 75 i32.ne m S_IFMT i32.and S_IFREG i32.ne i32.or if src e ffail return end
+	dst 0 stat i32.eqz if dst unlink drop end
+	src dst copyfile :=e if dst e ffail return end
+	dst m 4095 i32.and chmod drop
+	dst ST2 i64.load offset=40 ST2 i64.load offset=48 5 1 utimes drop
+	dst dst strlen ST2 i32.load offset=24 ST2 i32.load offset=28 1 wchown drop
+	src unlink :=e if src e ffail end
+end
+
+func main
+	local c:i32 t:i32 dir:i32
+	init
+	loop $o
+		3072 getopt :=c
+		-1 i32.ne if c 'i' i32.eq =inter br $o end
+	end
+	argc optind i32.sub 2 i32.lt_s if 3076 0 2 die end
+	argc 1 i32.sub arg =t
+	t dirp =dir
+	argc optind i32.sub 2 i32.gt_s dir i32.eqz i32.and if 3136 t 1 die end
+	while optind argc 1 i32.sub i32.lt_s do
+		optind arg dir if -> i32 t optind arg lastname join else t end mv
+		inc optind
+	end
+	done
+end
+export main "_start"

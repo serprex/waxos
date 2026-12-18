@@ -1,0 +1,72 @@
+#!/bin/awk -f
+# csplit [-ks] [-f prefix] [-n number] file arg..
+# Splits file at the args: line_no, /re/[offset] (makes a file), %re%[offset] (skips lines) & {num}
+# (does the last arg num more times). Files are prefix00, prefix01.. (xx by default); the size of each
+# is written unless -s. When an arg can't be done the files made are removed with rm, unless -k.
+#include opt.awk
+#include re.awk
+BEGIN {
+	TOOL = "csplit"; optind = 1; pre = "xx"; nd = 2
+	while ((c = opt("ksf:n:")) != "") {
+		if (c == "f") pre = optarg
+		else if (c == "n") { if (optarg !~ /^[0-9]+$/) usage("bad -n " optarg); nd = optarg + 0 }
+		else O[c] = 1
+	}
+	if (ARGC - optind < 2) usage("usage: csplit [-ks] [-f prefix] [-n number] file arg...")
+	f = fname(ARGV[optind++])
+	while ((r = (getline l < f)) > 0) L[++n] = l
+	if (r < 0) fail("can't read " ARGV[optind - 1])
+	cur = 1; nf = 0; prev = ""
+	for (; optind < ARGC; optind++) {
+		a = ARGV[optind]
+		if (a ~ /^\{[0-9]+\}$/) {
+			if (prev == "") fail(a ": nothing to repeat")
+			for (k = substr(a, 2, length(a) - 2) + 0; k > 0; k--) step(prev)
+		} else { step(a); prev = a }
+	}
+	put(n + 1)
+	exit 0
+}
+function fail(m,   i, q) {
+	print "csplit: " m > "/dev/stderr"
+	if (!O["k"]) for (i = 0; i < nf; i++) {
+		# quote the name for the shell: ' becomes '\''
+		q = name(i); gsub(/'/, "'\\\\''", q)
+		system("rm -f '" q "'")
+	}
+	exit 1
+}
+function name(i) { return pre sprintf("%0" nd "d", i) }
+# write lines cur up to e into the next file
+function put(e,   i, f, b) {
+	f = name(nf++); b = 0
+	printf "" > f
+	for (i = cur; i < e; i++) { print L[i] > f; b += length(L[i]) + 1 }
+	close(f)
+	if (!O["s"]) print b
+	cur = e
+}
+function step(a,   d, re, off, i, from) {
+	if (a ~ /^[0-9]+$/) {
+		a += 0
+		if (a < cur || a > n + 1) fail(a ": line out of range")
+		put(a); return
+	}
+	d = substr(a, 1, 1)
+	if (d != "/" && d != "%") fail(a ": bad arg")
+	i = index(substr(a, 2), d)
+	while (i && substr(a, i, 1) == "\\") { off = index(substr(a, i + 2), d); i = off ? i + 1 + off : 0 }
+	if (!i) fail(a ": no closing " d)
+	re = bre(substr(a, 2, i - 1))
+	if (reerr != "") fail(reerr)
+	off = substr(a, i + 2)
+	if (off !~ /^([-+]?[0-9]+)?$/) fail(a ": bad offset")
+	# after a split at a match, look from the line after it
+	from = cur + (cur == atmatch)
+	for (i = from; i <= n; i++) if (L[i] ~ re) break
+	if (i > n) fail(a ": no match")
+	i += off
+	if (i < cur || i > n + 1) fail(a ": line out of range")
+	if (d == "/") put(i); else cur = i
+	atmatch = off + 0 == 0 ? cur : -1
+}

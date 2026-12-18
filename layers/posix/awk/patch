@@ -1,0 +1,208 @@
+#!/bin/awk -f
+# patch [-blNR] [-c|-e|-n|-u] [-d dir] [-D define] [-i patchfile] [-o outfile] [-p num] [-r rejectfile] [file]
+# Applies context, unified, normal & ed diffs, several files in one patch. A hunk that isn't where its
+# line numbers say is looked for above & below; one that can't be found goes to file.rej. With no -p,
+# names in the patch are cut to their last part. -d dir is put in front of each file's name (awk can't cd).
+# Status 0 when every hunk went in, 1 when some were rejected, 2 for trouble.
+# Left out: fuzz (dropping context lines to make a hunk fit), & asking questions.
+#include opt.awk
+BEGIN {
+	TOOL = "patch"; optind = 1; pfile = "-"; strip = -1
+	while ((c = opt("blNRcenud:D:i:o:p:r:")) != "") {
+		if (c == "d") dir = optarg "/"
+		else if (c == "D") define = optarg
+		else if (c == "i") pfile = optarg
+		else if (c == "o") outfile = optarg
+		else if (c == "p") { if (optarg !~ /^[0-9]+$/) usage("bad -p " optarg); strip = optarg + 0 }
+		else if (c == "r") rejfile = optarg
+		else if (c ~ /[cenu]/) force = c
+		else O[c] = 1
+	}
+	if (optind < ARGC) opfile = ARGV[optind++]
+	if (optind < ARGC) usage("usage: patch [-blNR] [-c|-e|-n|-u] [-d dir] [-D define] [-i patchfile] [-o outfile] [-p num] [-r rejectfile] [file]")
+	f = fname(pfile)
+	while ((r = (getline l < f)) > 0) P[++np] = l
+	if (r < 0) die("can't read " pfile)
+	close(f)
+	for (i = 1; i <= np; ) {
+		l = P[i]
+		if (l ~ /^Index: /) { idx = substr(l, 8); i++; continue }
+		if (l ~ /^\*\*\* / && l !~ /^\*\*\*\*/ && P[i + 1] ~ /^--- /) { done(); oldn = hname(l); newn = hname(P[i + 1]); i += 2; continue }
+		if (l ~ /^--- / && P[i + 1] ~ /^\+\+\+ /) { done(); oldn = hname(l); newn = hname(P[i + 1]); i += 2; continue }
+		kind = ""
+		if (l ~ /^\*\*\*\*\*\*\*\*\*\*\*\*\*\*\*/ && P[i + 1] ~ /^\*\*\* [0-9]/) kind = "c"
+		else if (l ~ /^@@ -[0-9]/) kind = "u"
+		else if (l ~ /^[0-9]+(,[0-9]+)?[acd][0-9]+(,[0-9]+)?$/) kind = "n"
+		else if (l ~ /^[0-9]+(,[0-9]+)?[acd]$/) kind = "e"
+		if (kind == "" || (force != "" && kind != force)) { i++; continue }
+		if (!loaded) load()
+		hstart = i
+		if (kind == "c") i = ctxhunk(i)
+		else if (kind == "u") i = unihunk(i)
+		else if (kind == "n") i = normhunk(i)
+		else { i = edhunk(i); continue }
+		if (O["R"]) swap()
+		apply()
+	}
+	done()
+	if (!files) die("no patch found")
+	exit st
+}
+function die(m) { print "patch: " m > "/dev/stderr"; exit 2 }
+# the name in a *** --- or +++ line: up to a tab
+function hname(l) { l = substr(l, 5); sub(/\t.*/, "", l); return l }
+function cut(n,   k) {
+	if (n == "" || n == "/dev/null") return ""
+	if (strip < 0) { sub(/.*\//, "", n); return n }
+	for (k = 0; k < strip; k++) if (!sub(/^[^\/]*\/+/, "", n)) return ""
+	return n
+}
+function exists(f,   r, l) { r = (getline l < f); close(f); return r >= 0 }
+# picks the file the next hunks are for & reads it into F
+function load(   c, i, r, l, n1, n2) {
+	if (opfile != "") file = opfile
+	else {
+		n1 = cut(oldn); n2 = cut(newn); file = ""
+		if (n1 != "" && exists(dir n1)) file = n1
+		else if (n2 != "" && exists(dir n2)) file = n2
+		else if (cut(idx) != "" && exists(dir cut(idx))) file = cut(idx)
+		else if (n2 != "") file = n2
+		else if (n1 != "") file = n1
+		else die("no file name in the patch")
+	}
+	file = dir file
+	nf = 0; delta = 0; nrej = 0; hunkno = 0
+	while ((r = (getline l < file)) > 0) F[++nf] = l
+	close(file)
+	if (O["b"]) { for (i = 1; i <= nf; i++) print F[i] > (file ".orig"); close(file ".orig"); if (!nf) printf "" > (file ".orig") }
+	loaded = 1; files++
+}
+# writes the file the hunks went into
+function done(   out, i) {
+	if (!loaded) return
+	out = outfile != "" ? outfile : file
+	printf "" > out
+	for (i = 1; i <= nf; i++) print F[i] > out
+	close(out)
+	if (nrej) {
+		out = rejfile != "" ? rejfile : file ".rej"
+		for (i = 1; i <= nrj; i++) print RJ[i] > out
+		close(out)
+		print "patch: " nrej " of " hunkno " hunks failed, saved in " out > "/dev/stderr"
+		st = 1
+	}
+	nrj = 0; loaded = 0; oldn = newn = idx = ""
+}
+# a hunk is OS, where its old lines start, OL[1..no] the old lines & NL[1..nn] the new
+function range(s, A,   n) { n = split(s, A, ","); if (n == 1) A[2] = A[1] }
+function ctxhunk(i,   a, b, k, ol, nl, R, x) {
+	i++
+	x = P[i]; sub(/^\*\*\* /, "", x); sub(/ \*\*\*\*$/, "", x); range(x, R); a = R[1]; b = R[2]
+	i++; no = nn = 0; ol = 0
+	while (i <= np && P[i] ~ /^[ !-] / && P[i] !~ /^--- [0-9]/) { OL[++no] = substr(P[i], 3); OK[no] = substr(P[i], 1, 1); i++ }
+	if (P[i] !~ /^--- [0-9]/) die("bad context hunk at line " i)
+	x = P[i]; sub(/^--- /, "", x); sub(/ ----$/, "", x); range(x, R)
+	i++
+	while (i <= np && P[i] ~ /^[ !+] / && nn < R[2] - R[1] + 1) { NL[++nn] = substr(P[i], 3); NK[nn] = substr(P[i], 1, 1); i++ }
+	# a section left out is the other's context lines
+	if (!no) for (k = 1; k <= nn; k++) if (NK[k] == " ") OL[++no] = NL[k]
+	if (!nn) for (k = 1; k <= no; k++) if (OK[k] == " ") NL[++nn] = OL[k]
+	OS = no ? a : a + 1
+	return i
+}
+function unihunk(i,   x, A, R, ob, nb) {
+	x = P[i]; sub(/^@@ -/, "", x); sub(/ @@.*/, "", x); split(x, A, " \\+")
+	range(A[1], R); OS = R[1]; ob = split(A[1], R, ",") > 1 ? R[2] : 1
+	nb = split(A[2], R, ",") > 1 ? R[2] : 1
+	if (!ob) OS++
+	no = nn = 0; i++
+	while (i <= np && (no < ob || nn < nb)) {
+		x = substr(P[i], 1, 1)
+		if (x == " " || P[i] == "") { OL[++no] = NL[++nn] = substr(P[i], 2) }
+		else if (x == "-") OL[++no] = substr(P[i], 2)
+		else if (x == "+") NL[++nn] = substr(P[i], 2)
+		else if (x != "\\") break
+		i++
+	}
+	while (substr(P[i], 1, 1) == "\\") i++
+	return i
+}
+function normhunk(i,   x, c, A) {
+	x = P[i]; match(x, /[acd]/); c = substr(x, RSTART, 1)
+	range(substr(x, 1, RSTART - 1), A)
+	OS = c == "a" ? A[1] + 1 : A[1]
+	no = nn = 0; i++
+	while (i <= np && substr(P[i], 1, 2) == "< ") OL[++no] = substr(P[i++], 3)
+	if (P[i] == "---") i++
+	while (i <= np && substr(P[i], 1, 2) == "> ") NL[++nn] = substr(P[i++], 3)
+	return i
+}
+# an ed hunk is done right away: ed diffs run last change first, so line numbers hold
+function edhunk(i,   x, c, A, k, T, nt, j) {
+	x = P[i]; c = substr(x, length(x)); range(substr(x, 1, length(x) - 1), A)
+	i++; nt = 0
+	if (c != "d") { while (i <= np && P[i] != ".") T[++nt] = P[i++]; i++ }
+	hunkno++
+	if (A[2] > nf || A[1] > A[2]) { reject(hstart, i - 1); return i }
+	if (c == "a") splice(A[1] + 1, 0, T, nt)
+	else splice(A[1], A[2] - A[1] + 1, T, nt)
+	return i
+}
+function swap(   k, T) {
+	for (k = 1; k <= no; k++) T[k] = OL[k]
+	for (k = 1; k <= nn; k++) OL[k] = NL[k]
+	for (k = 1; k <= no; k++) NL[k] = T[k]
+	k = no; no = nn; nn = k
+}
+function same(a, b) {
+	if (!O["l"]) return a == b
+	gsub(/[ \t]+/, " ", a); gsub(/[ \t]+/, " ", b); sub(/^ /, "", a); sub(/ $/, "", a); sub(/^ /, "", b); sub(/ $/, "", b)
+	return a == b
+}
+# do lines L[1..n] match F from line at
+function fits(at, L, n,   k) {
+	if (at < 1 || at + n - 1 > nf) return n == 0 && at >= 1 && at <= nf + 1
+	for (k = 1; k <= n; k++) if (!same(F[at + k - 1], L[k])) return 0
+	return 1
+}
+function find(L, n, want,   d) {
+	for (d = 0; d <= nf; d++) {
+		if (fits(want + d, L, n)) return want + d
+		if (d && fits(want - d, L, n)) return want - d
+	}
+	return 0
+}
+function apply(   at, k, T, nt) {
+	hunkno++
+	at = find(OL, no, OS + delta)
+	if (!at) {
+		if (find(NL, nn, OS + delta) && no + nn) {
+			if (!O["N"]) print "patch: hunk " hunkno " of " file " looks reversed or already applied" > "/dev/stderr"
+			else return
+		}
+		reject(hstart, i - 1); return
+	}
+	nt = 0
+	if (define != "") {
+		if (!no) { T[++nt] = "#ifdef " define; for (k = 1; k <= nn; k++) T[++nt] = NL[k]; T[++nt] = "#endif" }
+		else if (!nn) { T[++nt] = "#ifndef " define; for (k = 1; k <= no; k++) T[++nt] = OL[k]; T[++nt] = "#endif" }
+		else {
+			T[++nt] = "#ifdef " define; for (k = 1; k <= nn; k++) T[++nt] = NL[k]
+			T[++nt] = "#else"; for (k = 1; k <= no; k++) T[++nt] = OL[k]; T[++nt] = "#endif"
+		}
+	} else for (k = 1; k <= nn; k++) T[++nt] = NL[k]
+	splice(at, no, T, nt)
+	delta = at - OS + nt - no
+}
+function reject(a, b,   k) {
+	nrej++
+	for (k = a; k <= b; k++) RJ[++nrj] = P[k]
+}
+# replace n lines of F from line at with T[1..nt]
+function splice(at, n, T, nt,   k, d) {
+	d = nt - n
+	if (d > 0) for (k = nf; k >= at + n; k--) F[k + d] = F[k]
+	else if (d < 0) { for (k = at + n; k <= nf; k++) F[k + d] = F[k]; for (k = nf + d + 1; k <= nf; k++) delete F[k] }
+	for (k = 1; k <= nt; k++) F[at + k - 1] = T[k]
+	nf += d
+}

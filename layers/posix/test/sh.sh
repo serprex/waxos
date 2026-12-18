@@ -1,0 +1,166 @@
+# sh: the language. Scripts come from here-docs, so they're as they'd be in a file
+# quotes & parameters
+ok 0 'a  b $x c\\ d"e\n' sh -c 'x=1; echo "a  b" '\''$x'\'' c\\ "d\"e"'
+ok 0 'a\tbA\n' sh -c "echo \$'a\\tb\\x41'"
+ok 0 'def d2 set set alt\n' sh -c 'echo ${y:-def} ${y-d2} ${y:=set} $y ${y:+alt}'
+ok 0 '|c|\n' sh -c 'y=; echo "${y-a}|${y:-c}|"'
+ok 0 'abc.def abc def.ghi ghi 11\n' sh -c 'x=abc.def.ghi; echo ${x%.*} ${x%%.*} ${x#*.} ${x##*.} ${#x}'
+ok 0 'a*b *a*b\n' sh -c 'set -f; x="a*a*b" p="a*"; echo ${x#"$p"} ${x#$p}'
+bad 2 '' sh -c 'echo ${zz?gone}; echo no'
+bad 2 '' sh -uc 'echo $zz; echo no'
+ok 0 '[a b][c]\n[a b c]\n0\n' sh -c 'set -- "a b" c; printf "[%s]" "$@"; echo; echo "[$*]"; shift 2; for i in "$@"; do echo no; done; echo $#'
+ok 0 '11 j\n' sh -c 'echo $# ${10}' s a b c d e f g h i j k
+ok 0 '1\n' sh -c 'a=1 b=$a; echo $b'
+# splitting & file names
+ok 0 '4 <a><b><><c>\n' sh <<'E'
+IFS=:
+x=a:b::c
+set -- $x
+unset IFS
+printf '%s ' $#; printf '<%s>' "$@"; echo
+E
+ok 0 '4<a><b><><c>\n' sh <<'E'
+IFS=' :' x=' a : b :: c:'
+set -- $x
+printf $#; printf '<%s>' "$@"; echo
+E
+mkdir shg shg/d
+: >shg/b >shg/a1 >shg/a2 >shg/.h >shg/d/x
+ok 0 'a1 a2\na1 a2\n*\nd/x\n.h\nz*\na*\n' sh -c 'cd shg; echo a*; echo [a]?; echo "*"; echo */x; echo .h*; echo z*; set -f; echo a*'
+# arithmetic
+ok 0 '10 3 -1 -3 16 1 2 31 15\n' sh -c 'echo $((2*3+4)) $((10/3)) $((-7%3)) $((-7/2)) $((1<<4)) $((5>3&&!0)) $((0?1:2)) $((0x1f)) $((017))'
+ok 0 '5 7 3 0 u\n' sh -c 'echo $((x=5)) $((x+=2)) $((x/2)) $((0&&(y=1))) ${y-u}'
+bad 2 '' sh -c 'echo $((1/0)); echo no'
+# commands in words
+ok 0 'a b\nx y\nin\n' sh <<'E'
+echo `echo \`echo a\`` $(echo b)
+x=$(echo x; echo y; echo)
+echo $x
+echo $(case a in a) echo in;; esac)
+E
+ok 0 '3\n' sh -c 'x=$(exit 3); echo $?'
+# here-docs
+ok 0 'v 3 q $v\n\\$v `x`\nin\n\ttab\nafter\n' sh <<'E'
+v=v
+cat <<A; cat <<'B'; cat <<-C
+$v $((1+2)) `echo q` \$v
+A
+\$v `x`
+B
+		in
+	C
+printf '\ttab\n'
+echo after
+E
+ok 0 '1x2y\n2\n' sh <<'E'
+while read a <&3 && read b; do printf $a$b; done 3<<A <<B
+1
+2
+A
+x
+y
+B
+echo
+n=0
+while read l; do n=$((n+1)); done <<A
+a
+b
+A
+echo $n
+E
+# redirects
+ok 0 'a\nb\n' sh -c 'echo a >shr; echo b >>shr; cat <shr'
+bad 0 'c\n' sh -c 'set -C; echo a >shr; echo c >|shr; cat shr'
+ok 0 'e\n' sh -c '{ echo e >&2; } 2>&1 >/dev/null'
+ok 0 'x\n' sh -c 'exec 3>shr; echo x >&3; exec 3>&-; cat shr'
+ok 0 'in\n' sh -c 'echo in >shr; read x <shr; echo $x'
+bad 1 '' sh -c 'cat <nosuchfile'
+# compound commands & lists
+ok 0 'b\nc\n1a\n1b\n' sh <<'E'
+if false; then echo a; elif true; then echo b; else echo c; fi
+case foo.c in *.h|*.d) echo h;; (*.c) echo c;; *) echo no;; esac
+for i in 1 2; do for j in a b c; do [ $i = 2 ] && break 2; [ $j = c ] && continue 2; echo $i$j; done; done
+E
+ok 0 '1\n2\n' sh -c 'case y in y) echo 1;& z) echo 2;; *) echo 3;; esac'
+ok 0 'yes\n1\n0\n' sh -c 'false && echo no || echo yes; ! true; echo $?; until true; do :; done; echo $?'
+ok 0 '[]\n2\n' sh -c '(x=1; exit 2); s=$?; echo "[$x]"; echo $s'
+ok 0 'A\nB\n' sh -c '{ echo a; echo b; } | tr a-z A-Z'
+ok 0 '0 1\n' sh -c 'false | true; a=$?; set -o pipefail; false | true; echo $a $?'
+ok 0 '7\n' sh -c '(exit 7) & wait $!; echo $?'
+# functions
+ok 0 'f 1 2\n3 out\n6\n' sh <<'E'
+f() { echo "f $1 $#"; x=out; return 3; }
+f 1 2
+echo $? $x
+g() if [ $1 -gt 0 ]; then g $(($1-1)); n=$((n+$1)); fi
+g 3; echo $n
+E
+ok 0 'r\n' sh -c 'f() { echo r; } >shr; f; cat shr'
+# set, & when errors end the shell
+ok 1 'ok\n' sh -ec 'false || true; if false; then :; fi; ! true; echo ok; false; echo no'
+bad 0 'hi\n' sh -xc 'echo hi'
+ok 0 'b 1\n' sh -c 'set -- a b; shift; echo $1 $#'
+bad 1 '' sh -c 'readonly r=1; r=2; echo no'
+bad 0 'yes\n' sh -c 'cd /nosuchdir; echo yes'
+bad 1 '' sh -c '. ./nosuchfile; echo no'
+bad 0 'yes\n' sh -c 'command . ./nosuchfile; echo yes'
+bad 127 '' sh -c nosuchcommand
+bad 2 '' sh -c 'if true; then echo a'
+bad 2 'a\n' sh <<'E'
+echo a
+fi
+E
+# the other special builtins
+ok 4 'hi\nbye 4\n' sh -c 'trap '\''echo bye $?'\'' EXIT; echo hi; exit 4'
+ok 0 "trap -- 'x y' TERM\n" sh -c 'trap "x y" TERM INT; trap - INT; trap'
+ok 0 '3 3\n' sh -c 'eval "x=3; echo \$x" "\$x"'
+printf 'echo "sourced $x"; y=2; return 5; echo no\n' >shs
+ok 0 'sourced 1\n5 2\n' sh -c 'x=1; . ./shs; echo $? $y'
+ok 0 '[2] [] 1\n' sh -c 'x=1; y=2; export y; x=3 sh -c "echo \"[\$y] [\$z]\"" | tr "\n" " "; echo $x'
+ok 0 'unset 0\n' sh -c 'x=1; unset x; echo ${x-unset} $?'
+ok 0 'replaced\n' sh -c 'exec echo replaced; echo no'
+# the others that are built in
+ok 0 'al b\nnow\n' sh <<'E'
+alias e='echo al'
+e b
+alias e='echo now'
+unalias e 2>/dev/null; alias f='echo now'
+f
+E
+ok 0 '/\n/tmp\n/\n' sh -c 'cd /; pwd; cd /tmp; echo $PWD; cd -'
+ok 0 'a [1] 3\nb [] 4\nr s\n' sh -c 'while getopts a:b o; do echo "$o [$OPTARG] $OPTIND"; done; shift $((OPTIND-1)); echo $*' s -a 1 -b r s
+ok 0 '? z\n: a\n' sh -c 'while getopts :a:b o -z -a; do echo "$o $OPTARG"; done'
+ok 0 '1 2 3:4\n' sh -c 'echo 1:2:3:4 | { IFS=: read a b c; echo "$a $b $c"; }'
+ok 0 'a\\b|ab c\n' sh <<'E'
+read -r x <<'A'
+a\b
+A
+read y <<'A'
+a\b \
+c
+A
+echo "$x|$y"
+E
+ok 1 '' sh -c 'read x </dev/null'
+ok 0 '0027\nu=rwx,g=rx,o=\n' sh -c 'umask 027; umask; umask -S'
+ok 0 'cd\n/bin/cat\n' sh -c 'command -v cd; command -v cat'
+ok 0 'f\n1\n' sh -c 'f() { echo f; }; f; command -v nosuchcommand; echo $?'
+ok 0 'unlimited\n' sh -c ulimit
+# as files
+filt='wc -l'
+ok 0 '1\n' env pwd -P
+filt=
+ok 0 'x\n' command echo x
+# where commands come from
+printf 'echo "$0 $# $1"\n' >shf
+ok 0 'shf 2 a\n' sh shf a b
+bad 127 '' sh ./nosuchscript
+ok 0 '2 x\nval\n' sh -s x y <<'E'
+echo $# $1
+read z
+val
+echo $z
+E
+# a here-doc bigger than a pipe
+awk 'BEGIN { print "v=V; wc -c <<E"; for (i = 0; i < 9000; i++) print "line $v " i; print "E" }' >shb
+ok 0 '106890\n' sh shb

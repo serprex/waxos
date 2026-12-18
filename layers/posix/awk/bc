@@ -1,0 +1,613 @@
+#!/bin/awk -f
+# bc [-l] [file..]
+# POSIX bc: numbers of any size with scale digits after the point, ibase, obase, scale, length(),
+# scale(), sqrt(), arrays, functions with auto, if while for break return quit, "strings", /* */.
+# -l gives s c a l e j & scale=20. Also: names longer than a letter, else, && || ! & # comments.
+# Statements run as soon as they've been read. Numbers are decimal digit strings; see "numbers" below.
+#include opt.awk
+BEGIN {
+	TOOL = "bc"; optind = 1
+	while ((c = opt("l")) != "") lib = 1
+	SCALE = 0; IBASE = 10; OBASE = 10
+	Z = "0000000000000000000000000000000000000000"
+	nfile = 0
+	if (lib) { SRC[++nsrc] = mathlib(); SCALE = 20 }
+	for (; optind < ARGC; optind++) FL[++nfile] = ARGV[optind]
+	FL[++nfile] = "-"
+	fi = 1; lexinit()
+	adv()
+	while (1) {
+		while (tk == "nl" || tv == ";") adv()
+		if (tk == "eof") break
+		if (tk == "name" && tv == "define") { define(); continue }
+		s = stmt()
+		if (!ERRF) exec(s)
+		ERRF = 0
+		if (tk != "nl" && tv != ";" && tk != "eof") { err("syntax error at " tv); skipline() }
+	}
+	exit 0
+}
+function err(m) { if (!ERRF) print "bc: " m > "/dev/stderr"; ERRF = 1 }
+
+# --- input & tokens: tk is the kind (num name str op nl eof), tv the text
+function lexinit() { LN = ""; LP = 1; LDONE = 0 }
+function nextln(   r, f) {
+	while (1) {
+		if (nsrc_i < nsrc) { LN = SRC[++nsrc_i]; LP = 1; return 1 }
+		if (fi > nfile) return 0
+		f = FL[fi] == "-" ? "/dev/stdin" : FL[fi]
+		r = (getline LN < f)
+		if (r > 0) { LN = LN "\n"; LP = 1; return 1 }
+		if (r < 0) print "bc: can't read " FL[fi] > "/dev/stderr"
+		close(f); fi++
+	}
+}
+function lc() { while (LP > length(LN)) if (!nextln()) return ""; return substr(LN, LP, 1) }
+function adv(   c, s, d) {
+	while (1) {
+		c = lc()
+		if (c == "") { tk = "eof"; tv = ""; return }
+		if (c == " " || c == "\t") { LP++; continue }
+		if (c == "\\" && substr(LN, LP + 1, 1) == "\n") { LP += 2; continue }
+		if (c == "/" && substr(LN, LP + 1, 1) == "*") {
+			LP += 2
+			while ((c = lc()) != "" && !(c == "*" && substr(LN, LP + 1, 1) == "/")) LP++
+			LP += 2; continue
+		}
+		if (c == "#") { while ((c = lc()) != "\n" && c != "") LP++; continue }
+		break
+	}
+	if (c == "\n") { LP++; tk = "nl"; tv = "\n"; return }
+	if (c ~ /[0-9A-F.]/) {
+		s = ""
+		while ((c = lc()) ~ /[0-9A-F.]/ && c != "" || (c == "\\" && substr(LN, LP + 1, 1) == "\n")) {
+			if (c == "\\") { LP += 2; continue }
+			s = s c; LP++
+		}
+		tk = "num"; tv = s; return
+	}
+	if (c ~ /[a-z_]/) {
+		s = ""
+		while ((c = lc()) ~ /[a-z0-9_]/ && c != "") { s = s c; LP++ }
+		tk = "name"; tv = s; return
+	}
+	if (c == "\"") {
+		LP++; s = ""
+		while ((c = lc()) != "\"" && c != "") { s = s c; LP++ }
+		LP++; tk = "str"; tv = s; return
+	}
+	d = substr(LN, LP, 2)
+	if (d ~ /^(\+\+|--|\+=|-=|\*=|\/=|%=|\^=|==|<=|>=|!=|&&|\|\|)$/) { LP += 2; tk = "op"; tv = d; return }
+	LP++; tk = "op"; tv = c
+}
+function skipline() { while (tk != "nl" && tk != "eof") adv() }
+function want(t) { if (tv != t) { err("wanted " t " not " (tk == "nl" ? "newline" : tv)); return 0 } adv(); return 1 }
+function nls() { while (tk == "nl") adv() }
+
+# --- the tree: K[n] kind, A1 A2 A3 A4 its parts, L[n, i] a list of NN[n]
+function node(k, a, b, c, d) { K[++nn] = k; A1[nn] = a; A2[nn] = b; A3[nn] = c; A4[nn] = d; NN[nn] = 0; return nn }
+function stmt(   n, c, t, e, a, b) {
+	if (tk == "str") { n = node("str", tv); adv(); return n }
+	if (tv == "{") {
+		adv(); n = node("block")
+		while (1) {
+			while (tk == "nl" || tv == ";") adv()
+			if (tv == "}" || tk == "eof" || ERRF) break
+			L[n, ++NN[n]] = stmt()
+		}
+		want("}"); return n
+	}
+	if (tk == "name") {
+		if (tv == "quit") exit 0
+		if (tv == "break") { adv(); return node("break") }
+		if (tv == "continue") { adv(); return node("continue") }
+		if (tv == "return") {
+			adv()
+			if (tk == "nl" || tv == ";" || tv == "}" || tk == "eof") return node("return", "")
+			return node("return", expr())
+		}
+		if (tv == "if") {
+			adv(); want("("); c = expr(); want(")"); nls()
+			t = stmt(); e = ""
+			if (tv == "else") { adv(); nls(); e = stmt() }
+			return node("if", c, t, e)
+		}
+		if (tv == "while") { adv(); want("("); c = expr(); want(")"); nls(); return node("while", c, stmt()) }
+		if (tv == "for") {
+			adv(); want("(")
+			a = tv == ";" ? "" : expr(); want(";")
+			c = tv == ";" ? "" : expr(); want(";")
+			b = tv == ")" ? "" : expr(); want(")"); nls()
+			return node("for", a, c, b, stmt())
+		}
+	}
+	if (tk == "nl" || tv == ";" || tv == "}") return node("block")
+	return node("expr", expr())
+}
+function define(   f, k, a) {
+	adv()
+	if (tk != "name") { err("bad function name"); skipline(); return }
+	f = tv; adv(); want("(")
+	FPN[f] = 0; FAN[f] = 0
+	while (tk == "name") {
+		a = tv; adv()
+		if (tv == "[") { adv(); want("]"); a = a "[]" }
+		FP[f, ++FPN[f]] = a
+		if (tv == ",") adv()
+	}
+	want(")"); nls()
+	if (tv != "{") { err("wanted {"); return }
+	adv(); nls()
+	if (tv == "auto") {
+		adv()
+		while (tk == "name") {
+			a = tv; adv()
+			if (tv == "[") { adv(); want("]"); a = a "[]" }
+			FA[f, ++FAN[f]] = a
+			if (tv == ",") adv()
+		}
+	}
+	# the rest of the body is a block whose { was read
+	LP_ = 0
+	FN[f] = bodyrest()
+}
+function bodyrest(   n) {
+	n = node("block")
+	while (1) {
+		while (tk == "nl" || tv == ";") adv()
+		if (tv == "}" || tk == "eof" || ERRF) break
+		L[n, ++NN[n]] = stmt()
+	}
+	want("}")
+	return n
+}
+# lowest first: || && ! relations assignment + - * / % ^ unary - ++ --
+function expr(   a) { a = eand(); while (tv == "||") { adv(); a = node("or", a, eand()) } return a }
+function eand(   a) { a = enot(); while (tv == "&&") { adv(); a = node("and", a, enot()) } return a }
+function enot() { if (tv == "!") { adv(); return node("not", enot()) } return erel() }
+function erel(   a, op) {
+	a = easg()
+	if (tv ~ /^(==|<=|>=|!=|<|>)$/ && tk == "op") { op = tv; adv(); a = node("rel", op, a, easg()) }
+	return a
+}
+function isnamed(n) { return K[n] == "var" || K[n] == "arr" }
+function easg(   a, op) {
+	a = eadd()
+	if (tk == "op" && tv ~ /^([-+*\/%^]?=)$/) {
+		if (!isnamed(a)) { err("can't assign to that"); return a }
+		op = tv; adv()
+		return node("asg", op, a, easg())
+	}
+	return a
+}
+function eadd(   a, op) {
+	a = emul()
+	while (tk == "op" && (tv == "+" || tv == "-")) { op = tv; adv(); a = node("bin", op, a, emul()) }
+	return a
+}
+function emul(   a, op) {
+	a = epow()
+	while (tk == "op" && (tv == "*" || tv == "/" || tv == "%")) { op = tv; adv(); a = node("bin", op, a, epow()) }
+	return a
+}
+function epow(   a) {
+	a = eneg()
+	if (tv == "^") { adv(); return node("bin", "^", a, epow()) }
+	return a
+}
+function eneg() { if (tv == "-" && tk == "op") { adv(); return node("neg", eneg()) } return einc() }
+function einc(   a, op) {
+	if (tv == "++" || tv == "--") {
+		op = tv; adv(); a = prim()
+		if (!isnamed(a)) err("can't use " op " on that")
+		return node("pre", op, a)
+	}
+	a = prim()
+	if ((tv == "++" || tv == "--") && isnamed(a)) { op = tv; adv(); return node("post", op, a) }
+	return a
+}
+function prim(   n, a, v) {
+	if (tk == "num") { n = node("num", tv); adv(); return n }
+	if (tv == "(") { adv(); n = expr(); want(")"); return n }
+	if (tk == "name") {
+		v = tv; adv()
+		if ((v == "length" || v == "sqrt" || v == "scale") && tv == "(") { adv(); n = node("fn", v, expr()); want(")"); return n }
+		if (tv == "[") { adv(); n = node("arr", v, expr()); want("]"); return n }
+		if (tv == "(") {
+			adv(); n = node("call", v)
+			while (tv != ")" && !ERRF && tk != "eof") {
+				if (tk == "name" && substr(LN, LP, 2) == "[]") { L[n, ++NN[n]] = node("aref", tv); adv(); adv(); adv() }
+				else L[n, ++NN[n]] = expr()
+				if (tv == ",") adv(); else break
+			}
+			want(")"); return n
+		}
+		return node("var", v)
+	}
+	err("syntax error at " (tk == "nl" ? "newline" : tv))
+	return node("num", "0")
+}
+
+# --- running. exec gives 0, or 1 for break, 2 return (value in RETV), 3 continue
+function exec(n,   k, i, r, v) {
+	if (ERRF) return 0
+	k = K[n]
+	if (k == "expr") {
+		v = eval(A1[n])
+		if (!ERRF && K[A1[n]] != "asg") put(nout(v) "\n")
+		return 0
+	}
+	if (k == "str") { put(A1[n]); return 0 }
+	if (k == "block") { for (i = 1; i <= NN[n]; i++) if ((r = exec(L[n, i])) || ERRF) return r; return 0 }
+	if (k == "if") { if (truth(A1[n])) return exec(A2[n]); if (A3[n] != "") return exec(A3[n]); return 0 }
+	if (k == "while") {
+		while (truth(A1[n]) && !ERRF) { r = exec(A2[n]); if (r == 1) break; if (r == 2) return 2 }
+		return 0
+	}
+	if (k == "for") {
+		if (A1[n] != "") eval(A1[n])
+		while ((A2[n] == "" || truth(A2[n])) && !ERRF) {
+			r = exec(A4[n]); if (r == 1) break; if (r == 2) return 2
+			if (A3[n] != "") eval(A3[n])
+		}
+		return 0
+	}
+	if (k == "break") return 1
+	if (k == "continue") return 3
+	if (k == "return") { RETV = A1[n] == "" ? "0" : eval(A1[n]); return 2 }
+	return 0
+}
+function truth(n) { return !iszero(eval(n)) }
+function put(s) { printf "%s", s }
+function getv(name) {
+	if (name == "scale") return SCALE ""
+	if (name == "ibase") return IBASE ""
+	if (name == "obase") return OBASE ""
+	return (name in V) ? V[name] : "0"
+}
+function setv(name, v,   i) {
+	if (name == "scale" || name == "ibase" || name == "obase") {
+		i = int(v + 0)
+		if (name == "scale") { if (i < 0) { err("bad scale"); return } SCALE = i }
+		else if (name == "ibase") { if (i < 2 || i > 16) { err("bad ibase"); return } IBASE = i }
+		else { if (i < 2 || i > 999) { err("bad obase"); return } OBASE = i }
+		return
+	}
+	V[name] = v
+}
+function aid(name) { if (!(name in AI)) AI[name] = ++naid; return AI[name] }
+function index_(n,   v) {
+	v = eval(n); v = ntrunc(v)
+	if (substr(v, 1, 1) == "-") { err("negative array index"); return 0 }
+	return v + 0
+}
+function getl(n,   i) {
+	if (K[n] == "var") return getv(A1[n])
+	i = index_(A2[n])
+	return ((aid(A1[n]), i) in AE) ? AE[aid(A1[n]), i] : "0"
+}
+function setl(n, v,   i, a) {
+	if (K[n] == "var") { setv(A1[n], v); return }
+	i = index_(A2[n]); a = aid(A1[n])
+	AE[a, i] = v
+	if (i > AX[a]) AX[a] = i
+}
+function eval(n,   k, a, b, op, v) {
+	if (ERRF) return "0"
+	k = K[n]
+	if (k == "num") return nlit(A1[n])
+	if (k == "var" || k == "arr") return getl(n)
+	if (k == "neg") return nneg(eval(A1[n]))
+	if (k == "bin") {
+		a = eval(A2[n]); b = eval(A3[n]); op = A1[n]
+		return arith(op, a, b)
+	}
+	if (k == "rel") {
+		v = ncmp(eval(A2[n]), eval(A3[n])); op = A1[n]
+		return (op == "==" ? v == 0 : op == "!=" ? v != 0 : op == "<" ? v < 0 : op == "<=" ? v <= 0 : op == ">" ? v > 0 : v >= 0) ? "1" : "0"
+	}
+	if (k == "not") return iszero(eval(A1[n])) ? "1" : "0"
+	if (k == "and") return truth(A1[n]) && truth(A2[n]) ? "1" : "0"
+	if (k == "or") return truth(A1[n]) || truth(A2[n]) ? "1" : "0"
+	if (k == "asg") {
+		op = A1[n]
+		v = eval(A3[n])
+		if (op != "=") v = arith(substr(op, 1, 1), getl(A2[n]), v)
+		setl(A2[n], v)
+		return getl(A2[n])
+	}
+	if (k == "pre" || k == "post") {
+		a = getl(A2[n])
+		setl(A2[n], A1[n] == "++" ? nadd(a, "1") : nsub(a, "1"))
+		return k == "pre" ? getl(A2[n]) : a
+	}
+	if (k == "fn") {
+		a = eval(A2[n])
+		if (A1[n] == "scale") { nparse(a); return PS "" }
+		if (A1[n] == "length") { nparse(a); return (length(PM) > PS ? length(PM) : PS) "" }
+		return nsqrt(a)
+	}
+	if (k == "call") return call(n)
+	err("bad expression")
+	return "0"
+}
+function arith(op, a, b) {
+	if (op == "+") return nadd(a, b)
+	if (op == "-") return nsub(a, b)
+	if (op == "*") return nmul(a, b)
+	if (op == "/") return ndiv(a, b, SCALE)
+	if (op == "%") return nmod(a, b)
+	return npow(a, b)
+}
+# a call: params & autos get new values, the old ones come back after
+function call(n,   f, i, p, nm, AV, AA, SV, SA, r, a, j) {
+	f = A1[n]
+	if (!(f in FN)) { err("no function " f); return "0" }
+	if (NN[n] != FPN[f]) { err("wrong number of args to " f); return "0" }
+	for (i = 1; i <= NN[n]; i++) {
+		p = FP[f, i]
+		if (p ~ /\[\]$/) {
+			if (K[L[n, i]] != "aref") { err("arg " i " of " f " must be an array"); return "0" }
+			a = aid(A1[L[n, i]]); AA[i] = ++naid
+			for (j = 0; j <= AX[a]; j++) if ((a, j) in AE) AE[naid, j] = AE[a, j]
+			AX[naid] = AX[a]
+		} else AV[i] = eval(L[n, i])
+	}
+	if (ERRF) return "0"
+	for (i = 1; i <= FPN[f]; i++) {
+		p = FP[f, i]
+		if (p ~ /\[\]$/) { nm = substr(p, 1, length(p) - 2); SA[i] = aid(nm); AI[nm] = AA[i] }
+		else { SV[i] = getv(p); setv(p, AV[i]) }
+	}
+	for (i = 1; i <= FAN[f]; i++) {
+		p = FA[f, i]
+		if (p ~ /\[\]$/) { nm = substr(p, 1, length(p) - 2); SA[-i] = aid(nm); AI[nm] = ++naid }
+		else { SV[-i] = getv(p); setv(p, "0") }
+	}
+	r = exec(FN[f]) == 2 ? RETV : "0"
+	for (i = FAN[f]; i >= 1; i--) {
+		p = FA[f, i]
+		if (p ~ /\[\]$/) AI[substr(p, 1, length(p) - 2)] = SA[-i]; else setv(p, SV[-i])
+	}
+	for (i = FPN[f]; i >= 1; i--) {
+		p = FP[f, i]
+		if (p ~ /\[\]$/) AI[substr(p, 1, length(p) - 2)] = SA[i]; else setv(p, SV[i])
+	}
+	return r
+}
+
+# --- numbers: text like -12.340, scale is the digits after the point. nparse splits one into
+# PN (1 when negative), PM (the digits without the point or leading zeros) & PS (the scale)
+function zeros(k) { while (length(Z) < k) Z = Z Z; return substr(Z, 1, k) }
+function nparse(x,   i) {
+	PN = substr(x, 1, 1) == "-"
+	if (PN) x = substr(x, 2)
+	i = index(x, ".")
+	if (i) { PS = length(x) - i; PM = substr(x, 1, i - 1) substr(x, i + 1) } else { PS = 0; PM = x }
+	sub(/^0+/, "", PM)
+	if (PM == "") { PM = "0"; PN = 0 }
+}
+function nmake(neg, m, s,   r) {
+	sub(/^0+/, "", m)
+	if (m == "") neg = 0
+	if (length(m) <= s) m = zeros(s - length(m) + 1) m
+	r = s ? substr(m, 1, length(m) - s) "." substr(m, length(m) - s + 1) : m
+	return (neg ? "-" : "") r
+}
+function iszero(x) { return x !~ /[1-9]/ }
+function nneg(x) { if (iszero(x)) return x; return substr(x, 1, 1) == "-" ? substr(x, 2) : "-" x }
+# unsigned whole numbers as digit strings
+function ucmp(a, b) {
+	sub(/^0+/, "", a); sub(/^0+/, "", b)
+	if (length(a) != length(b)) return length(a) < length(b) ? -1 : 1
+	return a < b ? -1 : a > b ? 1 : 0
+}
+function uadd(a, b,   r, c, i, x, la, lb) {
+	r = ""; c = 0
+	la = length(a); lb = length(b)
+	for (i = 0; i < la || i < lb || c; i += 14) {
+		x = (i < la ? substr(a, la - i - 13 > 0 ? la - i - 13 : 1, la - i > 14 ? 14 : la - i) : 0) + (i < lb ? substr(b, lb - i - 13 > 0 ? lb - i - 13 : 1, lb - i > 14 ? 14 : lb - i) : 0) + c
+		c = x >= 1e14 ? 1 : 0
+		if (c) x -= 1e14
+		r = sprintf("%014.0f", x) r
+	}
+	sub(/^0+/, "", r)
+	return r == "" ? "0" : r
+}
+# a - b, a >= b
+function usub(a, b,   r, c, i, x, la, lb) {
+	r = ""; c = 0
+	la = length(a); lb = length(b)
+	for (i = 0; i < la; i += 14) {
+		x = substr(a, la - i - 13 > 0 ? la - i - 13 : 1, la - i > 14 ? 14 : la - i) - (i < lb ? substr(b, lb - i - 13 > 0 ? lb - i - 13 : 1, lb - i > 14 ? 14 : lb - i) : 0) - c
+		c = x < 0 ? 1 : 0
+		if (c) x += 1e14
+		r = sprintf("%014.0f", x) r
+	}
+	sub(/^0+/, "", r)
+	return r == "" ? "0" : r
+}
+# in 4 digit limbs, least first
+function limbs(a, X,   n, la, i) {
+	la = length(a); n = 0
+	for (i = la; i > 0; i -= 4) X[++n] = substr(a, i - 3 > 0 ? i - 3 : 1, i - 3 > 0 ? 4 : i) + 0
+	return n
+}
+function umul(a, b,   X, Y, R, nx, ny, i, j, c, r, x) {
+	if (a ~ /^0*$/ || b ~ /^0*$/) return "0"
+	nx = limbs(a, X); ny = limbs(b, Y)
+	for (i = 1; i <= nx + ny; i++) R[i] = 0
+	for (i = 1; i <= nx; i++) {
+		if (!X[i]) continue
+		c = 0
+		for (j = 1; j <= ny; j++) {
+			x = R[i + j - 1] + X[i] * Y[j] + c
+			c = int(x / 10000); R[i + j - 1] = x - c * 10000
+		}
+		for (j = i + ny; c; j++) { x = R[j] + c; c = int(x / 10000); R[j] = x - c * 10000 }
+	}
+	r = ""
+	for (i = nx + ny; i >= 1; i--) r = r sprintf("%04d", R[i])
+	sub(/^0+/, "", r)
+	return r == "" ? "0" : r
+}
+# a / b, whole numbers, the remainder in UREM
+function udiv(a, b,   M, k, q, r, i, d, lo, hi, mid) {
+	sub(/^0+/, "", b)
+	if (ucmp(a, b) < 0) { UREM = a; return "0" }
+	M[0] = "0"; M[1] = b
+	for (k = 2; k <= 9; k++) M[k] = uadd(M[k - 1], b)
+	q = ""; r = ""
+	for (i = 1; i <= length(a); i++) {
+		r = r substr(a, i, 1); sub(/^0+/, "", r)
+		if (ucmp(r, b) < 0) { q = q "0"; continue }
+		lo = 1; hi = 9
+		while (lo < hi) { mid = int((lo + hi + 1) / 2); if (ucmp(M[mid], r) <= 0) lo = mid; else hi = mid - 1 }
+		r = usub(r, M[lo]); q = q lo
+	}
+	sub(/^0+/, "", q); sub(/^0+/, "", r)
+	UREM = r == "" ? "0" : r
+	return q == "" ? "0" : q
+}
+function max(a, b) { return a > b ? a : b }
+function min(a, b) { return a < b ? a : b }
+function nadd(x, y,   n1, m1, s1, s, c) {
+	nparse(x); n1 = PN; m1 = PM; s1 = PS
+	nparse(y)
+	s = max(s1, PS); m1 = m1 zeros(s - s1); PM = PM zeros(s - PS)
+	if (n1 == PN) return nmake(n1, uadd(m1, PM), s)
+	c = ucmp(m1, PM)
+	return c >= 0 ? nmake(n1, usub(m1, PM), s) : nmake(PN, usub(PM, m1), s)
+}
+function nsub(x, y) { return nadd(x, nneg(y)) }
+function ncmp(x, y,   d) { d = nsub(x, y); return iszero(d) ? 0 : substr(d, 1, 1) == "-" ? -1 : 1 }
+# x * y with scale s, & with all the digits when s < 0
+function nmulx(x, y, s,   n1, m1, s1, m, full) {
+	nparse(x); n1 = PN; m1 = PM; s1 = PS
+	nparse(y)
+	full = s1 + PS
+	if (s < 0) s = full
+	if (s > full) s = full
+	m = umul(m1, PM)
+	if (full > s) m = length(m) > full - s ? substr(m, 1, length(m) - (full - s)) : "0"
+	return nmake(n1 != PN, m, s)
+}
+function nmul(x, y,   s1) { nparse(x); s1 = PS; nparse(y); return nmulx(x, y, min(s1 + PS, max(SCALE, max(s1, PS)))) }
+function ndiv(x, y, s,   n1, m1, s1, e) {
+	nparse(x); n1 = PN; m1 = PM; s1 = PS
+	nparse(y)
+	if (PM == "0") { err("divide by zero"); return "0" }
+	e = s + PS - s1
+	if (e >= 0) m1 = m1 zeros(e)
+	else m1 = length(m1) + e > 0 ? substr(m1, 1, length(m1) + e) : "0"
+	return nmake(n1 != PN, udiv(m1, PM), s)
+}
+function nmod(x, y,   q) {
+	q = ndiv(x, y, SCALE)
+	if (ERRF) return "0"
+	return nsub(x, nmulx(q, y, -1))
+}
+function ntrunc(x,   i) { i = index(x, "."); if (i) x = substr(x, 1, i - 1); if (x == "" || x == "-") x = "0"; if (x == "-0") x = "0"; return x }
+function npow(x, y,   e, s, r, b, s1, neg) {
+	nparse(y)
+	if (PS && PM != "0" && !iszero(substr(y, index(y, ".") + 1))) err("non-zero scale in exponent")
+	e = ntrunc(y) + 0
+	neg = e < 0; if (neg) e = -e
+	nparse(x); s1 = PS
+	s = neg ? SCALE : min(s1 * e, max(SCALE, s1))
+	r = "1"; b = x
+	while (e > 0) {
+		if (e % 2) r = nmulx(r, b, s + 10)
+		e = int(e / 2)
+		if (e) b = nmulx(b, b, s + 10)
+	}
+	if (neg) return ndiv("1", r, SCALE)
+	return nmulx(r, "1", s)
+}
+function nsqrt(x,   s, m, g, h, e) {
+	nparse(x)
+	if (PN) { err("square root of a negative number"); return "0" }
+	s = max(SCALE, PS)
+	m = PM zeros(2 * s - PS)
+	if (m ~ /^0*$/) return nmake(0, "0", s)
+	# Newton's method on whole numbers, from above
+	e = int((length(m) + 1) / 2)
+	g = "1" zeros(e)
+	while (1) {
+		h = udiv(m, g); h = udiv(uadd(g, h), "2")
+		if (ucmp(h, g) >= 0) break
+		g = h
+	}
+	return nmake(0, g, s)
+}
+# a number as written, in ibase
+function nlit(t,   i, ip, fp, v, f, d, k) {
+	if (IBASE == 10 && t ~ /^[0-9.]*$/) { nparse(t); return nmake(0, PM, PS) }
+	if (length(t) == 1 && t ~ /[A-F]/) return index("ABCDEF", t) + 9 ""
+	i = index(t, ".")
+	ip = i ? substr(t, 1, i - 1) : t; fp = i ? substr(t, i + 1) : ""
+	v = "0"
+	for (k = 1; k <= length(ip); k++) v = uadd(umul(v, IBASE ""), index("0123456789ABCDEF", substr(ip, k, 1)) - 1 "")
+	if (fp == "") return v
+	f = "0"; d = "1"
+	for (k = 1; k <= length(fp); k++) { f = uadd(umul(f, IBASE ""), index("0123456789ABCDEF", substr(fp, k, 1)) - 1 ""); d = umul(d, IBASE "") }
+	return nadd(v, ndiv(f, d, length(fp)))
+}
+# a number for output, in obase, split into lines of 70 chars: 69 & a \ at the end
+function nout(x,   neg, ip, fp, s, r, q, w, k, dg, n, lim) {
+	if (OBASE == 10) {
+		r = x
+		if (r ~ /^-?0\./) sub(/0\./, ".", r)
+	} else {
+		nparse(x); neg = PN; s = PS
+		ip = ntrunc(x); if (substr(ip, 1, 1) == "-") ip = substr(ip, 2)
+		fp = nsub(neg ? nneg(x) : x, ip)
+		w = length(OBASE - 1 "")
+		r = ""
+		do {
+			q = udiv(ip, OBASE ""); dg = UREM + 0
+			r = digit(dg, w) r; ip = q
+		} while (ip != "0")
+		if (s) {
+			r = r "."
+			n = 0; lim = "1"
+			while (ucmp(lim, "1" zeros(s)) < 0) {
+				fp = nmulx(fp, OBASE "", s)
+				dg = ntrunc(fp) + 0
+				fp = nsub(fp, dg "")
+				r = r digit(dg, w)
+				lim = umul(lim, OBASE "")
+			}
+		}
+		sub(/^ /, "", r)
+		if (neg && x ~ /[1-9]/) r = "-" r
+	}
+	q = ""
+	while (length(r) > 70) { q = q substr(r, 1, 69) "\\\n"; r = substr(r, 70) }
+	return q r
+}
+function digit(d, w) { return OBASE <= 16 ? substr("0123456789ABCDEF", d + 1, 1) : " " sprintf("%0" w "d", d) }
+
+function mathlib() {
+	return "scale=20\n" \
+	"define e(x) {\n auto s, r, t, k, i, m\n s = scale; scale = s + 10\n if (x < 0) { m = 1; x = -x }\n" \
+	" while (x > 1) { x = x / 2; k = k + 1 }\n r = 1; t = 1\n for (i = 1; 1; i++) { t = t * x / i; if (t == 0) break; r = r + t }\n" \
+	" while (k > 0) { r = r * r; k = k - 1 }\n if (m) r = 1 / r\n scale = s; return (r / 1)\n}\n" \
+	"define l(x) {\n auto s, r, t, u, k, i\n if (x <= 0) return (1 - 10 ^ scale)\n s = scale; scale = s + 10\n" \
+	" while (x >= 2) { x = sqrt(x); k = k + 1 }\n while (x <= .5) { x = sqrt(x); k = k + 1 }\n" \
+	" u = (x - 1) / (x + 1); t = u; r = u\n for (i = 3; 1; i = i + 2) { t = t * u * u; if (t / i == 0) break; r = r + t / i }\n" \
+	" r = 2 * r * 2 ^ k\n scale = s; return (r / 1)\n}\n" \
+	"define a(x) {\n auto s, r, t, k, i, m\n s = scale; scale = s + 10\n if (x < 0) { m = 1; x = -x }\n" \
+	" while (x > .2) { x = x / (1 + sqrt(1 + x * x)); k = k + 1 }\n t = x; r = x\n" \
+	" for (i = 3; 1; i = i + 2) { t = -t * x * x; if (t / i == 0) break; r = r + t / i }\n" \
+	" r = r * 2 ^ k\n if (m) r = -r\n scale = s; return (r / 1)\n}\n" \
+	"define s(x) {\n auto s, r, t, p, i, m\n s = scale; scale = s + 10\n p = 8 * a(1)\n if (x < 0) { m = 1; x = -x }\n" \
+	" scale = 0; i = x / p; scale = s + 10; x = x - i * p\n t = x; r = x\n" \
+	" for (i = 2; 1; i = i + 2) { t = -t * x * x / (i * (i + 1)); if (t == 0) break; r = r + t }\n" \
+	" if (m) r = -r\n scale = s; return (r / 1)\n}\n" \
+	"define c(x) {\n auto s, r\n s = scale; scale = s + 10\n r = s(x + 2 * a(1))\n scale = s; return (r / 1)\n}\n" \
+	"define j(n, x) {\n auto s, r, t, k, m\n s = scale; scale = 0; n = n / 1\n if (n < 0) { n = -n; if (n % 2) m = 1 }\n scale = s + 10\n" \
+	" t = 1; for (k = 1; k <= n; k++) t = t * x / (2 * k)\n r = t\n" \
+	" for (k = 1; 1; k++) { t = -t * x * x / (4 * k * (n + k)); if (t == 0) break; r = r + t }\n" \
+	" if (m) r = -r\n scale = s; return (r / 1)\n}\n"
+}

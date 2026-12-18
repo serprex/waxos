@@ -1,6 +1,7 @@
 // Runs WASI preview1 programs: $WAXBIN/NAME, wasm or wat, started at _start, or scripts with #!.
 // Only the calls simple tools need. Paths are plain host paths: a relative path is
 // relative to the current dir, whichever dir fd it's opened from.
+// Each program has its own current dir, which relative paths start from.
 // The waxos module adds what WASI lacks: spawn, wait, pipe & chdir for a shell, & making
 // modules at run time for compilers & for shims that run a language runtime, see CONSOLIDATE.md
 use crate::Exit;
@@ -29,6 +30,9 @@ enum Fd {
 struct Wasi {
 	args: Vec<String>,
 	env: Vec<String>,
+	// the current dir, always a whole path
+	cwd: PathBuf,
+	pid: i32,
 	fds: Vec<Option<Fd>>,
 	// the program's exported memory, set once it's made
 	mem: Option<Memory>,
@@ -64,6 +68,7 @@ const EINVAL: i32 = 28;
 const EFAULT: i32 = 21;
 const EIO: i32 = 29;
 const ENOTDIR: i32 = 54;
+pub const ESPIPE: i32 = 70;
 
 fn errno(e: &std::io::Error) -> i32 {
 	if e.kind() == std::io::ErrorKind::BrokenPipe {
@@ -80,8 +85,14 @@ fn errno(e: &std::io::Error) -> i32 {
 		21 => 31,
 		22 => EINVAL,
 		28 => 51,
+		16 => 10,
+		18 => 75,
+		30 => 69,
+		36 => 37,
 		38 => 52,
 		39 => 55,
+		40 => 32,
+		95 => 58,
 		_ => EIO,
 	}
 }
@@ -125,11 +136,32 @@ fn iovs(c: &mut Caller<Wasi>, p: i32, n: i32) -> Result<Vec<(i32, i32)>> {
 fn path(c: &mut Caller<Wasi>, dir: i32, p: i32, n: i32) -> Result<std::result::Result<PathBuf, i32>> {
 	let name = String::from_utf8_lossy(&bytes(c, p, n)?).into_owned();
 	Ok(match c.data().fds.get(dir as usize) {
-		Some(Some(Fd::Pre(base))) => Ok(PathBuf::from(base).join(name)),
+		Some(Some(Fd::Pre(base))) => Ok(pre(c.data(), base).join(name)),
 		Some(Some(Fd::Dir(base))) => Ok(base.join(name)),
 		Some(Some(_)) => Err(ENOTDIR),
 		_ => Err(EBADF),
 	})
+}
+
+// A preopened dir's path: "." is the current dir
+fn pre(w: &Wasi, d: &str) -> PathBuf {
+	if d == "." { w.cwd.clone() } else { PathBuf::from(d) }
+}
+
+// p made whole from dir, with . & .. taken out by the text alone
+fn absolute(dir: &std::path::Path, p: &str) -> PathBuf {
+	use std::path::Component;
+	let mut r = PathBuf::from("/");
+	for c in dir.join(p).components() {
+		match c {
+			Component::ParentDir => {
+				r.pop();
+			}
+			Component::Normal(n) => r.push(n),
+			_ => {}
+		}
+	}
+	r
 }
 
 // A list of strings as args_get & environ_get give them: pointers, then the text
@@ -154,9 +186,67 @@ fn sizes(c: &mut Caller<Wasi>, list: &[String], count: i32, size: i32) -> Result
 const FT_DIR: u8 = 3;
 const FT_FILE: u8 = 4;
 const FT_CHAR: u8 = 2;
+const FT_LINK: u8 = 7;
+
+// WASI's file type. It has none for a fifo: waxos.stat gives the whole mode
+fn ftype(t: std::fs::FileType) -> u8 {
+	use std::os::unix::fs::FileTypeExt;
+	if t.is_dir() {
+		FT_DIR
+	} else if t.is_file() {
+		FT_FILE
+	} else if t.is_symlink() {
+		FT_LINK
+	} else if t.is_char_device() {
+		FT_CHAR
+	} else if t.is_block_device() {
+		1
+	} else if t.is_socket() {
+		6
+	} else {
+		0
+	}
+}
 
 fn filetype(m: &std::fs::Metadata) -> u8 {
-	if m.is_dir() { FT_DIR } else { FT_FILE }
+	ftype(m.file_type())
+}
+
+fn cpath(p: &std::path::Path) -> std::ffi::CString {
+	use std::os::unix::ffi::OsStrExt;
+	std::ffi::CString::new(p.as_os_str().as_bytes()).unwrap_or_default()
+}
+
+// gives 0, or the WASI errno for the last libc error, given libc's result
+fn libc_errno(r: i32) -> i32 {
+	if r == 0 { 0 } else { errno(&std::io::Error::last_os_error()) }
+}
+
+// utimensat on path, or on fd when path is None. flags as WASI's fstflags:
+// 1 atime is given, 2 atime is now, 4 mtime is given, 8 mtime is now
+fn set_times(fd: Option<&File>, path: Option<&std::path::Path>, follow: bool, at: i64, mt: i64, flags: i32) -> i32 {
+	let one = |given: i32, now: i32, ns: i64| {
+		if flags & now != 0 {
+			libc::timespec { tv_sec: 0, tv_nsec: libc::UTIME_NOW }
+		} else if flags & given != 0 {
+			libc::timespec { tv_sec: ns.div_euclid(1_000_000_000), tv_nsec: ns.rem_euclid(1_000_000_000) }
+		} else {
+			libc::timespec { tv_sec: 0, tv_nsec: libc::UTIME_OMIT }
+		}
+	};
+	let ts = [one(1, 2, at), one(4, 8, mt)];
+	let r = match (fd, path) {
+		(Some(f), _) => {
+			use std::os::fd::AsRawFd;
+			unsafe { libc::futimens(f.as_raw_fd(), ts.as_ptr()) }
+		}
+		(None, Some(p)) => {
+			let c = cpath(p);
+			unsafe { libc::utimensat(libc::AT_FDCWD, c.as_ptr(), ts.as_ptr(), if follow { 0 } else { libc::AT_SYMLINK_NOFOLLOW }) }
+		}
+		_ => return EBADF,
+	};
+	libc_errno(r)
 }
 
 // A 64 byte filestat
@@ -295,8 +385,10 @@ fn linker(engine: &Engine) -> Result<Linker<Wasi>> {
 	})?;
 	l.func_wrap(m, "fd_fdstat_get", |mut c: Caller<Wasi>, fd: i32, p: i32| {
 		let ft = match c.data().fds.get(fd as usize) {
-			// stdout is a char device only on a terminal, so programs know to line buffer it
+			// these are char devices only on a terminal, so programs know to line buffer, or prompt
 			Some(Some(Fd::Out)) if !crate::proc::tty_out() => 0,
+			Some(Some(Fd::In)) if !crate::proc::tty_in() => 0,
+			Some(Some(Fd::Err)) if !crate::proc::tty_err() => 0,
 			Some(Some(Fd::In | Fd::Out | Fd::Err)) => FT_CHAR,
 			Some(Some(Fd::Pre(_) | Fd::Dir(_))) => FT_DIR,
 			Some(Some(Fd::File(_))) => FT_FILE,
@@ -315,7 +407,7 @@ fn linker(engine: &Engine) -> Result<Linker<Wasi>> {
 		let r = match c.data().fds.get(fd as usize) {
 			Some(Some(Fd::File(f))) => f.lock().unwrap().metadata(),
 			Some(Some(Fd::Dir(d))) => std::fs::metadata(d),
-			Some(Some(Fd::Pre(d))) => std::fs::metadata(d),
+			Some(Some(Fd::Pre(d))) => std::fs::metadata(pre(c.data(), d)),
 			Some(Some(_)) => {
 				let mut b = [0u8; 64];
 				b[16] = FT_CHAR;
@@ -391,7 +483,7 @@ fn linker(engine: &Engine) -> Result<Linker<Wasi>> {
 	l.func_wrap(m, "fd_readdir", |mut c: Caller<Wasi>, fd: i32, buf: i32, len: i32, cookie: i64, res: i32| {
 		let dir = match c.data().fds.get(fd as usize) {
 			Some(Some(Fd::Dir(d))) => d.clone(),
-			Some(Some(Fd::Pre(d))) => PathBuf::from(d),
+			Some(Some(Fd::Pre(d))) => pre(c.data(), d),
 			Some(Some(_)) => return Ok(ENOTDIR),
 			_ => return Ok(EBADF),
 		};
@@ -400,7 +492,7 @@ fn linker(engine: &Engine) -> Result<Linker<Wasi>> {
 				.flatten()
 				.map(|e| {
 					use std::os::unix::fs::DirEntryExt;
-					let ft = if e.file_type().is_ok_and(|t| t.is_dir()) { FT_DIR } else { FT_FILE };
+					let ft = e.file_type().map_or(0, ftype);
 					(e.file_name().to_string_lossy().into_owned(), ft, e.ino())
 				})
 				.collect(),
@@ -450,7 +542,68 @@ fn linker(engine: &Engine) -> Result<Linker<Wasi>> {
 		};
 		Ok(std::fs::rename(a, b).map_or_else(|e| errno(&e), |_| 0))
 	})?;
+	l.func_wrap(m, "path_link", |mut c: Caller<Wasi>, d1: i32, flags: i32, p1: i32, n1: i32, d2: i32, p2: i32, n2: i32| {
+		let a = match path(&mut c, d1, p1, n1)? {
+			Ok(p) => p,
+			Err(e) => return Ok(e),
+		};
+		let b = match path(&mut c, d2, p2, n2)? {
+			Ok(p) => p,
+			Err(e) => return Ok(e),
+		};
+		// flag 1 follows a symlink at a, else the link itself gets the new name
+		let a = if flags & 1 != 0 { std::fs::canonicalize(&a).unwrap_or(a) } else { a };
+		Ok(std::fs::hard_link(a, b).map_or_else(|e| errno(&e), |_| 0))
+	})?;
+	l.func_wrap(m, "path_symlink", |mut c: Caller<Wasi>, p1: i32, n1: i32, d: i32, p2: i32, n2: i32| {
+		let target = String::from_utf8_lossy(&bytes(&mut c, p1, n1)?).into_owned();
+		let b = match path(&mut c, d, p2, n2)? {
+			Ok(p) => p,
+			Err(e) => return Ok(e),
+		};
+		Ok(std::os::unix::fs::symlink(target, b).map_or_else(|e| errno(&e), |_| 0))
+	})?;
+	l.func_wrap(m, "path_readlink", |mut c: Caller<Wasi>, d: i32, p: i32, n: i32, buf: i32, len: i32, res: i32| {
+		let a = match path(&mut c, d, p, n)? {
+			Ok(p) => p,
+			Err(e) => return Ok(e),
+		};
+		match std::fs::read_link(a) {
+			Ok(t) => {
+				use std::os::unix::ffi::OsStrExt;
+				let t = t.as_os_str().as_bytes();
+				let k = t.len().min(len as u32 as usize);
+				put(&mut c, buf, &t[..k])?;
+				put32(&mut c, res, k as u32)?;
+				Ok(0)
+			}
+			Err(e) => Ok(errno(&e)),
+		}
+	})?;
+	l.func_wrap(m, "path_filestat_set_times", |mut c: Caller<Wasi>, d: i32, flags: i32, p: i32, n: i32, at: i64, mt: i64, fst: i32| {
+		let a = match path(&mut c, d, p, n)? {
+			Ok(p) => p,
+			Err(e) => return Ok(e),
+		};
+		Ok(set_times(None, Some(&a), flags & 1 != 0, at, mt, fst))
+	})?;
+	l.func_wrap(m, "fd_filestat_set_times", |c: Caller<Wasi>, fd: i32, at: i64, mt: i64, fst: i32| {
+		Ok(match c.data().fds.get(fd as usize) {
+			Some(Some(Fd::File(f))) => set_times(Some(&f.lock().unwrap()), None, true, at, mt, fst),
+			Some(Some(Fd::Dir(d))) => set_times(None, Some(d), true, at, mt, fst),
+			Some(Some(_)) => EINVAL,
+			_ => EBADF,
+		})
+	})?;
+	l.func_wrap(m, "fd_filestat_set_size", |c: Caller<Wasi>, fd: i32, size: i64| {
+		Ok(match c.data().fds.get(fd as usize) {
+			Some(Some(Fd::File(f))) => f.lock().unwrap().set_len(size as u64).map_or_else(|e| errno(&e), |_| 0),
+			Some(Some(_)) => EINVAL,
+			_ => EBADF,
+		})
+	})?;
 	waxos(&mut l)?;
+	waxos_fs(&mut l)?;
 	math(&mut l)?;
 	Ok(l)
 }
@@ -465,8 +618,11 @@ fn add_fd(w: &mut Wasi, fd: Fd) -> i32 {
 	i as i32
 }
 
-// What a command started by this program reads, if given our fd
+// What a command started by this program reads, if given our fd. -1 is closed: it reads end of file
 fn fd_in(w: &Wasi, fd: i32) -> Option<In> {
+	if fd == -1 {
+		return Some(In::Pipe(crate::proc::pipe().0));
+	}
 	match w.fds.get(fd as usize)? {
 		Some(Fd::In) => Some(crate::proc::stdio().0),
 		Some(Fd::File(f)) => Some(In::File(f.clone())),
@@ -475,8 +631,11 @@ fn fd_in(w: &Wasi, fd: i32) -> Option<In> {
 	}
 }
 
-// Where a command started by this program writes, if given our fd
+// Where a command started by this program writes, if given our fd. -1 is closed: writes fail
 fn fd_out(w: &Wasi, fd: i32) -> Option<Out> {
+	if fd == -1 {
+		return Some(Out::Pipe(crate::proc::pipe().1));
+	}
 	match w.fds.get(fd as usize)? {
 		Some(Fd::Out) => Some(crate::proc::stdio().1),
 		Some(Fd::Err) => Some(crate::proc::stdio().2),
@@ -484,6 +643,39 @@ fn fd_out(w: &Wasi, fd: i32) -> Option<Out> {
 		Some(Fd::PipeW(p)) => Some(Out::Pipe(p.clone())),
 		_ => None,
 	}
+}
+
+// Words each ending in a 0, as spawn takes them
+fn words(b: &[u8]) -> Vec<String> {
+	let mut w: Vec<String> = b.split(|&x| x == 0).map(|w| String::from_utf8_lossy(w).into_owned()).collect();
+	if b.last() == Some(&0) || b.is_empty() {
+		w.pop();
+	}
+	w
+}
+
+// What spawn & spawn2 do, with the child's environment
+fn start(c: &mut Caller<Wasi>, argv: i32, len: i32, env: Vec<String>, fds: i32, res: i32) -> Result<i32> {
+	let mut words = words(&bytes(c, argv, len)?);
+	let (f0, f1, f2) = (get32(c, fds)?, get32(c, fds + 4)?, get32(c, fds + 8)?);
+	let w = c.data();
+	let (Some(i), Some(o), Some(e)) = (fd_in(w, f0), fd_out(w, f1), fd_out(w, f2)) else { return Ok(EBADF) };
+	if words.is_empty() || find(&words[0], &w.cwd).is_none() {
+		return Ok(ENOENT);
+	}
+	// a relative path is from our current dir, not waxhost's
+	if words[0].contains('/') && !words[0].starts_with('/') {
+		words[0] = w.cwd.join(&words[0]).to_string_lossy().into_owned();
+	}
+	let pid = crate::proc::next_pid();
+	let tx = w.tx.clone();
+	let cx = crate::proc::Ctx { env, cwd: w.cwd.clone(), pid };
+	if crate::proc::spawn(words, Stdio(i, o, e), cx, move |code| { let _ = tx.send((pid, code)); }).is_err() {
+		return Ok(11); // EAGAIN
+	}
+	c.data_mut().live.insert(pid);
+	put32(c, res, pid as u32)?;
+	Ok(0)
 }
 
 fn get32(c: &mut Caller<Wasi>, p: i32) -> Result<i32> {
@@ -495,28 +687,16 @@ fn get32(c: &mut Caller<Wasi>, p: i32) -> Result<i32> {
 fn waxos(l: &mut Linker<Wasi>) -> Result<()> {
 	let m = "waxos";
 	// spawn(argv, len, fds, res): runs a command on a thread of its own. argv is len bytes of words,
-	// each ending in a 0. fds is 3 i32s: our fds that become its stdin, stdout & stderr.
-	// Puts its pid at res. ENOENT when there's no such command
+	// each ending in a 0. fds is 3 i32s: our fds that become its stdin, stdout & stderr, -1 for closed.
+	// It gets our environment & current dir. Puts its pid at res. ENOENT when there's no such command
 	l.func_wrap(m, "spawn", |mut c: Caller<Wasi>, argv: i32, len: i32, fds: i32, res: i32| {
-		let b = bytes(&mut c, argv, len)?;
-		let mut words: Vec<String> = b.split(|&x| x == 0).map(|w| String::from_utf8_lossy(w).into_owned()).collect();
-		if b.last() == Some(&0) {
-			words.pop();
-		}
-		let (f0, f1, f2) = (get32(&mut c, fds)?, get32(&mut c, fds + 4)?, get32(&mut c, fds + 8)?);
-		let w = c.data();
-		let (Some(i), Some(o), Some(e)) = (fd_in(w, f0), fd_out(w, f1), fd_out(w, f2)) else { return Ok(EBADF) };
-		if words.is_empty() || find(&words[0]).is_none() {
-			return Ok(ENOENT);
-		}
-		let pid = crate::proc::next_pid();
-		let tx = w.tx.clone();
-		if crate::proc::spawn(words, Stdio(i, o, e), move |code| { let _ = tx.send((pid, code)); }).is_err() {
-			return Ok(11); // EAGAIN
-		}
-		c.data_mut().live.insert(pid);
-		put32(&mut c, res, pid as u32)?;
-		Ok(0)
+		let env = c.data().env.clone();
+		start(&mut c, argv, len, env, fds, res)
+	})?;
+	// spawn2(argv, len, env, envlen, fds, res): the same, with the environment given as argv is
+	l.func_wrap(m, "spawn2", |mut c: Caller<Wasi>, argv: i32, len: i32, env: i32, envlen: i32, fds: i32, res: i32| {
+		let env = words(&bytes(&mut c, env, envlen)?);
+		start(&mut c, argv, len, env, fds, res)
 	})?;
 	// wait(pid, nohang, res): waits for that command to end, or any with pid -1.
 	// Puts its pid at res & its status at res+4. With nohang, when none has ended the pid is 0.
@@ -556,11 +736,38 @@ fn waxos(l: &mut Linker<Wasi>) -> Result<()> {
 		put32(&mut c, res + 4, w as u32)?;
 		Ok(0)
 	})?;
-	// chdir(path, len): changes the current dir, which all commands share for now
+	// textfd(ptr, len, res): puts at res an fd to read those bytes from, for a here-doc
+	l.func_wrap(m, "textfd", |mut c: Caller<Wasi>, p: i32, n: i32, res: i32| {
+		let b = bytes(&mut c, p, n)?;
+		let fd = add_fd(c.data_mut(), Fd::PipeR(crate::proc::filled(&b)));
+		put32(&mut c, res, fd as u32)?;
+		Ok(0)
+	})?;
+	// chdir(path, len): changes this program's current dir. A relative path is from the one now
 	l.func_wrap(m, "chdir", |mut c: Caller<Wasi>, p: i32, n: i32| {
 		let b = bytes(&mut c, p, n)?;
-		Ok(std::env::set_current_dir(String::from_utf8_lossy(&b).as_ref()).map_or_else(|e| errno(&e), |_| 0))
+		let d = absolute(&c.data().cwd, &String::from_utf8_lossy(&b));
+		Ok(match std::fs::metadata(&d) {
+			Ok(md) if md.is_dir() => {
+				c.data_mut().cwd = d;
+				0
+			}
+			Ok(_) => ENOTDIR,
+			Err(e) => errno(&e),
+		})
 	})?;
+	// getcwd(buf, len, res): puts the current dir at buf & its length at res. ERANGE when it's longer than len
+	l.func_wrap(m, "getcwd", |mut c: Caller<Wasi>, p: i32, n: i32, res: i32| {
+		let d = c.data().cwd.to_string_lossy().into_owned().into_bytes();
+		if d.len() > n as usize {
+			return Ok(68);
+		}
+		put(&mut c, p, &d)?;
+		put32(&mut c, res, d.len() as u32)?;
+		Ok(0)
+	})?;
+	// getpid(): this program's pid
+	l.func_wrap(m, "getpid", |c: Caller<Wasi>| c.data().pid)?;
 	// module_new(ptr, len): compiles the wasm at ptr. Gives its handle, or less than 0 on an error
 	l.func_wrap(m, "module_new", |mut c: Caller<Wasi>, p: i32, n: i32| {
 		let b = bytes(&mut c, p, n)?;
@@ -643,6 +850,103 @@ fn waxos(l: &mut Linker<Wasi>) -> Result<()> {
 		if let Some(o) = c.data_mut().objs.get_mut((h as usize).wrapping_sub(1)) {
 			*o = None;
 		}
+	})?;
+	Ok(())
+}
+
+// The path text at (p, n), as a path from the current dir
+fn wpath(c: &mut Caller<Wasi>, p: i32, n: i32) -> Result<PathBuf> {
+	let a = String::from_utf8_lossy(&bytes(c, p, n)?).into_owned();
+	Ok(c.data().cwd.join(a))
+}
+
+// waxos.stat's 80 bytes: dev u64, ino u64, mode u32, nlink u32, uid u32, gid u32, size u64,
+// atime mtime ctime u64 ns, blocks of 512 bytes u64, rdev u64 (a device's own number)
+fn putstat(c: &mut Caller<Wasi>, res: i32, m: &std::fs::Metadata) -> Result<i32> {
+	use std::os::unix::fs::MetadataExt;
+	let mut b = [0u8; 80];
+	b[0..8].copy_from_slice(&m.dev().to_le_bytes());
+	b[8..16].copy_from_slice(&m.ino().to_le_bytes());
+	b[16..20].copy_from_slice(&m.mode().to_le_bytes());
+	b[20..24].copy_from_slice(&(m.nlink() as u32).to_le_bytes());
+	b[24..28].copy_from_slice(&m.uid().to_le_bytes());
+	b[28..32].copy_from_slice(&m.gid().to_le_bytes());
+	b[32..40].copy_from_slice(&m.size().to_le_bytes());
+	let ns = |s: i64, n: i64| (s as u64).wrapping_mul(1_000_000_000).wrapping_add(n as u64).to_le_bytes();
+	b[40..48].copy_from_slice(&ns(m.atime(), m.atime_nsec()));
+	b[48..56].copy_from_slice(&ns(m.mtime(), m.mtime_nsec()));
+	b[56..64].copy_from_slice(&ns(m.ctime(), m.ctime_nsec()));
+	b[64..72].copy_from_slice(&m.blocks().to_le_bytes());
+	b[72..80].copy_from_slice(&m.rdev().to_le_bytes());
+	put(c, res, &b)?;
+	Ok(0)
+}
+
+// More of the waxos module: the file metadata POSIX has & WASI lacks. Paths are from the current dir.
+// Each gives 0 or a WASI errno
+fn waxos_fs(l: &mut Linker<Wasi>) -> Result<()> {
+	let m = "waxos";
+	// stat(path, len, follow, res): path's metadata at res, as putstat. With follow 0 a symlink is itself
+	l.func_wrap(m, "stat", |mut c: Caller<Wasi>, p: i32, n: i32, follow: i32, res: i32| {
+		let a = wpath(&mut c, p, n)?;
+		match if follow != 0 { std::fs::metadata(a) } else { std::fs::symlink_metadata(a) } {
+			Ok(md) => putstat(&mut c, res, &md),
+			Err(e) => Ok(errno(&e)),
+		}
+	})?;
+	// fstat(fd, res): the same for an open file; stdin, stdout & stderr are those waxhost has
+	l.func_wrap(m, "fstat", |mut c: Caller<Wasi>, fd: i32, res: i32| {
+		let r = match c.data().fds.get(fd as usize) {
+			Some(Some(Fd::File(f))) => f.lock().unwrap().metadata(),
+			Some(Some(Fd::Dir(d))) => std::fs::metadata(d),
+			Some(Some(Fd::Pre(d))) => std::fs::metadata(pre(c.data(), d)),
+			Some(Some(Fd::In)) => std::fs::metadata("/dev/stdin"),
+			Some(Some(Fd::Out)) => std::fs::metadata("/dev/stdout"),
+			Some(Some(Fd::Err)) => std::fs::metadata("/dev/stderr"),
+			Some(Some(_)) => return Ok(crate::wasi::ESPIPE),
+			_ => return Ok(EBADF),
+		};
+		match r {
+			Ok(md) => putstat(&mut c, res, &md),
+			Err(e) => Ok(errno(&e)),
+		}
+	})?;
+	// chmod(path, len, mode): sets the permission bits, following symlinks
+	l.func_wrap(m, "chmod", |mut c: Caller<Wasi>, p: i32, n: i32, mode: i32| {
+		use std::os::unix::fs::PermissionsExt;
+		let a = wpath(&mut c, p, n)?;
+		Ok(std::fs::set_permissions(a, std::fs::Permissions::from_mode(mode as u32 & 0o7777)).map_or_else(|e| errno(&e), |_| 0))
+	})?;
+	// chown(path, len, uid, gid, follow): -1 leaves uid or gid be. With follow 0 a symlink is changed itself
+	l.func_wrap(m, "chown", |mut c: Caller<Wasi>, p: i32, n: i32, uid: i32, gid: i32, follow: i32| {
+		let a = wpath(&mut c, p, n)?;
+		let (u, g) = ((uid >= 0).then_some(uid as u32), (gid >= 0).then_some(gid as u32));
+		let r = if follow != 0 { std::os::unix::fs::chown(a, u, g) } else { std::os::unix::fs::lchown(a, u, g) };
+		Ok(r.map_or_else(|e| errno(&e), |_| 0))
+	})?;
+	// umask(mask): sets the bits new files leave out, giving the old ones. Shared by all commands for now
+	l.func_wrap(m, "umask", |mask: i32| unsafe { libc::umask(mask as libc::mode_t & 0o777) as i32 })?;
+	// mkfifo(path, len, mode): makes a fifo, its mode less the umask
+	l.func_wrap(m, "mkfifo", |mut c: Caller<Wasi>, p: i32, n: i32, mode: i32| {
+		let a = cpath(&wpath(&mut c, p, n)?);
+		Ok(libc_errno(unsafe { libc::mkfifo(a.as_ptr(), mode as libc::mode_t) }))
+	})?;
+	// statvfs(path, len, res): the file system path is on, at res as u64s: block size, blocks, free
+	// blocks, free blocks for users, inodes, free inodes
+	l.func_wrap(m, "statvfs", |mut c: Caller<Wasi>, p: i32, n: i32, res: i32| {
+		let a = cpath(&wpath(&mut c, p, n)?);
+		let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
+		let e = libc_errno(unsafe { libc::statvfs(a.as_ptr(), &mut s) });
+		if e != 0 {
+			return Ok(e);
+		}
+		let bs = if s.f_frsize != 0 { s.f_frsize } else { s.f_bsize } as u64;
+		let mut b = Vec::new();
+		for v in [bs, s.f_blocks as u64, s.f_bfree as u64, s.f_bavail as u64, s.f_files as u64, s.f_ffree as u64] {
+			b.extend(v.to_le_bytes());
+		}
+		put(&mut c, res, &b)?;
+		Ok(0)
 	})?;
 	Ok(())
 }
@@ -753,12 +1057,12 @@ fn link(mut s: impl AsContextMut<Data = Wasi>, module: &Module, rt: Option<Insta
 }
 
 // The program file for a command name: $WAXBIN/NAME, NAME.wasm or NAME.wat.
-// A path with a / is tried as is, then with those extensions
+// A path with a / is tried as is (from dir cwd), then with those extensions
 // With $WAXBIN set, /bin/NAME is $WAXBIN/NAME, so #!/bin/awk scripts run on Linux too
-pub fn find(name: &str) -> Option<PathBuf> {
+pub fn find(name: &str, cwd: &std::path::Path) -> Option<PathBuf> {
 	let p = match name.strip_prefix("/bin/") {
 		Some(n) if std::env::var_os("WAXBIN").is_some() => crate::bin().join(n),
-		_ if name.contains('/') => PathBuf::from(name),
+		_ if name.contains('/') => cwd.join(name),
 		_ => crate::bin().join(name),
 	};
 	if p.is_file() {
@@ -790,7 +1094,7 @@ pub fn run(engine: &Engine, file: &PathBuf, args: &[String]) -> Result<i32> {
 	let text = std::fs::read(file)?;
 	if let Some(args) = script(file, &text, args) {
 		// a script's interpreter can't be a script, so this ends
-		let Some(f) = find(&args[0]).filter(|f| std::fs::read(f).is_ok_and(|t| !t.starts_with(b"#!"))) else {
+		let Some(f) = find(&args[0], &crate::proc::ctx().cwd).filter(|f| std::fs::read(f).is_ok_and(|t| !t.starts_with(b"#!"))) else {
 			eprintln!("{}: bad interpreter {}", file.display(), args[0]);
 			return Ok(126);
 		};
@@ -798,9 +1102,12 @@ pub fn run(engine: &Engine, file: &PathBuf, args: &[String]) -> Result<i32> {
 	}
 	let module = compile(engine, &text)?;
 	let (tx, rx) = channel();
+	let cx = crate::proc::ctx();
 	let wasi = Wasi {
 		args: args.to_vec(),
-		env: std::env::vars().map(|(k, v)| format!("{k}={v}")).collect(),
+		env: cx.env,
+		cwd: cx.cwd,
+		pid: cx.pid,
 		fds: vec![Some(Fd::In), Some(Fd::Out), Some(Fd::Err), Some(Fd::Pre(".")), Some(Fd::Pre("/"))],
 		mem: None,
 		tx,

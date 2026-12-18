@@ -1,0 +1,451 @@
+#!/bin/awk -f
+# ed [-p string] [-s] [file]
+# All of POSIX's commands: a c d e E f g G h H i j k l m n p P q Q r s t u v V w = ! & newline, with the
+# l n p suffixes, & addresses . $ N 'x /re/ ?re? + - ^ , ;. Also wq. s can't make new lines.
+# An error writes ?; h shows why. When stdin isn't a terminal an error ends ed with status 1.
+# Left out: back-references (\1) in a regex, which awk's regexes don't have.
+#include opt.awk
+#include re.awk
+BEGIN {
+	TOOL = "ed"; optind = 1
+	while ((c = opt("p:s")) != "") { if (c == "p") { prompt = optarg; pon = 1 } else silent = 1 }
+	interactive = system("tty -s") == 0
+	n = dot = 0
+	if (optind < ARGC) {
+		fn = ARGV[optind]
+		if (substr(fn, 1, 1) == "!") ERR = "can't use a command here"
+		else readin(fn, 0)
+		if (ERR != "") { if (!silent) print "?"; lasterr = ERR; ERR = "" }
+		else dot = n
+	}
+	while (1) {
+		if (pon) printf "%s", prompt
+		if (!getcmd()) {
+			if (modified && !warned) { warned = 1; oops("buffer changed, not written"); continue }
+			break
+		}
+		docmd(CMD, 0)
+		if (QUIT) break
+		if (ERR != "") oops(ERR)
+	}
+	exit st
+}
+function oops(m) {
+	print "?"; lasterr = m; ERR = ""
+	if (help) print m
+	if (!interactive) exit 1
+	st = 1
+}
+# a command line into CMD: lines ending in \ go on to the next
+function getcmd(   l) {
+	if ((getline CMD < "-") <= 0) return 0
+	while (CMD ~ /(^|[^\\])(\\\\)*\\$/ && (getline l < "-") > 0) CMD = CMD "\n" l
+	return 1
+}
+# a line of text for a, i & c: from the g command's list when there is one
+function gettext(l) {
+	if (ING) { if (gli > gln) return 0; TL = GL_[gli++]; return TL != "." }
+	if ((getline TL < "-") <= 0) return 0
+	return TL != "."
+}
+
+function ch() { return substr(CMD, p, 1) }
+function blanks() { while (ch() ~ /^[ \t]$/) p++ }
+function number(   v) { v = 0; while (ch() ~ /[0-9]/) v = v * 10 + substr(CMD, p++, 1); return v }
+function line(i) { return T[B[i]] }
+function mkline(s) { T[++nid] = s; return nid }
+
+# --- addresses
+function findid(id,   i) { for (i = 1; i <= n; i++) if (B[i] == id) return i; return 0 }
+# a regex ended by d, or the last one when empty
+function getre(d,   o, c, j) {
+	o = ""
+	while (p <= length(CMD) && (c = ch()) != d && c != "\n") {
+		if (c == "\\") { c = substr(CMD, ++p, 1); o = o (c == d ? d : "\\" c) }
+		else if (c == "[") { j = rebrend(CMD, p); o = o substr(CMD, p, j - p + 1); p = j }
+		else o = o c
+		p++
+	}
+	if (ch() == d) p++
+	if (o == "") { if (lastre == "") ERR = "no previous regex"; return lastre }
+	o = bre(o)
+	if (reerr != "") ERR = reerr
+	return lastre = o
+}
+function search(re, fwd,   k, i) {
+	for (k = 1; k <= n; k++) {
+		i = fwd ? (dot + k - 1) % n + 1 : (dot - k + n * 2) % n
+		if (!i) i = n
+		if (line(i) ~ re) return i
+	}
+	ERR = "no match"
+	return -1
+}
+function getaddr(   c, a, have, d, re) {
+	blanks(); c = ch(); have = 0
+	if (c == ".") { a = dot; p++; have = 1 }
+	else if (c == "$") { a = n; p++; have = 1 }
+	else if (c ~ /[0-9]/) { a = number(); have = 1 }
+	else if (c == "'") {
+		c = substr(CMD, ++p, 1); p++
+		if (!(c in KM) || !(a = findid(KM[c]))) { ERR = "no mark " c; return -1 }
+		have = 1
+	} else if (c == "/" || c == "?") {
+		p++; re = getre(c)
+		if (ERR != "") return -1
+		a = search(re, c == "/"); have = 1
+		if (ERR != "") return -1
+	}
+	while (1) {
+		blanks(); c = ch()
+		if (c == "+" || c == "-" || c == "^") {
+			p++
+			if (!have) { a = dot; have = 1 }
+			d = ch() ~ /[0-9]/ ? number() : 1
+			a += c == "+" ? d : -d
+		} else if (c ~ /[0-9]/ && have) a += number()
+		else break
+	}
+	return have ? a : -2
+}
+# the addresses before a command: na of them, A1 & A2
+function addrs(   a, b, sep) {
+	na = 0; A1 = A2 = dot
+	a = getaddr()
+	if (ERR != "") return
+	while (ch() == "," || ch() == ";") {
+		sep = ch(); p++
+		if (a == -2) { a = sep == "," ? 1 : dot; b = -3 } else b = 0
+		if (a < 0 || a > n) { ERR = "bad address"; return }
+		if (sep == ";") dot = a
+		A1 = a
+		a = getaddr()
+		if (ERR != "") return
+		if (a == -2) a = b == -3 ? n : A1
+		na = 2; A2 = a
+	}
+	if (!na && a != -2) { na = 1; A1 = A2 = a }
+	if (A1 < 0 || A2 > n || A2 < 0 || A1 > A2) ERR = "bad address"
+}
+# fills in addresses left out: f1 & f2 are the defaults
+function deflt(f1, f2) { if (!na) { A1 = f1; A2 = f2 } else if (na == 1) A1 = A2 }
+
+# --- the buffer
+function snap() {
+	modified = 1; warned = 0
+	if (snapped) return
+	snapped = 1; savecopy()
+}
+# what u goes back to
+function savecopy(   i) {
+	for (i = 1; i <= n; i++) UB[i] = B[i]
+	un = n; udot = dot
+}
+function undo(   i, t, m) {
+	m = n > un ? n : un
+	for (i = 1; i <= m; i++) { t = B[i]; B[i] = UB[i]; UB[i] = t }
+	t = n; n = un; un = t
+	t = dot; dot = udot; udot = t
+}
+# put lines X[1..k] after line a
+function ins(a, k,   i) {
+	for (i = n; i > a; i--) B[i + k] = B[i]
+	for (i = 1; i <= k; i++) B[a + i] = mkline(X[i])
+	n += k
+}
+function del(a, b,   i, k) {
+	k = b - a + 1
+	for (i = b + 1; i <= n; i++) B[i - k] = B[i]
+	for (i = n - k + 1; i <= n; i++) delete B[i]
+	n -= k
+}
+# text lines up to ., into X: gives how many
+function readtext(   k) { k = 0; while (gettext()) X[++k] = TL; return k }
+# file f's lines into X: gives how many, sets bytes
+function readfile(f,   k, r, l) {
+	k = 0; bytes = 0
+	if (substr(f, 1, 1) == "!") {
+		f = substr(f, 2)
+		while ((r = (f | getline l)) > 0) { X[++k] = l; bytes += length(l) + 1 }
+		close(f)
+	} else {
+		while ((r = (getline l < f)) > 0) { X[++k] = l; bytes += length(l) + 1 }
+		if (r < 0) ERR = "can't read " f
+		close(f)
+	}
+	return k
+}
+function readin(f, a,   k) {
+	k = readfile(f)
+	if (ERR != "") return
+	ins(a, k)
+	if (!silent) print bytes
+	return k
+}
+function filename(   f) {
+	blanks(); f = substr(CMD, p); p = length(CMD) + 1
+	if (f == "") { if (fn == "") ERR = "no file name"; return fn }
+	return f
+}
+function write(a, b, f, app,   i, bytes, c) {
+	bytes = 0
+	if (substr(f, 1, 1) == "!") {
+		c = substr(f, 2)
+		for (i = a; i <= b && n; i++) { print line(i) | c; bytes += length(line(i)) + 1 }
+		close(c)
+	} else {
+		if (!app) printf "" > f
+		for (i = a; i <= b && n; i++) { print line(i) >> f; bytes += length(line(i)) + 1 }
+		close(f)
+	}
+	if (!silent) print bytes
+}
+
+# --- printing
+function show(i, mode,   s, o, k, c, e, w) {
+	s = line(i)
+	if (mode ~ /n/) printf "%d\t", i
+	if (mode !~ /l/) { print s; return }
+	if (!lsinit) {
+		lsinit = 1
+		ESC["\\"] = "\\\\"; ESC["\a"] = "\\a"; ESC["\b"] = "\\b"; ESC["\f"] = "\\f"
+		ESC["\r"] = "\\r"; ESC["\t"] = "\\t"; ESC["\v"] = "\\v"
+		for (k = 0; k < 256; k++) ORD[sprintf("%c", k)] = k
+	}
+	o = ""; w = 0
+	for (k = 1; k <= length(s); k++) {
+		c = substr(s, k, 1)
+		if (c in ESC) e = ESC[c]
+		else if (c < " " || c > "~") e = sprintf("\\%03o", ORD[c])
+		else e = c
+		if (w + length(e) > 69) { print o "\\"; o = ""; w = 0 }
+		o = o e; w += length(e)
+	}
+	print o "$"
+}
+# l n p after a command
+function suffix(   m) {
+	m = ""
+	while (ch() ~ /^[lnp]$/) m = m substr(CMD, p++, 1)
+	if (p <= length(CMD)) { ERR = "bad command suffix"; return "" }
+	return m
+}
+
+# --- commands
+function docmd(cmd, ing,   c, m, k, d, i, re, l, cnt) {
+	CMD = cmd; p = 1
+	if (!ing) snapped = 0
+	addrs()
+	if (ERR != "") return
+	blanks()
+	c = ch(); p++
+	if (c == "") {
+		if (!na) { A2 = dot + 1 }
+		if (A2 < 1 || A2 > n) { ERR = "bad address"; return }
+		dot = A2; show(dot, ""); return
+	}
+	if (c ~ /^[aic]$/) {
+		deflt(dot, dot)
+		m = suffix(); if (ERR != "") return
+		if (c == "c" && A1 < 1) { ERR = "bad address"; return }
+		if (c == "i" && A1 < 1) A1 = A2 = 1
+		k = readtext()
+		snap()
+		if (c == "c") { del(A1, A2); ins(A1 - 1, k); dot = k ? A1 + k - 1 : (A1 <= n ? A1 : n) }
+		else if (c == "i") { ins(A1 - 1, k); dot = k ? A1 + k - 1 : (A1 - 1 > 0 ? A1 - 1 : (n ? 1 : 0)) }
+		else { ins(A2, k); dot = A2 + k }
+	}
+	else if (c == "d") {
+		deflt(dot, dot); m = suffix(); if (ERR != "") return
+		if (A1 < 1) { ERR = "bad address"; return }
+		snap(); del(A1, A2); dot = A1 <= n ? A1 : n
+	}
+	else if (c == "e" || c == "E") {
+		if (na) { ERR = "e takes no address"; return }
+		if (c == "e" && modified && !warned) { warned = 1; ERR = "buffer changed, not written"; return }
+		l = filename(); if (ERR != "") return
+		k = readfile(l); if (ERR != "") return
+		snap(); del(1, n); ins(0, k); dot = n; modified = 0
+		if (substr(l, 1, 1) != "!") fn = l
+		if (!silent) print bytes
+	}
+	else if (c == "f") {
+		if (na) { ERR = "f takes no address"; return }
+		blanks()
+		if (p <= length(CMD)) { l = substr(CMD, p); if (substr(l, 1, 1) == "!") { ERR = "bad file name"; return } fn = l }
+		print fn
+	}
+	else if (c ~ /^[gGvV]$/) {
+		if (ing) { ERR = "can't nest g"; return }
+		deflt(1, n)
+		d = ch(); p++
+		if (d == "" || d == " " || d == "\n") { ERR = "bad delimiter"; return }
+		re = getre(d); if (ERR != "") return
+		for (i = 1; i <= n; i++) GM[B[i]] = i >= A1 && i <= A2 && (line(i) ~ re) == (c ~ /[gG]/)
+		globl(c ~ /[GV]/, substr(CMD, p))
+	}
+	else if (c == "h") { if (lasterr != "") print lasterr }
+	else if (c == "H") { help = !help; if (help && lasterr != "") print lasterr }
+	else if (c == "j") {
+		if (na < 2) { A1 = na ? A1 : dot; A2 = na ? A2 : dot + 1 }
+		m = suffix(); if (ERR != "") return
+		if (A1 < 1 || A2 > n) { ERR = "bad address"; return }
+		if (A1 < A2) {
+			l = ""; for (i = A1; i <= A2; i++) l = l line(i)
+			snap(); del(A1, A2); X[1] = l; ins(A1 - 1, 1)
+		}
+		dot = A1
+	}
+	else if (c == "k") {
+		deflt(dot, dot); l = ch(); p++
+		if (l !~ /^[a-z]$/ || A2 < 1) { ERR = "bad mark"; return }
+		KM[l] = B[A2]
+	}
+	else if (c ~ /^[lnp]$/) {
+		deflt(dot, dot); p--; m = suffix(); if (ERR != "") return
+		if (A1 < 1) { ERR = "bad address"; return }
+		for (i = A1; i <= A2; i++) show(i, m)
+		dot = A2; return
+	}
+	else if (c == "m" || c == "t") {
+		deflt(dot, dot)
+		if (A1 < 1) { ERR = "bad address"; return }
+		k = A1; l = A2
+		d = getaddr(); if (ERR != "") return
+		if (d == -2) { ERR = "no destination"; return }
+		if (d < 0 || d > n) { ERR = "bad address"; return }
+		m = suffix(); if (ERR != "") return
+		if (c == "m" && d >= k && d < l) { ERR = "can't move into itself"; return }
+		snap(); cnt = l - k + 1
+		for (i = k; i <= l; i++) X[i - k + 1] = line(i)
+		if (c == "m") { if (d >= l) { ins(d, cnt); del(k, l); dot = d } else { del(k, l); ins(d, cnt); dot = d + cnt } }
+		else { ins(d, cnt); dot = d + cnt }
+	}
+	else if (c == "P") { if (na) { ERR = "P takes no address"; return } pon = !pon; if (prompt == "") prompt = "*" }
+	else if (c == "q" || c == "Q") {
+		if (na) { ERR = "q takes no address"; return }
+		if (p <= length(CMD)) { ERR = "bad command suffix"; return }
+		if (c == "q" && modified && !warned) { warned = 1; ERR = "buffer changed, not written"; return }
+		QUIT = 1
+	}
+	else if (c == "r") {
+		if (na < 1) A2 = n
+		l = filename(); if (ERR != "") return
+		k = readfile(l); if (ERR != "") return
+		snap(); ins(A2, k); dot = A2 + k
+		if (fn == "" && substr(l, 1, 1) != "!") fn = l
+		if (!silent) print bytes
+	}
+	else if (c == "s") subcmd()
+	else if (c == "u") {
+		if (na) { ERR = "u takes no address"; return }
+		m = suffix(); if (ERR != "") return
+		if (!hasundo) { ERR = "nothing to undo"; return }
+		undo()
+	}
+	else if (c == "w" || c == "W") {
+		deflt(1, n)
+		k = ch() == "q"; if (k) p++
+		l = filename(); if (ERR != "") return
+		if (n && A1 < 1) { ERR = "bad address"; return }
+		write(A1, A2, l, c == "W")
+		if (fn == "" && substr(l, 1, 1) != "!") fn = l
+		if (A1 <= 1 && A2 == n && substr(l, 1, 1) != "!") { modified = 0; warned = 0 }
+		if (k) QUIT = 1
+		return
+	}
+	else if (c == "=") { m = suffix(); if (ERR != "") return; print na ? A2 : n; return }
+	else if (c == "!") {
+		if (na) { ERR = "! takes no address"; return }
+		l = substr(CMD, p)
+		gsub(/%/, fn, l)
+		system(l)
+		if (!silent) print "!"
+		return
+	}
+	else { ERR = "unknown command " c; return }
+	if (snapped) hasundo = 1
+	if (m != "" && ERR == "" && dot >= 1) show(dot, m)
+}
+# runs the command list for each marked line; G & V ask for the list each time
+function globl(ask, list,   i, done, id, k, l, last) {
+	if (list == "" && !ask) list = "p"
+	savecopy(); snapped = 2
+	do {
+		done = 1
+		for (i = 1; i <= n; i++) if (GM[B[i]]) { done = 0; break }
+		if (done) break
+		GM[B[i]] = 0; dot = i
+		if (ask) {
+			show(i, "")
+			if (!getcmd()) break
+			if (CMD == "") continue
+			if (CMD == "&") { if (last == "") { ERR = "no previous command"; return } CMD = last }
+			last = CMD; list = CMD
+		}
+		gln = split(list, GL_, "\n"); gli = 1; ING = 1
+		while (gli <= gln && ERR == "") { l = GL_[gli++]; docmd(l, 1) }
+		ING = 0
+		if (ERR != "") return
+	} while (1)
+	hasundo = 1
+}
+function subcmd(   d, re, r, fl, m, i, cnt, k, any, t, o, pos, did, last, at, cntm, gl) {
+	deflt(dot, dot)
+	if (A1 < 1) { ERR = "bad address"; return }
+	d = ch(); p++
+	if (d == "" || d == " " || d == "\n") { ERR = "bad delimiter"; return }
+	re = getre(d); if (ERR != "") return
+	r = ""
+	while (p <= length(CMD) && ch() != d) {
+		if (ch() == "\\") { if (substr(CMD, p + 1, 1) == d) { r = r d; p += 2; continue } r = r "\\" substr(CMD, p + 1, 1); p += 2; continue }
+		r = r substr(CMD, p++, 1)
+	}
+	if (r == "%") { if (!("r" in LASTS)) { ERR = "no previous replacement"; return } r = LASTS["r"] }
+	LASTS["r"] = r
+	if (ch() == d) p++; else m = "p"
+	gl = 0; cntm = 1
+	while (1) {
+		if (ch() == "g") { gl = 1; p++ }
+		else if (ch() ~ /[0-9]/) cntm = number()
+		else break
+	}
+	m = m suffix(); if (ERR != "") return
+	any = 0
+	for (i = A1; i <= A2; i++) {
+		t = line(i); o = ""; pos = 1; cnt = 0; did = 0; last = -1
+		while (pos <= length(t) + 1) {
+			if (pos > 1 && substr(re, 1, 1) == "^") break
+			k = substr(t, pos)
+			if (!(r ~ /\\[1-9]/ ? rematch(k, re) : match(k, re))) break
+			at = pos + RSTART - 1
+			if (RLENGTH == 0 && at == last) { o = o substr(t, pos, 1); pos++; continue }
+			o = o substr(k, 1, RSTART - 1)
+			if (++cnt >= cntm) { o = o rep(r, k); did = 1 }
+			else o = o substr(k, RSTART, RLENGTH)
+			pos = last = at + RLENGTH
+			if (RLENGTH == 0) { o = o substr(t, pos, 1); pos++ }
+			if (did && !gl) break
+		}
+		if (did) {
+			snap()
+			B[i] = mkline(o substr(t, pos)); any = 1; dot = i
+		}
+	}
+	if (!any && !ING) { ERR = "no match"; return }
+	if (m != "" && any) show(dot, m)
+	if (snapped) hasundo = 1
+}
+function rep(r, t,   o, k, c) {
+	o = ""
+	for (k = 1; k <= length(r); k++) {
+		c = substr(r, k, 1)
+		if (c == "&") o = o substr(t, RSTART, RLENGTH)
+		else if (c == "\\") {
+			c = substr(r, ++k, 1)
+			if (c ~ /[1-9]/) { if (GL[c] > 0) o = o substr(t, G0[c], GL[c]) }
+			else o = o c
+		} else o = o c
+	}
+	return o
+}

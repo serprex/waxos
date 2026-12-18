@@ -1,0 +1,95 @@
+# realpath [-E|-e] file ..: writes each file's path from /, with no symlinks, . or .. in it.
+# -e: each part must be there. -E (the default): all but the last must be there
+include "../lib/fs.wa"
+
+data spec at=3072 "Ee\0"
+data m_use at=3076 "usage: realpath [-E|-e] file ..\0"
+data m_cwd at=3112 "can't find the current dir\0"
+
+# the path being made, & its length
+global out mut i32
+global olen2 mut i32
+
+# out with the name n bytes at p added
+func push p:i32 n:i32
+	out olen2 i32.add '/' i32.store8
+	out olen2 i32.add 1 i32.add p n memory.copy
+	olen2 n i32.add 1 i32.add =olen2
+	out olen2 i32.add 0 i32.store8
+end
+
+# out less its last name
+func pop
+	while olen2 0 i32.gt_s if -> i32 out olen2 i32.add i32.load8_u '/' i32.ne else 0 end do olen2 1 i32.sub =olen2 end
+	out olen2 i32.add 0 i32.store8
+end
+
+# resolves path p into out. Gives 0 or an errno
+func resolve p:i32 must:i32 -> i32
+	local rest:i32 s:i32 n:i32 links:i32 last:i32 t:i32 e:i32 cwd:i32
+	65536 alloc =out
+	0 =olen2
+	p i32.load8_u '/' i32.ne if
+		getcwd :=cwd
+		i32.eqz if 3112 0 1 die end
+		cwd i32.load8_u '/' i32.eq cwd 1 i32.add i32.load8_u i32.eqz i32.and i32.eqz if
+			cwd strlen =olen2
+			out cwd olen2 memory.copy
+		end
+	end
+	p strdup =rest
+	loop $part
+		while rest i32.load8_u '/' i32.eq do inc rest end
+		rest i32.load8_u i32.eqz if 0 return end
+		rest =s
+		while rest i32.load8_u if -> i32 rest i32.load8_u '/' i32.ne else 0 end do inc rest end
+		rest s i32.sub =n
+		# whether this is the last part
+		rest =t
+		while t i32.load8_u '/' i32.eq do inc t end
+		t i32.load8_u i32.eqz =last
+		n 1 i32.eq s i32.load8_u '.' i32.eq i32.and br_if $part
+		n 2 i32.eq s i32.load16_u 11822 i32.eq i32.and if pop br $part end
+		s n push
+		olen2 i32.eqz if -> i32 2516 else out end 0 stat :=e
+		if
+			e 44 i32.ne last i32.eqz i32.or must i32.or if e return end
+			br $part
+		end
+		ST kind S_IFLNK i32.eq if
+			inc links
+			links 40 i32.gt_s if 32 return end
+			out readlink :=t
+			i32.eqz if 8 i32.load return end
+			pop
+			t i32.load8_u '/' i32.eq if 0 =olen2 out 0 i32.store8 end
+			# what the link holds, then the rest
+			t 2516 join rest cat2 =rest
+			br $part
+		end
+		last i32.eqz ST isdir i32.eqz i32.and if 54 return end
+		br $part
+	end
+	0
+end
+
+func main
+	local c:i32 must:i32 e:i32
+	init
+	loop $o
+		3072 getopt :=c
+		-1 i32.ne if c 'e' i32.eq =must br $o end
+	end
+	optind argc i32.ge_s if 3076 0 2 die end
+	while optind argc i32.lt_s do
+		optind arg must resolve :=e
+		if optind arg e ffail
+		else
+			olen2 if out outs else '/' putc end
+			10 putc
+		end
+		inc optind
+	end
+	done
+end
+export main "_start"

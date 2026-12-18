@@ -1,0 +1,376 @@
+#!/bin/awk -f
+# m4 [-s] [-D name[=val]].. [-U name].. [file..]
+# All of POSIX's built-ins: changecom changequote decr define defn divert divnum dnl dumpdef errprint
+# eval ifdef ifelse include incr index len m4exit m4wrap maketemp mkstemp popdef pushdef shift sinclude
+# substr syscmd sysval traceoff traceon translit undefine undivert.
+# Left out: -s line markers & traceon's output (both are accepted & do nothing).
+# Input is read through a stack of strings: text a macro gives is pushed on it, to be read again.
+#include opt.awk
+BEGIN {
+	TOOL = "m4"; optind = 1
+	split("changecom changequote decr define defn divert divnum dnl dumpdef errprint eval ifdef ifelse include incr index len m4exit m4wrap maketemp mkstemp popdef pushdef shift sinclude substr syscmd sysval traceoff traceon translit undefine undivert", bl, " ")
+	for (i in bl) { DEF[bl[i]] = ""; BI[bl[i]] = bl[i] }
+	lq = "`"; rq = "'"; lc = "#"; rc = "\n"
+	MARK = "\001builtin "
+	while ((c = opt("sD:U:")) != "") {
+		if (c == "D") { j = index(optarg, "="); if (j) setdef(substr(optarg, 1, j - 1), substr(optarg, j + 1)); else setdef(optarg, "") }
+		else if (c == "U") undef(optarg)
+	}
+	nfile = 0
+	for (; optind < ARGC; optind++) FL[++nfile] = ARGV[optind]
+	if (!nfile) FL[++nfile] = "-"
+	fi = 1; cur = ""
+	div = 0
+	run()
+	while (wrap != "") { w = wrap; wrap = ""; push(w); run() }
+	for (i = 1; i <= 9; i++) { printf "%s", DV[i]; DV[i] = "" }
+	exit st
+}
+function warn2(m) { print "m4: " m > "/dev/stderr"; st = 1 }
+
+# --- input
+function push(s) { if (s != "") { STK[++sp] = s; POS[sp] = 1 } }
+# the next line of the files into the stack
+function more(   r, l, f) {
+	while (fi <= nfile) {
+		f = FL[fi] == "-" ? "/dev/stdin" : FL[fi]
+		r = (getline l < f)
+		if (r > 0) { push(l "\n"); return 1 }
+		if (r < 0) { warn2("can't read " FL[fi]); }
+		close(f); fi++
+	}
+	return 0
+}
+function getc() {
+	while (1) {
+		if (sp > 0) {
+			if (POS[sp] <= length(STK[sp])) return substr(STK[sp], POS[sp]++, 1)
+			sp--; continue
+		}
+		if (!more()) return ""
+	}
+}
+function peekc(   c) { c = getc(); if (c != "") POS[sp]--; return c }
+# c was just read: does the input from c on start with s (which is more than c)? If not, nothing is used
+function starts(c, s,   k, b, d) {
+	if (s == "" || c != substr(s, 1, 1)) return 0
+	b = ""
+	for (k = 2; k <= length(s); k++) {
+		d = getc(); b = b d
+		if (d != substr(s, k, 1)) { push(b); return 0 }
+	}
+	return 1
+}
+# the next token: TT is "q" for quoted text (TV without the quotes), "n" a name, "t" other text, "" at the end
+function token(   c, d, s) {
+	c = getc()
+	if (c == "") { TT = ""; return 0 }
+	if (lq != "" && starts(c, lq)) {
+		d = 1; s = ""
+		while (1) {
+			c = getc()
+			if (c == "") { warn2("end of input in quotes"); exit 1 }
+			if (starts(c, rq)) { if (!--d) break; s = s rq }
+			else if (starts(c, lq)) { d++; s = s lq }
+			else s = s c
+		}
+		TT = "q"; TV = s; return 1
+	}
+	if (lc != "" && starts(c, lc)) {
+		s = lc
+		while (1) {
+			c = getc()
+			if (c == "") break
+			if (starts(c, rc)) { s = s rc; break }
+			s = s c
+		}
+		TT = "t"; TV = s; return 1
+	}
+	if (c ~ /[A-Za-z_]/) {
+		s = c
+		while ((c = peekc()) != "" && c ~ /[A-Za-z0-9_]/) s = s getc()
+		TT = "n"; TV = s; return 1
+	}
+	TT = "t"; TV = c; return 1
+}
+function out(s) { if (!div) printf "%s", s; else if (div > 0) DV[div] = DV[div] s }
+function run() {
+	while (token()) {
+		if (TT == "n" && TV in DEF) call(TV)
+		else out(TV)
+	}
+}
+# reads the args of a macro call into A[1..]: gives how many
+function collect(A,   n, d, s, c) {
+	getc()
+	n = 1; s = ""; d = 0
+	while ((c = peekc()) == " " || c == "\t" || c == "\n") getc()
+	while (1) {
+		if (!token()) { warn2("end of input in args"); exit 1 }
+		if (TT == "n" && TV in DEF) { call(TV); continue }
+		if (TT == "t") {
+			if (TV == "(") d++
+			else if (TV == ")") { if (!d) { A[n] = s; return n } d-- }
+			else if (TV == "," && !d) {
+				A[n++] = s; s = ""
+				while ((c = peekc()) == " " || c == "\t" || c == "\n") getc()
+				continue
+			}
+		}
+		s = s TV
+	}
+}
+
+# --- definitions: DEF[name] the text, BI[name] the built-in it is; pushdef keeps older ones in DS
+function setdef(n, t) {
+	if (index(t, MARK) == 1) { BI[n] = substr(t, length(MARK) + 1); DEF[n] = "" }
+	else { delete BI[n]; DEF[n] = t }
+}
+function undef(n) { while (ND[n] > 0) popdef(n); delete DEF[n]; delete BI[n] }
+function pushdef(n, t) {
+	if (n in DEF) { ND[n]++; DS[n, ND[n]] = DEF[n]; DB[n, ND[n]] = (n in BI) ? BI[n] : "" }
+	setdef(n, t)
+}
+function popdef(n) {
+	if (ND[n] > 0) {
+		DEF[n] = DS[n, ND[n]]
+		if (DB[n, ND[n]] != "") BI[n] = DB[n, ND[n]]; else delete BI[n]
+		ND[n]--
+	} else { delete DEF[n]; delete BI[n] }
+}
+function quote(s) { return lq s rq }
+
+function call(name,   A, n, t, i, k, c, r) {
+	n = 0
+	if (peekc() == "(") n = collect(A)
+	if (!(name in BI)) {
+		t = DEF[name]; r = ""
+		for (i = 1; i <= length(t); i++) {
+			c = substr(t, i, 1)
+			if (c != "$" || i == length(t)) { r = r c; continue }
+			c = substr(t, i + 1, 1)
+			if (c ~ /[0-9]/) { r = r (c == "0" ? name : A[c]); i++ }
+			else if (c == "#") { r = r n; i++ }
+			else if (c == "*" || c == "@") {
+				for (k = 1; k <= n; k++) r = r (k > 1 ? "," : "") (c == "@" ? quote(A[k]) : A[k])
+				i++
+			} else r = r "$"
+		}
+		push(r); return
+	}
+	push(builtin(BI[name], A, n))
+}
+function builtin(b, A, n,   r, k, f, l, x, i) {
+	if (b == "define" || b == "pushdef") {
+		if (n < 1 || A[1] == "") return ""
+		if (b == "define") setdef(A[1], A[2]); else pushdef(A[1], A[2])
+		return ""
+	}
+	if (b == "undefine") { for (k = 1; k <= n; k++) undef(A[k]); return "" }
+	if (b == "popdef") { for (k = 1; k <= n; k++) popdef(A[k]); return "" }
+	if (b == "defn") {
+		r = ""
+		for (k = 1; k <= n; k++) if (A[k] in DEF) r = r ((A[k] in BI) ? quote(MARK BI[A[k]]) : quote(DEF[A[k]]))
+		return r
+	}
+	if (b == "ifdef") return (A[1] in DEF) ? A[2] : A[3]
+	if (b == "ifelse") {
+		if (n == 1) return ""
+		for (k = 1; k + 2 <= n; k += 3) if (A[k] == A[k + 1]) return A[k + 2]
+		return k <= n ? A[k] : ""
+	}
+	if (b == "shift") {
+		r = ""
+		for (k = 2; k <= n; k++) r = r (k > 2 ? "," : "") quote(A[k])
+		return r
+	}
+	if (b == "changequote") {
+		if (!n) { lq = "`"; rq = "'" } else { lq = A[1]; rq = n > 1 && A[2] != "" ? A[2] : "'"; if (lq == "") rq = "" }
+		return ""
+	}
+	if (b == "changecom") {
+		if (!n) { lc = rc = "" } else { lc = A[1]; rc = n > 1 && A[2] != "" ? A[2] : "\n"; if (lc == "") rc = "" }
+		return ""
+	}
+	if (b == "divert") {
+		x = n ? A[1] + 0 : 0
+		div = x > 9 ? -1 : x
+		return ""
+	}
+	if (b == "divnum") return div < 0 ? -1 : div
+	if (b == "undivert") {
+		if (!n) { for (k = 1; k <= 9; k++) if (k != div) { out(DV[k]); DV[k] = "" } }
+		else for (k = 1; k <= n; k++) {
+			x = A[k] + 0
+			if (A[k] ~ /^[0-9]+$/) { if (x >= 1 && x <= 9 && x != div) { out(DV[x]); DV[x] = "" } }
+			else { f = A[k]; while ((i = (getline l < f)) > 0) out(l "\n"); if (i < 0) warn2("can't read " f); close(f) }
+		}
+		return ""
+	}
+	if (b == "dnl") { while ((x = getc()) != "" && x != "\n"); return "" }
+	if (b == "dumpdef") {
+		if (!n) for (k in DEF) dump(k); else for (k = 1; k <= n; k++) if (A[k] in DEF) dump(A[k])
+		return ""
+	}
+	if (b == "errprint") { r = A[1]; for (k = 2; k <= n; k++) r = r " " A[k]; printf "%s", r > "/dev/stderr"; return "" }
+	if (b == "eval") return evalb(A, n)
+	if (b == "incr") return int(A[1]) + 1
+	if (b == "decr") return int(A[1]) - 1
+	if (b == "index") return index(A[1], A[2]) - 1
+	if (b == "len") return length(A[1])
+	if (b == "substr") {
+		x = A[2] + 0
+		if (n < 2) return A[1]
+		if (x < 0 || x >= length(A[1])) return ""
+		return n > 2 ? substr(A[1], x + 1, A[3] + 0) : substr(A[1], x + 1)
+	}
+	if (b == "translit") return translit(A[1], A[2], A[3])
+	if (b == "include" || b == "sinclude") {
+		f = A[1]; r = ""
+		while ((i = (getline l < f)) > 0) r = r l "\n"
+		if (i < 0 && b == "include") warn2("can't read " f)
+		close(f)
+		return r
+	}
+	if (b == "m4exit") { for (k = 1; k <= 9; k++) printf "%s", DV[k]; exit A[1] + 0 }
+	if (b == "m4wrap") { wrap = wrap A[1]; return "" }
+	if (b == "maketemp" || b == "mkstemp") {
+		r = A[1]; x = sprintf("%d", srand() % 100000 + 1)
+		if (match(r, /X+$/)) { k = RLENGTH; r = substr(r, 1, RSTART - 1) sprintf("%0" k "d", x % (10 ^ k)) }
+		if (b == "mkstemp") { printf "" > r; close(r) }
+		return r
+	}
+	if (b == "syscmd") { sysval = system(A[1]); return "" }
+	if (b == "sysval") return sysval + 0
+	return ""
+}
+function dump(k) { print k ":\t" ((k in BI) ? "<" BI[k] ">" : DEF[k]) > "/dev/stderr" }
+function translit(s, f, t,   F, T, nf, nt, i, c, r, M) {
+	nf = expandr(f, F); nt = expandr(t, T)
+	for (i = nf; i >= 1; i--) M[F[i]] = i
+	r = ""
+	for (i = 1; i <= length(s); i++) {
+		c = substr(s, i, 1)
+		if (!(c in M)) r = r c
+		else if (M[c] <= nt) r = r T[M[c]]
+	}
+	return r
+}
+# a-z ranges in a translit string, a char per element of A: gives how many
+function expandr(s, A,   n, i, a, b, k) {
+	n = 0
+	if (!ORDOK) { ORDOK = 1; for (k = 0; k < 256; k++) { CH[k] = sprintf("%c", k); ORD[CH[k]] = k } }
+	for (i = 1; i <= length(s); i++) {
+		a = substr(s, i, 1)
+		if (substr(s, i + 1, 1) == "-" && i + 2 <= length(s)) {
+			b = substr(s, i + 2, 1)
+			if (ORD[a] <= ORD[b]) for (k = ORD[a]; k <= ORD[b]; k++) A[++n] = CH[k]
+			else for (k = ORD[a]; k >= ORD[b]; k--) A[++n] = CH[k]
+			i += 2
+		} else A[++n] = a
+	}
+	return n
+}
+
+# --- eval: C's integer operators on 32 bit numbers
+function evalb(A, n,   v, radix, w, r, neg, d) {
+	ES = A[1]; EP = 1; EERR = ""
+	v = eor()
+	eblank()
+	if (EP <= length(ES) && EERR == "") EERR = "bad expression"
+	if (EERR != "") { warn2(EERR " in eval(" A[1] ")"); return "" }
+	radix = n > 1 && A[2] != "" ? A[2] + 0 : 10
+	w = n > 2 ? A[3] + 0 : 1
+	if (radix < 2 || radix > 36) { warn2("bad radix " A[2]); return "" }
+	neg = v < 0; if (neg) v = -v
+	r = ""
+	do { d = v % radix; r = substr("0123456789abcdefghijklmnopqrstuvwxyz", d + 1, 1) r; v = int(v / radix) } while (v > 0)
+	while (length(r) < w) r = "0" r
+	return (neg ? "-" : "") r
+}
+function eblank() { while (substr(ES, EP, 1) ~ /^[ \t\n]$/) EP++ }
+function eis(op) { eblank(); if (substr(ES, EP, length(op)) == op) { EP += length(op); return 1 } return 0 }
+function i32(v) { v = int(v) % 4294967296; if (v < 0) v += 4294967296; return v >= 2147483648 ? v - 4294967296 : v }
+function u32(v) { v = int(v) % 4294967296; return v < 0 ? v + 4294967296 : v }
+function bits(a, b, op,   r, k, x, y) {
+	a = u32(a); b = u32(b); r = 0
+	for (k = 1; k < 4294967296; k *= 2) {
+		x = int(a / k) % 2; y = int(b / k) % 2
+		if (op == "&" ? x && y : op == "|" ? x || y : x != y) r += k
+	}
+	return i32(r)
+}
+function eor(   a) { a = eand(); while (eis("||")) a = (eand() || a) ? 1 : 0; return a }
+function eand(   a, b) { a = ebor(); while (eis("&&")) { b = ebor(); a = a && b ? 1 : 0 } return a }
+function ebor(   a) { a = exor(); while (substr(ES, EP + 1, 1) != "|" && eis("|")) a = bits(a, exor(), "|"); return a }
+function exor(   a) { a = eband(); while (eis("^")) a = bits(a, eband(), "^"); return a }
+function eband(   a) { a = eeq(); while (substr(ES, EP + 1, 1) != "&" && eis("&")) a = bits(a, eeq(), "&"); return a }
+function eeq(   a) {
+	a = erel()
+	while (1) {
+		if (eis("==")) a = a == erel()
+		else if (eis("!=")) a = a != erel()
+		else return a
+	}
+}
+function erel(   a) {
+	a = eshift()
+	while (1) {
+		if (eis("<=")) a = a <= eshift()
+		else if (eis(">=")) a = a >= eshift()
+		else if (substr(ES, EP, 2) != "<<" && eis("<")) a = a < eshift()
+		else if (substr(ES, EP, 2) != ">>" && eis(">")) a = a > eshift()
+		else return a
+	}
+}
+function eshift(   a, b) {
+	a = eadd()
+	while (1) {
+		if (eis("<<")) { b = eadd(); a = i32(a * 2 ^ b) }
+		else if (eis(">>")) { b = eadd(); a = int(a / 2 ^ b); if (a < 0 && a * 2 ^ b != a) a-- }
+		else return a
+	}
+}
+function eadd(   a) {
+	a = emul()
+	while (1) {
+		if (eis("+")) a = i32(a + emul())
+		else if (eis("-")) a = i32(a - emul())
+		else return a
+	}
+}
+function emul(   a, b) {
+	a = epow()
+	while (1) {
+		if (substr(ES, EP, 2) != "**" && eis("*")) a = i32(a * epow())
+		else if (eis("/")) { b = epow(); if (!b) { EERR = "divide by zero"; return 0 } a = int(a / b) }
+		else if (eis("%")) { b = epow(); if (!b) { EERR = "divide by zero"; return 0 } a = a - int(a / b) * b }
+		else return a
+	}
+}
+function epow(   a, b) {
+	a = eun()
+	if (eis("**")) { b = epow(); if (b < 0) { EERR = "negative power"; return 0 } a = i32(a ^ b) }
+	return a
+}
+function eun(   v, c) {
+	if (eis("-")) return i32(-eun())
+	if (eis("+")) return eun()
+	if (eis("~")) return i32(-eun() - 1)
+	if (eis("!")) return !eun()
+	if (eis("(")) { v = eor(); if (!eis(")")) EERR = "no )"; return v }
+	eblank()
+	if (match(substr(ES, EP), /^0[xX][0-9a-fA-F]+/)) {
+		v = 0
+		for (c = 3; c <= RLENGTH; c++) v = v * 16 + index("0123456789abcdef", tolower(substr(ES, EP + c - 1, 1))) - 1
+		EP += RLENGTH; return i32(v)
+	}
+	if (match(substr(ES, EP), /^[0-9]+/)) {
+		v = 0
+		if (substr(ES, EP, 1) == "0") for (c = 1; c <= RLENGTH; c++) v = v * 8 + substr(ES, EP + c - 1, 1)
+		else v = substr(ES, EP, RLENGTH) + 0
+		EP += RLENGTH; return i32(v)
+	}
+	EERR = "bad expression"
+	return 0
+}

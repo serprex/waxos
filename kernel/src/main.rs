@@ -140,6 +140,7 @@ extern "C" fn kmain(info: u32) -> ! {
 		// the files were copied to the heap
 		mem::free(m.paddr as usize, (m.paddr + m.size) as usize);
 	}
+	fs.add_devs();
 	if mods.is_empty() {
 		kprintln!("waxos: no initrd, so there's no /waxhost to run");
 	}

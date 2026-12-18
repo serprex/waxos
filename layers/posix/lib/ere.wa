@@ -1,0 +1,57 @@
+# Extended regular expressions, as grep -E, sed -E & awk take them. See re.wa for how to use it.
+# All of POSIX.1-2024's, with its lazy repeats: *? +? ?? {n,m}? match as little as they can.
+# What POSIX leaves open:
+#   \1 to \9 are back-references, as in a BRE
+#   * + ? are plain chars where there's nothing to repeat, as is a { not followed by a number,
+#   & a ) with no (. ( ) & an empty side of a | match ""
+#   \n is a newline, as sed wants. \ & any other char is that char
+include "re.wa"
+
+func ere p:i32 flags:i32 -> i32
+	local c:i32 d:i32
+	p flags re_start
+	while $l p i32.load8_u :=c do
+		reerr if 0 return end
+		inc p
+		c '\\' i32.eq if
+			p i32.load8_u =d
+			d i32.eqz if 2780 =reerr 0 return end
+			inc p
+			d '1' i32.sub 9 i32.lt_u if d '0' i32.sub re_refs br $l end
+			d 'n' i32.eq if 10 =d end
+			d re_char
+			br $l
+		end
+		c '[' i32.eq if p re_brack =p br $l end
+		c '.' i32.eq if K_ANY 0 0 0 re_tok br $l end
+		c '(' i32.eq if re_opens br $l end
+		c ')' i32.eq re_open 0 i32.ne i32.and if re_closes br $l end
+		c '|' i32.eq if K_ALT 0 0 0 re_tok br $l end
+		c '^' i32.eq if K_BOL 0 0 0 re_tok br $l end
+		c '$' i32.eq if K_EOL 0 0 0 re_tok br $l end
+		re_atom if
+			0 =d
+			oneof c { '*' '+' '?' } if
+				K_REP c '+' i32.eq c '?' i32.eq if -> i32 1 else -1 end 0 re_tok
+				1 =d
+			end
+			c '{' i32.eq if
+				p i32.load8_u ',' i32.eq if -> i32 p i32.load8_u offset=1 else p i32.load8_u end isdigit if
+					p 0 re_brace =p
+					reerr if 0 return end
+					1 =d
+				end
+			end
+			d if
+				# a ? after a repeat makes it lazy
+				p i32.load8_u '?' i32.eq if
+					inc p
+					re_tp 16 i32.sub 1 i32.store offset=12
+				end
+				br $l
+			end
+		end
+		c re_char
+	end
+	re_make
+end

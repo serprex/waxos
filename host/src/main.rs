@@ -77,7 +77,7 @@ fn main() {
 
 // Runs one command on this thread, with its stdin & stdout
 pub fn command(args: &[String]) -> i32 {
-	let r = match wasi::find(&args[0]) {
+	let r = match wasi::find(&args[0], &proc::ctx().cwd) {
 		Some(file) => wasi::run(ENGINE.get().unwrap(), &file, args),
 		None => {
 			eprintln!("{}: not found", args[0]);

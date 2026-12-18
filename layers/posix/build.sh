@@ -5,3 +5,11 @@ cp "$1/bin/test$2" "$1/bin/[$2"
 # the tests, to run once there's a sh: sh /test/run.sh
 mkdir -p "$1/test"
 cp layers/posix/test/*.sh "$1/test/"
+# tries lib/bre.wa & lib/ere.wa, for test/re.sh
+LC_ALL=C awk -f wawk/rt/make.awk layers/posix/test/retest.wa "$1/test/retest"
+rm -f "$1/test/retest.d"
+# awk tools: awk/NAME, with each "#include FILE" line replaced by awk/lib/FILE
+for f in layers/posix/awk/*; do
+	[ -f "$f" ] || continue
+	awk -v lib=layers/posix/awk/lib '/^#include /{ f = lib "/" $2; while ((getline l < f) > 0) print l; close(f); next } 1' "$f" >"$1/bin/${f##*/}"
+done

@@ -1,0 +1,344 @@
+# compress, uncompress & zcat: each is a main calling lzw_main. The .Z format: 1f 9d, a byte of
+# the most bits a code has (9 to 16) with 0x80 for block mode, then LZW codes, low bits first.
+# Codes start at 9 bits & grow a bit when the table needs it; at each growth, & at a clear (code
+# 256), the codes go on after a whole number of groups of 8 codes of the old size, counted from
+# the last growth or clear, as compress(1) wrote them.
+#   compress [-fv] [-b bits] [-c] [file ..]   writes file.Z for each file & removes file; the time,
+#       mode & owner go with it. When that isn't smaller, file is left be (status 2) unless -f
+#   uncompress [-fv] [-c] [file ..]           file.Z back to file (.Z is added to a file named without)
+#   zcat [file ..]                            uncompress -c
+# -c writes to stdout & leaves the files be. With no file, stdin to stdout. -f replaces files that
+# are there; without it they're left be. -v says how much smaller each got.
+# This compress never clears its table, which every uncompress reads
+include "fs.wa"
+
+data lzw_cspec at=3072 "fvb:c\0"
+data lzw_uspec at=3080 "fvc\0"
+data lzw_cuse at=3088 "usage: compress [-fv] [-b bits] [-c] [file ..]\0"
+data lzw_uuse at=3136 "usage: uncompress [-fv] [-c] [file ..]\0"
+data lzw_dotz at=3176 ".Z\0"
+data lzw_has at=3180 "already ends in .Z: \0"
+data lzw_there at=3204 "there already: \0"
+data lzw_bad at=3220 "not in compressed format: \0"
+data lzw_bits at=3248 "bits must be 9 to 16: \0"
+data lzw_pct at=3272 ": smaller by \0"
+data lzw_stdin at=3288 "stdin\0"
+data lzw_nofile at=3296 "not a regular file: \0"
+
+const HSIZE 69001
+
+global maxbits mut i32
+global force mut i32
+global verbose mut i32
+global tostdout mut i32
+# the 2 tables compress needs, & the 3 uncompress does
+global htab mut i32
+global codetab mut i32
+# where the codes go & how many bits are there
+global zout mut i32
+global bitpos mut i32
+# where the last growth or clear was
+global base mut i32
+global nbits mut i32
+global maxcode mut i32
+global freeent mut i32
+
+# puts code at bitpos, then grows the code size if the table needs it
+func putcode code:i32
+	local p:i32 v:i32
+	zout 3 i32.add bitpos 3 i32.shr_u i32.add =p
+	code bitpos 7 i32.and i32.shl =v
+	p p i32.load8_u v i32.or i32.store8
+	p 1 i32.add p 1 i32.add i32.load8_u v 8 i32.shr_u i32.or i32.store8
+	p 2 i32.add p 2 i32.add i32.load8_u v 16 i32.shr_u i32.or i32.store8
+	bitpos nbits i32.add =bitpos
+	freeent maxcode i32.gt_s if grow end
+end
+
+# skips to the end of this group of 8 codes, counted from base
+func align
+	local g:i32
+	nbits 8 i32.mul =g
+	bitpos base i32.sub g 1 i32.sub i32.add g i32.div_u g i32.mul base i32.add =bitpos
+	bitpos =base
+end
+
+# once the table has a code too big for the code size, codes get a bit bigger, after this group.
+# maxcode is the biggest that fits
+func grow
+	align
+	inc nbits
+	nbits maxbits i32.eq if -> i32 1 maxbits i32.shl else 1 nbits i32.shl 1 i32.sub end =maxcode
+end
+
+# compresses n bytes at in into new memory: gives its length, the bytes at zout
+func lzw in:i32 n:i32 -> i32
+	local i:i32 c:i32 ent:i32 fcode:i32 h:i32 disp:i32 maxmax:i32
+	htab i32.eqz if
+		HSIZE 4 i32.mul alloc =htab
+		HSIZE 4 i32.mul alloc =codetab
+	end
+	htab 255 HSIZE 4 i32.mul memory.fill
+	n 2 i32.mul 256 i32.add alloc =zout
+	zout 40223 i32.store16
+	zout maxbits 128 i32.or i32.store8 offset=2
+	0 =bitpos
+	0 =base
+	9 =nbits
+	511 =maxcode
+	257 =freeent
+	1 maxbits i32.shl =maxmax
+	n i32.eqz if 3 return end
+	in i32.load8_u =ent
+	1 =i
+	while $w i n i32.lt_s do
+		in i i32.add i32.load8_u =c
+		c maxbits i32.shl ent i32.add =fcode
+		c 8 i32.shl ent i32.xor =h
+		block $miss
+			block $hit
+				htab h 4 i32.mul i32.add i32.load fcode i32.eq br_if $hit
+				htab h 4 i32.mul i32.add i32.load 0 i32.lt_s br_if $miss
+				HSIZE h i32.sub =disp
+				h i32.eqz if 1 =disp end
+				loop $probe
+					h disp i32.sub =h
+					h 0 i32.lt_s if h HSIZE i32.add =h end
+					htab h 4 i32.mul i32.add i32.load fcode i32.eq br_if $hit
+					htab h 4 i32.mul i32.add i32.load 0 i32.ge_s br_if $probe
+				end
+				br $miss
+			end
+			codetab h 4 i32.mul i32.add i32.load =ent
+			inc i
+			br $w
+		end
+		ent putcode
+		c =ent
+		freeent maxmax i32.lt_s if
+			codetab h 4 i32.mul i32.add freeent i32.store
+			htab h 4 i32.mul i32.add fcode i32.store
+			inc freeent
+		end
+		inc i
+	end
+	ent putcode
+	bitpos 7 i32.add 3 i32.shr_u 3 i32.add
+end
+
+# uncompresses the n bytes at in to the output. Gives 0, or 1 when they aren't .Z
+func unlzw in:i32 n:i32 -> i32
+	local prefix:i32 suffix:i32 stack:i32 bits:i32 bmode:i32 maxmax:i32 total:i32 code:i32 incode:i32
+	local old:i32 fin:i32 sp:i32 g:i32 p:i32
+	n 3 i32.lt_s if 1 return end
+	in i32.load16_u 40223 i32.ne if 1 return end
+	in i32.load8_u offset=2 =bits
+	bits 128 i32.and =bmode
+	bits 31 i32.and =bits
+	bits 9 i32.lt_s bits 16 i32.gt_s i32.or if 1 return end
+	131072 alloc =prefix
+	65536 alloc =suffix
+	65536 alloc =stack
+	1 bits i32.shl =maxmax
+	bits =maxbits
+	9 =nbits
+	511 =maxcode
+	bmode if -> i32 257 else 256 end =freeent
+	n 3 i32.sub 8 i32.mul =total
+	0 =bitpos
+	0 =base
+	-1 =old
+	loop $l
+		freeent maxcode i32.gt_s if grow end
+		bitpos nbits i32.add total i32.gt_s if 0 return end
+		in 3 i32.add bitpos 3 i32.shr_u i32.add =p
+		p i32.load8_u p i32.load8_u offset=1 8 i32.shl i32.or p i32.load8_u offset=2 16 i32.shl i32.or
+		bitpos 7 i32.and i32.shr_u 1 nbits i32.shl 1 i32.sub i32.and =code
+		bitpos nbits i32.add =bitpos
+		old 0 i32.lt_s if
+			code 256 i32.ge_s if 1 return end
+			code =old
+			code =fin
+			code putc
+			br $l
+		end
+		code 256 i32.eq bmode 0 i32.ne i32.and if
+			align
+			9 =nbits
+			511 =maxcode
+			256 =freeent
+			br $l
+		end
+		code =incode
+		0 =sp
+		code freeent i32.ge_s if
+			code freeent i32.gt_s if 1 return end
+			stack sp i32.add fin i32.store8
+			inc sp
+			old =code
+		end
+		while code 256 i32.ge_s do
+			stack sp i32.add suffix code i32.add i32.load8_u i32.store8
+			inc sp
+			prefix code 2 i32.mul i32.add i32.load16_u =code
+		end
+		code =fin
+		stack sp i32.add fin i32.store8
+		inc sp
+		while sp do
+			sp 1 i32.sub =sp
+			stack sp i32.add i32.load8_u putc
+		end
+		freeent maxmax i32.lt_s if
+			prefix freeent 2 i32.mul i32.add old i32.store16
+			suffix freeent i32.add fin i32.store8
+			inc freeent
+		end
+		incode =old
+		br $l
+	end
+	0
+end
+
+# reads all of fd, with room after it for unlzw's reads past the end. Gives the length, at slurped
+func readall fd:i32 name:i32 -> i32
+	local n:i32
+	fd slurp :=n
+	0 i32.lt_s if name 8 i32.load ffail -1 return end
+	8 alloc drop
+	n
+end
+
+# makes file p for writing, or empties it with -f. Gives the fd, or -1 said so
+func create p:i32 -> i32
+	local e:i32
+	force i32.eqz p 0 stat i32.eqz i32.and if 3204 warn 2 p puts 2 newline 1 =status -1 return end
+	CWD 1 p p strlen 9 i64.const 64 i64.const 0 0 8 path_open :=e
+	if p e ffail -1 return end
+	8 i32.load
+end
+
+# keeps the mode, times & owner of the file in ST2 on p
+func keep p:i32
+	p ST2 i32.load offset=16 4095 i32.and chmod drop
+	p ST2 i64.load offset=40 ST2 i64.load offset=48 5 1 utimes drop
+	p p strlen ST2 i32.load offset=24 ST2 i32.load offset=28 1 wchown drop
+end
+
+# with -v: "name: smaller by n%"
+func saved name:i32 in:i32 out:i32
+	verbose i32.eqz if return end
+	flush
+	2 name puts 2 3272 puts
+	in if 2 in out i32.sub 100 i32.mul in i32.div_s putnum else 2 0 putnum end
+	16 37 i32.store8 2 16 1 write drop
+	2 newline
+end
+
+func compress1 p:i32
+	local fd:i32 n:i32 in:i32 z:i32 out:i32 dst:i32
+	p i32.eqz if
+		0 3288 readall :=n
+		0 i32.lt_s if return end
+		slurped n lzw =z
+		zout z putn
+		3288 n z saved
+		return
+	end
+	p strlen 2 i32.ge_s if p p strlen 2 i32.sub i32.add 3176 streq if 3180 warn 2 p puts 2 newline 1 =status return end end
+	p 1 stat :=fd if p fd ffail return end
+	ST kind S_IFREG i32.ne if 3296 warn 2 p puts 2 newline 1 =status return end
+	ST2 ST 72 memory.copy
+	p openin :=fd
+	0 i32.lt_s if return end
+	fd p readall =n
+	fd closein
+	n 0 i32.lt_s if return end
+	slurped =in
+	in n lzw =z
+	tostdout if zout z putn p n z saved return end
+	z n i32.ge_s force i32.eqz i32.and if 2 =status return end
+	p 3176 cat2 =dst
+	dst create :=out
+	0 i32.lt_s if return end
+	out zout z write :=fd
+	out fd_close drop
+	if dst fd ffail return end
+	dst keep
+	p unlink drop
+	p n z saved
+end
+
+func uncompress1 p:i32
+	local fd:i32 n:i32 src:i32 dst:i32 out:i32 k:i32
+	p i32.eqz if
+		0 3288 readall :=n
+		0 i32.lt_s if return end
+		slurped n unlzw if 3220 warn 2 3288 puts 2 newline 1 =status end
+		return
+	end
+	p strlen =k
+	k 2 i32.ge_s if -> i32 p k 2 i32.sub i32.add 3176 streq else 0 end if
+		p =src
+		p strdup =dst
+		dst k 2 i32.sub i32.add 0 i32.store8
+	else
+		p 3176 cat2 =src
+		p =dst
+	end
+	src 1 stat :=k if src k ffail return end
+	ST2 ST 72 memory.copy
+	src openin :=fd
+	0 i32.lt_s if return end
+	fd src readall =n
+	fd closein
+	n 0 i32.lt_s if return end
+	tostdout if
+		slurped n unlzw if 3220 warn 2 src puts 2 newline 1 =status end
+		return
+	end
+	dst create :=out
+	0 i32.lt_s if return end
+	flush
+	out =ofd
+	slurped n unlzw =k
+	flush
+	1 =ofd
+	out fd_close drop
+	k if 3220 warn 2 src puts 2 newline 1 =status dst unlink drop return end
+	dst keep
+	src unlink drop
+end
+
+# mode: 0 compress, 1 uncompress, 2 zcat
+func lzw_main mode:i32
+	local c:i32 v:i64
+	init
+	16 =maxbits
+	mode 2 i32.eq if 1 =tostdout
+	else
+		loop $o
+			mode if -> i32 3080 else 3072 end getopt :=c
+			-1 i32.ne if
+				c 'f' i32.eq if 1 =force end
+				c 'v' i32.eq if 1 =verbose end
+				c 'c' i32.eq if 1 =tostdout end
+				c 'b' i32.eq if
+					optarg needed =v
+					v i64.const 9 i64.lt_s v i64.const 16 i64.gt_s i32.or if 3248 optarg 2 die end
+					v i32.wrap_i64 =maxbits
+				end
+				br $o
+			end
+		end
+	end
+	optind argc i32.ge_s if
+		mode if 0 uncompress1 else 0 compress1 end
+		done
+	end
+	while optind argc i32.lt_s do
+		mode if optind arg uncompress1 else optind arg compress1 end
+		inc optind
+	end
+	done
+end

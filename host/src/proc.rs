@@ -61,6 +61,13 @@ pub fn pipe() -> (End, End) {
 	(End::new(&p, false), End::new(&p, true))
 }
 
+// A pipe already holding b, more than PIPE_SIZE too, with nothing more to come
+pub fn filled(b: &[u8]) -> End {
+	let (r, w) = pipe();
+	w.p.s.lock().unwrap().buf.extend(b);
+	r
+}
+
 impl End {
 	pub fn read(&self, b: &mut [u8]) -> std::io::Result<usize> {
 		let mut s = self.p.s.lock().unwrap();
@@ -139,6 +146,27 @@ impl Out {
 #[derive(Clone)]
 pub struct Stdio(pub In, pub Out, pub Out);
 
+// What else a command starts with: its environment, current dir & pid
+#[derive(Clone)]
+pub struct Ctx {
+	pub env: Vec<String>,
+	pub cwd: std::path::PathBuf,
+	pub pid: i32,
+}
+
+thread_local! {
+	static CTX: std::cell::RefCell<Option<Ctx>> = const { std::cell::RefCell::new(None) };
+}
+
+// This command's Ctx. The first command has waxhost's own, & pid 1
+pub fn ctx() -> Ctx {
+	CTX.with_borrow(|c| c.clone()).unwrap_or_else(|| Ctx {
+		env: std::env::vars().map(|(k, v)| format!("{k}={v}")).collect(),
+		cwd: std::env::current_dir().unwrap_or_else(|_| "/".into()),
+		pid: 1,
+	})
+}
+
 thread_local! {
 	static STDIO: std::cell::RefCell<Stdio> = const { std::cell::RefCell::new(Stdio(In::Std, Out::Std, Out::Err)) };
 }
@@ -171,6 +199,15 @@ pub fn tty_out() -> bool {
 	matches!(stdio().1, Out::Std) && std::io::stdout().is_terminal()
 }
 
+// Whether stdin & stderr are terminals
+pub fn tty_in() -> bool {
+	matches!(stdio().0, In::Std) && std::io::stdin().is_terminal()
+}
+
+pub fn tty_err() -> bool {
+	matches!(stdio().2, Out::Err) && std::io::stderr().is_terminal()
+}
+
 static NEXT_PID: AtomicI32 = AtomicI32::new(2);
 
 // A new process id, for waxos.spawn
@@ -178,10 +215,11 @@ pub fn next_pid() -> i32 {
 	NEXT_PID.fetch_add(1, Ordering::Relaxed)
 }
 
-// Starts a command on a thread of its own with this stdio. done gets its exit status
-pub fn spawn(words: Vec<String>, io: Stdio, done: impl FnOnce(i32) + Send + 'static) -> std::io::Result<JoinHandle<()>> {
+// Starts a command on a thread of its own with this stdio & ctx. done gets its exit status
+pub fn spawn(words: Vec<String>, io: Stdio, cx: Ctx, done: impl FnOnce(i32) + Send + 'static) -> std::io::Result<JoinHandle<()>> {
 	std::thread::Builder::new().stack_size(STACK).spawn(move || {
 		STDIO.set(io);
+		CTX.set(Some(cx));
 		let code = crate::command(&words);
 		flush();
 		// drop our pipe ends now, so the next command sees end of file

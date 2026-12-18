@@ -1,0 +1,119 @@
+# Shell patterns, as find -name & pax take them: * any text, ? any byte, [..] a set, \c the byte c.
+# A set: [abc], ranges [a-z], [!..] or [^..] for not, [:class:] for alpha digit alnum upper lower
+# space blank punct print graph cntrl xdigit. A [ with no ] is itself. Needs memcmp.
+# Memory: none of its own, only the data at fnm_classes. Shared by find, pax & wash
+
+data fnm_classes at=2560 "alpha\0digit\0alnum\0upper\0lower\0space\0blank\0punct\0print\0graph\0cntrl\0xdigit\0\0"
+
+# whether byte c is in class i, counted in the order of fnm_classes
+func fnm_inclass i:i32 c:i32 -> i32
+	local al:i32 dg:i32
+	c 32 i32.or 'a' i32.sub 26 i32.lt_u =al
+	c '0' i32.sub 10 i32.lt_u =dg
+	switch i
+	case 0 al return
+	case 1 dg return
+	case 2 al dg i32.or return
+	case 3 c 'A' i32.sub 26 i32.lt_u return
+	case 4 c 'a' i32.sub 26 i32.lt_u return
+	case 5 c 32 i32.eq c 9 i32.sub 5 i32.lt_u i32.or return
+	case 6 c 32 i32.eq c 9 i32.eq i32.or return
+	case 7 c 33 i32.sub 94 i32.lt_u al dg i32.or i32.eqz i32.and return
+	case 8 c 32 i32.sub 95 i32.lt_u return
+	case 9 c 33 i32.sub 94 i32.lt_u return
+	case 10 c 32 i32.lt_u c 127 i32.eq i32.or return
+	case 11 dg c 32 i32.or 'a' i32.sub 6 i32.lt_u i32.or return
+	end
+	0
+end
+
+# The class named at p, up to its ":]": its number, or -1. fnm_end is set past the ":]"
+global fnm_end mut i32
+func fnm_class p:i32 -> i32
+	local q:i32 n:i32 i:i32 k:i32
+	p =q
+	while q i32.load8_u if -> i32 q i32.load16_u 23866 i32.ne else 0 end do inc q end
+	q i32.load8_u i32.eqz if -1 return end
+	q 2 i32.add =fnm_end
+	q p i32.sub =n
+	2560 =k
+	0 =i
+	while k i32.load8_u do
+		k strlen n i32.eq if
+			k p n memcmp i32.eqz if i return end
+		end
+		k k strlen i32.add 1 i32.add =k
+		inc i
+	end
+	-1
+end
+
+# The [..] at p against byte c: the pattern after the ] when c is in the set, 0 when not,
+# -1 when there's no ] & the [ is just a [
+func fnm_set p:i32 c:i32 -> i32
+	local q:i32 neg:i32 ok:i32 first:i32 lo:i32 hi:i32 k:i32
+	p 1 i32.add =q
+	q i32.load8_u '!' i32.eq q i32.load8_u '^' i32.eq i32.or if 1 =neg inc q end
+	q =first
+	block $end
+		loop $l
+			q i32.load8_u =lo
+			lo i32.eqz if -1 return end
+			lo ']' i32.eq q first i32.gt_u i32.and br_if $end
+			lo '[' i32.eq q 1 i32.add i32.load8_u ':' i32.eq i32.and if
+				q 2 i32.add fnm_class :=k
+				0 i32.ge_s if
+					k c fnm_inclass if 1 =ok end
+					fnm_end =q
+					br $l
+				end
+			end
+			lo '\\' i32.eq q 1 i32.add i32.load8_u 0 i32.ne i32.and if inc q q i32.load8_u =lo end
+			q 1 i32.add i32.load8_u '-' i32.eq q 2 i32.add i32.load8_u ']' i32.ne i32.and q 2 i32.add i32.load8_u 0 i32.ne i32.and if
+				q 2 i32.add i32.load8_u =hi
+				c lo i32.ge_u c hi i32.le_u i32.and if 1 =ok end
+				q 3 i32.add =q
+				br $l
+			end
+			c lo i32.eq if 1 =ok end
+			inc q
+			br $l
+		end
+	end
+	ok neg i32.xor if -> i32 q 1 i32.add else 0 end
+end
+
+# whether text s matches pattern p, all of it
+func fnmatch p:i32 s:i32 -> i32
+	local c:i32 sp:i32 ss:i32 q:i32
+	loop $l
+		p i32.load8_u =c
+		c '*' i32.eq if
+			inc p
+			p =sp
+			s =ss
+			br $l
+		end
+		block $miss
+			s i32.load8_u i32.eqz if
+				while p i32.load8_u '*' i32.eq do inc p end
+				p i32.load8_u i32.eqz return
+			end
+			c '?' i32.eq if inc p inc s br $l end
+			c '[' i32.eq if
+				p s i32.load8_u fnm_set :=q
+				i32.eqz br_if $miss
+				q 0 i32.gt_s if q =p inc s br $l end
+			end
+			c '\\' i32.eq p 1 i32.add i32.load8_u 0 i32.ne i32.and if inc p p i32.load8_u =c end
+			c s i32.load8_u i32.eq if inc p inc s br $l end
+		end
+		# no match here: the last * takes one more byte
+		sp i32.eqz if 0 return end
+		inc ss
+		ss =s
+		sp =p
+		br $l
+	end
+	0
+end

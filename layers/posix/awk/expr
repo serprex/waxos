@@ -3,9 +3,12 @@
 #   a | b   a if it's neither empty nor 0, else b if that's neither, else 0
 #   a & b   a if neither is empty or 0, else 0
 #   a = b  a != b  a < b  a <= b  a > b  a >= b   1 or 0, as integers if both are, else as text
-#   a + b  a - b     a * b  a / b  a % b   integers only     ( a )
+#   a + b  a - b     a * b  a / b  a % b   integers only
+#   a : re   matches the BRE re at the start of a: what \( \) matched, else how many chars matched
+#   ( a )
 # Status 0 when the value is neither empty nor 0, 1 when it is, 2 for a bad expression.
-# a : re (matching) comes with the regex work, phase 2 of plans/POSIX.md
+# Left out: back-references (\1) in re, which awk's regexes don't have
+#include re.awk
 function fail(m) { print "expr: " m > "/dev/stderr"; exit 2 }
 function isint(v) { return v ~ /^-?[0-9]+$/ }
 function null(v) { return v == "" || (isint(v) && v + 0 == 0) }
@@ -43,19 +46,31 @@ function add_(   a, b, op) {
 	return a
 }
 function mul_(   a, b, op) {
-	a = prim()
+	a = mat_()
 	while (pos < ARGC && (op = ARGV[pos]) ~ /^[*\/%]$/) {
 		pos++
-		b = prim()
+		b = mat_()
 		if (!isint(a) || !isint(b)) fail("non-integer argument")
 		if (op != "*" && b + 0 == 0) fail("division by zero")
 		a = op == "*" ? a * b : op == "/" ? int(a / b) : a % b
 	}
 	return a
 }
+function mat_(   a, b, re) {
+	a = prim()
+	while (pos < ARGC && ARGV[pos] == ":") {
+		pos++
+		b = prim()
+		re = bre(b)
+		if (reerr != "") fail(reerr)
+		re = "^(" re ")"
+		if (rengr(re) > 1) a = rematch(a, re) && GL[2] > 0 ? substr(a, G0[2], GL[2]) : ""
+		else a = match(a, re) ? RLENGTH : 0
+	}
+	return a
+}
 function prim(   v) {
 	if (pos >= ARGC) fail("missing operand")
-	if (ARGV[pos] == ":") fail(": is not done yet")
 	if (ARGV[pos] == "(") {
 		pos++
 		v = or_()
@@ -70,7 +85,7 @@ BEGIN {
 	if (ARGV[1] == "--" && ARGC > 2) pos = 2
 	if (pos >= ARGC) fail("missing operand")
 	v = or_()
-	if (pos < ARGC) fail(ARGV[pos] == ":" ? ": is not done yet" : "syntax error at " ARGV[pos])
+	if (pos < ARGC) fail("syntax error at " ARGV[pos])
 	if (isint(v)) v = sprintf("%d", v)
 	print v
 	exit null(v) ? 1 : 0

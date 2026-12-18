@@ -1,0 +1,48 @@
+# Basic regular expressions, as grep, sed, ed, expr & csplit take them. See re.wa for how to use it.
+# All of POSIX's, \1 to \9 too. What POSIX leaves open:
+#   ^ is an anchor after \( & \| too, $ before \) & \|. \| \+ \? work as | + ? do in an ERE
+#   * is a plain * where there's nothing to repeat, as are \+ & \?
+#   \n is a newline, as sed wants. \ & any other char is that char
+include "re.wa"
+
+func bre p:i32 flags:i32 -> i32
+	local c:i32 d:i32
+	p flags re_start
+	while $l p i32.load8_u :=c do
+		reerr if 0 return end
+		inc p
+		c '\\' i32.eq if
+			p i32.load8_u =d
+			d i32.eqz if 2780 =reerr 0 return end
+			inc p
+			d '(' i32.eq if re_opens br $l end
+			d ')' i32.eq if re_closes br $l end
+			d '{' i32.eq if
+				re_atom i32.eqz if 2812 =reerr 0 return end
+				p 1 re_brace =p
+				br $l
+			end
+			d '|' i32.eq if K_ALT 0 0 0 re_tok br $l end
+			d '+' i32.eq re_atom i32.and if K_REP 1 -1 0 re_tok br $l end
+			d '?' i32.eq re_atom i32.and if K_REP 0 1 0 re_tok br $l end
+			d '1' i32.sub 9 i32.lt_u if d '0' i32.sub re_refs br $l end
+			d 'n' i32.eq if 10 =d end
+			d re_char
+			br $l
+		end
+		c '[' i32.eq if p re_brack =p br $l end
+		c '.' i32.eq if K_ANY 0 0 0 re_tok br $l end
+		c '*' i32.eq re_atom i32.and if K_REP 0 -1 0 re_tok br $l end
+		c '^' i32.eq oneof re_prev { K_ALT K_GROUP } i32.and if K_BOL 0 0 0 re_tok br $l end
+		c '$' i32.eq if
+			p i32.load8_u =d
+			d '\\' i32.eq if
+				p i32.load8_u offset=1 =d
+				d ')' i32.eq d '|' i32.eq i32.or i32.eqz =d
+			end
+			d i32.eqz if K_EOL 0 0 0 re_tok br $l end
+		end
+		c re_char
+	end
+	re_make
+end

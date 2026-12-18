@@ -1,0 +1,590 @@
+# Shared by the posix file tools: metadata, paths, modes, dirs & users. Includes io.wa.
+# Memory past io.wa's: ST & ST2 hold what stat gives, 2304 messages
+include "io.wa"
+
+import func wstat "waxos" "stat" p:i32 n:i32 follow:i32 res:i32 -> i32
+import func wfstat "waxos" "fstat" fd:i32 res:i32 -> i32
+import func wchmod "waxos" "chmod" p:i32 n:i32 mode:i32 -> i32
+import func wchown "waxos" "chown" p:i32 n:i32 uid:i32 gid:i32 follow:i32 -> i32
+import func umask "waxos" "umask" mask:i32 -> i32
+import func wmkfifo "waxos" "mkfifo" p:i32 n:i32 mode:i32 -> i32
+import func wstatvfs "waxos" "statvfs" p:i32 n:i32 res:i32 -> i32
+import func path_create_directory "wasi_snapshot_preview1" "path_create_directory" dir:i32 p:i32 n:i32 -> i32
+import func path_remove_directory "wasi_snapshot_preview1" "path_remove_directory" dir:i32 p:i32 n:i32 -> i32
+import func path_unlink_file "wasi_snapshot_preview1" "path_unlink_file" dir:i32 p:i32 n:i32 -> i32
+import func path_rename "wasi_snapshot_preview1" "path_rename" d1:i32 p1:i32 n1:i32 d2:i32 p2:i32 n2:i32 -> i32
+import func path_link "wasi_snapshot_preview1" "path_link" d1:i32 flags:i32 p1:i32 n1:i32 d2:i32 p2:i32 n2:i32 -> i32
+import func path_symlink "wasi_snapshot_preview1" "path_symlink" p1:i32 n1:i32 d:i32 p2:i32 n2:i32 -> i32
+import func path_readlink "wasi_snapshot_preview1" "path_readlink" d:i32 p:i32 n:i32 buf:i32 len:i32 res:i32 -> i32
+import func path_filestat_set_times "wasi_snapshot_preview1" "path_filestat_set_times" d:i32 flags:i32 p:i32 n:i32 at:i64 mt:i64 fst:i32 -> i32
+
+# A stat is 80 bytes: dev i64 0, ino i64 8, mode 16, nlink 20, uid 24, gid 28, size i64 32,
+# atime mtime ctime i64 ns 40 48 56, blocks of 512 i64 64, a device's number i64 72.
+# Read them with load offset=N
+const ST 1152
+const ST2 1232
+# the kinds in a mode, under S_IFMT
+const S_IFMT 61440
+const S_IFIFO 4096
+const S_IFCHR 8192
+const S_IFDIR 16384
+const S_IFBLK 24576
+const S_IFREG 32768
+const S_IFLNK 40960
+const S_IFSOCK 49152
+
+data e_exist at=2304 "file exists\0"
+data e_notempty at=2320 "directory not empty\0"
+data e_perm at=2344 "operation not permitted\0"
+data e_inval at=2368 "invalid argument\0"
+data e_loop at=2388 "too many symbolic links\0"
+data e_xdev at=2412 "cross-device link\0"
+data e_busy at=2432 "resource busy\0"
+data e_nospc at=2448 "no space left on device\0"
+data permc at=2472 "rwxrwxrwx"
+data f_passwd at=2484 "/etc/passwd\0"
+data f_group at=2496 "/etc/group\0"
+data dot at=2508 ".\0"
+data dotdot at=2512 "..\0"
+
+# Metadata
+
+# path p's stat at buf: 0 or an errno. With follow 0 a symlink is itself
+func statto p:i32 follow:i32 buf:i32 -> i32
+	p p strlen follow buf wstat
+end
+
+func stat p:i32 follow:i32 -> i32 p follow ST statto end
+
+# the kind of file in the stat at b, as S_IF..
+func kind b:i32 -> i32 b i32.load offset=16 S_IFMT i32.and end
+
+func isdir b:i32 -> i32 b kind S_IFDIR i32.eq end
+
+# whether path p is a dir, following symlinks
+func dirp p:i32 -> i32
+	p 1 ST2 statto if 0 return end
+	ST2 isdir
+end
+
+# whether the stats at a & b are of the same file
+func samefile a:i32 b:i32 -> i32
+	a i64.load b i64.load i64.eq a i64.load offset=8 b i64.load offset=8 i64.eq i32.and
+end
+
+# Errors
+
+func errmsg e:i32 -> i32
+	e 20 i32.eq if 2304 return end
+	e 55 i32.eq if 2320 return end
+	e 63 i32.eq if 2344 return end
+	e 28 i32.eq if 2368 return end
+	e 32 i32.eq if 2388 return end
+	e 75 i32.eq if 2412 return end
+	e 10 i32.eq if 2432 return end
+	e 51 i32.eq if 2448 return end
+	0
+end
+
+# "tool: name: why" for errno e, & the status becomes 1. Knows more errnos than fail
+func ffail name:i32 e:i32
+	local m:i32
+	e errmsg :=m
+	if
+		flush
+		2 tool puts 2 259 2 write drop 2 name puts 2 259 2 write drop 2 m puts 2 newline
+		1 =status
+		return
+	end
+	name e fail
+end
+
+# Paths
+
+# a & b joined with one / between, in new memory
+func join a:i32 b:i32 -> i32
+	local n:i32 m:i32 r:i32
+	a strlen =n
+	b strlen =m
+	n m i32.add 2 i32.add alloc =r
+	r a n memory.copy
+	n if
+		a n 1 i32.sub i32.add i32.load8_u '/' i32.ne if r n i32.add '/' i32.store8 inc n end
+	end
+	r n i32.add b m memory.copy
+	r
+end
+
+# the last name in path p, less /s at its end, in new memory. A path of all /s gives "/"
+func lastname p:i32 -> i32
+	local n:i32 s:i32 r:i32
+	p strlen =n
+	while n 1 i32.gt_s p n 1 i32.sub i32.add i32.load8_u '/' i32.eq i32.and do n 1 i32.sub =n end
+	n =s
+	while s 0 i32.gt_s if -> i32 p s 1 i32.sub i32.add i32.load8_u '/' i32.ne else 0 end do s 1 i32.sub =s end
+	s n i32.eq n 0 i32.ne i32.and if n 1 i32.sub =s end
+	n s i32.sub 1 i32.add alloc =r
+	r p s i32.add n s i32.sub memory.copy
+	r
+end
+
+# a copy of the text at p, in new memory
+func strdup p:i32 -> i32
+	local n:i32 r:i32
+	p strlen =n
+	n 1 i32.add alloc =r
+	r p n memory.copy
+	r
+end
+
+# Changes
+
+func mkdir p:i32 -> i32 CWD p p strlen path_create_directory end
+func rmdir p:i32 -> i32 CWD p p strlen path_remove_directory end
+func unlink p:i32 -> i32 CWD p p strlen path_unlink_file end
+func rename a:i32 b:i32 -> i32 CWD a a strlen CWD b b strlen path_rename end
+func chmod p:i32 mode:i32 -> i32 p p strlen mode wchmod end
+# a new name b for file a; with follow a symlink at a is followed
+func link a:i32 b:i32 follow:i32 -> i32 CWD follow a a strlen CWD b b strlen path_link end
+func symlink target:i32 p:i32 -> i32 target target strlen CWD p p strlen path_symlink end
+
+# what symlink p holds, in new memory, or 0 with the errno at 8
+func readlink p:i32 -> i32
+	local r:i32 e:i32
+	4097 alloc =r
+	CWD p p strlen r 4096 12 path_readlink :=e
+	if 8 e i32.store 0 return end
+	r 12 i32.load i32.add 0 i32.store8
+	r
+end
+
+# sets path p's times in ns; fst says which, as WASI's: 1 atime given, 2 atime now, 4 mtime given, 8 mtime now
+func utimes p:i32 at:i64 mt:i64 fst:i32 follow:i32 -> i32
+	CWD follow p p strlen at mt fst path_filestat_set_times
+end
+
+# makes dir p & those above it that aren't there. Gives 0 or an errno
+func mkdirs p:i32 -> i32
+	local n:i32 i:i32 c:i32 e:i32
+	p strlen =n
+	1 =i
+	while i n i32.le_s do
+		p i i32.add i32.load8_u :=c
+		c '/' i32.eq c i32.eqz i32.or if
+			p i i32.add 0 i32.store8
+			p dirp i32.eqz if
+				p mkdir =e
+				e if e 20 i32.ne if p i i32.add c i32.store8 e return end end
+			end
+			p i i32.add c i32.store8
+		end
+		inc i
+	end
+	0
+end
+
+# copies the bytes of file a to b, which is made or emptied. Gives 0 or an errno
+func copyfile a:i32 b:i32 -> i32
+	local in:i32 out:i32 e:i32 n:i32
+	a 0 open :=in
+	-1 i32.eq if 8 i32.load return end
+	CWD 1 b b strlen 9 i64.const 64 i64.const 0 0 8 path_open :=e
+	if in fd_close drop e return end
+	8 i32.load =out
+	block $end
+		loop $l
+			0 BUF i32.store
+			4 BUFLEN i32.store
+			in 0 1 8 fd_read :=e
+			br_if $end
+			8 i32.load :=n
+			i32.eqz br_if $end
+			out BUF n write :=e
+			br_if $end
+			br $l
+		end
+	end
+	in fd_close drop
+	out fd_close drop
+	e
+end
+
+# Dirs
+
+# The names in dir p but . & .., unsorted: a list, the count then pointers to each name.
+# 0 when it can't be read, with the errno at 8
+func dirnames p:i32 -> i32
+	local fd:i32 e:i32 used:i32 q:i32 stop:i32 n:i32 cookie:i64 list:i32 cap:i32 cnt:i32 new:i32 s:i32
+	p 2 open :=fd
+	-1 i32.eq if 0 return end
+	64 =cap
+	cap 1 i32.add 4 i32.mul alloc =list
+	block $done
+	loop $more
+		fd BUF BUFLEN cookie 8 fd_readdir :=e
+		if fd fd_close drop 8 e i32.store 0 return end
+		8 i32.load =used
+		BUF =q
+		BUF used i32.add =stop
+		block $out
+		loop $ent
+			q 24 i32.add stop i32.gt_u br_if $out
+			q 16 i32.add i32.load =n
+			q 24 i32.add n i32.add stop i32.gt_u br_if $out
+			q i64.load =cookie
+			# skips . & ..
+			block $skip
+				n 1 i32.eq q 24 i32.add i32.load8_u '.' i32.eq i32.and br_if $skip
+				n 2 i32.eq q 24 i32.add i32.load16_u 11822 i32.eq i32.and br_if $skip
+				cnt cap i32.eq if
+					cap 2 i32.mul =cap
+					cap 1 i32.add 4 i32.mul alloc =new
+					new list cnt 1 i32.add 4 i32.mul memory.copy
+					new =list
+				end
+				n 1 i32.add alloc =s
+				s q 24 i32.add n memory.copy
+				inc cnt
+				list cnt 4 i32.mul i32.add s i32.store
+			end
+			q 24 i32.add n i32.add =q
+			br $ent
+		end
+		end
+		used BUFLEN i32.lt_u br_if $done
+		br $more
+	end
+	end
+	fd fd_close drop
+	list cnt i32.store
+	list
+end
+
+# sorts n pointers to text at v by the bytes of the text
+func sortstrs v:i32 n:i32
+	local gap:i32 i:i32 j:i32 t:i32
+	n 2 i32.div_s =gap
+	while gap do
+		gap =i
+		for i n do
+			v i 4 i32.mul i32.add i32.load =t
+			i =j
+			block $ins
+			loop $l
+				j gap i32.lt_s br_if $ins
+				v j gap i32.sub 4 i32.mul i32.add i32.load t strcmp 0 i32.le_s br_if $ins
+				v j 4 i32.mul i32.add v j gap i32.sub 4 i32.mul i32.add i32.load i32.store
+				j gap i32.sub =j
+				br $l
+			end
+			end
+			v j 4 i32.mul i32.add t i32.store
+		end
+		gap 2 i32.div_s =gap
+	end
+end
+
+# Modes
+
+# writes the 10 letters ls -l shows for mode m at out: the kind, then rwx for each of user, group, other
+func modestr m:i32 out:i32
+	local i:i32 k:i32 c:i32
+	m S_IFMT i32.and =k
+	'-' =c
+	k S_IFDIR i32.eq if 'd' =c end
+	k S_IFLNK i32.eq if 'l' =c end
+	k S_IFIFO i32.eq if 'p' =c end
+	k S_IFCHR i32.eq if 'c' =c end
+	k S_IFBLK i32.eq if 'b' =c end
+	k S_IFSOCK i32.eq if 's' =c end
+	out c i32.store8
+	for i 9 do
+		out i i32.add 1 i32.add
+		m 8 i i32.sub i32.shr_u 1 i32.and if -> i32 2472 i i32.add i32.load8_u else '-' end
+		i32.store8
+	end
+	m 2048 i32.and if out 3 i32.add m 64 i32.and if -> i32 's' else 'S' end i32.store8 end
+	m 1024 i32.and if out 6 i32.add m 8 i32.and if -> i32 's' else 'S' end i32.store8 end
+	m 512 i32.and if out 9 i32.add m 1 i32.and if -> i32 't' else 'T' end i32.store8 end
+end
+
+# The mode that mode text s makes of mode old, as chmod takes it: octal, or symbolic clauses like
+# u+x,go-w,a=rX,g=u. isdir is for X. Gives -1 when s is bad
+func parsemode s:i32 old:i32 isdir:i32 -> i32
+	local m:i32 c:i32 who:i32 op:i32 perm:i32 mask:i32 v:i32 any:i32
+	s i32.load8_u '0' i32.sub 8 i32.lt_u if
+		while s i32.load8_u :=c do
+			c '0' i32.sub 8 i32.ge_u if -1 return end
+			v 8 i32.mul c '0' i32.sub i32.add =v
+			v 4095 i32.gt_u if -1 return end
+			inc s
+		end
+		v return
+	end
+	old 4095 i32.and =m
+	0 umask :=mask umask drop
+	loop $clause
+		0 =who
+		loop $w
+			s i32.load8_u =c
+			c 'u' i32.eq if who 2496 i32.or =who inc s br $w end
+			c 'g' i32.eq if who 1080 i32.or =who inc s br $w end
+			c 'o' i32.eq if who 519 i32.or =who inc s br $w end
+			c 'a' i32.eq if who 4095 i32.or =who inc s br $w end
+		end
+		0 =any
+		loop $o
+			s i32.load8_u =op
+			op '+' i32.eq op '-' i32.eq i32.or op '=' i32.eq i32.or if
+				1 =any
+				inc s
+				0 =perm
+				loop $p
+					s i32.load8_u =c
+					c 'r' i32.eq if perm 292 i32.or =perm inc s br $p end
+					c 'w' i32.eq if perm 146 i32.or =perm inc s br $p end
+					c 'x' i32.eq if perm 73 i32.or =perm inc s br $p end
+					c 'X' i32.eq if
+						isdir m 73 i32.and i32.or if perm 73 i32.or =perm end
+						inc s br $p
+					end
+					c 's' i32.eq if perm 3072 i32.or =perm inc s br $p end
+					c 't' i32.eq if perm 512 i32.or =perm inc s br $p end
+					# u g o copy what that class has now, to each class
+					c 'u' i32.eq if perm m 6 i32.shr_u 7 i32.and 73 i32.mul i32.or =perm inc s br $p end
+					c 'g' i32.eq if perm m 3 i32.shr_u 7 i32.and 73 i32.mul i32.or =perm inc s br $p end
+					c 'o' i32.eq if perm m 7 i32.and 73 i32.mul i32.or =perm inc s br $p end
+				end
+				# with no who, it's as a, less what the umask takes off
+				who if -> i32 perm who i32.and else perm mask -1 i32.xor i32.and end =perm
+				op '=' i32.eq if
+					who if -> i32 who else 4095 end =v
+					# = leaves a dir's set-uid & set-gid be
+					isdir if v 3072 -1 i32.xor i32.and =v end
+					m v -1 i32.xor i32.and =m
+				end
+				op '-' i32.eq if m perm -1 i32.xor i32.and =m else m perm i32.or =m end
+				br $o
+			end
+		end
+		any i32.eqz if -1 return end
+		s i32.load8_u ',' i32.eq if inc s br $clause end
+	end
+	s i32.load8_u if -1 return end
+	m
+end
+
+# Users & groups, from /etc/passwd & /etc/group: name:x:id:..
+
+global pwtext mut i32
+global pwlen mut i32
+global grtext mut i32
+global grlen mut i32
+
+# the text of /etc/passwd (grp 0) or /etc/group (1), read once. Its length is at 8
+func idfile grp:i32 -> i32
+	local fd:i32 t:i32 n:i32
+	grp if -> i32 grtext else pwtext end =t
+	t i32.eqz if
+		grp if -> i32 2496 else 2484 end 0 open :=fd
+		0 i32.ge_s if
+			fd slurp =n
+			n 0 i32.lt_s if 0 =n end
+			slurped =t
+			fd fd_close drop
+		else
+			# none: an empty text, so it's not looked for again
+			1 alloc =t
+		end
+		grp if t =grtext n =grlen else t =pwtext n =pwlen end
+	end
+	8 grp if -> i32 grlen else pwlen end i32.store
+	t
+end
+
+# Looks up an entry: by name when name isn't 0, giving its id or -1; else by id, giving its name in
+# new memory or 0
+func idlook grp:i32 name:i32 id:i32 -> i32
+	local t:i32 stop:i32 p:i32 ns:i32 ne:i32 f:i32 v:i32 r:i32 nl:i32
+	grp idfile =t
+	t 8 i32.load i32.add =stop
+	t =p
+	while p stop i32.lt_u do
+		p =ns
+		while p stop i32.lt_u if -> i32 p i32.load8_u ':' i32.ne p i32.load8_u 10 i32.ne i32.and else 0 end do inc p end
+		p =ne
+		# on to the third field
+		0 =f
+		while p stop i32.lt_u if -> i32 p i32.load8_u 10 i32.ne f 2 i32.lt_s i32.and else 0 end do
+			p i32.load8_u ':' i32.eq if inc f end
+			inc p
+		end
+		-1 =v
+		f 2 i32.eq if
+			0 =v
+			while p stop i32.lt_u if -> i32 p i32.load8_u '0' i32.sub 10 i32.lt_u else 0 end do
+				v 10 i32.mul p i32.load8_u '0' i32.sub i32.add =v
+				inc p
+			end
+		end
+		name if
+			ne ns i32.sub =nl
+			nl name strlen i32.eq if
+				ns name nl memcmp i32.eqz v 0 i32.ge_s i32.and if v return end
+			end
+		else
+			v id i32.eq if
+				ne ns i32.sub 1 i32.add alloc =r
+				r ns ne ns i32.sub memory.copy
+				r return
+			end
+		end
+		while p stop i32.lt_u if -> i32 p i32.load8_u 10 i32.ne else 0 end do inc p end
+		inc p
+	end
+	name if -> i32 -1 else 0 end
+end
+
+func memcmp a:i32 b:i32 n:i32 -> i32
+	local i:i32
+	for i n do
+		a i i32.add i32.load8_u b i i32.add i32.load8_u i32.ne if 1 return end
+	end
+	0
+end
+
+# the id for user or group name, or for a number as it is; -1 when there's none
+func nameid name:i32 grp:i32 -> i32
+	local v:i64
+	name num =v
+	numok v i64.const 0 i64.ge_s i32.and if v i32.wrap_i64 return end
+	grp name 0 idlook
+end
+
+# the name of user or group id, or 0
+func idname id:i32 grp:i32 -> i32 grp 0 id idlook end
+
+data root at=2516 "/\0"
+
+# a then b, in new memory
+func cat2 a:i32 b:i32 -> i32
+	local n:i32 m:i32 r:i32
+	a strlen =n
+	b strlen =m
+	n m i32.add 1 i32.add alloc =r
+	r a n memory.copy
+	r n i32.add b m memory.copy
+	r
+end
+
+# The current dir's path from /, in new memory, found by going up through ..s & looking for each
+# dir in its parent. 0 with the errno at 8
+func getcwd -> i32
+	local cur:i32 up:i32 out:i32 list:i32 i:i32 n:i32 name:i32 e:i32
+	2508 strdup =cur
+	1 alloc =out
+	loop $up
+		cur 1 ST statto :=e if 8 e i32.store 0 return end
+		cur 2512 join =up
+		up 1 ST2 statto :=e if 8 e i32.store 0 return end
+		ST ST2 samefile if
+			out i32.load8_u i32.eqz if 2516 strdup return end
+			out return
+		end
+		up dirnames :=list i32.eqz if 0 return end
+		list i32.load =n
+		1 =i
+		block $found
+			loop $l
+				i n i32.gt_s if 8 44 i32.store 0 return end
+				list i 4 i32.mul i32.add i32.load =name
+				up name join 0 ST2 statto i32.eqz if ST2 ST samefile br_if $found end
+				inc i
+				br $l
+			end
+		end
+		2516 name join out cat2 =out
+		up =cur
+		br $up
+	end
+	0
+end
+
+# Dates, in UTC: waxos has no time zones
+
+# days since 1970-01-01 of a date, m 1..12
+func days y:i64 m:i64 d:i64 -> i64
+	local era:i64 yoe:i64 doy:i64
+	m i64.const 2 i64.le_s if y i64.const 1 i64.sub =y end
+	y i64.const 0 i64.ge_s if -> i64 y else y i64.const 399 i64.sub end i64.const 400 i64.div_s =era
+	y era i64.const 400 i64.mul i64.sub =yoe
+	m i64.const 2 i64.gt_s if -> i64 m i64.const 3 i64.sub else m i64.const 9 i64.add end
+	i64.const 153 i64.mul i64.const 2 i64.add i64.const 5 i64.div_s d i64.add i64.const 1 i64.sub =doy
+	era i64.const 146097 i64.mul
+	yoe i64.const 365 i64.mul i64.add yoe i64.const 4 i64.div_s i64.add yoe i64.const 100 i64.div_s i64.sub
+	doy i64.add i64.const 719468 i64.sub
+end
+
+# the date of a day since 1970: civil sets cy, cm (1..12) & cd
+global cy mut i64
+global cm mut i64
+global cd mut i64
+func civil z:i64
+	local era:i64 doe:i64 yoe:i64 doy:i64 mp:i64
+	z i64.const 719468 i64.add =z
+	z i64.const 0 i64.ge_s if -> i64 z else z i64.const 146096 i64.sub end i64.const 146097 i64.div_s =era
+	z era i64.const 146097 i64.mul i64.sub =doe
+	doe doe i64.const 1460 i64.div_s i64.sub doe i64.const 36524 i64.div_s i64.add doe i64.const 146096 i64.div_s i64.sub
+	i64.const 365 i64.div_s =yoe
+	doe yoe i64.const 365 i64.mul yoe i64.const 4 i64.div_s i64.add yoe i64.const 100 i64.div_s i64.sub i64.sub =doy
+	doy i64.const 5 i64.mul i64.const 2 i64.add i64.const 153 i64.div_s =mp
+	doy mp i64.const 153 i64.mul i64.const 2 i64.add i64.const 5 i64.div_s i64.sub i64.const 1 i64.add =cd
+	mp i64.const 10 i64.lt_s if -> i64 mp i64.const 3 i64.add else mp i64.const 9 i64.sub end =cm
+	yoe era i64.const 400 i64.mul i64.add cm i64.const 2 i64.le_s i64.extend_i32_u i64.add =cy
+end
+
+# the number in the n digits at p, or -1 if one isn't a digit
+func digits p:i32 n:i32 -> i64
+	local v:i64 i:i32 c:i32
+	for i n do
+		p i i32.add i32.load8_u '0' i32.sub :=c
+		10 i32.ge_u if i64.const -1 return end
+		v i64.const 10 i64.mul c i64.extend_i32_u i64.add =v
+	end
+	v
+end
+
+# For -i: writes "tool: msg name? " on stderr & reads a line from stdin. 1 when it starts with y or Y
+func ask msg:i32 name:i32 -> i32
+	local c:i32 first:i32
+	flush
+	2 tool puts 2 259 2 write drop 2 msg puts 2 name puts 2 2524 2 write drop
+	-1 =first
+	block $end
+		loop $l
+			0 NUMBUF i32.store
+			4 1 i32.store
+			0 0 1 8 fd_read br_if $end
+			8 i32.load i32.eqz br_if $end
+			NUMBUF i32.load8_u =c
+			first -1 i32.eq if c =first end
+			c 10 i32.ne br_if $l
+		end
+	end
+	first 'y' i32.eq first 'Y' i32.eq i32.or
+end
+data qmark at=2524 "? "
+
+# the umask, which is left as it was
+func getumask -> i32
+	local m:i32
+	0 umask :=m umask drop
+	m
+end
+
+# whether path p's last name is . or ..
+func isdots p:i32 -> i32
+	local n:i32
+	p lastname =n
+	n 2508 streq n 2512 streq i32.or
+end

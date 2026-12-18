@@ -1,0 +1,842 @@
+# diff [-c|-e|-f|-u|-C n|-U n] [-br] file1 file2: how to change file1 into file2. - is stdin.
+#   (none) lines with < & >, after commands like 3c3     -e an ed script
+#   -f like -e but first change first, not for ed        -c, -u 3 lines of context, -C & -U n lines
+#   -b runs of blanks are the same as each other, & at a line's end as nothing
+# When one is a dir, the file of the other's name in it is used. When both are, the files in them with
+# the same names are compared, & dirs too with -r; names in only one of them are said.
+# Status 0 when they're the same, 1 when they differ, 2 for trouble.
+# Files with a NUL byte are binary: only whether they differ is said. Times are UTC.
+# Lines are matched by Myers' O(ND) algorithm, halving the problem each time so it takes little memory,
+# & the output is a shortest diff
+include "../lib/fs.wa"
+
+data spec at=3072 "bcefruC:U:\0"
+data m_usage1 at=3088 "usage: diff [-c|-e|-f|-u|-C n|-U n] [-br] file1 file2\0"
+data m_only at=3144 "Only in \0"
+data m_sub at=3156 "Common subdirectories: \0"
+data m_and at=3180 " and \0"
+data m_bin at=3188 "Binary files \0"
+data m_differ at=3204 " differ\n\0"
+data m_file at=3216 "File \0"
+data m_isa at=3224 " is a \0"
+data m_while at=3232 " while file \0"
+data m_dir at=3248 "directory\0"
+data m_reg at=3260 "regular file\0"
+data m_fifo at=3276 "fifo\0"
+data m_special at=3284 "special file\0"
+data m_diff at=3300 "diff \0"
+data m_nonl at=3308 "\\ No newline at end of file\n\0"
+data m_stars at=3340 "***************\n\0"
+data m_unedit at=3360 ".\ns/.//\n\0"
+data m_loop at=3372 "directory loop: \0"
+data m_nodash at=3392 "can't look for stdin in a directory\0"
+data m_ednl at=3432 "no newline at the end of \0"
+data days3 at=3460 "SunMonTueWedThuFriSat"
+data months3 at=3484 "JanFebMarAprMayJunJulAugSepOctNovDec"
+
+# What's known of each file: SIDE bytes at SIDES for file 0, then file 1
+const SIDES 1536
+const SIDE 128
+# its path 0, text 4 & length 8, lines 12 & how many 16, whether the last has no newline 20,
+# a byte for each line that's 1 when it's changed 24 (with a 0 before & after),
+# its lines that are in the other file too: their numbers 28, classes 32, how many 36. Its stat is at 40
+macro spath { i32.load }
+macro stext { i32.load offset=4 }
+macro slen { i32.load offset=8 }
+macro slines { i32.load offset=12 }
+macro scount { i32.load offset=16 }
+macro snonl { i32.load offset=20 }
+macro schg { i32.load offset=24 }
+macro snum { i32.load offset=28 }
+macro scls { i32.load offset=32 }
+macro skept { i32.load offset=36 }
+const SSTAT 40
+const A 1536
+const B 1664
+
+# A line is 12 bytes: its text 0, its length 4, its class 8. Lines that are the same have the same class
+
+global bflag mut i32
+global rflag mut i32
+# n for plain, or the option's letter
+global fmt mut i32
+global ctx mut i32
+global differ mut i32
+global trouble mut i32
+# the change blocks, 4 i32s each, & how many: lines h1 up to h2 of file1 become j1 up to j2 of file2.
+# They count from 1, & h2 is h1 - 1 when there are none
+global hunks mut i32
+global nh mut i32
+
+func outi n:i32 n i64.extend_i32_s outnum end
+func out2 n:i64 pad:i32 n 10 2 pad outu end
+func nl 10 putc end
+
+func imax a:i32 b:i32 -> i32 a b a b i32.gt_s select end
+func imin a:i32 b:i32 -> i32 a b a b i32.lt_s select end
+
+func bad p:i32 e:i32
+	p e ffail
+	1 =trouble
+end
+
+# Reading
+
+func isblank c:i32 -> i32 c 32 i32.eq c 9 i32.sub 5 i32.lt_u i32.or end
+
+# splits side s's text into lines
+func split s:i32
+	local p:i32 stop:i32 n:i32 l:i32 q:i32
+	s stext :=p
+	s slen i32.add =stop
+	p =q
+	while q stop i32.lt_u do
+		q i32.load8_u 10 i32.eq if inc n end
+		inc q
+	end
+	s 0 i32.store offset=20
+	q p i32.gt_u if -> i32 q 1 i32.sub i32.load8_u 10 i32.ne else 0 end if inc n s 1 i32.store offset=20 end
+	s n i32.store offset=16
+	n 12 i32.mul alloc =l
+	s l i32.store offset=12
+	s n 2 i32.add alloc 1 i32.add i32.store offset=24
+	while p stop i32.lt_u do
+		p =q
+		while q stop i32.lt_u if -> i32 q i32.load8_u 10 i32.ne else 0 end do inc q end
+		l p i32.store
+		l q p i32.sub i32.store offset=4
+		l 12 i32.add =l
+		q 1 i32.add =p
+	end
+end
+
+# the n bytes at p as -b sees them, put at out: each run of blanks is a space, & there's none at the end.
+# Gives the new length
+func squeeze p:i32 n:i32 out:i32 -> i32
+	local i:i32 m:i32 c:i32 gap:i32
+	for i n do
+		p i i32.add i32.load8_u =c
+		c isblank if 1 =gap
+		else
+			gap if out m i32.add ' ' i32.store8 inc m 0 =gap end
+			out m i32.add c i32.store8
+			inc m
+		end
+	end
+	m
+end
+
+# Gives each line its class, & keeps for the comparing only the lines that are in both files: the others
+# are changed for sure. A class is 24 bytes: text 0, length 4, hash 8, how many in each file 12 & 16,
+# whether it's a last line with no newline 20
+func classify
+	local s:i32 i:i32 n:i32 l:i32 p:i32 len:i32 h:i32 j:i32 nonl:i32 tab:i32 mask:i32 cls:i32 ncls:i32 c:i32 at:i32 buf:i32 other:i32
+	A scount B scount i32.add 1 i32.add =n
+	n 24 i32.mul alloc =cls
+	1 =mask
+	while mask n 2 i32.mul i32.lt_u do mask 1 i32.shl =mask end
+	mask 4 i32.mul alloc =tab
+	mask 1 i32.sub =mask
+	A =s
+	loop $sides
+		bflag if s slen alloc =buf end
+		s scount =n
+		0 =i
+		for i n do
+			s slines i 12 i32.mul i32.add =l
+			l i32.load =p
+			l i32.load offset=4 =len
+			s snonl i 1 i32.add n i32.eq i32.and bflag i32.eqz i32.and =nonl
+			bflag if
+				p len buf squeeze =len
+				buf =p
+				buf len i32.add =buf
+			end
+			nonl 0x811c9dc5 i32.add =h
+			0 =j
+			for j len do h p j i32.add i32.load8_u i32.xor 16777619 i32.mul =h end
+			h h 15 i32.shr_u i32.xor mask i32.and =at
+			block $got
+				loop $probe
+					tab at 4 i32.mul i32.add i32.load :=c
+					i32.eqz if
+						cls ncls 24 i32.mul i32.add =c
+						inc ncls
+						c p i32.store
+						c len i32.store offset=4
+						c h i32.store offset=8
+						c nonl i32.store offset=20
+						tab at 4 i32.mul i32.add c i32.store
+						br $got
+					end
+					c i32.load offset=8 h i32.eq c i32.load offset=4 len i32.eq i32.and
+					c i32.load offset=20 nonl i32.eq i32.and if
+						c i32.load p len memcmp i32.eqz br_if $got
+					end
+					at 1 i32.add mask i32.and =at
+					br $probe
+				end
+			end
+			l c i32.store offset=8
+			c s B i32.eq 4 i32.mul i32.add =c
+			c c i32.load offset=12 1 i32.add i32.store offset=12
+		end
+		s A i32.eq if B =s br $sides end
+	end
+	A =s
+	loop $sides
+		s scount =n
+		n 4 i32.mul alloc =p
+		n 4 i32.mul alloc =j
+		s p i32.store offset=28
+		s j i32.store offset=32
+		s A i32.eq 4 i32.mul =other
+		0 =len
+		0 =i
+		for i n do
+			s slines i 12 i32.mul i32.add i32.load offset=8 =c
+			c other i32.add i32.load offset=12 if
+				p len 4 i32.mul i32.add i i32.store
+				j len 4 i32.mul i32.add c i32.store
+				inc len
+			else
+				s schg i i32.add 1 i32.store8
+			end
+		end
+		s len i32.store offset=36
+		s A i32.eq if B =s br $sides end
+	end
+end
+
+# Comparing. It's on the kept lines: x counts file1's, y file2's, & d = x - y is a diagonal
+
+global xv mut i32
+global yv mut i32
+# the furthest x on each diagonal, forwards from the start & backwards from the end
+global fd mut i32
+global bd mut i32
+# the middle of the path, as mid finds it
+global midx mut i32
+global midy mut i32
+
+macro at4 v i { @v @i 4 i32.mul i32.add }
+
+func same x:i32 y:i32 -> i32 at4 xv x i32.load at4 yv y i32.load i32.eq end
+
+# finds a point on a shortest path from (xo,yo) to (xl,yl), by going from both ends till they meet
+func mid xo:i32 xl:i32 yo:i32 yl:i32
+	local dmin:i32 dmax:i32 fmid:i32 bmid:i32 fmin:i32 fmax:i32 bmin:i32 bmax:i32 odd:i32 d:i32 lo:i32 hi:i32 x:i32 y:i32
+	xo yl i32.sub =dmin
+	xl yo i32.sub =dmax
+	xo yo i32.sub :=fmid :=fmin =fmax
+	xl yl i32.sub :=bmid :=bmin =bmax
+	fmid bmid i32.sub 1 i32.and =odd
+	at4 fd fmid xo i32.store
+	at4 bd bmid xl i32.store
+	loop $cost
+		fmin dmin i32.gt_s if fmin 1 i32.sub =fmin at4 fd { fmin 1 i32.sub } -1 i32.store else inc fmin end
+		fmax dmax i32.lt_s if inc fmax at4 fd { fmax 1 i32.add } -1 i32.store else fmax 1 i32.sub =fmax end
+		fmax =d
+		while d fmin i32.ge_s do
+			at4 fd { d 1 i32.sub } i32.load =lo
+			at4 fd { d 1 i32.add } i32.load =hi
+			lo hi i32.lt_s if -> i32 hi else lo 1 i32.add end =x
+			x d i32.sub =y
+			while x xl i32.lt_s y yl i32.lt_s i32.and if -> i32 x y same else 0 end do inc x inc y end
+			at4 fd d x i32.store
+			odd bmin d i32.le_s i32.and d bmax i32.le_s i32.and if
+				at4 bd d i32.load x i32.le_s if x =midx y =midy return end
+			end
+			d 2 i32.sub =d
+		end
+		bmin dmin i32.gt_s if bmin 1 i32.sub =bmin at4 bd { bmin 1 i32.sub } 0x7fffffff i32.store else inc bmin end
+		bmax dmax i32.lt_s if inc bmax at4 bd { bmax 1 i32.add } 0x7fffffff i32.store else bmax 1 i32.sub =bmax end
+		bmax =d
+		while d bmin i32.ge_s do
+			at4 bd { d 1 i32.sub } i32.load =lo
+			at4 bd { d 1 i32.add } i32.load =hi
+			lo hi i32.lt_s if -> i32 lo else hi 1 i32.sub end =x
+			x d i32.sub =y
+			while x xo i32.gt_s y yo i32.gt_s i32.and if -> i32 x 1 i32.sub y 1 i32.sub same else 0 end do
+				x 1 i32.sub =x
+				y 1 i32.sub =y
+			end
+			at4 bd d x i32.store
+			odd i32.eqz fmin d i32.le_s i32.and d fmax i32.le_s i32.and if
+				x at4 fd d i32.load i32.le_s if x =midx y =midy return end
+			end
+			d 2 i32.sub =d
+		end
+		br $cost
+	end
+end
+
+# marks kept line i of side s as changed
+func mark s:i32 i:i32
+	s schg at4 { s snum } i i32.load i32.add 1 i32.store8
+end
+
+# marks the changes between lines xo up to xl & yo up to yl
+func compare xo:i32 xl:i32 yo:i32 yl:i32
+	local x:i32 y:i32
+	loop $l
+		while xo xl i32.lt_s yo yl i32.lt_s i32.and if -> i32 xo yo same else 0 end do inc xo inc yo end
+		while xo xl i32.lt_s yo yl i32.lt_s i32.and if -> i32 xl 1 i32.sub yl 1 i32.sub same else 0 end do
+			xl 1 i32.sub =xl
+			yl 1 i32.sub =yl
+		end
+		xo xl i32.eq if
+			while yo yl i32.lt_s do B yo mark inc yo end
+			return
+		end
+		yo yl i32.eq if
+			while xo xl i32.lt_s do A xo mark inc xo end
+			return
+		end
+		xo xl yo yl mid
+		midx =x
+		midy =y
+		xo x yo y compare
+		x =xo
+		y =yo
+		br $l
+	end
+end
+
+# A change can often slide, as when a function's added between others like it. This moves each as far
+# down as it goes, joining those that meet, or back to where it lines up with a change in the other file
+func slide s:i32 o:i32
+	local chg:i32 och:i32 l:i32 end_:i32 i:i32 j:i32 start:i32 run:i32 cor:i32
+	s schg =chg
+	o schg =och
+	s scount =end_
+	s slines =l
+	macro ch i { chg @i i32.add i32.load8_u }
+	macro oc { och j i32.add i32.load8_u }
+	macro setch i v { chg @i i32.add @v i32.store8 }
+	macro cls i { l @i 12 i32.mul i32.add i32.load offset=8 }
+	loop $next
+		# to the next change, with j kept at the line of the other file that matches line i
+		while i end_ i32.lt_s if -> i32 ch i i32.eqz else 0 end do
+			while oc do inc j end
+			inc j
+			inc i
+		end
+		i end_ i32.eq if return end
+		i =start
+		while ch i do inc i end
+		while oc do inc j end
+		loop $again
+			i start i32.sub =run
+			while start 0 i32.gt_s if -> i32 cls { start 1 i32.sub } cls { i 1 i32.sub } i32.eq else 0 end do
+				start 1 i32.sub =start
+				setch start 1
+				i 1 i32.sub =i
+				setch i 0
+				while ch { start 1 i32.sub } do start 1 i32.sub =start end
+				j 1 i32.sub =j
+				while oc do j 1 i32.sub =j end
+			end
+			och j i32.add 1 i32.sub i32.load8_u if -> i32 i else end_ end =cor
+			while i end_ i32.ne if -> i32 cls start cls i i32.eq else 0 end do
+				setch start 0
+				inc start
+				setch i 1
+				inc i
+				while ch i do inc i end
+				inc j
+				while oc do i =cor inc j end
+			end
+			run i start i32.sub i32.ne br_if $again
+		end
+		while cor i i32.lt_s do
+			start 1 i32.sub =start
+			setch start 1
+			i 1 i32.sub =i
+			setch i 0
+			j 1 i32.sub =j
+			while oc do j 1 i32.sub =j end
+		end
+		br $next
+	end
+end
+
+# finds the changes between the two sides & lists them in hunks
+func match_
+	local n:i32 i:i32 j:i32 na:i32 nb:i32 ca:i32 cb:i32 h:i32 cap:i32 new:i32
+	classify
+	A scls =xv
+	B scls =yv
+	A skept B skept i32.add 3 i32.add =n
+	n 4 i32.mul alloc B skept 1 i32.add 4 i32.mul i32.add =fd
+	n 4 i32.mul alloc B skept 1 i32.add 4 i32.mul i32.add =bd
+	0 A skept 0 B skept compare
+	A B slide
+	B A slide
+	A scount =na
+	B scount =nb
+	A schg =ca
+	B schg =cb
+	0 =nh
+	0 =hunks
+	while i na i32.lt_s j nb i32.lt_s i32.or do
+		ca i i32.add i32.load8_u cb j i32.add i32.load8_u i32.or if
+			nh cap i32.eq if
+				cap 2 i32.mul 16 i32.add =cap
+				cap 16 i32.mul alloc =new
+				new hunks nh 16 i32.mul memory.copy
+				new =hunks
+			end
+			hunks nh 16 i32.mul i32.add =h
+			inc nh
+			h i 1 i32.add i32.store
+			while ca i i32.add i32.load8_u do inc i end
+			h i i32.store offset=4
+			h j 1 i32.add i32.store offset=8
+			while cb j i32.add i32.load8_u do inc j end
+			h j i32.store offset=12
+		else
+			inc i
+			inc j
+		end
+	end
+end
+
+# Output
+
+macro h1 { i32.load }
+macro h2 { i32.load offset=4 }
+macro j1 { i32.load offset=8 }
+macro j2 { i32.load offset=12 }
+func hunk k:i32 -> i32 hunks k 16 i32.mul i32.add end
+# whether hunk h takes lines out of file1, & puts some of file2's in
+func takes h:i32 -> i32 h h1 h h2 i32.le_s end
+func puts_ h:i32 -> i32 h j1 h j2 i32.le_s end
+
+# lines a up to b of side s, each after the text at pre
+func lines s:i32 a:i32 b:i32 pre:i32
+	local l:i32
+	while a b i32.le_s do
+		s slines a 1 i32.sub 12 i32.mul i32.add =l
+		pre i32.load8_u if pre outs end
+		l i32.load l i32.load offset=4 putn
+		nl
+		a s scount i32.eq s snonl i32.and fmt 'e' i32.ne i32.and fmt 'f' i32.ne i32.and if 3308 outs end
+		inc a
+	end
+end
+
+data p_less at=3528 "< \0"
+data p_more at=3532 "> \0"
+data p_same at=3536 "  \0"
+data p_chg at=3540 "! \0"
+data p_del at=3544 "- \0"
+data p_add at=3548 "+ \0"
+data p_usame at=3552 " \0"
+data p_udel at=3556 "-\0"
+data p_uadd at=3560 "+\0"
+data p_none at=3564 "\0"
+
+# a,b or just b when there's no more than one
+func range a:i32 b:i32
+	a b i32.lt_s if a outi ',' putc end
+	b outi
+end
+
+func normal
+	local k:i32 h:i32
+	for k nh do
+		k hunk =h
+		h takes i32.eqz if h h2 outi 'a' putc h j1 h j2 range
+		else h puts_ i32.eqz then h h1 h h2 range 'd' putc h j2 outi
+		else h h1 h h2 range 'c' putc h j1 h j2 range end
+		nl
+		A h h1 h h2 3528 lines
+		h takes h puts_ i32.and if '-' putc '-' putc '-' putc nl end
+		B h j1 h j2 3532 lines
+	end
+end
+
+# the new lines of h for ed, then the . that ends them. A line that's just a . would end them early, so
+# it's put in as .. & changed to . by a command
+func edlines h:i32
+	local i:i32 l:i32 open_:i32
+	1 =open_
+	h j1 =i
+	while i h j2 i32.le_s do
+		open_ i32.eqz if 'a' putc nl 1 =open_ end
+		B slines i 1 i32.sub 12 i32.mul i32.add =l
+		fmt 'e' i32.eq l i32.load offset=4 1 i32.eq i32.and if -> i32 l i32.load i32.load8_u '.' i32.eq else 0 end if
+			'.' putc '.' putc nl
+			3360 outs
+			0 =open_
+		else
+			B i i 3564 lines
+		end
+		inc i
+	end
+	open_ if '.' putc nl end
+end
+
+# -e is for ed, last change first. -f is the same the other way round, with "c1 2" for "1,2c"
+func edscript
+	local k:i32 h:i32 c:i32 e:i32
+	fmt 'e' i32.eq =e
+	for k nh do
+		e if -> i32 nh k i32.sub 1 i32.sub else k end hunk =h
+		h takes i32.eqz if 'a' =c
+		else h puts_ i32.eqz if -> i32 'd' else 'c' end =c end
+		e i32.eqz if c putc end
+		c 'a' i32.eq if h h2 outi
+		else e then h h1 h h2 range
+		else
+			h h1 outi
+			h h1 h h2 i32.lt_s if ' ' putc h h2 outi end
+		end
+		e if c putc end
+		nl
+		c 'd' i32.ne if h edlines end
+	end
+end
+
+# the line for side s at the top of -c & -u: the mark, path & time
+func heading mark_:i32 s:i32
+	local t:i64 ns:i64 d:i64 r:i64
+	mark_ 3 putn
+	' ' putc
+	s spath outs
+	s i64.load offset=88 =t
+	t i64.const 1000000000 i64.rem_s =ns
+	t i64.const 1000000000 i64.div_s =t
+	ns i64.const 0 i64.lt_s if ns i64.const 1000000000 i64.add =ns t i64.const 1 i64.sub =t end
+	t i64.const 86400 i64.rem_s =r
+	t i64.const 86400 i64.div_s =d
+	r i64.const 0 i64.lt_s if r i64.const 86400 i64.add =r d i64.const 1 i64.sub =d end
+	d civil
+	fmt 'u' i32.eq if
+		9 putc
+		cy 10 4 '0' outu
+		'-' putc
+		cm '0' out2
+		'-' putc
+		cd '0' out2
+		' ' putc
+	else
+		' ' putc
+		# 1970-01-01 was a Thursday
+		3460 d i64.const 7 i64.rem_s i64.const 11 i64.add i64.const 7 i64.rem_s i32.wrap_i64 3 i32.mul i32.add 3 putn
+		' ' putc
+		3484 cm i32.wrap_i64 1 i32.sub 3 i32.mul i32.add 3 putn
+		' ' putc
+		cd ' ' out2
+		' ' putc
+	end
+	r i64.const 3600 i64.div_s '0' out2
+	':' putc
+	r i64.const 3600 i64.rem_s i64.const 60 i64.div_s '0' out2
+	':' putc
+	r i64.const 60 i64.rem_s '0' out2
+	fmt 'u' i32.eq if
+		'.' putc
+		ns 10 9 '0' outu
+		3568 outs
+	else
+		' ' putc
+		cy 10 4 ' ' outu
+	end
+	nl
+end
+data m_utc at=3568 " +0000\0"
+data m_3minus at=3576 "---"
+data m_3plus at=3580 "+++"
+data m_3star at=3584 "***"
+data m_endstar at=3588 " ****\n\0"
+data m_enddash at=3596 " ----\n\0"
+
+# a hunk's lines in one file for -u: the first & how many, or just the first when there's one
+func urange a:i32 b:i32
+	b a i32.lt_s if a 1 i32.sub outi ',' putc '0' putc return end
+	a outi
+	a b i32.ne if ',' putc b a i32.sub 1 i32.add outi end
+end
+
+func uhunk k:i32 g:i32 s1:i32 e1:i32 s2:i32 e2:i32
+	local h:i32
+	'@' putc '@' putc ' ' putc '-' putc
+	s1 e1 urange
+	' ' putc '+' putc
+	s2 e2 urange
+	' ' putc '@' putc '@' putc nl
+	while k g i32.le_s do
+		k hunk =h
+		A s1 h h1 1 i32.sub 3552 lines
+		A h h1 h h2 3556 lines
+		B h j1 h j2 3560 lines
+		h h2 1 i32.add =s1
+		inc k
+	end
+	A s1 e1 3552 lines
+end
+
+# side s's half of a -c hunk: lines a up to b, the changed ones marked with one, or with ! when
+# the other file has lines there too. Just the range when this file has none that changed
+func half s:i32 k:i32 g:i32 a:i32 b:i32 one:i32
+	local i:i32 any:i32 h:i32 off:i32 c1:i32 c2:i32
+	# file2's lines are 8 bytes on in a hunk
+	s B i32.eq 8 i32.mul =off
+	k =i
+	while i g i32.le_s do
+		i hunk off i32.add =h
+		h i32.load h i32.load offset=4 i32.le_s if 1 =any end
+		inc i
+	end
+	any i32.eqz if return end
+	while k g i32.le_s do
+		k hunk =h
+		h off i32.add i32.load =c1
+		h off i32.add i32.load offset=4 =c2
+		s a c1 1 i32.sub 3536 lines
+		s c1 c2 h takes h puts_ i32.and if -> i32 3540 else one end lines
+		c2 1 i32.add =a
+		inc k
+	end
+	s a b 3536 lines
+end
+
+func chunk k:i32 g:i32 s1:i32 e1:i32 s2:i32 e2:i32
+	3340 outs
+	3584 3 putn ' ' putc
+	s1 e1 range
+	3588 outs
+	A k g s1 e1 3544 half
+	3576 3 putn ' ' putc
+	s2 e2 range
+	3596 outs
+	B k g s2 e2 3548 half
+end
+
+# -c & -u: changes with no more than 2*ctx lines between them go in one hunk
+func context
+	local k:i32 g:i32 a:i32 b:i32 s1:i32 e1:i32 s2:i32 e2:i32 u:i32
+	fmt 'u' i32.eq =u
+	u if -> i32 3576 else 3584 end A heading
+	u if -> i32 3580 else 3576 end B heading
+	while k nh i32.lt_s do
+		k =g
+		while g 1 i32.add nh i32.lt_s if -> i32
+			g 1 i32.add hunk h1 g hunk h2 i32.sub 1 i32.sub ctx 2 i32.mul i32.le_s
+		else 0 end do inc g end
+		k hunk =a
+		g hunk =b
+		a h1 ctx i32.sub 1 imax =s1
+		b h2 ctx i32.add A scount imin =e1
+		a j1 ctx i32.sub 1 imax =s2
+		b j2 ctx i32.add B scount imin =e2
+		u if k g s1 e1 s2 e2 uhunk else k g s1 e1 s2 e2 chunk end
+		g 1 i32.add =k
+	end
+end
+
+# Files
+
+# what kind of file the stat at b is of, as text
+func kindtext b:i32 -> i32
+	b kind S_IFDIR i32.eq if 3248 return end
+	b kind S_IFREG i32.eq if 3260 return end
+	b kind S_IFIFO i32.eq if 3276 return end
+	3284
+end
+
+# reads side s's file. Gives 0 when it can't be, said so
+func load s:i32 -> i32
+	local fd:i32 n:i32
+	s spath 2160 streq i32.eqz if
+		s spath 0 open :=fd
+		-1 i32.eq if s spath 8 i32.load bad 0 return end
+	end
+	fd slurp =n
+	fd closein
+	n 0 i32.lt_s if s spath 8 i32.load bad 0 return end
+	s slurped i32.store offset=4
+	s n i32.store offset=8
+	1
+end
+
+func hasnul s:i32 -> i32
+	local p:i32 stop:i32
+	s stext :=p
+	s slen i32.add =stop
+	while p stop i32.lt_u do
+		p i32.load8_u i32.eqz if 1 return end
+		inc p
+	end
+	0
+end
+
+# side s's path & its stat. Gives an errno; stdin is taken as a regular file changed now
+func side s:i32 p:i32 -> i32
+	s p i32.store
+	p 2160 streq if
+		s SSTAT i32.add 0 80 memory.fill
+		s S_IFREG i32.store offset=56
+		s 0 now i64.store offset=88
+		0 return
+	end
+	p 1 s SSTAT i32.add statto
+end
+
+# "diff -r a b", ahead of the output for a pair of files found in dirs, with the options as they were given
+func banner a:i32 b:i32
+	local i:i32
+	3300 outs
+	1 =i
+	while i optind i32.lt_s do
+		i arg 3604 streq i32.eqz if i arg outs ' ' putc end
+		inc i
+	end
+	a outs ' ' putc b outs nl
+end
+data m_ends at=3604 "--\0"
+
+# the text at m1, path a, the text at m2, path b
+func say m1:i32 a:i32 m2:i32 b:i32 m1 outs a outs m2 outs b outs end
+
+# compares the files or dirs at a & b. up is 0 for the operands, else the list of dirs we're in:
+# up's own list 0, then the dev & inode of each dir, at 8 & 24
+func pair a:i32 b:i32 up:i32
+	local e:i32 ka:i32 kb:i32 keep:i32
+	heap =keep
+	block $done
+		A a side :=e if a e bad br $done end
+		B b side :=e if b e bad br $done end
+		A SSTAT i32.add kind =ka
+		B SSTAT i32.add kind =kb
+		ka S_IFDIR i32.eq kb S_IFDIR i32.eq i32.and if
+			up i32.eqz rflag i32.or if a b up dirs
+			else 3156 a 3180 b say nl end
+			br $done
+		end
+		# operands can be fifos & the like, but in dirs reading them could wait for ever
+		up 0 i32.ne ka S_IFREG i32.ne kb S_IFREG i32.ne i32.or i32.and
+		ka S_IFDIR i32.eq i32.or kb S_IFDIR i32.eq i32.or if
+			3216 a 3224 A SSTAT i32.add kindtext say
+			3232 b 3224 B SSTAT i32.add kindtext say nl
+			1 =differ
+			br $done
+		end
+		# the same file. stdin has no inode here, & given twice is the same too
+		A SSTAT i32.add B SSTAT i32.add samefile if
+			A i64.load offset=48 i64.const 0 i64.ne a b streq i32.or br_if $done
+		end
+		A load i32.eqz br_if $done
+		B load i32.eqz br_if $done
+		A slen B slen i32.eq if A stext B stext A slen memcmp i32.eqz br_if $done end
+		A hasnul B hasnul i32.or if
+			3188 a 3180 b say
+			3204 outs
+			1 =differ
+			br $done
+		end
+		A split
+		B split
+		match_
+		nh i32.eqz br_if $done
+		1 =differ
+		up if a b banner end
+		fmt 'n' i32.eq if normal
+		else fmt 'e' i32.eq fmt 'f' i32.eq i32.or then
+			edscript
+			# ed always ends the last line with a newline
+			B snonl if 3432 b warn2 end
+		else context end
+	end
+	keep =heap
+end
+
+# "diff: msg name" on stderr
+func warn2 msg:i32 name:i32
+	msg warn
+	2 name puts
+	2 newline
+end
+
+func only dir:i32 name:i32
+	3144 outs dir outs 259 2 putn name outs nl
+	1 =differ
+end
+
+# compares the dirs at a & b, whose stats are in A & B
+func dirs a:i32 b:i32 up:i32
+	local here:i32 l1:i32 l2:i32 p1:i32 p2:i32 stop1:i32 stop2:i32 c:i32
+	40 alloc =here
+	here up i32.store
+	here 8 i32.add A SSTAT i32.add 16 memory.copy
+	here 24 i32.add B SSTAT i32.add 16 memory.copy
+	# a symlink can lead back to a dir we're in
+	while up do
+		up 8 i32.add here 8 i32.add samefile if 3372 a warn2 1 =trouble return end
+		up 24 i32.add here 24 i32.add samefile if 3372 b warn2 1 =trouble return end
+		up i32.load =up
+	end
+	a dirnames :=l1 i32.eqz if a 8 i32.load bad return end
+	b dirnames :=l2 i32.eqz if b 8 i32.load bad return end
+	l1 4 i32.add l1 i32.load sortstrs
+	l2 4 i32.add l2 i32.load sortstrs
+	l1 4 i32.add =p1
+	l2 4 i32.add =p2
+	p1 l1 i32.load 4 i32.mul i32.add =stop1
+	p2 l2 i32.load 4 i32.mul i32.add =stop2
+	loop $l
+		p1 stop1 i32.lt_u p2 stop2 i32.lt_u i32.or if
+			p1 stop1 i32.eq if 1 =c
+			else p2 stop2 i32.eq then -1 =c
+			else p1 i32.load p2 i32.load strcmp =c end
+			c 0 i32.lt_s if a p1 i32.load only end
+			c 0 i32.gt_s if b p2 i32.load only end
+			c i32.eqz if a p1 i32.load join b p2 i32.load join here pair end
+			c 0 i32.le_s if p1 4 i32.add =p1 end
+			c 0 i32.ge_s if p2 4 i32.add =p2 end
+			br $l
+		end
+	end
+end
+
+func main
+	local c:i32 a:i32 b:i32 n:i64
+	init
+	'n' =fmt
+	3 =ctx
+	loop $o
+		3072 getopt :=c
+		-1 i32.ne if
+			c 'b' i32.eq if 1 =bflag
+			else c 'r' i32.eq then 1 =rflag
+			else c 'C' i32.eq c 'U' i32.eq i32.or then
+				optarg needed =n
+				n i64.const 0 i64.lt_s if 2112 optarg 2 die end
+				# more than any file has lines, but 2*ctx still fits
+				n i64.const 0x1fffffff i64.gt_s if i64.const 0x1fffffff =n end
+				n i32.wrap_i64 =ctx
+				c 32 i32.or =fmt
+			else c =fmt end
+			br $o
+		end
+	end
+	argc optind i32.sub 2 i32.ne if 2 3088 puts 2 newline 2 proc_exit end
+	optind arg =a
+	optind 1 i32.add arg =b
+	# a file & a dir: the file of that name in the dir
+	a dirp b dirp i32.ne if
+		a dirp if
+			b 2160 streq if 3392 0 2 die end
+			a b lastname join =a
+		else
+			a 2160 streq if 3392 0 2 die end
+			b a lastname join =b
+		end
+	end
+	a b 0 pair
+	trouble if -> i32 2 else differ end =status
+	done
+end
+export main "_start"

@@ -1,0 +1,77 @@
+# chown & chgrp: each is a main that calls own_main
+#   chown [-h] owner[:group] file ..      chown -R [-H|-L|-P] owner[:group] file ..
+#   chgrp [-h] group file ..              chgrp -R [-H|-L|-P] group file ..
+# Without -R a symlink operand's target is changed, or the link itself with -h.
+# With -R: -P (the default) changes links themselves & doesn't go through them, -H goes through
+# those that are operands, -L through all
+include "fs.wa"
+
+data own_spec at=3072 "hRHLP\0"
+data own_cuse at=3080 "usage: chown [-h] [-R [-H|-L|-P]] owner[:group] file ..\0"
+data own_guse at=3144 "usage: chgrp [-h] [-R [-H|-L|-P]] group file ..\0"
+data own_nouser at=3200 "unknown user: \0"
+data own_nogroup at=3216 "unknown group: \0"
+
+global uid mut i32
+global gid mut i32
+global hflag mut i32
+global rflag mut i32
+global walk mut i32
+
+func own p:i32 top:i32
+	local follow:i32 e:i32 list:i32 i:i32
+	rflag if -> i32 walk 'L' i32.eq walk 'H' i32.eq top i32.and i32.or else hflag i32.eqz end =follow
+	p follow stat :=e if p e ffail return end
+	p p strlen uid gid follow wchown :=e if p e ffail return end
+	rflag ST isdir i32.and if
+		p dirnames :=list i32.eqz if p 8 i32.load ffail return end
+		1 =i
+		while i list i32.load i32.le_s do
+			p list i 4 i32.mul i32.add i32.load join 0 own
+			inc i
+		end
+	end
+end
+
+func own_main grp:i32
+	local c:i32 a:i32 g:i32
+	init
+	-1 =uid
+	-1 =gid
+	'P' =walk
+	loop $o
+		3072 getopt :=c
+		-1 i32.ne if
+			c 'h' i32.eq if 1 =hflag end
+			c 'R' i32.eq if 1 =rflag end
+			c 'H' i32.eq c 'L' i32.eq i32.or c 'P' i32.eq i32.or if c =walk end
+			br $o
+		end
+	end
+	argc optind i32.sub 2 i32.lt_s if grp if -> i32 3144 else 3080 end 0 2 die end
+	optind arg strdup =a
+	grp if
+		a =g
+	else
+		a =g
+		while g i32.load8_u if -> i32 g i32.load8_u ':' i32.ne else 0 end do inc g end
+		g i32.load8_u if g 0 i32.store8 inc g else 0 =g end
+		# :group leaves the owner be
+		a i32.load8_u if
+			a 0 nameid =uid
+			uid 0 i32.lt_s if 3200 a 1 die end
+		end
+	end
+	g if
+		g i32.load8_u if
+			g 1 nameid =gid
+			gid 0 i32.lt_s if 3216 g 1 die end
+		end
+	end
+	inc optind
+	while optind argc i32.lt_s do
+		optind arg 1 own
+		inc optind
+	end
+	done
+end

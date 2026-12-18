@@ -2,7 +2,7 @@
 // waxhost is a static musl program; its `syscall` instruction jumps to sys_entry at CPL 0.
 // sysret would drop to ring 3, so sys_entry returns with popfq & jmp instead.
 // It switches to the thread's kernel stack first, as the program may have data under its rsp (the red zone)
-use crate::fs::{EEXIST, EINVAL, EISDIR, ENOENT, ENOTDIR, Fs, Node};
+use crate::fs::{EEXIST, EINVAL, EISDIR, ELOOP, ENOENT, ENOTDIR, EPERM, Dev, Fs, Node, S_IFIFO, S_IFREG, now};
 use crate::{kprintln, mem, serial, task, time};
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -93,8 +93,8 @@ const AT_FDCWD: isize = -100;
 
 enum Fd {
 	Con,
-	// /dev/null: reads give nothing, writes are thrown away
-	Null,
+	// a device in /dev, but not the tty, which opens as Con
+	Dev { dev: Dev, ino: usize },
 	File { ino: usize, pos: usize, append: bool, r: bool, w: bool },
 	Dir { ino: usize, pos: usize },
 }
@@ -107,6 +107,8 @@ struct Sys {
 	strace: bool,
 	rand: u64,
 	warned: [bool; 512],
+	// the bits taken off a new file's mode
+	umask: u32,
 }
 
 static mut SYS: Option<Sys> = None;
@@ -143,6 +145,7 @@ pub fn init(fs: Fs, strace: bool) {
 			strace,
 			rand: time::rdtsc() | 1,
 			warned: [false; 512],
+			umask: 0o022,
 		});
 		wrmsr(MSR_EFER, rdmsr(MSR_EFER) | 1);
 		// syscall loads cs 0x08 & ss 0x10, the kernel's
@@ -158,7 +161,7 @@ pub fn file(path: &str) -> Option<&'static [u8]> {
 	let ino = s.fs.lookup(0, path).ok()?;
 	match s.fs.node(ino) {
 		Node::File(b) => Some(b),
-		Node::Dir(_) => None,
+		_ => None,
 	}
 }
 
@@ -192,6 +195,20 @@ extern "C" fn sys_dispatch(r: &Regs) -> isize {
 			// reading the console: let other threads run until a line is typed
 			if matches!(r.nr, 0 | 17 | 19) && sys().is_con(r.a[0]) {
 				while !unsafe { (*core::ptr::addr_of_mut!(serial::TTY)).poll() } {
+					task::yield_now();
+				}
+			}
+			// reading a fifo waits for something written, or for no writers
+			if matches!(r.nr, 0 | 17 | 19) {
+				if let Some(ino) = sys().fifo_fd(r.a[0]) {
+					while sys().fifo_waits(ino) {
+						task::yield_now();
+					}
+				}
+			}
+			// opening a fifo to read waits for a writer
+			if let Some(ino) = unsafe { sys().fifo_open(r.nr, r.a) } {
+				while sys().writers(ino) == 0 {
 					task::yield_now();
 				}
 			}
@@ -241,11 +258,11 @@ impl Sys {
 	}
 
 	// a file fd's inode, position & whether it reads or writes; Ok(None) for the console.
-	// /dev/null gives inode usize::MAX
+	// read & write handle devices before asking
 	fn filefd(&mut self, fd: usize) -> Result<Option<(usize, usize, bool, bool, bool)>, isize> {
 		match self.fd(fd)? {
 			Fd::Con => Ok(None),
-			Fd::Null => Ok(Some((usize::MAX, 0, false, true, true))),
+			Fd::Dev { .. } => Err(EINVAL),
 			Fd::Dir { .. } => Err(EISDIR),
 			&mut Fd::File { ino, pos, append, r, w } => Ok(Some((ino, pos, append, r, w))),
 		}
@@ -258,17 +275,32 @@ impl Sys {
 	}
 
 	fn read(&mut self, fd: usize, b: &mut [u8], at: Option<usize>) -> Result<usize, isize> {
+		if let &mut Fd::Dev { dev, .. } = self.fd(fd)? {
+			match dev {
+				Dev::Null | Dev::Tty => return Ok(0),
+				Dev::Zero => b.fill(0),
+				Dev::Random => self.random(b),
+			}
+			return Ok(b.len());
+		}
 		let Some((ino, pos, _, r, _)) = self.filefd(fd)? else {
 			return Ok(unsafe { (*core::ptr::addr_of_mut!(serial::TTY)).read(b) });
 		};
 		if !r {
 			return Err(EBADF);
 		}
-		if ino == usize::MAX {
-			return Ok(0);
-		}
 		let p = at.unwrap_or(pos);
-		let Node::File(data) = self.fs.node(ino) else { return Err(EISDIR) };
+		self.fs.inode(ino).atime = now();
+		let data = match self.fs.node(ino) {
+			Node::File(d) => d,
+			Node::Fifo(d) => {
+				let n = b.len().min(d.len());
+				b[..n].copy_from_slice(&d[..n]);
+				d.drain(..n);
+				return Ok(n);
+			}
+			_ => return Err(EISDIR),
+		};
 		let n = b.len().min(data.len().saturating_sub(p));
 		b[..n].copy_from_slice(&data[p..p + n]);
 		if at.is_none() {
@@ -278,6 +310,9 @@ impl Sys {
 	}
 
 	fn write(&mut self, fd: usize, b: &[u8], at: Option<usize>) -> Result<usize, isize> {
+		if let Fd::Dev { .. } = self.fd(fd)? {
+			return Ok(b.len());
+		}
 		let Some((ino, pos, append, _, w)) = self.filefd(fd)? else {
 			serial::write(b);
 			return Ok(b.len());
@@ -285,10 +320,18 @@ impl Sys {
 		if !w {
 			return Err(EBADF);
 		}
-		if ino == usize::MAX {
-			return Ok(b.len());
-		}
-		let Node::File(data) = self.fs.node(ino) else { return Err(EISDIR) };
+		let t = now();
+		let i = self.fs.inode(ino);
+		i.mtime = t;
+		i.ctime = t;
+		let data = match &mut i.node {
+			Node::File(d) => d,
+			Node::Fifo(d) => {
+				d.extend_from_slice(b);
+				return Ok(b.len());
+			}
+			_ => return Err(EISDIR),
+		};
 		let p = if append { data.len() } else { at.unwrap_or(pos) };
 		if data.len() < p + b.len() {
 			data.resize(p + b.len(), 0);
@@ -300,33 +343,40 @@ impl Sys {
 		Ok(b.len())
 	}
 
-	fn open(&mut self, dirfd: usize, path: &str, flags: usize) -> Result<usize, isize> {
+	fn open(&mut self, dirfd: usize, path: &str, flags: usize, mode: usize) -> Result<usize, isize> {
 		const O_CREAT: usize = 0x40;
 		const O_EXCL: usize = 0x80;
 		const O_TRUNC: usize = 0x200;
 		const O_APPEND: usize = 0x400;
 		const O_DIRECTORY: usize = 0x10000;
-		if path == "/dev/tty" || path == "/dev/stdin" || path == "/dev/stdout" || path == "/dev/stderr" {
+		const O_NOFOLLOW: usize = 0x20000;
+		if path == "/dev/stdin" || path == "/dev/stdout" || path == "/dev/stderr" {
 			return Ok(self.newfd(Fd::Con, 0));
 		}
-		if path == "/dev/null" {
-			return Ok(self.newfd(Fd::Null, 0));
-		}
 		let base = self.base(dirfd, path)?;
-		let ino = match self.fs.lookup(base, path) {
+		let follow = flags & (O_NOFOLLOW | O_EXCL) == 0;
+		let ino = match self.fs.lookup_at(base, path, follow) {
 			Ok(_) if flags & O_CREAT != 0 && flags & O_EXCL != 0 => return Err(EEXIST),
 			Ok(i) => i,
-			Err(ENOENT) if flags & O_CREAT != 0 => self.fs.create(base, path, false)?,
+			Err(ENOENT) if flags & O_CREAT != 0 => self.fs.create(base, path, false, mode as u32 & !self.umask)?,
 			Err(e) => return Err(e),
 		};
 		let acc = flags & 3;
 		let f = match self.fs.node(ino) {
 			Node::Dir(_) if acc != 0 => return Err(EISDIR),
 			Node::Dir(_) => Fd::Dir { ino, pos: 0 },
-			Node::File(_) if flags & O_DIRECTORY != 0 => return Err(ENOTDIR),
+			Node::Link(_) => return Err(ELOOP),
+			_ if flags & O_DIRECTORY != 0 => return Err(ENOTDIR),
+			Node::Fifo(_) => Fd::File { ino, pos: 0, append: false, r: acc != 1, w: acc != 0 },
+			Node::Dev(Dev::Tty) => Fd::Con,
+			&mut Node::Dev(dev) => Fd::Dev { dev, ino },
 			Node::File(data) => {
-				if flags & O_TRUNC != 0 && acc != 0 {
+				if flags & O_TRUNC != 0 && acc != 0 && !data.is_empty() {
 					data.clear();
+					let t = now();
+					let i = self.fs.inode(ino);
+					i.mtime = t;
+					i.ctime = t;
 				}
 				Fd::File { ino, pos: 0, append: flags & O_APPEND != 0, r: acc != 1, w: acc != 0 }
 			}
@@ -336,40 +386,68 @@ impl Sys {
 
 	// struct stat, 144 bytes
 	fn stat(&mut self, f: Option<usize>, out: usize) -> Result<usize, isize> {
-		let (ino, mode, size) = match f {
-			None => (0, 0o20620, 0),
-			Some(ino) => match self.fs.node(ino) {
-				Node::Dir(_) => (ino, 0o40755, 4096),
-				Node::File(d) => (ino, 0o100755, d.len()),
-			},
-		};
-		let t = (time::unix_ns() / 1_000_000_000) as u64;
 		let mut st = [0u64; 18];
-		st[1] = ino as u64 + 1; // st_ino
-		st[2] = 1; // st_nlink
-		st[3] = mode; // st_mode, & st_uid 0 above it
-		st[6] = size as u64; // st_size
 		st[7] = 4096; // st_blksize
-		st[8] = (size as u64).div_ceil(512); // st_blocks
-		st[9] = t;
-		st[11] = t;
-		st[13] = t;
+		let Some(ino) = f else {
+			// the console
+			let t = now();
+			st[2] = 1;
+			st[3] = 0o20620;
+			st[5] = 0x401; // st_rdev
+			for k in [9, 11, 13] {
+				st[k] = t / 1_000_000_000;
+				st[k + 1] = t % 1_000_000_000;
+			}
+			unsafe { put(out, st) };
+			return Ok(0);
+		};
+		// a dir has a name in its parent, "." & each subdir's ".."
+		let subdirs = match self.fs.node(ino) {
+			Node::Dir(d) => Some(d.values().copied().collect::<Vec<_>>()),
+			_ => None,
+		};
+		let nlink = match subdirs {
+			Some(v) => 2 + v.iter().filter(|&&c| matches!(self.fs.node(c), Node::Dir(_))).count() as u64,
+			None => self.fs.inode(ino).nlink as u64,
+		};
+		let i = self.fs.inode(ino);
+		let size = match &i.node {
+			Node::File(d) => d.len(),
+			Node::Dir(_) => 4096,
+			Node::Link(t) => t.len(),
+			Node::Fifo(_) | Node::Dev(_) => 0,
+		} as u64;
+		st[0] = 1; // st_dev
+		st[1] = ino as u64 + 1; // st_ino
+		st[2] = nlink;
+		st[3] = (i.kind() | i.mode) as u64 | (i.uid as u64) << 32; // st_mode & st_uid
+		st[4] = i.gid as u64;
+		if let Node::Dev(d) = i.node {
+			st[5] = d.rdev();
+		}
+		st[6] = size;
+		st[8] = size.div_ceil(512); // st_blocks
+		for (k, t) in [(9, i.atime), (11, i.mtime), (13, i.ctime)] {
+			st[k] = t / 1_000_000_000;
+			st[k + 1] = t % 1_000_000_000;
+		}
 		unsafe { put(out, st) };
 		Ok(0)
 	}
 
 	fn fdstat(&mut self, fd: usize, out: usize) -> Result<usize, isize> {
 		let ino = match self.fd(fd)? {
-			Fd::Con | Fd::Null => None,
-			Fd::File { ino, .. } | Fd::Dir { ino, .. } => Some(*ino),
+			Fd::Con => None,
+			Fd::File { ino, .. } | Fd::Dir { ino, .. } | Fd::Dev { ino, .. } => Some(*ino),
 		};
 		self.stat(ino, out)
 	}
 
 	fn getdents(&mut self, fd: usize, out: &mut [u8]) -> Result<usize, isize> {
 		let Fd::Dir { ino, pos } = *self.fd(fd)? else { return Err(ENOTDIR) };
+		let up = self.fs.inode(ino).parent;
 		let Node::Dir(d) = self.fs.node(ino) else { return Err(ENOTDIR) };
-		let names = [(".", ino), ("..", 0)].into_iter().chain(d.iter().map(|(k, v)| (k.as_str(), *v)));
+		let names = [(".", ino), ("..", up)].into_iter().chain(d.iter().map(|(k, v)| (k.as_str(), *v)));
 		let mut at = 0;
 		let mut done = 0;
 		let entries: Vec<(String, usize)> = names.skip(pos).map(|(n, i)| (n.into(), i)).collect();
@@ -381,6 +459,9 @@ impl Sys {
 			let ty = match self.fs.node(i) {
 				Node::Dir(_) => 4,
 				Node::File(_) => 8,
+				Node::Link(_) => 10,
+				Node::Fifo(_) => 1,
+				Node::Dev(_) => 2,
 			};
 			let e = &mut out[at..at + len];
 			e.fill(0);
@@ -465,8 +546,8 @@ impl Sys {
 			match nr {
 				0 => self.read(a[0], buf(a[1], a[2]), None),
 				1 => self.write(a[0], buf(a[1], a[2]), None),
-				2 => self.open(AT_FDCWD as usize, cstr(a[0])?, a[1]),
-				257 => self.open(a[0], cstr(a[1])?, a[2]),
+				2 => self.open(AT_FDCWD as usize, cstr(a[0])?, a[1], a[2]),
+				257 => self.open(a[0], cstr(a[1])?, a[2], a[3]),
 				3 => {
 					self.fd(a[0])?;
 					self.fds[a[0]] = None;
@@ -474,7 +555,7 @@ impl Sys {
 				}
 				4 | 6 => {
 					let p = cstr(a[0])?;
-					let ino = self.fs.lookup(self.cwd, p)?;
+					let ino = self.fs.lookup_at(self.cwd, p, nr == 4)?;
 					self.stat(Some(ino), a[1])
 				}
 				5 => self.fdstat(a[0], a[1]),
@@ -484,18 +565,22 @@ impl Sys {
 					if p.is_empty() && a[3] & 0x1000 != 0 {
 						return self.fdstat(a[0], a[2]);
 					}
-					let base = self.base(a[0], p)?;
-					let ino = self.fs.lookup(base, p)?;
+					let ino = self.at(a[0], p, a[3] & 0x100 == 0)?;
 					self.stat(Some(ino), a[2])
 				}
 				8 => {
 					let (off, whence) = (a[1] as isize, a[2]);
 					let fs = &mut self.fs;
 					let f = self.fds.get_mut(a[0]).and_then(|f| f.as_mut()).ok_or(EBADF)?;
+					// seeking a device does nothing, as on Linux
+					if let Fd::Dev { .. } = f {
+						return Ok(0);
+					}
 					let Fd::File { ino, pos, .. } = f else { return Err(ESPIPE) };
 					let end = match fs.node(*ino) {
 						Node::File(d) => d.len(),
-						Node::Dir(_) => 0,
+						Node::Fifo(_) => return Err(ESPIPE),
+						_ => 0,
 					};
 					let to = match whence {
 						0 => off,
@@ -631,10 +716,7 @@ impl Sys {
 				74 | 75 => Ok(0),
 				77 => {
 					let Fd::File { ino, .. } = *self.fd(a[0])? else { return Err(EINVAL) };
-					if let Node::File(d) = self.fs.node(ino) {
-						d.resize(a[1], 0);
-					}
-					Ok(0)
+					self.truncate(ino, a[1])
 				}
 				79 => {
 					let p = self.cwd_path.as_bytes();
@@ -649,7 +731,7 @@ impl Sys {
 				80 => {
 					let p = cstr(a[0])?;
 					let ino = self.fs.lookup(self.cwd, p)?;
-					if let Node::File(_) = self.fs.node(ino) {
+					if !matches!(self.fs.node(ino), Node::Dir(_)) {
 						return Err(ENOTDIR);
 					}
 					self.cwd_path = self.path_of(p);
@@ -665,11 +747,11 @@ impl Sys {
 					}
 					self.fs.rename(fb, f, t).map(|_| 0)
 				}
-				83 => self.fs.create(self.cwd, cstr(a[0])?, true).map(|_| 0),
+				83 => self.fs.create(self.cwd, cstr(a[0])?, true, a[1] as u32 & !self.umask).map(|_| 0),
 				258 => {
 					let p = cstr(a[1])?;
 					let base = self.base(a[0], p)?;
-					self.fs.create(base, p, true).map(|_| 0)
+					self.fs.create(base, p, true, a[2] as u32 & !self.umask).map(|_| 0)
 				}
 				84 => self.fs.remove(self.cwd, cstr(a[0])?, true).map(|_| 0),
 				87 => self.fs.remove(self.cwd, cstr(a[0])?, false).map(|_| 0),
@@ -678,7 +760,61 @@ impl Sys {
 					let base = self.base(a[0], p)?;
 					self.fs.remove(base, p, a[2] & 0x200 != 0).map(|_| 0)
 				}
-				89 | 267 => Err(EINVAL),
+				89 => self.readlink(AT_FDCWD as usize, cstr(a[0])?, buf(a[1], a[2])),
+				267 => self.readlink(a[0], cstr(a[1])?, buf(a[2], a[3])),
+				86 => self.fs.link(self.cwd, cstr(a[0])?, cstr(a[1])?, false).map(|_| 0),
+				265 => {
+					let (f, t) = (cstr(a[1])?, cstr(a[3])?);
+					let (fb, tb) = (self.base(a[0], f)?, self.base(a[2], t)?);
+					if fb != tb {
+						return Err(EINVAL);
+					}
+					// AT_SYMLINK_FOLLOW
+					self.fs.link(fb, f, t, a[4] & 0x400 != 0).map(|_| 0)
+				}
+				88 => self.fs.make(self.cwd, cstr(a[1])?, Node::Link(cstr(a[0])?.into()), 0o777).map(|_| 0),
+				266 => {
+					let p = cstr(a[2])?;
+					let base = self.base(a[1], p)?;
+					self.fs.make(base, p, Node::Link(cstr(a[0])?.into()), 0o777).map(|_| 0)
+				}
+				90 => self.chmod(AT_FDCWD as usize, a[0], a[1], 0),
+				91 => {
+					let ino = self.fd_ino(a[0])?;
+					self.set_mode(ino, a[1])
+				}
+				268 => self.chmod(a[0], a[1], a[2], 0),
+				452 => self.chmod(a[0], a[1], a[2], a[3]),
+				92 | 94 => self.chown(AT_FDCWD as usize, a[0], a[1], a[2], if nr == 94 { 0x100 } else { 0 }),
+				93 => {
+					let ino = self.fd_ino(a[0])?;
+					self.set_owner(ino, a[1], a[2])
+				}
+				260 => self.chown(a[0], a[1], a[2], a[3], a[4]),
+				95 => {
+					let old = self.umask;
+					self.umask = a[0] as u32 & 0o777;
+					Ok(old as usize)
+				}
+				133 => self.mknod(AT_FDCWD as usize, cstr(a[0])?, a[1]),
+				259 => self.mknod(a[0], cstr(a[1])?, a[2]),
+				76 => {
+					let ino = self.fs.lookup(self.cwd, cstr(a[0])?)?;
+					self.truncate(ino, a[1])
+				}
+				280 => {
+					let ino = if a[1] == 0 { self.fd_ino(a[0])? } else { self.at(a[0], cstr(a[1])?, a[3] & 0x100 == 0)? };
+					let ts = if a[2] == 0 { None } else { Some((a[2] as *const [[u64; 2]; 2]).read_unaligned()) };
+					self.set_times(ino, ts)
+				}
+				137 | 138 => {
+					if nr == 137 {
+						self.fs.lookup(self.cwd, cstr(a[0])?)?;
+					} else {
+						self.fd(a[0])?;
+					}
+					self.statfs(a[1])
+				}
 				96 => {
 					let ns = time::unix_ns();
 					put(a[0], [ns / 1_000_000_000, ns % 1_000_000_000 / 1000]);
@@ -746,10 +882,164 @@ impl Sys {
 		}
 	}
 
+	// The inode path names from dirfd, following a symlink at its end if follow
+	fn at(&mut self, dirfd: usize, path: &str, follow: bool) -> Result<usize, isize> {
+		let base = self.base(dirfd, path)?;
+		self.fs.lookup_at(base, path, follow)
+	}
+
+	// a file or dir fd's inode
+	fn fd_ino(&mut self, fd: usize) -> Result<usize, isize> {
+		match self.fd(fd)? {
+			Fd::File { ino, .. } | Fd::Dir { ino, .. } | Fd::Dev { ino, .. } => Ok(*ino),
+			_ => Err(EINVAL),
+		}
+	}
+
+	// the inode of a fd on a fifo
+	fn fifo_fd(&mut self, fd: usize) -> Option<usize> {
+		let Ok(&mut Fd::File { ino, .. }) = self.fd(fd) else { return None };
+		matches!(self.fs.node(ino), Node::Fifo(_)).then_some(ino)
+	}
+
+	// whether a read of fifo ino has to wait: nothing's there, but it may come
+	fn fifo_waits(&mut self, ino: usize) -> bool {
+		matches!(self.fs.nodes.get(ino), Some(Some(i)) if matches!(&i.node, Node::Fifo(d) if d.is_empty())) && self.writers(ino) > 0
+	}
+
+	fn writers(&self, ino: usize) -> usize {
+		self.fds.iter().filter(|f| matches!(f, Some(Fd::File { ino: i, w: true, .. }) if *i == ino)).count()
+	}
+
+	// for open & openat that read a fifo, & would wait for a writer: its inode
+	unsafe fn fifo_open(&mut self, nr: usize, a: [usize; 6]) -> Option<usize> {
+		let (dirfd, p, flags) = match nr {
+			2 => (AT_FDCWD as usize, a[0], a[1]),
+			257 => (a[0], a[1], a[2]),
+			_ => return None,
+		};
+		// O_RDONLY & no O_NONBLOCK
+		if flags & 3 != 0 || flags & 0x800 != 0 {
+			return None;
+		}
+		let ino = self.at(dirfd, unsafe { cstr(p) }.ok()?, true).ok()?;
+		matches!(self.fs.node(ino), Node::Fifo(_)).then_some(ino)
+	}
+
+	fn readlink(&mut self, dirfd: usize, path: &str, out: &mut [u8]) -> Result<usize, isize> {
+		let ino = self.at(dirfd, path, false)?;
+		let Node::Link(t) = self.fs.node(ino) else { return Err(EINVAL) };
+		let n = t.len().min(out.len());
+		out[..n].copy_from_slice(&t.as_bytes()[..n]);
+		Ok(n)
+	}
+
+	fn set_mode(&mut self, ino: usize, mode: usize) -> Result<usize, isize> {
+		let i = self.fs.inode(ino);
+		i.mode = mode as u32 & 0o7777;
+		i.ctime = now();
+		Ok(0)
+	}
+
+	unsafe fn chmod(&mut self, dirfd: usize, p: usize, mode: usize, flags: usize) -> Result<usize, isize> {
+		let ino = self.at(dirfd, unsafe { cstr(p) }?, flags & 0x100 == 0)?;
+		if let Node::Link(_) = self.fs.node(ino) {
+			return Err(95); // EOPNOTSUPP, as Linux
+		}
+		self.set_mode(ino, mode)
+	}
+
+	// -1 for uid or gid leaves it be
+	fn set_owner(&mut self, ino: usize, uid: usize, gid: usize) -> Result<usize, isize> {
+		let i = self.fs.inode(ino);
+		if uid as u32 != u32::MAX {
+			i.uid = uid as u32;
+		}
+		if gid as u32 != u32::MAX {
+			i.gid = gid as u32;
+		}
+		i.ctime = now();
+		Ok(0)
+	}
+
+	unsafe fn chown(&mut self, dirfd: usize, p: usize, uid: usize, gid: usize, flags: usize) -> Result<usize, isize> {
+		let p = unsafe { cstr(p) }?;
+		// AT_EMPTY_PATH is fchown
+		let ino = if p.is_empty() && flags & 0x1000 != 0 { self.fd_ino(dirfd)? } else { self.at(dirfd, p, flags & 0x100 == 0)? };
+		self.set_owner(ino, uid, gid)
+	}
+
+	// makes a fifo or a regular file
+	fn mknod(&mut self, dirfd: usize, path: &str, mode: usize) -> Result<usize, isize> {
+		let base = self.base(dirfd, path)?;
+		let node = match mode as u32 & 0o170000 {
+			S_IFIFO => Node::Fifo(Vec::new()),
+			0 | S_IFREG => Node::File(Vec::new()),
+			_ => return Err(EPERM),
+		};
+		self.fs.make(base, path, node, mode as u32 & !self.umask).map(|_| 0)
+	}
+
+	fn truncate(&mut self, ino: usize, len: usize) -> Result<usize, isize> {
+		let t = now();
+		let i = self.fs.inode(ino);
+		let Node::File(d) = &mut i.node else { return Err(EINVAL) };
+		d.resize(len, 0);
+		i.mtime = t;
+		i.ctime = t;
+		Ok(0)
+	}
+
+	// utimensat's times: access then modify, each seconds & ns, or none for now
+	fn set_times(&mut self, ino: usize, ts: Option<[[u64; 2]; 2]>) -> Result<usize, isize> {
+		const UTIME_NOW: u64 = (1 << 30) - 1;
+		const UTIME_OMIT: u64 = (1 << 30) - 2;
+		let t = now();
+		let ts = ts.unwrap_or([[0, UTIME_NOW]; 2]);
+		let i = self.fs.inode(ino);
+		for (k, [s, ns]) in ts.into_iter().enumerate() {
+			let v = match ns {
+				UTIME_OMIT => continue,
+				UTIME_NOW => t,
+				ns if ns >= 1_000_000_000 => return Err(EINVAL),
+				ns => s.wrapping_mul(1_000_000_000).wrapping_add(ns),
+			};
+			if k == 0 { i.atime = v } else { i.mtime = v }
+		}
+		i.ctime = t;
+		Ok(0)
+	}
+
+	// struct statfs: all of memory is the disk, the files' bytes used
+	fn statfs(&mut self, out: usize) -> Result<usize, isize> {
+		let mut used = 0u64;
+		let mut files = 0u64;
+		for i in self.fs.nodes.iter().flatten() {
+			files += 1;
+			used += match &i.node {
+				Node::File(d) => d.len().div_ceil(4096) as u64,
+				_ => 1,
+			};
+		}
+		let free = mem::free_bytes() as u64 / 4096;
+		let mut st = [0u64; 15];
+		st[0] = 0x0102_1994; // tmpfs
+		st[1] = 4096;
+		st[2] = used + free;
+		st[3] = free;
+		st[4] = free;
+		st[5] = files + free;
+		st[6] = free;
+		st[8] = 255; // longest name
+		st[9] = 4096;
+		unsafe { put(out, st) };
+		Ok(0)
+	}
+
 	fn dupfd(&mut self, fd: usize) -> Result<Fd, isize> {
 		Ok(match self.fd(fd)? {
 			Fd::Con => Fd::Con,
-			Fd::Null => Fd::Null,
+			&mut Fd::Dev { dev, ino } => Fd::Dev { dev, ino },
 			&mut Fd::File { ino, pos, append, r, w } => Fd::File { ino, pos, append, r, w },
 			&mut Fd::Dir { ino, pos } => Fd::Dir { ino, pos },
 		})

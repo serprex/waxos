@@ -1,11 +1,13 @@
 #!/bin/sh
 # Runs the posix layer's tests: each NAME.sh here tests one utility.
 #   layers/posix/test/run.sh [NAME ..]     on Linux, after ./run.sh -l posix -n
-#   sh /test/run.sh [NAME ..]              in waxos (once it has a sh)
+#   sh /test/run.sh [NAME ..]              in waxos: ./run.sh -- sh /test/run.sh
 # A test is a line like:
 #   printf 'b\na\n' | ok 0 'a\nb\n' sort
 # ok STATUS OUT CMD..: CMD's status is STATUS, its stdout is OUT (as printf takes it) & its stderr is empty.
 # bad STATUS OUT CMD..: the same, but stderr must have something on it.
+# With filt set, stdout goes through that command (run by the sh doing the tests) first,
+# for output that differs between systems, like sizes & dates.
 # The expected text is from the spec, not from what GNU or BSD tools do.
 dir=$(cd "$(dirname "$0")" && pwd)
 if [ -x /waxhost ]; then
@@ -14,7 +16,8 @@ else
 	top=$(cd "$dir/../../.." && pwd)
 	root=$top/target/waxos/posix/root
 	export WAXBIN=$root/bin WAXLIB=$root/lib
-	x() { "$top/target/x86_64-unknown-linux-musl/release/waxhost" "$@"; }
+	# sh finds commands in PATH, & waxhost takes /bin to be WAXBIN
+	x() { PATH=/bin "$top/target/x86_64-unknown-linux-musl/release/waxhost" "$@"; }
 fi
 tmp=${TMPDIR:-/tmp}/posixtest.$$
 mkdir -p "$tmp"
@@ -28,6 +31,7 @@ check() {
 	shift 3
 	x "$@" >out 2>err
 	st=$?
+	if [ -n "$filt" ]; then eval "$filt" <out >out2; mv out2 out; fi
 	printf -- "$want" >want
 	why=
 	[ "$st" = "$want_st" ] || why="status $st, not $want_st"
@@ -50,6 +54,7 @@ bad() { check 1 "$@"; }
 
 [ $# = 0 ] && set -- $(cd "$dir" && ls *.sh | sed '/^run.sh$/d; /^check.sh$/d; s/\.sh$//')
 for name in "$@"; do
+	filt=
 	. "$dir/$name.sh"
 done
 pass=$(grep -c pass counts)
