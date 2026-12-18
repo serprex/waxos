@@ -16,11 +16,11 @@
 # That can be slow for odd patterns, as it is in any matcher that has them
 # Limits: a program of 60000 steps (reerr says so), & a back-reference after a group that repeats tens of
 # thousands of times in one line runs out of stack, which ends the tool
-# Memory past fs.wa's: RE_BOUNDS has the least & most bytes groups 1 to 9 match, 8 bytes each, while parsing
+# RE_BOUNDS has the least & most bytes groups 1 to 9 match, 8 bytes each, while parsing
 include "fs.wa"
 include "../../base/fnmatch.wa"
 
-const RE_BOUNDS 1960
+reserve RE_BOUNDS 80
 
 const RE_ICASE 1
 
@@ -42,16 +42,16 @@ const I_JMP 7
 const RE_MAXREP 32767
 const RE_MAXPROG 60000
 
-data e_rebrack at=2640 "no ] for [\0"
-data e_reclass at=2652 "unknown class in [ ]\0"
-data e_recoll at=2676 "bad [. .] or [= =]\0"
-data e_rerange at=2696 "range ends before it starts\0"
-data e_rebrace at=2724 "bad { }\0"
-data e_reparen at=2732 "unmatched ( or )\0"
-data e_reref at=2752 "back-reference to no group\0"
-data e_reslash at=2780 "\\ at the end\0"
-data e_rebig at=2796 "regex too big\0"
-data e_rerep at=2812 "nothing to repeat\0"
+data e_rebrack "no ] for [\0"
+data e_reclass "unknown class in [ ]\0"
+data e_recoll "bad [. .] or [= =]\0"
+data e_rerange "range ends before it starts\0"
+data e_rebrace "bad { }\0"
+data e_reparen "unmatched ( or )\0"
+data e_reref "back-reference to no group\0"
+data e_reslash "\\ at the end\0"
+data e_rebig "regex too big\0"
+data e_rerep "nothing to repeat\0"
 
 # what's wrong with the pattern, or 0
 global reerr mut i32
@@ -139,7 +139,7 @@ end
 
 func re_closes
 	local g:i32
-	re_open i32.eqz if 2732 =reerr return end
+	re_open i32.eqz if e_reparen =reerr return end
 	re_open i32.load offset=4 =g
 	g 10 i32.lt_u if re_closed 1 g i32.shl i32.or =re_closed end
 	re_open i32.load offset=12 =re_open
@@ -148,7 +148,7 @@ end
 
 # \1 to \9, g being the number
 func re_refs g:i32
-	re_closed g i32.shr_u 1 i32.and i32.eqz if 2752 =reerr return end
+	re_closed g i32.shr_u 1 i32.and i32.eqz if e_reref =reerr return end
 	K_REF g 0 0 re_tok
 end
 
@@ -163,7 +163,7 @@ func re_elem p:i32 -> i32
 	p i32.load8_u offset=2 if -> i32 p i32.load8_u offset=3 d i32.eq else 0 end
 	if -> i32 p i32.load8_u offset=4 ']' i32.eq else 0 end
 	if p 5 i32.add =re_next p i32.load8_u offset=2 return end
-	2676 =reerr
+	e_recoll =reerr
 	0
 end
 
@@ -176,11 +176,11 @@ func re_brack p:i32 -> i32
 	block $end
 	loop $l
 		p i32.load8_u =c
-		c i32.eqz if 2640 =reerr p return end
+		c i32.eqz if e_rebrack =reerr p return end
 		c ']' i32.eq p first i32.gt_u i32.and br_if $end
 		c '[' i32.eq p i32.load8_u offset=1 ':' i32.eq i32.and if
 			p 2 i32.add fnm_class :=k
-			0 i32.lt_s if 2652 =reerr p return end
+			0 i32.lt_s if e_reclass =reerr p return end
 			0 =c
 			for c 256 do k c fnm_inclass if set c re_put end end
 			fnm_end =p
@@ -193,7 +193,7 @@ func re_brack p:i32 -> i32
 		p i32.load8_u offset=1 ']' i32.ne i32.and if
 			p 1 i32.add re_elem =hi
 			re_next =p
-			hi lo i32.lt_u if 2696 =reerr end
+			hi lo i32.lt_u if e_rerange =reerr end
 		end
 		reerr if p return end
 		while lo hi i32.le_u do set lo re_put inc lo end
@@ -240,7 +240,7 @@ func re_brace p:i32 bre:i32 -> i32
 	lo 0 i32.lt_s i32.or
 	lo RE_MAXREP i32.gt_s i32.or
 	hi RE_MAXREP i32.gt_s i32.or
-	hi 0 i32.ge_s hi lo i32.lt_s i32.and i32.or if 2724 =reerr p return end
+	hi 0 i32.ge_s hi lo i32.lt_s i32.and i32.or if e_rebrace =reerr p return end
 	K_REP lo hi 0 re_tok
 	p 1 i32.add
 end
@@ -491,12 +491,12 @@ end
 func re_make -> i32
 	local r:i32 root:i32 n:i32 i:i32 in:i32 set:i32 op:i32 k:i32
 	reerr if 0 return end
-	re_open if 2732 =reerr 0 return end
+	re_open if e_reparen =reerr 0 return end
 	K_END 0 0 0 re_tok
 	re_toks =re_tp
 	re_alts =root
 	root nsize :=n
-	RE_MAXPROG i32.ge_s if 2796 =reerr 0 return end
+	RE_MAXPROG i32.ge_s if e_rebig =reerr 0 return end
 	48 alloc =r
 	r re_icase i32.store offset=44
 	n 1 i32.add 12 i32.mul alloc =re_prog

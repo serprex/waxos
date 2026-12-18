@@ -3,29 +3,31 @@
 # The output is -P's either way. Left out: -t, which is XSI
 include "../lib/fs.wa"
 
-data spec at=3072 "kP\0"
-data m_head at=3076 "Filesystem \0"
-data m_head2 at=3088 "-blocks Used Available Capacity Mounted on\n\0"
-data m_fs at=3136 "waxfs \0"
+data spec "kP\0"
+data m_head "Filesystem \0"
+# what statvfs gives
+reserve VFS 48
+data m_head2 "-blocks Used Available Capacity Mounted on\n\0"
+data m_fs "waxfs \0"
 
 # the dir the file system that path p is on is mounted at, in new memory: up p's dirs while
 # they're on its device
 func mountpoint p:i32 -> i32
 	local a:i32 n:i32 dev:i64 cwd:i32 q:i32
-	p i32.load8_u '/' i32.eq if p strdup =a else getcwd :=cwd i32.eqz if 2516 strdup return end cwd p join =a end
-	a 1 stat if 2516 strdup return end
+	p i32.load8_u '/' i32.eq if p strdup =a else getcwd :=cwd i32.eqz if d_root strdup return end cwd p join =a end
+	a 1 stat if d_root strdup return end
 	ST i64.load =dev
 	ST isdir i32.eqz if
 		a strlen =n
 		while n 0 i32.gt_s if -> i32 a n i32.add i32.load8_u '/' i32.ne else 0 end do n 1 i32.sub =n end
 		a n i32.add 0 i32.store8
-		n i32.eqz if 2516 strdup return end
+		n i32.eqz if d_root strdup return end
 	end
 	loop $up
 		a strlen =n
 		while n 1 i32.gt_s if -> i32 a n 1 i32.sub i32.add i32.load8_u '/' i32.eq else 0 end do n 1 i32.sub =n end
 		a n i32.add 0 i32.store8
-		n 1 i32.le_s if 2516 strdup return end
+		n 1 i32.le_s if d_root strdup return end
 		a strdup =q
 		while n 0 i32.gt_s if -> i32 q n i32.add i32.load8_u '/' i32.ne else 0 end do n 1 i32.sub =n end
 		n i32.eqz if 1 =n end
@@ -42,27 +44,27 @@ func main
 	local c:i32 kilo:i32 p:i32 e:i32 unit:i64 bs:i64 tot:i64 free:i64 avail:i64 used:i64 cap:i64 last:i32
 	init
 	loop $o
-		3072 getopt :=c
+		spec getopt :=c
 		-1 i32.ne if c 'k' i32.eq if 1 =kilo end br $o end
 	end
 	kilo if -> i64 i64.const 1024 else i64.const 512 end =unit
-	3076 outs unit outnum 3088 outs
+	m_head outs unit outnum m_head2 outs
 	argc =last
 	optind argc i32.ge_s if optind 1 i32.add =last end
 	while optind last i32.lt_s do
-		optind argc i32.lt_s if -> i32 optind arg else 2516 end =p
+		optind argc i32.lt_s if -> i32 optind arg else d_root end =p
 		block $next
-			p p strlen NUMBUF 128 i32.add wstatvfs :=e
+			p p strlen VFS wstatvfs :=e
 			if p e ffail br $next end
-			NUMBUF 128 i32.add i64.load =bs
-			NUMBUF 136 i32.add i64.load bs i64.mul unit i64.div_u =tot
-			NUMBUF 144 i32.add i64.load bs i64.mul unit i64.div_u =free
-			NUMBUF 152 i32.add i64.load bs i64.mul unit i64.div_u =avail
+			VFS i64.load =bs
+			VFS i64.load offset=8 bs i64.mul unit i64.div_u =tot
+			VFS i64.load offset=16 bs i64.mul unit i64.div_u =free
+			VFS i64.load offset=24 bs i64.mul unit i64.div_u =avail
 			tot free i64.sub =used
 			used avail i64.add :=cap
 			i64.eqz if i64.const 0 =cap
 			else used i64.const 100 i64.mul used avail i64.add i64.const 1 i64.sub i64.add used avail i64.add i64.div_u =cap end
-			3136 outs tot outnum ' ' putc used outnum ' ' putc avail outnum ' ' putc cap outnum '%' putc ' ' putc
+			m_fs outs tot outnum ' ' putc used outnum ' ' putc avail outnum ' ' putc cap outnum '%' putc ' ' putc
 			p mountpoint outs 10 putc
 		end
 		inc optind

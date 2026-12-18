@@ -10,23 +10,23 @@
 #   f1 -ef f2  the same file   f1 -nt f2  f1 is newer, or f2 doesn't exist   f1 -ot f2  older
 include "../lib/io.wa"
 
-data bad at=3072 "bad expression\0"
-data rb at=3088 "]\0"
-data lb at=3092 "[\0"
-data not at=3096 "!\0"
-data lp at=3100 "(\0"
-data rp at=3104 ")\0"
-data eq at=3108 "=\0"
-data ne at=3112 "!=\0"
-data lt at=3116 "<\0"
-data gt at=3120 ">\0"
-data int at=3124 "bad integer: \0"
+data bad "bad expression\0"
+data rb "]\0"
+data lb "[\0"
+data not "!\0"
+data lp "(\0"
+data rp ")\0"
+data eq "=\0"
+data ne "!=\0"
+data lt "<\0"
+data gt ">\0"
+data int "bad integer: \0"
 # binary ops on integers & files: 3 letters each, after the -
-data binops at=3144 "eq\0ne\0gt\0ge\0lt\0le\0ef\0nt\0ot\0"
-data unops at=3176 "bcdefghLnprSstuwxzk\0"
-data norb at=3200 "missing ]\0"
+data binops "eq\0ne\0gt\0ge\0lt\0le\0ef\0nt\0ot\0"
+data unops "bcdefghLnprSstuwxzk\0"
+data norb "missing ]\0"
 
-const ST 1152
+reserve ST 64
 
 # the filestat of path p at ST: 0 if it exists, following links unless nofollow
 func stat p:i32 nofollow:i32 -> i32
@@ -38,20 +38,20 @@ func isbinop p:i32 -> i32
 	p i32.load8_u '-' i32.ne if 0 return end
 	p 3 i32.add i32.load8_u if 0 return end
 	for i 9 do
-		p 1 i32.add i32.load16_u 3144 i 3 i32.mul i32.add i32.load16_u i32.eq if i 1 i32.add return end
+		p 1 i32.add i32.load16_u binops i 3 i32.mul i32.add i32.load16_u i32.eq if i 1 i32.add return end
 	end
 	0
 end
 
 func isop p:i32 -> i32
-	p 3108 streq p 3112 streq i32.or p 3116 streq i32.or p 3120 streq i32.or p isbinop i32.or
+	p eq streq p ne streq i32.or p lt streq i32.or p gt streq i32.or p isbinop i32.or
 end
 
 func isunop p:i32 -> i32
 	local s:i32
 	p i32.load8_u '-' i32.ne if 0 return end
 	p 2 i32.add i32.load8_u if 0 return end
-	3176 =s
+	unops =s
 	while s i32.load8_u do
 		s i32.load8_u p 1 i32.add i32.load8_u i32.eq if 1 return end
 		inc s
@@ -68,7 +68,7 @@ func integer p:i32 -> i64
 	numend p i32.gt_u if numend 1 i32.sub i32.load8_u '0' i32.sub 10 i32.lt_u =numok end
 	while numend i32.load8_u ' ' i32.eq numend i32.load8_u 9 i32.eq i32.or do numend 1 i32.add =numend end
 	numend i32.load8_u if 0 =numok end
-	numok i32.eqz if 3124 p 2 die end
+	numok i32.eqz if int p 2 die end
 	v
 end
 
@@ -98,10 +98,10 @@ end
 
 func binary a:i32 op:i32 b:i32 -> i32
 	local k:i32 x:i64 y:i64 dev:i64 ino:i64
-	op 3108 streq if a b streq return end
-	op 3112 streq if a b streq i32.eqz return end
-	op 3116 streq if a b strcmp 0 i32.lt_s return end
-	op 3120 streq if a b strcmp 0 i32.gt_s return end
+	op eq streq if a b streq return end
+	op ne streq if a b streq i32.eqz return end
+	op lt streq if a b strcmp 0 i32.lt_s return end
+	op gt streq if a b strcmp 0 i32.gt_s return end
 	op isbinop =k
 	k 7 i32.ge_s if
 		k 7 i32.eq if
@@ -132,21 +132,21 @@ func eval i:i32 n:i32 -> i32
 	n i32.eqz if 0 return end
 	n 1 i32.eq if i arg i32.load8_u i32.const 0 i32.ne return end
 	n 2 i32.eq if
-		i arg 3096 streq if i 1 i32.add 1 eval i32.eqz return end
+		i arg not streq if i 1 i32.add 1 eval i32.eqz return end
 		i arg isunop if i arg i 1 i32.add arg unary return end
-		3072 0 2 die
+		bad 0 2 die
 	end
 	n 3 i32.eq if
 		i 1 i32.add arg isop if i arg i 1 i32.add arg i 2 i32.add arg binary return end
-		i arg 3096 streq if i 1 i32.add 2 eval i32.eqz return end
-		i arg 3100 streq i 2 i32.add arg 3104 streq i32.and if i 1 i32.add 1 eval return end
-		3072 0 2 die
+		i arg not streq if i 1 i32.add 2 eval i32.eqz return end
+		i arg lp streq i 2 i32.add arg rp streq i32.and if i 1 i32.add 1 eval return end
+		bad 0 2 die
 	end
 	n 4 i32.eq if
-		i arg 3096 streq if i 1 i32.add 3 eval i32.eqz return end
-		i arg 3100 streq i 3 i32.add arg 3104 streq i32.and if i 1 i32.add 2 eval return end
+		i arg not streq if i 1 i32.add 3 eval i32.eqz return end
+		i arg lp streq i 3 i32.add arg rp streq i32.and if i 1 i32.add 2 eval return end
 	end
-	3072 0 2 die
+	bad 0 2 die
 	0
 end
 
@@ -154,9 +154,9 @@ func main
 	local n:i32
 	init
 	argc 1 i32.sub =n
-	tool 3092 streq if
-		n i32.eqz if 3200 0 2 die end
-		n arg 3088 streq i32.eqz if 3200 0 2 die end
+	tool lb streq if
+		n i32.eqz if norb 0 2 die end
+		n arg rb streq i32.eqz if norb 0 2 die end
 		n 1 i32.sub =n
 	end
 	1 n eval i32.eqz proc_exit

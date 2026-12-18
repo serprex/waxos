@@ -12,18 +12,18 @@
 # This compress never clears its table, which every uncompress reads
 include "fs.wa"
 
-data lzw_cspec at=3072 "fvb:c\0"
-data lzw_uspec at=3080 "fvc\0"
-data lzw_cuse at=3088 "usage: compress [-fv] [-b bits] [-c] [file ..]\0"
-data lzw_uuse at=3136 "usage: uncompress [-fv] [-c] [file ..]\0"
-data lzw_dotz at=3176 ".Z\0"
-data lzw_has at=3180 "already ends in .Z: \0"
-data lzw_there at=3204 "there already: \0"
-data lzw_bad at=3220 "not in compressed format: \0"
-data lzw_bits at=3248 "bits must be 9 to 16: \0"
-data lzw_pct at=3272 ": smaller by \0"
-data lzw_stdin at=3288 "stdin\0"
-data lzw_nofile at=3296 "not a regular file: \0"
+data lzw_cspec "fvb:c\0"
+data lzw_uspec "fvc\0"
+data lzw_cuse "usage: compress [-fv] [-b bits] [-c] [file ..]\0"
+data lzw_uuse "usage: uncompress [-fv] [-c] [file ..]\0"
+data lzw_dotz ".Z\0"
+data lzw_has "already ends in .Z: \0"
+data lzw_there "there already: \0"
+data lzw_bad "not in compressed format: \0"
+data lzw_bits "bits must be 9 to 16: \0"
+data lzw_pct ": smaller by \0"
+data lzw_stdin "stdin\0"
+data lzw_nofile "not a regular file: \0"
 
 const HSIZE 69001
 
@@ -80,7 +80,7 @@ func lzw in:i32 n:i32 -> i32
 	end
 	htab 255 HSIZE 4 i32.mul memory.fill
 	n 2 i32.mul 256 i32.add alloc =zout
-	zout 40223 i32.store16
+	zout '\x1f\x9d' i32.store16
 	zout maxbits 128 i32.or i32.store8 offset=2
 	0 =bitpos
 	0 =base
@@ -131,7 +131,7 @@ func unlzw in:i32 n:i32 -> i32
 	local prefix:i32 suffix:i32 stack:i32 bits:i32 bmode:i32 maxmax:i32 total:i32 code:i32 incode:i32
 	local old:i32 fin:i32 sp:i32 g:i32 p:i32
 	n 3 i32.lt_s if 1 return end
-	in i32.load16_u 40223 i32.ne if 1 return end
+	in i32.load16_u '\x1f\x9d' i32.ne if 1 return end
 	in i32.load8_u offset=2 =bits
 	bits 128 i32.and =bmode
 	bits 31 i32.and =bits
@@ -212,7 +212,7 @@ end
 # makes file p for writing, or empties it with -f. Gives the fd, or -1 said so
 func create p:i32 -> i32
 	local e:i32
-	force i32.eqz p 0 stat i32.eqz i32.and if 3204 warn 2 p puts 2 newline 1 =status -1 return end
+	force i32.eqz p 0 stat i32.eqz i32.and if lzw_there warn 2 p puts 2 newline 1 =status -1 return end
 	CWD 1 p p strlen 9 i64.const 64 i64.const 0 0 8 path_open :=e
 	if p e ffail -1 return end
 	8 i32.load
@@ -229,7 +229,7 @@ end
 func saved name:i32 in:i32 out:i32
 	verbose i32.eqz if return end
 	flush
-	2 name puts 2 3272 puts
+	2 name puts 2 lzw_pct puts
 	in if 2 in out i32.sub 100 i32.mul in i32.div_s putnum else 2 0 putnum end
 	16 37 i32.store8 2 16 1 write drop
 	2 newline
@@ -238,16 +238,16 @@ end
 func compress1 p:i32
 	local fd:i32 n:i32 in:i32 z:i32 out:i32 dst:i32
 	p i32.eqz if
-		0 3288 readall :=n
+		0 lzw_stdin readall :=n
 		0 i32.lt_s if return end
 		slurped n lzw =z
 		zout z putn
-		3288 n z saved
+		lzw_stdin n z saved
 		return
 	end
-	p strlen 2 i32.ge_s if p p strlen 2 i32.sub i32.add 3176 streq if 3180 warn 2 p puts 2 newline 1 =status return end end
+	p strlen 2 i32.ge_s if p p strlen 2 i32.sub i32.add lzw_dotz streq if lzw_has warn 2 p puts 2 newline 1 =status return end end
 	p 1 stat :=fd if p fd ffail return end
-	ST kind S_IFREG i32.ne if 3296 warn 2 p puts 2 newline 1 =status return end
+	ST kind S_IFREG i32.ne if lzw_nofile warn 2 p puts 2 newline 1 =status return end
 	ST2 ST 72 memory.copy
 	p openin :=fd
 	0 i32.lt_s if return end
@@ -258,7 +258,7 @@ func compress1 p:i32
 	in n lzw =z
 	tostdout if zout z putn p n z saved return end
 	z n i32.ge_s force i32.eqz i32.and if 2 =status return end
-	p 3176 cat2 =dst
+	p lzw_dotz cat2 =dst
 	dst create :=out
 	0 i32.lt_s if return end
 	out zout z write :=fd
@@ -272,18 +272,18 @@ end
 func uncompress1 p:i32
 	local fd:i32 n:i32 src:i32 dst:i32 out:i32 k:i32
 	p i32.eqz if
-		0 3288 readall :=n
+		0 lzw_stdin readall :=n
 		0 i32.lt_s if return end
-		slurped n unlzw if 3220 warn 2 3288 puts 2 newline 1 =status end
+		slurped n unlzw if lzw_bad warn 2 lzw_stdin puts 2 newline 1 =status end
 		return
 	end
 	p strlen =k
-	k 2 i32.ge_s if -> i32 p k 2 i32.sub i32.add 3176 streq else 0 end if
+	k 2 i32.ge_s if -> i32 p k 2 i32.sub i32.add lzw_dotz streq else 0 end if
 		p =src
 		p strdup =dst
 		dst k 2 i32.sub i32.add 0 i32.store8
 	else
-		p 3176 cat2 =src
+		p lzw_dotz cat2 =src
 		p =dst
 	end
 	src 1 stat :=k if src k ffail return end
@@ -294,7 +294,7 @@ func uncompress1 p:i32
 	fd closein
 	n 0 i32.lt_s if return end
 	tostdout if
-		slurped n unlzw if 3220 warn 2 src puts 2 newline 1 =status end
+		slurped n unlzw if lzw_bad warn 2 src puts 2 newline 1 =status end
 		return
 	end
 	dst create :=out
@@ -305,7 +305,7 @@ func uncompress1 p:i32
 	flush
 	1 =ofd
 	out fd_close drop
-	k if 3220 warn 2 src puts 2 newline 1 =status dst unlink drop return end
+	k if lzw_bad warn 2 src puts 2 newline 1 =status dst unlink drop return end
 	dst keep
 	src unlink drop
 end
@@ -318,14 +318,14 @@ func lzw_main mode:i32
 	mode 2 i32.eq if 1 =tostdout
 	else
 		loop $o
-			mode if -> i32 3080 else 3072 end getopt :=c
+			mode if -> i32 lzw_uspec else lzw_cspec end getopt :=c
 			-1 i32.ne if
 				c 'f' i32.eq if 1 =force end
 				c 'v' i32.eq if 1 =verbose end
 				c 'c' i32.eq if 1 =tostdout end
 				c 'b' i32.eq if
 					optarg needed =v
-					v i64.const 9 i64.lt_s v i64.const 16 i64.gt_s i32.or if 3248 optarg 2 die end
+					v i64.const 9 i64.lt_s v i64.const 16 i64.gt_s i32.or if lzw_bits optarg 2 die end
 					v i32.wrap_i64 =maxbits
 				end
 				br $o

@@ -8,13 +8,13 @@
 # with notrunc, since waxos can't yet cut a file to a length
 include "../lib/io.wa"
 
-data badop at=3072 "bad operand: \0"
-data notdone at=3096 "not done yet: conv=\0"
-data recin at=3120 " records in\n\0"
-data recout at=3136 " records out\n\0"
-data readerr at=3152 "read error\0"
-data names at=1152 "if\0of\0ibs\0obs\0bs\0cbs\0skip\0seek\0count\0conv\0\0"
-data convs at=1216 "block\0unblock\0lcase\0ucase\0swab\0noerror\0notrunc\0sync\0ascii\0ebcdic\0ibm\0\0"
+data badop "bad operand: \0"
+data notdone "not done yet: conv=\0"
+data recin " records in\n\0"
+data recout " records out\n\0"
+data readerr "read error\0"
+data names "if\0of\0ibs\0obs\0bs\0cbs\0skip\0seek\0count\0conv\0\0"
+data convs "block\0unblock\0lcase\0ucase\0swab\0noerror\0notrunc\0sync\0ascii\0ebcdic\0ibm\0\0"
 
 enum { C_BLOCK C_UNBLOCK C_LCASE C_UCASE C_SWAB C_NOERROR C_NOTRUNC C_SYNC }
 
@@ -70,7 +70,7 @@ func size p:i32 -> i64
 	p i32.load8_u 'k' i32.eq if v i64.const 1024 i64.mul =v inc p
 	else p i32.load8_u 'b' i32.eq then v i64.const 512 i64.mul =v inc p end
 	p i32.load8_u 'x' i32.eq if v p 1 i32.add size i64.mul return end
-	p i32.load8_u p q i32.eq i32.or v i64.const 0 i64.lt_s i32.or if 3072 q 2 die end
+	p i32.load8_u p q i32.eq i32.or v i64.const 0 i64.lt_s i32.or if badop q 2 die end
 	v
 end
 
@@ -82,7 +82,7 @@ end
 
 func writeout p:i32 n:i32
 	n i32.eqz if return end
-	out p n write if 2144 warn 2 newline 1 proc_exit end
+	out p n write if m_werr warn 2 newline 1 proc_exit end
 	n obs i32.ge_s if wout i64.const 1 i64.add =wout else pout i64.const 1 i64.add =pout end
 end
 
@@ -129,8 +129,8 @@ func main
 		i arg =a
 		a =eq
 		while eq i32.load8_u 0 i32.ne eq i32.load8_u '=' i32.ne i32.and do inc eq end
-		eq i32.load8_u i32.eqz if 3072 a 2 die end
-		1152 a eq a i32.sub which =k
+		eq i32.load8_u i32.eqz if badop a 2 die end
+		names a eq a i32.sub which =k
 		eq 1 i32.add =p
 		k 0 i32.eq if p =inname end
 		k 1 i32.eq if p =outname end
@@ -145,18 +145,18 @@ func main
 			loop $c
 				p =q
 				while q i32.load8_u 0 i32.ne q i32.load8_u ',' i32.ne i32.and do inc q end
-						1216 p q p i32.sub which =t
-				t 0 i32.lt_s if 3072 a 2 die end
-				t C_SYNC i32.gt_s if 3096 p 2 die end
+						convs p q p i32.sub which =t
+				t 0 i32.lt_s if badop a 2 die end
+				t C_SYNC i32.gt_s if notdone p 2 die end
 				conv 1 t i32.shl i32.or =conv
 				q i32.load8_u if q 1 i32.add =p br $c end
 			end
 		end
-		k 0 i32.lt_s if 3072 a 2 die end
+		k 0 i32.lt_s if badop a 2 die end
 	end
 	bs if bs =ibs bs =obs end
-	ibs 1 i32.lt_s obs 1 i32.lt_s i32.or if 3072 0 2 die end
-	conv 3 i32.and if cbs 1 i32.lt_s if 3072 0 2 die end end
+	ibs 1 i32.lt_s obs 1 i32.lt_s i32.or if badop 0 2 die end
+	conv 3 i32.and if cbs 1 i32.lt_s if badop 0 2 die end end
 	# bs= with only these conversions writes each block as read
 	conv 1 C_NOERROR i32.shl 1 C_NOTRUNC i32.shl i32.or 1 C_SYNC i32.shl i32.or -1 i32.xor i32.and i32.eqz bs 0 i32.ne i32.and =t
 	ibs alloc =ibuf
@@ -190,7 +190,7 @@ func main
 		0 ibuf i32.store 4 ibs i32.store
 		fd 0 1 8 fd_read :=e
 		if
-			3152 warn 2 newline
+			readerr warn 2 newline
 			1 =status
 			C_NOERROR on i32.eqz br_if $end
 			0 =n
@@ -236,11 +236,11 @@ func main
 	obuf olen2 writeout
 	# the counts go to stderr
 	2 =ofd
-	win outnum '+' putc pin outnum 3120 outs
-	wout outnum '+' putc pout outnum 3136 outs
-	truncated i64.eqz i32.eqz if truncated outnum 3168 outs end
+	win outnum '+' putc pin outnum recin outs
+	wout outnum '+' putc pout outnum recout outs
+	truncated i64.eqz i32.eqz if truncated outnum truncmsg outs end
 	done
 end
 export main "_start"
 
-data truncmsg at=3168 " truncated records\n\0"
+data truncmsg " truncated records\n\0"

@@ -1,5 +1,5 @@
 # Shared by the posix file tools: metadata, paths, modes, dirs & users. Includes io.wa.
-# Memory past io.wa's: ST & ST2 hold what stat gives, 2304 messages
+# ST & ST2 hold what stat gives
 include "io.wa"
 
 import func wstat "waxos" "stat" p:i32 n:i32 follow:i32 res:i32 -> i32
@@ -21,8 +21,8 @@ import func path_filestat_set_times "wasi_snapshot_preview1" "path_filestat_set_
 # A stat is 80 bytes: dev i64 0, ino i64 8, mode 16, nlink 20, uid 24, gid 28, size i64 32,
 # atime mtime ctime i64 ns 40 48 56, blocks of 512 i64 64, a device's number i64 72.
 # Read them with load offset=N
-const ST 1152
-const ST2 1232
+reserve ST 80
+reserve ST2 80
 # the kinds in a mode, under S_IFMT
 const S_IFMT 61440
 const S_IFIFO 4096
@@ -33,19 +33,19 @@ const S_IFREG 32768
 const S_IFLNK 40960
 const S_IFSOCK 49152
 
-data e_exist at=2304 "file exists\0"
-data e_notempty at=2320 "directory not empty\0"
-data e_perm at=2344 "operation not permitted\0"
-data e_inval at=2368 "invalid argument\0"
-data e_loop at=2388 "too many symbolic links\0"
-data e_xdev at=2412 "cross-device link\0"
-data e_busy at=2432 "resource busy\0"
-data e_nospc at=2448 "no space left on device\0"
-data permc at=2472 "rwxrwxrwx"
-data f_passwd at=2484 "/etc/passwd\0"
-data f_group at=2496 "/etc/group\0"
-data dot at=2508 ".\0"
-data dotdot at=2512 "..\0"
+data e_exist "file exists\0"
+data e_notempty "directory not empty\0"
+data e_perm "operation not permitted\0"
+data e_inval "invalid argument\0"
+data e_loop "too many symbolic links\0"
+data e_xdev "cross-device link\0"
+data e_busy "resource busy\0"
+data e_nospc "no space left on device\0"
+data permc "rwxrwxrwx"
+data f_passwd "/etc/passwd\0"
+data f_group "/etc/group\0"
+data dot ".\0"
+data dotdot "..\0"
 
 # Metadata
 
@@ -75,14 +75,14 @@ end
 # Errors
 
 func errmsg e:i32 -> i32
-	e 20 i32.eq if 2304 return end
-	e 55 i32.eq if 2320 return end
-	e 63 i32.eq if 2344 return end
-	e 28 i32.eq if 2368 return end
-	e 32 i32.eq if 2388 return end
-	e 75 i32.eq if 2412 return end
-	e 10 i32.eq if 2432 return end
-	e 51 i32.eq if 2448 return end
+	e 20 i32.eq if e_exist return end
+	e 55 i32.eq if e_notempty return end
+	e 63 i32.eq if e_perm return end
+	e 28 i32.eq if e_inval return end
+	e 32 i32.eq if e_loop return end
+	e 75 i32.eq if e_xdev return end
+	e 10 i32.eq if e_busy return end
+	e 51 i32.eq if e_nospc return end
 	0
 end
 
@@ -92,7 +92,7 @@ func ffail name:i32 e:i32
 	e errmsg :=m
 	if
 		flush
-		2 tool puts 2 259 2 write drop 2 name puts 2 259 2 write drop 2 m puts 2 newline
+		2 tool puts 2 colon 2 write drop 2 name puts 2 colon 2 write drop 2 m puts 2 newline
 		1 =status
 		return
 	end
@@ -235,7 +235,7 @@ func dirnames p:i32 -> i32
 			# skips . & ..
 			block $skip
 				n 1 i32.eq q 24 i32.add i32.load8_u '.' i32.eq i32.and br_if $skip
-				n 2 i32.eq q 24 i32.add i32.load16_u 11822 i32.eq i32.and br_if $skip
+				n 2 i32.eq q 24 i32.add i32.load16_u '..' i32.eq i32.and br_if $skip
 				cnt cap i32.eq if
 					cap 2 i32.mul =cap
 					cap 1 i32.add 4 i32.mul alloc =new
@@ -300,7 +300,7 @@ func modestr m:i32 out:i32
 	out c i32.store8
 	for i 9 do
 		out i i32.add 1 i32.add
-		m 8 i i32.sub i32.shr_u 1 i32.and if -> i32 2472 i i32.add i32.load8_u else '-' end
+		m 8 i i32.sub i32.shr_u 1 i32.and if -> i32 permc i i32.add i32.load8_u else '-' end
 		i32.store8
 	end
 	m 2048 i32.and if out 3 i32.add m 64 i32.and if -> i32 's' else 'S' end i32.store8 end
@@ -386,7 +386,7 @@ func idfile grp:i32 -> i32
 	local fd:i32 t:i32 n:i32
 	grp if -> i32 grtext else pwtext end =t
 	t i32.eqz if
-		grp if -> i32 2496 else 2484 end 0 open :=fd
+		grp if -> i32 f_group else f_passwd end 0 open :=fd
 		0 i32.ge_s if
 			fd slurp =n
 			n 0 i32.lt_s if 0 =n end
@@ -464,7 +464,7 @@ end
 # the name of user or group id, or 0
 func idname id:i32 grp:i32 -> i32 grp 0 id idlook end
 
-data root at=2516 "/\0"
+data d_root "/\0"
 
 # a then b, in new memory
 func cat2 a:i32 b:i32 -> i32
@@ -481,14 +481,14 @@ end
 # dir in its parent. 0 with the errno at 8
 func getcwd -> i32
 	local cur:i32 up:i32 out:i32 list:i32 i:i32 n:i32 name:i32 e:i32
-	2508 strdup =cur
+	dot strdup =cur
 	1 alloc =out
 	loop $up
 		cur 1 ST statto :=e if 8 e i32.store 0 return end
-		cur 2512 join =up
+		cur dotdot join =up
 		up 1 ST2 statto :=e if 8 e i32.store 0 return end
 		ST ST2 samefile if
-			out i32.load8_u i32.eqz if 2516 strdup return end
+			out i32.load8_u i32.eqz if d_root strdup return end
 			out return
 		end
 		up dirnames :=list i32.eqz if 0 return end
@@ -503,7 +503,7 @@ func getcwd -> i32
 				br $l
 			end
 		end
-		2516 name join out cat2 =out
+		d_root name join out cat2 =out
 		up =cur
 		br $up
 	end
@@ -558,7 +558,7 @@ end
 func ask msg:i32 name:i32 -> i32
 	local c:i32 first:i32
 	flush
-	2 tool puts 2 259 2 write drop 2 msg puts 2 name puts 2 2524 2 write drop
+	2 tool puts 2 colon 2 write drop 2 msg puts 2 name puts 2 qmark 2 write drop
 	-1 =first
 	block $end
 		loop $l
@@ -573,7 +573,7 @@ func ask msg:i32 name:i32 -> i32
 	end
 	first 'y' i32.eq first 'Y' i32.eq i32.or
 end
-data qmark at=2524 "? "
+data qmark "? "
 
 # the umask, which is left as it was
 func getumask -> i32
@@ -586,5 +586,5 @@ end
 func isdots p:i32 -> i32
 	local n:i32
 	p lastname =n
-	n 2508 streq n 2512 streq i32.or
+	n dot streq n dotdot streq i32.or
 end

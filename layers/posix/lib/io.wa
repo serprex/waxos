@@ -1,6 +1,6 @@
 # Shared by the posix tools: buffered output, buffered readers, options, numbers & errors.
 # Start main with init, end it with done.
-# Memory past wasi.wa's: 1024 scratch for numbers, 2048 messages, OBUF the output buffer,
+# Memory past wasi.wa's: texts & reserves from 1024 to 4096, OBUF the output buffer,
 # HEAP & up for alloc, which grows memory as needed
 include "../../base/wasi.wa"
 
@@ -13,7 +13,9 @@ import func sched_yield "wasi_snapshot_preview1" "sched_yield" -> i32
 import func environ_sizes_get "wasi_snapshot_preview1" "environ_sizes_get" n:i32 size:i32 -> i32
 import func environ_get "wasi_snapshot_preview1" "environ_get" p:i32 buf:i32 -> i32
 
-const NUMBUF 1024
+dataspan 1024 4096
+# scratch for numbers
+reserve NUMBUF 128
 const OBUF 131072
 const OBUFLEN 65536
 const HEAP 196608
@@ -21,15 +23,16 @@ const HEAP 196608
 const RBUFLEN 65520
 const RSIZE 65536
 
-data m_badopt at=2048 "unknown option -\0"
-data m_wantsarg at=2080 "a value is wanted after -\0"
-data m_badnum at=2112 "bad number: \0"
-data m_werr at=2144 "write error\0"
-data m_dash at=2160 "-\0"
-data m_usage at=2168 "usage: \0"
-data m_extra at=2184 "too many operands\0"
-data m_missing at=2208 "missing operand\0"
-data m_oom at=2232 "out of memory\0"
+data m_badopt "unknown option -\0"
+data m_wantsarg "a value is wanted after -\0"
+data m_badnum "bad number: \0"
+data m_werr "write error\0"
+data m_dash "-\0"
+data m_usage "usage: \0"
+data m_extra "too many operands\0"
+data m_missing "missing operand\0"
+data m_none "\0"
+data m_oom "out of memory\0"
 
 # the tool's name, for messages: the last part of argv[0]
 global tool mut i32
@@ -68,7 +71,7 @@ func alloc n:i32 -> i32
 	heap n 7 i32.add -8 i32.and i32.add =heap
 	memory.size 16 i32.shl =have
 	heap have i32.gt_u if
-		heap have i32.sub 65535 i32.add 16 i32.shr_u memory.grow -1 i32.eq if 2232 0 1 die end
+		heap have i32.sub 65535 i32.add 16 i32.shr_u memory.grow -1 i32.eq if m_oom 0 1 die end
 	end
 	p 0 n memory.fill
 	p
@@ -86,7 +89,7 @@ func streq a:i32 b:i32 -> i32 a b strcmp i32.eqz end
 func flush
 	olen if
 		ofd OBUF olen write if
-			olen if 2 tool puts 2 259 2 write drop 2 2144 puts 2 newline end
+			olen if 2 tool puts 2 colon 2 write drop 2 m_werr puts 2 newline end
 			0 =olen
 			1 proc_exit
 		end
@@ -104,7 +107,7 @@ func putn p:i32 n:i32
 	n OBUFLEN olen i32.sub i32.gt_u if
 		flush
 		n OBUFLEN i32.ge_u if
-			ofd p n write if 2 tool puts 2 259 2 write drop 2 2144 puts 2 newline 1 proc_exit end
+			ofd p n write if 2 tool puts 2 colon 2 write drop 2 m_werr puts 2 newline 1 proc_exit end
 			return
 		end
 	end
@@ -148,7 +151,7 @@ end
 func warn msg:i32
 	flush
 	2 tool puts
-	2 259 2 write drop
+	2 colon 2 write drop
 	2 msg puts
 end
 
@@ -178,7 +181,7 @@ func getopt spec:i32 -> i32
 		optind arg =a
 		a i32.load8_u '-' i32.ne if -1 return end
 		a 1 i32.add i32.load8_u i32.eqz if -1 return end
-		a 1 i32.add i32.load16_u '-' i32.eq if inc optind -1 return end
+		a 1 i32.add i32.load16_u '-\0' i32.eq if inc optind -1 return end
 		1 =optpos
 	end
 	optind arg =a
@@ -190,14 +193,14 @@ func getopt spec:i32 -> i32
 			s i32.load8_u c i32.eq br_if $found
 			inc s
 		end
-		2048 0 c die2
+		m_badopt 0 c die2
 	end
 	s 1 i32.add i32.load8_u ':' i32.eq if
 		a optpos i32.add i32.load8_u if
 			a optpos i32.add =optarg
 		else
 			inc optind
-			optind argc i32.ge_s if 2080 0 c die2 end
+			optind argc i32.ge_s if m_wantsarg 0 c die2 end
 			optind arg =optarg
 		end
 		inc optind
@@ -240,7 +243,7 @@ end
 func needed p:i32 -> i64
 	local v:i64
 	p num =v
-	numok i32.eqz if 2112 p 2 die end
+	numok i32.eqz if m_badnum p 2 die end
 	v
 end
 
@@ -287,7 +290,7 @@ end
 # the fd for operand p: stdin for -, else the file opened. -1 when it can't be opened, said so
 func openin p:i32 -> i32
 	local fd:i32
-	p 2160 streq if 0 return end
+	p m_dash streq if 0 return end
 	p 0 open :=fd
 	-1 i32.eq if p 8 i32.load fail end
 	fd
