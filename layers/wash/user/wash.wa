@@ -418,33 +418,6 @@ func sayerr a:i32 e:i32
 	err newline
 end
 
-func streq a:i32 b:i32 -> i32
-	loop $l
-		a i32.load8_u b i32.load8_u i32.ne if 0 return end
-		a i32.load8_u i32.eqz if 1 return end
-		inc a
-		inc b
-		br $l
-	end
-	unreachable
-end
-
-# whether the n bytes at a & b are the same
-func same a:i32 b:i32 n:i32 -> i32
-	while n do
-		a i32.load8_u b i32.load8_u i32.ne if 0 return end
-		inc a
-		inc b
-		dec n
-	end
-	1
-end
-
-# for fnmatch.wa: 0 when they're the same
-func memcmp a:i32 b:i32 n:i32 -> i32
-	a b n same i32.eqz
-end
-
 # whether byte c is in the text at s
 func hasch s:i32 c:i32 -> i32
 	while s i32.load8_u do
@@ -543,7 +516,7 @@ func inlist l:i32 p:i32 n:i32 -> i32
 	1 =k
 	while l i32.load8_u do
 		l strlen =m
-		m n i32.eq if l p n same if k return end end
+		m n i32.eq if l p n memeq if k return end end
 		l m i32.add 1 i32.add =l
 		inc k
 	end
@@ -657,7 +630,7 @@ func blanksnl
 		pos i32.load8_u =c
 		c '\n' i32.eq if newl br $l end
 		c '#' i32.eq if
-			while pos srcend i32.lt_u if -> i32 pos i32.load8_u '\n' i32.ne else 0 end do inc pos end
+			pos srcend '\n' memchr =pos
 			br $l
 		end
 	end
@@ -671,20 +644,10 @@ end
 
 # Variables
 
-# the variable after the one at q. Looks at 4 bytes at a time, as values can be long
+# the variable after the one at q
 func nextvar q:i32 -> i32
-	local w:i32
 	inc q
-	loop $l
-		q i32.load align=1 =w
-		# has one of them a 0?
-		w 0x01010101 i32.sub w -1 i32.xor i32.and -2139062144 i32.and i32.eqz if
-			q 4 i32.add =q
-			br $l
-		end
-	end
-	while q i32.load8_u do inc q end
-	q 1 i32.add
+	q q strlen i32.add 1 i32.add
 end
 
 # the variable named by the n bytes at p: where its flags are, or 0
@@ -692,7 +655,7 @@ func findvar p:i32 n:i32 -> i32
 	local q:i32 c:i32
 	VARS =q
 	while q vend i32.lt_u do
-		q 1 i32.add p n same if
+		q 1 i32.add p n memeq if
 			q 1 i32.add n i32.add i32.load8_u =c
 			c '=' i32.eq c i32.eqz i32.or if q return end
 		end
@@ -723,19 +686,12 @@ func delvar q:i32
 end
 
 func islineno p:i32 n:i32 -> i32
-	n 6 i32.eq if p M_LINENO 6 same return end
+	n 6 i32.eq if p M_LINENO 6 memeq return end
 	0
 end
 
 # the newlines from p to e
-func newlines p:i32 e:i32 -> i32
-	local n:i32
-	while p e i32.lt_u do
-		p i32.load8_u '\n' i32.eq if inc n end
-		inc p
-	end
-	n
-end
+func newlines p:i32 e:i32 -> i32 p e '\n' memcount end
 
 # the line p is on, or the command's when p isn't in the text being run
 func lineat p:i32 -> i32
@@ -1028,7 +984,7 @@ func mkenv n:i32 -> i32
 			# one set for this command only wins
 			0 =i
 			for i n do
-				AV i 4 i32.mul i32.add i32.load q 1 i32.add k 1 i32.add same br_if $no
+				AV i 4 i32.mul i32.add i32.load q 1 i32.add k 1 i32.add memeq br_if $no
 			end
 			q 1 i32.add strlen 1 i32.add =len
 			p len i32.add ENVEND i32.gt_u br_if $no
@@ -1408,7 +1364,7 @@ func findbrace p:i32 qu:i32 -> i32
 		c '\\' i32.eq if inc p br $l end
 		c '}' i32.eq if d i32.eqz if p 1 i32.sub return end dec d br $l end
 		c '\'' i32.eq qu i32.eqz i32.and if
-			while p srcend i32.lt_u if -> i32 p i32.load8_u '\'' i32.ne else 0 end do inc p end
+			p srcend '\'' memchr =p
 			inc p
 			br $l
 		end
@@ -1470,7 +1426,7 @@ func lookup p:i32 n:i32 -> i32
 		while i do
 			dec i
 			i tokfd 1 i32.eq i tok i32.eqz i32.and if
-				i word isassign n i32.eq if i word p n same if i word n i32.add 1 i32.add return end end
+				i word isassign n i32.eq if i word p n memeq if i word n i32.add 1 i32.add return end end
 			end
 		end
 	end
@@ -1884,8 +1840,8 @@ func heredoc fd:i32 strip:i32
 		p =s
 		strip if while p srcend i32.lt_u if -> i32 p i32.load8_u '\t' i32.eq else 0 end do inc p end end
 		p =r
-		while p srcend i32.lt_u if -> i32 p i32.load8_u '\n' i32.ne else 0 end do inc p end
-		p r i32.sub n i32.eq if -> i32 r DELIM n same else 0 end if
+		p srcend '\n' memchr =p
+		p r i32.sub n i32.eq if -> i32 r DELIM n memeq else 0 end if
 			p srcend i32.lt_u if inc p end
 			p =hdend
 			# the record, on a 4 byte boundary after the words
@@ -2007,7 +1963,7 @@ func lex cmd:i32 -> i32
 		pos i32.load8_u =c
 		# a comment
 		c '#' i32.eq if
-			while pos srcend i32.lt_u if -> i32 pos i32.load8_u '\n' i32.ne else 0 end do inc pos end
+			pos srcend '\n' memchr =pos
 			br $next
 		end
 		pos =pend
@@ -2050,7 +2006,7 @@ end
 # whether word w is the first n bytes at p
 func wordis w:i32 p:i32 n:i32 -> i32
 	w strlen n i32.ne if 0 return end
-	w p n same
+	w p n memeq
 end
 
 # whether the tokens are all redirects
@@ -2170,12 +2126,6 @@ func gwalk n:i32 p:i32
 		r m i32.add 1 i32.add =r
 	end
 	s0 =sp
-end
-
-# compares the texts at a & b, by bytes
-func strcmp a:i32 b:i32 -> i32
-	while a i32.load8_u b i32.load8_u i32.eq a i32.load8_u 0 i32.ne i32.and do inc a inc b end
-	a i32.load8_u b i32.load8_u i32.sub
 end
 
 # sorts the n pointers at GPTRS to texts
@@ -2662,7 +2612,7 @@ func hdpipe r:i32 -> i32
 			while p e i32.lt_u if -> i32 p i32.load8_u '\t' i32.eq else 0 end do inc p end
 			p e i32.lt_u if
 				p =w
-				while w e i32.lt_u if -> i32 w i32.load8_u '\n' i32.ne else 0 end do inc w end
+				w e '\n' memchr =w
 				w e i32.lt_u if inc w end
 				sp w p i32.sub i32.add STKEND i32.ge_u if s0 =sp M_ROOM say -1 return end
 				sp p w p i32.sub memory.copy
@@ -2890,7 +2840,7 @@ func findfn w:i32 -> i32
 	n i32.eqz if 0 return end
 	FUNCS =v
 	while v fend i32.lt_u do
-		v i32.load offset=8 n i32.eq if v 20 i32.add w n same if v =r end end
+		v i32.load offset=8 n i32.eq if v 20 i32.add w n memeq if v =r end end
 		v v i32.load i32.add =v
 	end
 	r
@@ -2917,7 +2867,7 @@ func deffn s:i32 e:i32
 		v findfn =e
 		v =sp
 		e if
-			e i32.load offset=4 n i32.eq if e 20 i32.add s n same if 0 =status return end end
+			e i32.load offset=4 n i32.eq if e 20 i32.add s n memeq if 0 =status return end end
 		end
 	end
 	fend 20 i32.add n i32.add 3 i32.add -4 i32.and =v
@@ -4098,7 +4048,7 @@ func findalias p:i32 n:i32 -> i32
 	local v:i32
 	ALIASES =v
 	while v alend i32.lt_u do
-		v uptoeq n i32.eq if p v n same if v return end end
+		v uptoeq n i32.eq if p v n memeq if v return end end
 		v v strlen i32.add 1 i32.add =v
 	end
 	0

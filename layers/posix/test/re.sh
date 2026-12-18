@@ -63,3 +63,10 @@ ok 1 '' $re -x 'a*' aab
 ok 0 '' $re -t 'c' abc
 for r in '\(' '\)' '[a' '[[:foo:]]' '[b-a]' 'a\{2' 'a\{3,2\}' 'a\' '\{1\}'; do bad 2 '' $re "$r" a; done
 for r in '(a' 'a{3,2}' 'a{1,99999}' '((a{200}){200}){9}'; do bad 2 '' $re -E "$r" a; done
+# a match far along, looked for 16 bytes at a time
+ok 0 '40,41\n' $re '[ax]' ----------------------------------------a
+ok 0 '33,35\n' $re é ---------------------------------é-----
+# many places to start
+alts=a
+while [ ${#alts} -lt 240 ]; do alts="z|$alts"; done
+ok 0 '20,21\n' $re -E "$alts" --------------------a---

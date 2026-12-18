@@ -34,3 +34,5 @@ ok 0 'g.txt:2\nbr.txt:0\n' grep -c c g.txt br.txt
 printf 'no newline' | ok 0 'no newline\n' grep new
 printf '' | ok 1 '' grep ''
 printf 'a\\b\n' | ok 0 'a\\b\n' grep 'a\\b'
+printf 'a long line with hay, hay & a needle at its end: needles\n' | ok 0 '1\n' grep -cF needles
+printf 'a long line with hay, hay & a needle at its end: needle\n' | ok 1 '' grep -F needles

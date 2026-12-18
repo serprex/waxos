@@ -484,7 +484,7 @@ func re_gen n:i32
 end
 
 # A regex, 48 bytes: program 0, its length 4, root node 8, groups 12, whether it only matches at the
-# start 16, the set of bytes a match can start with or 0 when that's no help 20, then room for
+# start 16, the set of bytes a match can start with or 0 when that's no help 20 (with re_skip's tables after it), then room for
 # re_sim's marks 24, lists 28 & 32, stack 36, where the groups matched 40, & whether it ignores case 44
 
 # ends bre & ere: makes the regex from the tokens
@@ -524,7 +524,7 @@ func re_make -> i32
 	0 0 re_add
 	re_hit 0 i32.ge_s if r return end
 	0 =re_icase
-	32 alloc =set
+	64 alloc =set
 	for i re_ln do
 		re_prog re_l1 i 8 i32.mul i32.add i32.load 12 i32.mul i32.add =in
 		in i32.load =op
@@ -537,6 +537,13 @@ func re_make -> i32
 				i32.store
 			end
 		else r return end
+	end
+	0 =i
+	for i 256 do
+		set i re_has if
+			set 32 i32.add i 15 i32.and i32.add i 128 i32.and 3 i32.shr_u i32.add =k
+			k k i32.load8_u 1 i 4 i32.shr_u 7 i32.and i32.shl i32.or i32.store8
+		end
 	end
 	r set i32.store offset=20
 	r
@@ -639,6 +646,25 @@ func re_add pc:i32 st:i32
 	end
 end
 
+# where the first byte in the set re_first is, from offset k to j, or j. After the set are 2 tables, for
+# bytes below 128 & from there: for each low 4 bits, a byte with a bit for each value of the next 3 bits
+func re_skip k:i32 j:i32 -> i32
+	local v:v128 lo:v128 m:i32
+	while k 16 i32.add j i32.le_s do
+		re_s k i32.add v128.load align=1 :=v
+		15 i8x16.splat v128.and =lo
+		re_first v128.load offset=48 align=1 lo i8x16.swizzle
+		re_first v128.load offset=32 align=1 lo i8x16.swizzle
+		v 7 i8x16.shr_s v128.bitselect
+		v128.const i8x16 1 2 4 8 16 32 64 -128 1 2 4 8 16 32 64 -128 v 4 i8x16.shr_u i8x16.swizzle
+		v128.and 0 i8x16.splat i8x16.ne i8x16.bitmask :=m
+		if k m i32.ctz i32.add return end
+		k 16 i32.add =k
+	end
+	while k j i32.lt_s if -> i32 re_first re_s k i32.add i32.load8_u re_has i32.eqz else 0 end do inc k end
+	k
+end
+
 # Runs the program from start till it gets to stop, on the text from i up to j. Gives where the longest
 # match ends, or -1. mode has 1 to look for a match that starts anywhere, 2 to stop at the first end.
 # map, if not 0, is j-i+1 bytes: those where a match could end become 1
@@ -656,7 +682,7 @@ func re_sim start:i32 stop:i32 i:i32 j:i32 mode:i32 map:i32 -> i32
 				# nothing going on: skip to where a match could start
 				re_first if
 					pos =k
-					while k j i32.lt_s if -> i32 re_first re_s k i32.add i32.load8_u re_has i32.eqz else 0 end do inc k end
+					k j re_skip =k
 					k j i32.ge_s if -1 return end
 					k pos i32.ne if k =pos pos re_goto end
 				end
