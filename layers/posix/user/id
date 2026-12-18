@@ -1,0 +1,67 @@
+#!/bin/awk -f
+# id [user], id -G [-n] [user], id -g [-nr] [user], id -u [-nr] [user]: user & group ids, from
+# /etc/passwd & /etc/group. Without a user it's this process's, which in waxos is always root (0)
+function opt(spec,   a, c, i) {
+	if (!optpos) {
+		if (optind >= ARGC) return ""
+		a = ARGV[optind]
+		if (a == "--") { optind++; return "" }
+		if (a !~ /^-./) return ""
+		optpos = 2
+	}
+	a = ARGV[optind]; c = substr(a, optpos++, 1)
+	i = index(spec, c)
+	if (!i || c == ":") usage("unknown option -" c)
+	if (substr(spec, i + 1, 1) == ":") {
+		if (optpos <= length(a)) optarg = substr(a, optpos)
+		else if (++optind < ARGC) optarg = ARGV[optind]
+		else usage("a value is wanted after -" c)
+		optind++; optpos = 0
+	} else if (optpos > length(a)) { optind++; optpos = 0 }
+	return c
+}
+function usage(m) { print "id: " m > "/dev/stderr"; exit 2 }
+function uname(u) { return (u in uidname) ? uidname[u] : "" }
+function gname(g) { return (g in gidname) ? gidname[g] : "" }
+function show(id, name) { return name == "" ? id : id "(" name ")" }
+BEGIN {
+	optind = 1
+	while ((c = opt("Ggunr")) != "") flag[c] = 1
+	if (flag["G"] + flag["g"] + flag["u"] > 1) usage("only one of -G -g -u")
+	if ((flag["n"] || flag["r"]) && !(flag["G"] || flag["g"] || flag["u"])) usage("-n & -r go with -G -g -u")
+	if (ARGC - optind > 1) usage("too many operands")
+	FS = ":"
+	while ((getline l < "/etc/passwd") > 0) {
+		split(l, f, ":")
+		if (!(f[3] in uidname)) uidname[f[3]] = f[1]
+		uid[f[1]] = f[3]; gid[f[1]] = f[4]
+	}
+	while ((getline l < "/etc/group") > 0) {
+		split(l, f, ":")
+		if (!(f[3] in gidname)) gidname[f[3]] = f[1]
+		gl[f[3]] = "," f[4] ","
+	}
+	if (optind < ARGC) {
+		who = ARGV[optind]
+		if (!(who in uid)) {
+			if (who ~ /^[0-9]+$/ && (who in uidname)) who = uidname[who]
+			else { print "id: " who ": no such user" > "/dev/stderr"; exit 1 }
+		}
+		u = uid[who]; g = gid[who]
+	} else {
+		u = 0; g = 0; who = uname(0)
+	}
+	# the groups: the user's own, then those listing the user
+	groups = g; seen[g] = 1
+	for (k in gl) if (!(k in seen) && index(gl[k], "," who ",")) { groups = groups " " k; seen[k] = 1 }
+	if (flag["u"]) { print flag["n"] && uname(u) != "" ? uname(u) : u; exit }
+	if (flag["g"]) { print flag["n"] && gname(g) != "" ? gname(g) : g; exit }
+	n = split(groups, G, " ")
+	if (flag["G"]) {
+		for (i = 1; i <= n; i++) out = out (i > 1 ? " " : "") (flag["n"] && gname(G[i]) != "" ? gname(G[i]) : G[i])
+		print out; exit
+	}
+	out = "uid=" show(u, uname(u)) " gid=" show(g, gname(g)) " groups="
+	for (i = 1; i <= n; i++) out = out (i > 1 ? "," : "") show(G[i], gname(G[i]))
+	print out
+}

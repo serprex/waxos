@@ -1,0 +1,1632 @@
+# wash [-i] [-c text [name args..] | file [args..]]: a small POSIX like shell.
+# Reads commands from text, a file, or stdin. With -i it shows a prompt & says when background jobs end.
+# It has: '..' & ".." quotes & \ escapes, $name ${name} $? $# $@ $* $0..$9 & $(..), name=value,
+# a | b, a ; b, a && b, a || b, a & to run in the background,
+# redirects < > >> & n< n> n>> n>&m for fds 0 1 2, # comments,
+# if .. then .. elif .. else .. fi, while & until .. do .. done, for name [in words] do .. done, { .. },
+# functions as name() { .. }, & the builtins cd, exit, wait, return, break, continue & shift.
+# An unquoted $ is split into words at blanks.
+# Variables start as the environment's, but aren't passed on to commands.
+# It starts commands with the waxos imports spawn & wait, see waxhost's wasi.rs.
+# waxos has no fork, so what has to run apart from this shell runs in a new wash -c: $(..), a && b &,
+# & a builtin, function or compound command in a pipeline or with redirects.
+# Its text starts with our variables & functions, so it sees them too.
+include "../../base/wasi.wa"
+
+import func spawn "waxos" "spawn" argv:i32 len:i32 fds:i32 res:i32 -> i32
+import func wait "waxos" "wait" pid:i32 nohang:i32 res:i32 -> i32
+import func pipe "waxos" "pipe" res:i32 -> i32
+import func chdir "waxos" "chdir" p:i32 n:i32 -> i32
+import func environ_sizes_get "wasi_snapshot_preview1" "environ_sizes_get" n:i32 size:i32 -> i32
+import func environ_get "wasi_snapshot_preview1" "environ_get" p:i32 buf:i32 -> i32
+
+# Memory, past what wasi.wa uses: 32 a number's digits, 64 a call's results, 72 a command's 3 fds,
+# 512 messages & keywords, 2048 files opened for a command, 3072 a pipeline's pids,
+# then 64K each for tokens, their words, a command's args, variables & jobs, 1M for the text being run,
+# 128K for functions, 256K for a stack of args & for loops' words,
+# & 256K for a wash -c's args, which is also where $(..)'s output is read to
+const RES 64
+const FDS 72
+const OPENED 2048
+const PIDS 3072
+const MAXPIDS 256
+const INBUF BUF
+const TOKS 131072
+const MAXTOK 5000
+const WORDS 196608
+const WEND 262143
+const ARGB 262144
+const ARGEND 327679
+const VARS 327680
+const VLIM 393215
+const JOBS 393216
+const JOBSZ 512
+const MAXJOBS 64
+const SRC 458752
+const SRCEND 1507328
+const FUNCS 1507328
+const FEND 1638400
+const STK 1638400
+const STKEND 1900544
+const CBUF 1900544
+const CEND 2162688
+const ENOENT 44
+
+# a command's tokens: words & redirects, each 12 bytes: kind, fd, the word or the fd it copies
+enum { T_WORD T_LT T_GT T_GTGT T_DUP }
+# what ends a command
+enum { E_END E_SEMI E_AMP E_AND E_OR E_PIPE E_ERR }
+# keywords, their text at KWS + 8 * k
+enum 1 { K_IF K_THEN K_ELIF K_ELSE K_FI K_WHILE K_UNTIL K_DO K_DONE K_FOR K_IN K_LB K_RB }
+const K_N 13
+const KWS 1472
+# builtins
+enum 1 { B_CD B_EXIT B_WAIT B_RET B_BRK B_CONT B_SHIFT }
+# what break, continue & return leave to do
+enum { J_NONE J_BREAK J_CONT J_RET }
+
+const M_WASH 512
+const M_PROMPT 544
+const M_MORE 576
+const M_NOTFOUND 608
+const M_QUOTE 640
+const M_REDIR 672
+const M_FD 704
+const M_MISSING 736
+const M_DONE 768
+const M_CDW 800
+const M_EXITW 832
+const M_WAITW 864
+const M_BRACE 896
+const M_ROOT 928
+const M_WASHN 960
+const M_LB 992
+const M_RB 1024
+const M_SP2 1056
+const M_JOBS 1088
+const M_CWANTS 1120
+const M_WANTS 1152
+const M_SYNTAX 1184
+const M_ROOM 1216
+const M_PAREN 1248
+const M_DASHC 1280
+const M_RETW 1312
+const M_BRKW 1344
+const M_CONTW 1376
+const M_SHIFTW 1408
+const M_UNEXP 1440
+data m_wash at=512 "wash: \0"
+data m_prompt at=544 "$ \0"
+data m_more at=576 "> \0"
+data m_notfound at=608 ": not found\n\0"
+data m_quote at=640 "unclosed quote\0"
+data m_redir at=672 "redirect wants a file\0"
+data m_fd at=704 "only fds 0 1 2 redirect\0"
+data m_missing at=736 "missing command\0"
+data m_done at=768 "done \0"
+data m_cdw at=800 "cd\0"
+data m_exitw at=832 "exit\0"
+data m_waitw at=864 "wait\0"
+data m_brace at=896 "bad ${..}\0"
+data m_root at=928 "/\0"
+data m_washn at=960 "wash\0"
+data m_lb at=992 "[\0"
+data m_rb at=1024 "] \0"
+data m_sp2 at=1056 "  \0"
+data m_jobs at=1088 "too many jobs\0"
+data m_cwants at=1120 "-c wants a command\0"
+data m_wants at=1152 "wants \0"
+data m_syntax at=1184 "syntax error\0"
+data m_room at=1216 "out of room\0"
+data m_paren at=1248 "unclosed $(\0"
+data m_dashc at=1280 "-c\0"
+data m_retw at=1312 "return\0"
+data m_brkw at=1344 "break\0"
+data m_contw at=1376 "continue\0"
+data m_shiftw at=1408 "shift\0"
+data m_unexp at=1440 "unexpected \0"
+data kw1 at=1480 "if\0"
+data kw2 at=1488 "then\0"
+data kw3 at=1496 "elif\0"
+data kw4 at=1504 "else\0"
+data kw5 at=1512 "fi\0"
+data kw6 at=1520 "while\0"
+data kw7 at=1528 "until\0"
+data kw8 at=1536 "do\0"
+data kw9 at=1544 "done\0"
+data kw10 at=1552 "for\0"
+data kw11 at=1560 "in\0"
+data kw12 at=1568 "{\0"
+data kw13 at=1576 "}\0"
+const M_MOTD 1600
+data m_motd at=1600 "/etc/motd\0"
+
+macro dec v { @v 1 i32.sub =@v }
+
+global status mut i32
+# -i given
+global inter mut i32
+# where commands are read from, & what's been read but not used: INBUF from inpos to inlen
+global infd mut i32
+global inpos mut i32
+global inlen mut i32
+global ineof mut i32
+# the text being run: pos up to srcend
+global pos mut i32
+global srcend mut i32
+# where the last command's terminator is, as & or ;
+global pend mut i32
+# a command's tokens, & where its next word's byte goes
+global ntok mut i32
+global wp mut i32
+# the word being made: whether there is one, where it starts, & whether it had quotes
+global inw mut i32
+global ws mut i32
+global q mut i32
+# a message saying what's wrong with the text, or 0, & a keyword to put after it
+global bad mut i32
+global badkw mut i32
+# while above 0, commands are read but not run
+global skip mut i32
+# a break, continue or return that's under way
+global jump mut i32
+# how many loops are running
+global loops mut i32
+# where the last keyword read ends
+global kwend mut i32
+# the end of the variables, each name=value & a 0
+global vend mut i32
+# the end of the functions
+global fend mut i32
+# the stack's top, & the frame of args $1.. in it: the frame before, how many, how many shifted, the args
+global sp mut i32
+global fp mut i32
+# $0
+global zero mut i32
+# where the next byte of a wash -c's args goes
+global cp mut i32
+# the status when a command couldn't start
+global sst mut i32
+# the status of the last $(..) in a command, for x=$(..)
+global cst mut i32
+
+func say m:i32
+	2 M_WASH puts 2 m puts 2 newline
+end
+
+func streq a:i32 b:i32 -> i32
+	loop $l
+		a i32.load8_u b i32.load8_u i32.ne if 0 return end
+		a i32.load8_u i32.eqz if 1 return end
+		inc a
+		inc b
+		br $l
+	end
+	unreachable
+end
+
+# whether the n bytes at a & b are the same
+func same a:i32 b:i32 n:i32 -> i32
+	while n do
+		a i32.load8_u b i32.load8_u i32.ne if 0 return end
+		inc a
+		inc b
+		dec n
+	end
+	1
+end
+
+func atoi p:i32 -> i32
+	local n:i32
+	while p i32.load8_u '0' i32.sub 10 i32.lt_u do
+		n 10 i32.mul p i32.load8_u '0' i32.sub i32.add =n
+		inc p
+	end
+	n
+end
+
+# whether c can be in a name, or start one when first
+func namech c:i32 first:i32 -> i32
+	c '_' i32.eq
+	c 32 i32.or 'a' i32.sub 26 i32.lt_u i32.or
+	first i32.eqz c '0' i32.sub 10 i32.lt_u i32.and i32.or
+end
+
+# whether c ends a bare word
+func delim c:i32 -> i32
+	c ' ' i32.eq c '\t' i32.eq i32.or c '\n' i32.eq i32.or c ';' i32.eq i32.or c '&' i32.eq i32.or
+	c '|' i32.eq i32.or c '<' i32.eq i32.or c '>' i32.eq i32.or c '(' i32.eq i32.or c ')' i32.eq i32.or
+end
+
+# n in decimal at 32..48, giving where it starts
+func numtext n:i32 -> i32
+	local p:i32
+	48 =p
+	loop $l
+		p 1 i32.sub =p
+		p n 10 i32.rem_u '0' i32.add i32.store8
+		n 10 i32.div_u :=n
+		br_if $l
+	end
+	p
+end
+
+# whether commands run now: not skipped, & no break, continue, return or error under way
+func live -> i32
+	skip jump i32.or bad i32.or i32.eqz
+end
+
+# Keywords
+
+# the keyword that's the bare word at p, before e, or 0. kwend is where the word ends
+func kwword p:i32 e:i32 -> i32
+	local s:i32 n:i32 k:i32 w:i32
+	p =s
+	while p e i32.lt_u if -> i32 p i32.load8_u delim i32.eqz else 0 end do inc p end
+	p =kwend
+	p s i32.sub =n
+	n i32.eqz n 5 i32.gt_u i32.or if 0 return end
+	1 =k
+	while k K_N i32.le_u do
+		KWS k 8 i32.mul i32.add =w
+		w strlen n i32.eq if s w n same if k return end end
+		inc k
+	end
+	0
+end
+
+# whether keyword k ends a list of commands
+func ender k:i32 -> i32
+	k K_THEN i32.sub 4 i32.lt_u k K_DO i32.eq i32.or k K_DONE i32.eq i32.or k K_RB i32.eq i32.or
+end
+
+# whether keyword k starts a compound command
+func starter k:i32 -> i32
+	k K_IF i32.eq k K_WHILE i32.eq i32.or k K_UNTIL i32.eq i32.or k K_FOR i32.eq i32.or k K_LB i32.eq i32.or
+end
+
+# reads keyword k, or says it's wanted
+func want k:i32
+	bad if return end
+	pos srcend kwword k i32.eq if kwend =pos return end
+	M_WANTS =bad
+	k =badkw
+end
+
+# skips blanks
+func blanks
+	while pos srcend i32.lt_u if -> i32 pos i32.load8_u ' ' i32.eq pos i32.load8_u '\t' i32.eq i32.or else 0 end do inc pos end
+end
+
+# skips blanks, newlines & comments
+func blanksnl
+	local c:i32
+	loop $l
+		pos srcend i32.ge_u if return end
+		pos i32.load8_u =c
+		c ' ' i32.eq c '\t' i32.eq i32.or c '\n' i32.eq i32.or if inc pos br $l end
+		c '#' i32.eq if
+			while pos srcend i32.lt_u if -> i32 pos i32.load8_u '\n' i32.ne else 0 end do inc pos end
+			br $l
+		end
+	end
+end
+
+# Words
+
+# adds a byte to the word being made
+func put c:i32
+	wp WEND i32.lt_u if
+		wp c i32.store8
+		inc wp
+	end
+end
+
+macro putw c { @c put 1 =inw }
+
+# Variables
+
+# the value of the variable whose name is the n bytes at p, or 0
+func getvar p:i32 n:i32 -> i32
+	local q:i32 i:i32
+	VARS =q
+	while q vend i32.lt_u do
+		block $no
+			0 =i
+			loop $c
+				i n i32.ge_u if
+					q n i32.add i32.load8_u '=' i32.eq if q n i32.add 1 i32.add return end
+					br $no
+				end
+				q i i32.add i32.load8_u p i i32.add i32.load8_u i32.ne br_if $no
+				inc i
+				br $c
+			end
+		end
+		while q i32.load8_u do inc q end
+		inc q
+	end
+	0
+end
+
+# sets the variable whose name is the n bytes at p to the text at v
+func setvar p:i32 n:i32 v:i32
+	local old:i32 e:i32 len:i32
+	p n getvar :=old
+	if
+		# take out the old name=value & its 0
+		old n i32.sub 1 i32.sub =e
+		while old i32.load8_u do inc old end
+		inc old
+		e old vend old i32.sub memory.copy
+		vend old e i32.sub i32.sub =vend
+	end
+	v strlen =len
+	vend n i32.add len i32.add 2 i32.add VLIM i32.gt_u if return end
+	vend p n memory.copy
+	vend n i32.add '=' i32.store8
+	vend n i32.add 1 i32.add v len memory.copy
+	vend n i32.add 1 i32.add len i32.add 0 i32.store8
+	vend n len i32.add 2 i32.add i32.add =vend
+end
+
+# the length of the name if w is name=value, else 0
+func isassign w:i32 -> i32
+	local n:i32
+	w i32.load8_u 1 namech i32.eqz if 0 return end
+	while w n i32.add i32.load8_u 0 namech do inc n end
+	w n i32.add i32.load8_u '=' i32.eq if n return end
+	0
+end
+
+# Args $1.. & the stack
+
+# copies the text at p onto the stack. Gives 0 when there's no room
+func spush p:i32 -> i32
+	local n:i32
+	p strlen 1 i32.add =n
+	sp n i32.add STKEND i32.gt_u if 0 return end
+	sp p n memory.copy
+	sp n i32.add =sp
+	1
+end
+
+# starts a frame of args on the stack, with none yet, giving it or 0 when there's no room
+func newframe -> i32
+	local f:i32
+	sp 12 i32.add STKEND i32.gt_u if 0 return end
+	sp =f
+	f fp i32.store
+	f 0 i32.store offset=4
+	f 0 i32.store offset=8
+	f 12 i32.add =sp
+	f
+end
+
+# adds the text at p to the frame on the top of the stack, f
+func addarg f:i32 p:i32 -> i32
+	p spush i32.eqz if 0 return end
+	f f i32.load offset=4 1 i32.add i32.store offset=4
+	1
+end
+
+# $#
+func nparams -> i32
+	fp i32.load offset=4 fp i32.load offset=8 i32.sub
+end
+
+# $i for i from 1, or 0
+func param i:i32 -> i32
+	local p:i32
+	i nparams i32.gt_u if 0 return end
+	fp i32.load offset=8 i i32.add =i
+	fp 12 i32.add =p
+	while i 1 i32.gt_u do
+		while p i32.load8_u do inc p end
+		inc p
+		dec i
+	end
+	p
+end
+
+# A wash -c's args, built at CBUF
+
+func cput c:i32
+	cp CEND i32.lt_u if cp c i32.store8 inc cp end
+end
+
+func cputs p:i32
+	while p i32.load8_u do p i32.load8_u cput inc p end
+end
+
+func cputn p:i32 n:i32
+	while n do p i32.load8_u cput inc p dec n end
+end
+
+# puts the text at p in '..' quotes
+func cquote p:i32
+	local c:i32
+	'\'' cput
+	while p i32.load8_u :=c do
+		c '\'' i32.eq if '\'' cput '\\' cput '\'' cput end
+		c cput
+		inc p
+	end
+	'\'' cput
+end
+
+# builds wash -c's args to run the n bytes of text at p, or with qw the words at p, each ending in a 0.
+# The text starts with our variables & functions, & the args are $0 & ours. Gives their length
+func buildc p:i32 n:i32 qw:i32 -> i32
+	local v:i32 k:i32 e:i32 i:i32
+	CBUF =cp
+	M_WASHN cputs 0 cput
+	M_DASHC cputs 0 cput
+	VARS =v
+	while v vend i32.lt_u do
+		v isassign :=k if
+			v k cputn
+			'=' cput
+			v k i32.add 1 i32.add cquote
+			'\n' cput
+		end
+		while v i32.load8_u do inc v end
+		inc v
+	end
+	FUNCS =v
+	while v fend i32.lt_u do
+		v 20 i32.add v i32.load offset=4 cputn
+		'\n' cput
+		v v i32.load i32.add =v
+	end
+	qw if
+		p n i32.add =e
+		while p e i32.lt_u do
+			p cquote
+			' ' cput
+			while p i32.load8_u do inc p end
+			inc p
+		end
+	else
+		p n cputn
+	end
+	0 cput
+	zero cputs 0 cput
+	1 =i
+	while i nparams i32.le_u do i param cputs 0 cput inc i end
+	cp CBUF i32.sub
+end
+
+# starts wash -c to run the n bytes of text at p, with the fds at FDS. Gives its pid, or 0 with sst
+func spawnc p:i32 n:i32 -> i32
+	local m:i32
+	p n 0 buildc =m
+	CBUF m FDS RES spawn if 126 =sst 0 return end
+	RES i32.load
+end
+
+# Reading commands
+
+# ends the word being made, if there is one
+macro endword {
+	inw if
+		0 put
+		T_WORD 0 ws addtok
+		0 =inw
+		0 =q
+		wp =ws
+	end
+}
+
+# puts the n bytes at p in the word. Unless quoted (qu), blanks split it into words
+func putval p:i32 n:i32 qu:i32
+	local c:i32
+	while n do
+		p i32.load8_u =c
+		qu i32.eqz if -> i32 c ' ' i32.eq c '\t' i32.eq i32.or c '\n' i32.eq i32.or else 0 end if
+			endword
+		else
+			putw c
+		end
+		inc p
+		dec n
+	end
+end
+
+# $(..): runs the text up to the ) in a wash -c, & puts what it writes in the word, less the newlines at its end.
+# pos is just past the (
+func cmdsub qu:i32
+	local s:i32 d:i32 c:i32 r:i32 e:i32 p:i32 pid:i32
+	pos =s
+	1 =d
+	loop $l
+		pos srcend i32.ge_u if M_PAREN =bad return end
+		pos i32.load8_u =c
+		inc pos
+		c '\\' i32.eq if inc pos br $l end
+		c '\'' i32.eq if
+			while pos srcend i32.lt_u if -> i32 pos i32.load8_u '\'' i32.ne else 0 end do inc pos end
+			inc pos
+			br $l
+		end
+		c '(' i32.eq if inc d end
+		c ')' i32.eq if dec d end
+		d br_if $l
+	end
+	live i32.eqz if return end
+	s pos s i32.sub 1 i32.sub 0 buildc =e
+	RES pipe drop
+	RES i32.load =r
+	FDS 0 i32.store
+	FDS RES i32.load offset=4 i32.store offset=4
+	FDS 2 i32.store offset=8
+	CBUF e FDS RES spawn =e
+	FDS i32.load offset=4 fd_close drop
+	e if r fd_close drop 126 =status return end
+	RES i32.load =pid
+	CBUF =p
+	block $eof
+		loop $rd
+			# once CBUF is full, the rest is read to 16 & dropped
+			p CEND i32.lt_u if
+				0 p i32.store
+				4 CEND p i32.sub i32.store
+			else
+				0 16 i32.store
+				4 16 i32.store
+			end
+			r 0 1 8 fd_read br_if $eof
+			8 i32.load =e
+			e i32.eqz br_if $eof
+			p CEND i32.lt_u if p e i32.add =p end
+			br $rd
+		end
+	end
+	r fd_close drop
+	pid 0 RES wait i32.eqz if RES i32.load offset=4 =status status =cst end
+	while p CBUF i32.gt_u if -> i32 p 1 i32.sub i32.load8_u '\n' i32.eq else 0 end do dec p end
+	CBUF p CBUF i32.sub qu putval
+end
+
+# whether the word so far is name=, so that what $ gives isn't split, as in x=$y
+func asgn -> i32
+	local p:i32
+	ws =p
+	p wp i32.ge_u if 0 return end
+	p i32.load8_u 1 namech i32.eqz if 0 return end
+	while p wp i32.lt_u if -> i32 p i32.load8_u 0 namech else 0 end do inc p end
+	p wp i32.lt_u if -> i32 p i32.load8_u '=' i32.eq else 0 end
+end
+
+# puts what $ stands for in the word; pos is just past the $. qu is whether it's in ".." quotes
+func expand qu:i32
+	local c:i32 s:i32 v:i32 i:i32 n:i32
+	pos srcend i32.ge_u if putw '$' return end
+	pos i32.load8_u =c
+	c '?' i32.eq if inc pos status numtext =s s 48 s i32.sub 1 putval return end
+	c '#' i32.eq if inc pos nparams numtext =s s 48 s i32.sub 1 putval return end
+	c '0' i32.sub 10 i32.lt_u if
+		inc pos
+		c '0' i32.sub :=c
+		if -> i32 c param else zero end :=v
+		if v v strlen qu putval end
+		return
+	end
+	# $@ & $*: the args. "$@" makes a word of each, "$*" one word of them all
+	c '@' i32.eq c '*' i32.eq i32.or if
+		inc pos
+		nparams =n
+		qu c '@' i32.eq i32.and n i32.eqz i32.and wp ws i32.eq i32.and if 0 =inw return end
+		1 =i
+		while i n i32.le_u do
+			i param =v
+			v v strlen qu putval
+			i n i32.lt_u if
+				qu i32.eqz if endword
+				else c '@' i32.eq then 1 =inw endword
+				else putw ' ' end
+			end
+			inc i
+		end
+		return
+	end
+	c '{' i32.eq if
+		inc pos
+		pos =s
+		while pos srcend i32.lt_u if -> i32 pos i32.load8_u '}' i32.ne else 0 end do inc pos end
+		pos srcend i32.ge_u if M_BRACE =bad return end
+		# ${10} is an arg
+		s i32.load8_u '0' i32.sub 10 i32.lt_u if
+			s atoi :=v
+			if -> i32 v param else zero end =v
+		else
+			s pos s i32.sub getvar =v
+		end
+		inc pos
+		v if v v strlen qu putval end
+		return
+	end
+	c '(' i32.eq if inc pos qu cmdsub return end
+	c 1 namech if
+		pos =s
+		while pos srcend i32.lt_u if -> i32 pos i32.load8_u 0 namech else 0 end do inc pos end
+		s pos s i32.sub getvar :=v
+		if v v strlen qu putval end
+		return
+	end
+	putw '$'
+end
+
+func addtok k:i32 fd:i32 p:i32
+	local t:i32
+	ntok MAXTOK i32.ge_u if return end
+	TOKS ntok 12 i32.mul i32.add =t
+	t k i32.store
+	t fd i32.store offset=4
+	t p i32.store offset=8
+	inc ntok
+end
+
+func tok i:i32 -> i32
+	TOKS i 12 i32.mul i32.add i32.load
+end
+
+func tokfd i:i32 -> i32
+	TOKS i 12 i32.mul i32.add i32.load offset=4
+end
+
+func word i:i32 -> i32
+	TOKS i 12 i32.mul i32.add i32.load offset=8
+end
+
+# reads a simple command from pos: its words & redirects go in the tokens.
+# Gives what ended it, E_ERR with bad saying why
+func lex -> i32
+	local c:i32 k:i32 fd:i32
+	0 =ntok
+	0 =cst
+	WORDS =wp
+	WORDS =ws
+	0 =inw
+	0 =q
+	blanks
+	loop $next
+		pos srcend i32.ge_u if
+			endword
+			pos =pend
+			E_END return
+		end
+		pos i32.load8_u =c
+		c ' ' i32.eq c '\t' i32.eq i32.or if endword inc pos br $next end
+		# a comment
+		c '#' i32.eq inw i32.eqz i32.and if
+			while pos srcend i32.lt_u if -> i32 pos i32.load8_u '\n' i32.ne else 0 end do inc pos end
+			br $next
+		end
+		c '\n' i32.eq c ';' i32.eq i32.or if endword pos =pend inc pos E_SEMI return end
+		c '&' i32.eq if
+			endword
+			pos =pend
+			inc pos
+			pos srcend i32.lt_u if pos i32.load8_u '&' i32.eq if inc pos E_AND return end end
+			E_AMP return
+		end
+		c '|' i32.eq if
+			endword
+			pos =pend
+			inc pos
+			pos srcend i32.lt_u if pos i32.load8_u '|' i32.eq if inc pos E_OR return end end
+			E_PIPE return
+		end
+		c '<' i32.eq c '>' i32.eq i32.or if
+			c '>' i32.eq =fd
+			# a lone digit just before is the fd, as in 2>file
+			inw wp ws i32.sub 1 i32.eq i32.and q i32.eqz i32.and if
+				ws i32.load8_u '0' i32.sub :=k 10 i32.lt_u if k =fd ws =wp 0 =inw end
+			end
+			endword
+			inc pos
+			c '<' i32.eq if T_LT =k else
+				T_GT =k
+				pos srcend i32.lt_u if pos i32.load8_u '>' i32.eq if inc pos T_GTGT =k end end
+			end
+			# n>&m
+			pos srcend i32.lt_u if pos i32.load8_u '&' i32.eq if
+				inc pos
+				pos srcend i32.lt_u if -> i32 pos i32.load8_u '0' i32.sub 10 i32.lt_u else 0 end i32.eqz if
+					M_REDIR =bad
+					E_ERR return
+				end
+				T_DUP fd pos i32.load8_u '0' i32.sub addtok
+				inc pos
+				br $next
+			end end
+			k fd 0 addtok
+			br $next
+		end
+		c '\'' i32.eq if
+			1 =inw
+			1 =q
+			inc pos
+			loop $s
+				pos srcend i32.ge_u if M_QUOTE =bad E_ERR return end
+				pos i32.load8_u =c
+				inc pos
+				c '\'' i32.ne if c put br $s end
+			end
+			br $next
+		end
+		c '"' i32.eq if
+			1 =inw
+			1 =q
+			inc pos
+			loop $d
+				pos srcend i32.ge_u if M_QUOTE =bad E_ERR return end
+				pos i32.load8_u =c
+				inc pos
+				c '"' i32.eq if br $next end
+				c '$' i32.eq if
+					1 expand
+					bad if E_ERR return end
+					br $d
+				end
+				c '\\' i32.eq pos srcend i32.lt_u i32.and if
+					pos i32.load8_u =k
+					k '"' i32.eq k '\\' i32.eq i32.or k '$' i32.eq i32.or k '`' i32.eq i32.or if putw k inc pos br $d end
+					k '\n' i32.eq if inc pos br $d end
+				end
+				putw c
+				br $d
+			end
+		end
+		c '\\' i32.eq if
+			inc pos
+			pos srcend i32.lt_u if
+				# \ & a newline join two lines
+				pos i32.load8_u '\n' i32.eq if inc pos br $next end
+				1 =inw
+				1 =q
+				pos i32.load8_u put
+				inc pos
+			end
+			br $next
+		end
+		c '$' i32.eq if
+			inc pos
+			asgn expand
+			bad if E_ERR return end
+			br $next
+		end
+		putw c
+		inc pos
+		br $next
+	end
+	unreachable
+end
+
+# reads what ends a compound command, as lex does. Gives E_SEMI before a keyword that ends a list
+func term -> i32
+	local c:i32
+	blanks
+	pos =pend
+	pos srcend i32.lt_u if pos i32.load8_u '#' i32.eq if
+		while pos srcend i32.lt_u if -> i32 pos i32.load8_u '\n' i32.ne else 0 end do inc pos end
+	end end
+	pos srcend i32.ge_u if E_END return end
+	pos i32.load8_u =c
+	c '\n' i32.eq c ';' i32.eq i32.or if inc pos E_SEMI return end
+	c '&' i32.eq if
+		inc pos
+		pos srcend i32.lt_u if pos i32.load8_u '&' i32.eq if inc pos E_AND return end end
+		E_AMP return
+	end
+	c '|' i32.eq if
+		inc pos
+		pos srcend i32.lt_u if pos i32.load8_u '|' i32.eq if inc pos E_OR return end end
+		E_PIPE return
+	end
+	pos srcend kwword ender if E_SEMI return end
+	M_SYNTAX =bad
+	E_ERR
+end
+
+# whether the n bytes at p are whole: no quote left open, not ending in \ & a newline,
+# & each if, while, until, for & { closed
+func complete p:i32 n:i32 -> i32
+	local e:i32 c:i32 sq:i32 dq:i32 start:i32 j:i32 cs:i32 depth:i32 k:i32
+	p n i32.add =e
+	# start: a word may start here. cs: a command may start here
+	1 =start
+	1 =cs
+	while p e i32.lt_u do
+		0 =j
+		p i32.load8_u =c
+		sq if
+			inc p
+			c '\'' i32.eq if 0 =sq end
+		else dq then
+			inc p
+			c '"' i32.eq if 0 =dq
+			else c '\\' i32.eq then
+				p i32.load8_u '\n' i32.eq =j
+				inc p
+			end
+		else start cs i32.and if -> i32 p e kwword :=k else 0 end then
+			kwend =p
+			k starter if inc depth end
+			k K_FI i32.eq k K_DONE i32.eq i32.or k K_RB i32.eq i32.or if dec depth end
+			'a' =c
+		else
+			inc p
+			c '\\' i32.eq if
+				p i32.load8_u '\n' i32.eq =j
+				inc p
+			else c '\'' i32.eq then 1 =sq
+			else c '"' i32.eq then 1 =dq
+			else c '#' i32.eq start i32.and then
+				while p e i32.lt_u if -> i32 p i32.load8_u '\n' i32.ne else 0 end do inc p end
+			end
+			c ';' i32.eq c '&' i32.eq i32.or c '|' i32.eq i32.or c '(' i32.eq i32.or c ')' i32.eq i32.or c '\n' i32.eq i32.or if 1 =cs
+			else c 32 i32.gt_u then 0 =cs end
+		end
+		c 33 i32.lt_u c ';' i32.eq i32.or c '&' i32.eq i32.or c '|' i32.eq i32.or c '(' i32.eq i32.or c ')' i32.eq i32.or =start
+	end
+	sq dq i32.or j i32.or depth 0 i32.gt_s i32.or i32.eqz
+end
+
+# reads a line, with its newline, to dst. Gives its length, or -1 at the end
+func readline dst:i32 -> i32
+	local n:i32 c:i32 e:i32
+	block $done
+	loop $l
+		inpos inlen i32.ge_u if
+			ineof br_if $done
+			0 INBUF i32.store
+			4 BUFLEN i32.store
+			infd 0 1 8 fd_read :=e
+			if 1 =ineof br $done end
+			8 i32.load =inlen
+			inlen i32.eqz if 1 =ineof br $done end
+			0 =inpos
+		end
+		INBUF inpos i32.add i32.load8_u =c
+		inc inpos
+		dst n i32.add SRCEND i32.lt_u if
+			dst n i32.add c i32.store8
+			inc n
+		end
+		c '\n' i32.ne br_if $l
+	end
+	end
+	n i32.eqz ineof i32.and if -1 return end
+	n
+end
+
+# Jobs: each slot is the pid of a background command & its text
+
+# adds a job for pid, whose text is from s to e
+func addjob pid:i32 s:i32 e:i32
+	local n:i32 j:i32 len:i32
+	block $free
+		for n MAXJOBS do
+			JOBS n JOBSZ i32.mul i32.add i32.load i32.eqz br_if $free
+		end
+		M_JOBS say
+		return
+	end
+	JOBS n JOBSZ i32.mul i32.add =j
+	j pid i32.store
+	# the text, without the blanks at its end
+	while e s i32.gt_u if -> i32 e 1 i32.sub i32.load8_u 33 i32.lt_u else 0 end do dec e end
+	JOBSZ 5 i32.sub =len
+	e s i32.sub len i32.lt_u if e s i32.sub =len end
+	j 4 i32.add s len memory.copy
+	j 4 i32.add len i32.add 0 i32.store8
+	inter if
+		2 M_LB puts
+		2 n 1 i32.add putnum
+		2 M_RB puts
+		2 j 4 i32.add puts
+		2 newline
+	end
+end
+
+# a command ended: if it was a job's, says so
+func jobdone pid:i32 st:i32
+	local n:i32 s:i32
+	for n MAXJOBS do
+		JOBS n JOBSZ i32.mul i32.add =s
+		s i32.load pid i32.eq if
+			s 0 i32.store
+			inter if
+				2 M_LB puts
+				2 n 1 i32.add putnum
+				2 M_RB puts
+				2 M_DONE puts
+				2 st putnum
+				2 M_SP2 puts
+				2 s 4 i32.add puts
+				2 newline
+			end
+			return
+		end
+	end
+end
+
+# takes in the commands that have ended, without waiting
+func reap
+	loop $l
+		-1 1 RES wait if return end
+		RES i32.load i32.eqz if return end
+		RES i32.load RES 4 i32.add i32.load jobdone
+		br $l
+	end
+end
+
+# the wait builtin: waits till all commands have ended
+func waitall -> i32
+	loop $l
+		-1 0 RES wait if 0 return end
+		RES i32.load RES 4 i32.add i32.load jobdone
+		br $l
+	end
+	unreachable
+end
+
+# Functions: each is its size, its text's length, its name's length, where its body starts in its text
+# & the body's length, then its text, name() { body }
+
+# the function named w, or 0. The last one made wins
+func findfn w:i32 -> i32
+	local v:i32 r:i32 n:i32
+	w strlen =n
+	FUNCS =v
+	while v fend i32.lt_u do
+		v i32.load offset=8 n i32.eq if v 20 i32.add w n same if v =r end end
+		v v i32.load i32.add =v
+	end
+	r
+end
+
+# calls function f with the tokens' words after the first as its args, giving its status
+func callfn f:i32 -> i32
+	local fr:i32 i:i32 p0:i32 e0:i32
+	newframe :=fr
+	i32.eqz if M_ROOM say 1 return end
+	1 =i
+	for i ntok do
+		fr i word addarg i32.eqz if fr =sp M_ROOM say 1 return end
+	end
+	pos =p0
+	srcend =e0
+	fr =fp
+	f 20 i32.add f i32.load offset=12 i32.add =pos
+	pos f i32.load offset=16 i32.add =srcend
+	list
+	jump J_RET i32.eq if 0 =jump end
+	p0 =pos
+	e0 =srcend
+	fp =sp
+	fp i32.load =fp
+	status
+end
+
+# Running commands
+
+# opens the file for a redirect. Gives the fd, or -1 with the errno at 8
+func openredir p:i32 k:i32 -> i32
+	local e:i32 of:i32 ff:i32
+	k T_LT i32.eq if p 0 open return end
+	# create & truncate, or create & append
+	9 =of
+	k T_GTGT i32.eq if 1 =of 1 =ff end
+	CWD 1 p p strlen of i64.const 64 i64.const 0 ff 8 path_open :=e
+	if 8 e i32.store -1 return end
+	8 i32.load
+end
+
+func bname w:i32 -> i32
+	w M_CDW streq if B_CD return end
+	w M_EXITW streq if B_EXIT return end
+	w M_WAITW streq if B_WAIT return end
+	w M_RETW streq if B_RET return end
+	w M_BRKW streq if B_BRK return end
+	w M_CONTW streq if B_CONT return end
+	w M_SHIFTW streq if B_SHIFT return end
+	0
+end
+
+# the command's name: its first word, past any redirects
+func cmdword -> i32
+	local i:i32 k:i32
+	while i ntok i32.lt_s do
+		i tok =k
+		k T_WORD i32.eq if i word return end
+		# a redirect to a file is followed by its name
+		k T_DUP i32.ne if inc i end
+		inc i
+	end
+	0
+end
+
+# whether the tokens are a command this shell runs: a builtin, a function, or name=value ..
+func inshell -> i32
+	local i:i32 w:i32
+	cmdword :=w
+	i32.eqz if 0 return end
+	w bname w findfn i32.or if 1 return end
+	for i ntok do
+		i tok if 0 return end
+		i word isassign i32.eqz if 0 return end
+	end
+	1
+end
+
+# whether the tokens have redirects
+func rdr -> i32
+	local i:i32
+	for i ntok do
+		i tok if 1 return end
+	end
+	0
+end
+
+# runs the tokens, a builtin or name=value .. with no redirects, giving its status, or -1 when it isn't one
+func builtin -> i32
+	local i:i32 p:i32 e:i32 b:i32 n:i32
+	0 word bname =b
+	b i32.eqz if
+		for i ntok do
+			i word isassign i32.eqz if -1 return end
+		end
+		0 =i
+		for i ntok do
+			i word =p
+			p p isassign p p isassign i32.add 1 i32.add setvar
+		end
+		cst return
+	end
+	ntok 1 i32.gt_s if 1 word =p end
+	b B_CD i32.eq if
+		p i32.eqz if M_ROOT =p end
+		p p strlen chdir :=e
+		if M_CDW p e complain 1 return end
+		0 return
+	end
+	b B_EXIT i32.eq if p if -> i32 p atoi else status end proc_exit end
+	b B_WAIT i32.eq if waitall return end
+	b B_RET i32.eq if
+		p if p atoi =status end
+		J_RET =jump
+		status return
+	end
+	b B_SHIFT i32.eq if
+		p if -> i32 p atoi else 1 end =n
+		n nparams i32.gt_u if 1 return end
+		fp fp i32.load offset=8 n i32.add i32.store offset=8
+		0 return
+	end
+	# break & continue do something only in a loop
+	loops if b B_BRK i32.eq if -> i32 J_BREAK else J_CONT end =jump end
+	0
+end
+
+# starts the command in the tokens, with the fds at FDS before its redirects. many is whether it's in a pipeline.
+# A builtin or function runs in a wash -c. Gives its pid, or 0 with sst
+func spawnprog many:i32 -> i32
+	local i:i32 k:i32 fd:i32 w:i32 m:i32 f:i32 ap:i32 nf:i32 err:i32 ins:i32 pid:i32
+	inshell =ins
+	ARGB =ap
+	for $t i ntok do
+		i tok =k
+		k T_WORD i32.eq if
+			i word =w
+			loop $c
+				w i32.load8_u =m
+				ap ARGEND i32.lt_u if ap m i32.store8 inc ap end
+				inc w
+				m br_if $c
+			end
+			br $t
+		end
+		i tokfd =fd
+		fd 2 i32.gt_u if M_FD say 1 =err br $t end
+		k T_DUP i32.eq if
+			i word 2 i32.gt_u if M_FD say 1 =err br $t end
+			FDS fd 4 i32.mul i32.add FDS i word 4 i32.mul i32.add i32.load i32.store
+			br $t
+		end
+		# a file, named by the next token
+		i 1 i32.add ntok i32.ge_s if -> i32 1 else i 1 i32.add tok T_WORD i32.ne end if M_REDIR say 1 =err br $t end
+		inc i
+		i word k openredir :=f
+		-1 i32.eq if M_WASHN i word 8 i32.load complain 1 =err br $t end
+		nf 256 i32.lt_u if OPENED nf 4 i32.mul i32.add f i32.store inc nf end
+		FDS fd 4 i32.mul i32.add f i32.store
+	end
+	1 =sst
+	err i32.eqz if
+		ap ARGB i32.eq if
+			# only redirects is fine, but not in a pipeline
+			many if -> i32 M_MISSING say 2 else 0 end =sst
+		else ins then
+			ARGB ap ARGB i32.sub 1 buildc =m
+			CBUF m FDS RES spawn if 126 =sst else RES i32.load =pid end
+		else
+			ARGB ap ARGB i32.sub FDS RES spawn :=m
+			if
+				m ENOENT i32.eq if
+					# on the command's stderr, so 2>file takes it
+					FDS i32.load offset=8 ARGB puts
+					FDS i32.load offset=8 M_NOTFOUND puts
+					127 =sst
+				else
+					M_WASHN ARGB m complain
+					126 =sst
+				end
+			else
+				RES i32.load =pid
+			end
+		end
+	end
+	# the command has its own copies of these now
+	0 =m
+	for m nf do OPENED m 4 i32.mul i32.add i32.load fd_close drop end
+	pid
+end
+
+# runs the simple command in the tokens till it ends, giving its status
+func runsimple -> i32
+	local b:i32 f:i32 pid:i32
+	ntok i32.eqz if status return end
+	inshell rdr i32.eqz i32.and if
+		builtin :=b
+		-1 i32.ne if b return end
+		0 word findfn :=f
+		if f callfn return end
+	end
+	FDS 0 i32.store
+	FDS 1 i32.store offset=4
+	FDS 2 i32.store offset=8
+	0 spawnprog :=pid
+	if
+		pid 0 RES wait i32.eqz if RES i32.load offset=4 return end
+		1 return
+	end
+	sst
+end
+
+# whether a function is defined at pos: name ( )
+func isfndef -> i32
+	local p:i32
+	pos =p
+	p srcend i32.ge_u if 0 return end
+	p i32.load8_u 1 namech i32.eqz if 0 return end
+	while p srcend i32.lt_u if -> i32 p i32.load8_u 0 namech else 0 end do inc p end
+	while p srcend i32.lt_u if -> i32 p i32.load8_u ' ' i32.eq p i32.load8_u '\t' i32.eq i32.or else 0 end do inc p end
+	p srcend i32.ge_u if 0 return end
+	p i32.load8_u '(' i32.ne if 0 return end
+	inc p
+	while p srcend i32.lt_u if -> i32 p i32.load8_u ' ' i32.eq p i32.load8_u '\t' i32.eq i32.or else 0 end do inc p end
+	p srcend i32.lt_u if -> i32 p i32.load8_u ')' i32.eq else 0 end
+end
+
+# Compound commands. Each reads one from pos, & runs it if live
+
+# if list then list [elif list then list].. [else list] fi
+func doif
+	local done:i32 sk:i32
+	kwend =pos
+	list
+	K_THEN want
+	live if -> i32 status 0 i32.ne else 1 end =sk
+	sk if inc skip end
+	list
+	sk if dec skip end
+	sk i32.eqz =done
+	loop $l
+		bad if return end
+		pos srcend kwword K_ELIF i32.eq if
+			kwend =pos
+			done if inc skip end
+			list
+			done if dec skip end
+			K_THEN want
+			done if -> i32 1 else live if -> i32 status 0 i32.ne else 1 end end =sk
+			sk if inc skip end
+			list
+			sk if dec skip end
+			sk i32.eqz done i32.or =done
+			br $l
+		end
+	end
+	pos srcend kwword K_ELSE i32.eq if
+		kwend =pos
+		done if inc skip end
+		list
+		done if dec skip end
+		1 =done
+	end
+	K_FI want
+	# no branch ran
+	live done i32.eqz i32.and if 0 =status end
+end
+
+# while list do list done, or until
+func dowhile until:i32
+	local s:i32 c:i32 st:i32
+	kwend =pos
+	pos =s
+	inc loops
+	loop $l
+		list
+		K_DO want
+		live if -> i32 status i32.eqz until i32.xor else 0 end =c
+		c i32.eqz if inc skip end
+		list
+		c i32.eqz if dec skip end
+		K_DONE want
+		bad c i32.eqz i32.or i32.eqz if
+			status =st
+			jump J_BREAK i32.eq if 0 =jump
+			else jump J_RET i32.ne then
+				0 =jump
+				s =pos
+				br $l
+			end
+		end
+	end
+	dec loops
+	live if st =status end
+end
+
+# for name [in words] do list done. With no words, it's for each arg
+func dofor
+	local ns:i32 nl:i32 n:i32 sp0:i32 i:i32 w:i32 bs:i32 t:i32 st:i32
+	kwend =pos
+	blanks
+	pos =ns
+	while pos srcend i32.lt_u if -> i32 pos i32.load8_u 0 namech else 0 end do inc pos end
+	pos ns i32.sub =nl
+	nl i32.eqz ns i32.load8_u 1 namech i32.eqz i32.or if M_SYNTAX =bad return end
+	sp =sp0
+	blanks
+	pos srcend kwword K_IN i32.eq if
+		kwend =pos
+		lex =t
+		bad if return end
+		t E_SEMI i32.ne t E_END i32.ne i32.and if M_SYNTAX =bad return end
+		for i ntok do
+			i tok if M_SYNTAX =bad return end
+			i word spush i32.eqz if M_ROOM =bad return end
+			inc n
+		end
+	else
+		1 =i
+		while i nparams i32.le_u do
+			i param spush i32.eqz if M_ROOM =bad return end
+			inc n
+			inc i
+		end
+		pos srcend i32.lt_u if pos i32.load8_u ';' i32.eq if inc pos end end
+	end
+	blanksnl
+	K_DO want
+	pos =bs
+	inc loops
+	sp0 =w
+	n i32.eqz live i32.eqz i32.or if
+		inc skip
+		list
+		dec skip
+		K_DONE want
+	else
+		loop $l
+			ns nl w setvar
+			list
+			K_DONE want
+			bad if dec loops return end
+			status =st
+			while w i32.load8_u do inc w end
+			inc w
+			dec n
+			jump J_BREAK i32.eq if 0 =jump
+			else jump J_RET i32.ne then
+				0 =jump
+				n if bs =pos br $l end
+			end
+		end
+		live if st =status end
+	end
+	dec loops
+	sp0 =sp
+end
+
+# name() { list }: keeps the function, with its text
+func dofunc
+	local ns:i32 nl:i32 bs:i32 be:i32 n:i32 v:i32
+	pos =ns
+	while pos srcend i32.lt_u if -> i32 pos i32.load8_u 0 namech else 0 end do inc pos end
+	pos ns i32.sub =nl
+	blanks
+	inc pos
+	blanks
+	inc pos
+	blanksnl
+	pos srcend kwword K_LB i32.ne if M_WANTS =bad K_LB =badkw return end
+	kwend =pos
+	pos =bs
+	inc skip
+	list
+	dec skip
+	pos =be
+	K_RB want
+	live i32.eqz if return end
+	pos ns i32.sub =n
+	fend 20 i32.add n i32.add 3 i32.add -4 i32.and =v
+	v FEND i32.gt_u if M_ROOM say 1 =status return end
+	fend v fend i32.sub i32.store
+	fend n i32.store offset=4
+	fend nl i32.store offset=8
+	fend bs ns i32.sub i32.store offset=12
+	fend be bs i32.sub i32.store offset=16
+	fend 20 i32.add ns n memory.copy
+	v =fend
+	0 =status
+end
+
+func compound
+	local k:i32
+	pos srcend kwword =k
+	k K_IF i32.eq if doif return end
+	k K_WHILE i32.eq k K_UNTIL i32.eq i32.or if k K_UNTIL i32.eq dowhile return end
+	k K_FOR i32.eq if dofor return end
+	k K_LB i32.eq if kwend =pos list K_RB want return end
+	dofunc
+end
+
+# Lists of commands
+
+# reads a pipeline, & runs it if live. Gives what ended it
+func pipeline -> i32
+	local first:i32 t:i32 s:i32 e:i32 cmp:i32 inp:i32 np:i32 pw:i32 nextin:i32 pid:i32 lastpid:i32 st:i32 m:i32 run:i32
+	1 =first
+	live =run
+	block $out
+		loop $stage
+			first i32.eqz if blanksnl end
+			blanks
+			pos =s
+			pos srcend kwword starter isfndef i32.or =cmp
+			cmp if
+				# read it first, to find where it ends
+				inc skip
+				compound
+				dec skip
+				pos =e
+				term =t
+				bad if E_ERR return end
+				first t E_PIPE i32.ne i32.and if
+					run if s =pos compound term drop end
+					t return
+				end
+			else
+				lex =t
+				bad if E_ERR return end
+				first t E_PIPE i32.ne i32.and if
+					run if runsimple =status end
+					t return
+				end
+				ntok i32.eqz if M_MISSING =bad E_ERR return end
+			end
+			# a stage of a pipeline
+			run if
+				-1 =nextin
+				-1 =pw
+				t E_PIPE i32.eq if
+					RES pipe drop
+					RES i32.load =nextin
+					RES i32.load offset=4 =pw
+				end
+				FDS inp i32.store
+				FDS pw -1 i32.ne if -> i32 pw else 1 end i32.store offset=4
+				FDS 2 i32.store offset=8
+				cmp if -> i32 s e s i32.sub spawnc else 1 spawnprog end :=pid
+				if
+					np MAXPIDS i32.lt_u if PIDS np 4 i32.mul i32.add pid i32.store inc np end
+				else
+					sst =st
+				end
+				pid =lastpid
+				# the commands have their own copies of these now
+				pw -1 i32.ne if pw fd_close drop end
+				inp if inp fd_close drop end
+				nextin -1 i32.eq if -> i32 0 else nextin end =inp
+			end
+			t E_PIPE i32.ne br_if $out
+			0 =first
+			br $stage
+		end
+	end
+	run if
+		for m np do
+			PIDS m 4 i32.mul i32.add i32.load 0 RES wait i32.eqz if
+				RES i32.load lastpid i32.eq if RES i32.load offset=4 =st end
+			end
+		end
+		st =status
+	end
+	t
+end
+
+# reads pipelines joined by && & ||, running each as they say. Gives what ended the last
+func andor1 -> i32
+	local t:i32 sk:i32
+	loop $l
+		sk if inc skip end
+		pipeline =t
+		sk if dec skip end
+		bad if E_ERR return end
+		# a && b runs b if a worked, a || b if it didn't
+		t E_AND i32.eq if status 0 i32.ne =sk
+		else t E_OR i32.eq then status i32.eqz =sk
+		else t return end
+		blanksnl
+		br $l
+	end
+	unreachable
+end
+
+# reads an and-or list, & runs it if live. One ending in & runs in a wash -c in the background
+func andor
+	local s:i32 t:i32 e:i32 pid:i32
+	pos =s
+	live if
+		inc skip
+		andor1 =t
+		dec skip
+		bad if return end
+		t E_AMP i32.eq if
+			pend =e
+			FDS 0 i32.store
+			FDS 1 i32.store offset=4
+			FDS 2 i32.store offset=8
+			s e s i32.sub spawnc :=pid
+			if pid s e addjob 0 =status else sst =status end
+			return
+		end
+		s =pos
+	end
+	andor1 drop
+end
+
+# reads & runs commands till the text's end or a keyword that ends a list, which it leaves
+func list
+	loop $l
+		bad if return end
+		blanksnl
+		pos srcend i32.ge_u if return end
+		pos srcend kwword ender if return end
+		andor
+		br $l
+	end
+end
+
+# runs the n bytes of commands at p
+func run p:i32 n:i32
+	local sp0:i32 fp0:i32
+	p =pos
+	p n i32.add =srcend
+	0 =bad
+	0 =badkw
+	0 =skip
+	0 =jump
+	0 =loops
+	sp =sp0
+	fp =fp0
+	list
+	bad i32.eqz pos srcend i32.lt_u i32.and if M_UNEXP =bad pos srcend kwword =badkw end
+	bad if
+		2 M_WASH puts
+		2 bad puts
+		badkw if 2 KWS badkw 8 i32.mul i32.add puts end
+		2 newline
+		2 =status
+	end
+	0 =jump
+	sp0 =sp
+	fp0 =fp
+end
+
+# puts args i.. in the frame at fp
+func argparams i:i32
+	while i argc i32.lt_s do
+		fp i arg addarg drop
+		inc i
+	end
+end
+
+# writes /etc/motd, if there is one, for -i
+func motd
+	local fd:i32
+	M_MOTD 0 open :=fd
+	-1 i32.eq if return end
+	block $done
+	loop $l
+		0 BUF i32.store
+		4 BUFLEN i32.store
+		fd 0 1 8 fd_read br_if $done
+		8 i32.load i32.eqz br_if $done
+		1 BUF 8 i32.load write drop
+		br $l
+	end
+	end
+	fd fd_close drop
+end
+
+func main
+	local i:i32 c:i32 n:i32 len:i32 cflag:i32
+	getargs
+	31 memory.grow drop
+	# the variables start as the environment
+	0 4 environ_sizes_get drop
+	VARS =vend
+	0 i32.load 4 i32.mul 65536 i32.le_u 4 i32.load VLIM VARS i32.sub i32.lt_u i32.and if
+		ARGB VARS environ_get drop
+		VARS 4 i32.load i32.add =vend
+	end
+	FUNCS =fend
+	STK =sp
+	M_WASHN =zero
+	newframe =fp
+	1 =i
+	block $opts
+		while i argc i32.lt_s do
+			i arg =c
+			c i32.load8_u '-' i32.ne br_if $opts
+			c 1 i32.add i32.load8_u 'i' i32.eq if 1 =inter
+			else c 1 i32.add i32.load8_u 'c' i32.eq then 1 =cflag
+			else br $opts end
+			inc i
+		end
+	end
+	cflag if
+		i argc i32.ge_s if M_CWANTS say 2 proc_exit end
+		i arg =c
+		c strlen =len
+		len SRCEND SRC i32.sub i32.gt_u if SRCEND SRC i32.sub =len end
+		SRC c len memory.copy
+		i 1 i32.add argc i32.lt_s if
+			i 1 i32.add arg =zero
+			i 2 i32.add argparams
+		end
+		SRC len run
+		status proc_exit
+	end
+	# a script file
+	i argc i32.lt_s if
+		i arg 0 open =infd
+		infd -1 i32.eq if M_WASHN i arg 8 i32.load complain 127 proc_exit end
+		i arg =zero
+		i 1 i32.add argparams
+	end
+	inter if motd end
+	loop $line
+		inter if reap 2 M_PROMPT puts end
+		SRC readline :=len
+		0 i32.lt_s if status proc_exit end
+		block $whole
+			loop $more
+				SRC len complete br_if $whole
+				inter if 2 M_MORE puts end
+				SRC len i32.add readline :=n
+				0 i32.lt_s br_if $whole
+				len n i32.add =len
+				br $more
+			end
+		end
+		SRC len run
+		br $line
+	end
+end
+export main "_start"

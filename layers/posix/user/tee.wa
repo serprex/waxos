@@ -1,0 +1,54 @@
+# tee [-ai] [file ..]: copies stdin to stdout & to each file. -a appends to the files.
+# -i is to ignore SIGINT; waxos has no signals yet, so it changes nothing
+include "../lib/io.wa"
+
+data spec at=3072 "ai\0"
+
+func main
+	local c:i32 append:i32 fds:i32 names:i32 n:i32 i:i32 got:i32 e:i32
+	init
+	loop $o
+		3072 getopt :=c
+		-1 i32.ne if
+			c 'a' i32.eq if 1 =append end
+			br $o
+		end
+	end
+	# the fds written to, stdout first, & their names
+	argc 4 i32.mul alloc =fds
+	argc 4 i32.mul alloc =names
+	fds 1 i32.store
+	names 2160 i32.store
+	1 =n
+	while optind argc i32.lt_s do
+		optind arg append openout :=c
+		-1 i32.ne if
+			fds n 4 i32.mul i32.add c i32.store
+			names n 4 i32.mul i32.add optind arg i32.store
+			inc n
+		end
+		inc optind
+	end
+	loop $l
+		0 BUF i32.store
+		4 BUFLEN i32.store
+		0 0 1 8 fd_read :=e
+		if 2160 e fail done end
+		8 i32.load :=got
+		i32.eqz if done end
+		0 =i
+		for i n do
+			fds i 4 i32.mul i32.add i32.load :=c
+			if
+				c BUF got write :=e
+				if
+					# a file that can't be written to is left out from then on
+					fds i 4 i32.mul i32.add 0 i32.store
+					names i 4 i32.mul i32.add i32.load e fail
+				end
+			end
+		end
+		br $l
+	end
+end
+export main "_start"

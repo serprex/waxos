@@ -1,0 +1,164 @@
+# test expression, or [ expression ]: status 0 when it's true, 1 when false, 2 on an error.
+# The spec's rules by number of args, with ! & ( ). -a & -o are left out: they're obsolete.
+#   -b -c -d -e -f -h -L -p -S -s  a file that exists, & is a block dev, char dev, dir, anything,
+#                                  regular file, symlink, symlink, fifo, socket, or isn't empty
+#   -r -w -x  exists: waxos has one user, root, & no modes yet, so any file that's there passes
+#   -g -u -k  set-gid, set-uid, sticky: no modes, so never
+#   -t fd     fd is a terminal       -n s  s isn't empty     -z s  s is empty     s  s isn't empty
+#   s1 = s2   s1 != s2   s1 < s2   s1 > s2 (by bytes)
+#   n1 -eq n2  -ne -gt -ge -lt -le   integers
+#   f1 -ef f2  the same file   f1 -nt f2  f1 is newer, or f2 doesn't exist   f1 -ot f2  older
+include "../lib/io.wa"
+
+data bad at=3072 "bad expression\0"
+data rb at=3088 "]\0"
+data lb at=3092 "[\0"
+data not at=3096 "!\0"
+data lp at=3100 "(\0"
+data rp at=3104 ")\0"
+data eq at=3108 "=\0"
+data ne at=3112 "!=\0"
+data lt at=3116 "<\0"
+data gt at=3120 ">\0"
+data int at=3124 "bad integer: \0"
+# binary ops on integers & files: 3 letters each, after the -
+data binops at=3144 "eq\0ne\0gt\0ge\0lt\0le\0ef\0nt\0ot\0"
+data unops at=3176 "bcdefghLnprSstuwxzk\0"
+data norb at=3200 "missing ]\0"
+
+const ST 1152
+
+# the filestat of path p at ST: 0 if it exists, following links unless nofollow
+func stat p:i32 nofollow:i32 -> i32
+	CWD nofollow i32.eqz p p strlen ST path_filestat_get
+end
+
+func isbinop p:i32 -> i32
+	local i:i32
+	p i32.load8_u '-' i32.ne if 0 return end
+	p 3 i32.add i32.load8_u if 0 return end
+	for i 9 do
+		p 1 i32.add i32.load16_u 3144 i 3 i32.mul i32.add i32.load16_u i32.eq if i 1 i32.add return end
+	end
+	0
+end
+
+func isop p:i32 -> i32
+	p 3108 streq p 3112 streq i32.or p 3116 streq i32.or p 3120 streq i32.or p isbinop i32.or
+end
+
+func isunop p:i32 -> i32
+	local s:i32
+	p i32.load8_u '-' i32.ne if 0 return end
+	p 2 i32.add i32.load8_u if 0 return end
+	3176 =s
+	while s i32.load8_u do
+		s i32.load8_u p 1 i32.add i32.load8_u i32.eq if 1 return end
+		inc s
+	end
+	0
+end
+
+func integer p:i32 -> i64
+	local v:i64
+	# blanks around it are allowed
+	while p i32.load8_u ' ' i32.eq p i32.load8_u 9 i32.eq i32.or do inc p end
+	p num =v
+	# a digit before where it stopped, then only blanks
+	numend p i32.gt_u if numend 1 i32.sub i32.load8_u '0' i32.sub 10 i32.lt_u =numok end
+	while numend i32.load8_u ' ' i32.eq numend i32.load8_u 9 i32.eq i32.or do numend 1 i32.add =numend end
+	numend i32.load8_u if 0 =numok end
+	numok i32.eqz if 3124 p 2 die end
+	v
+end
+
+func unary op:i32 s:i32 -> i32
+	local c:i32 t:i32
+	op 1 i32.add i32.load8_u =c
+	c 'n' i32.eq if s i32.load8_u i32.const 0 i32.ne return end
+	c 'z' i32.eq if s i32.load8_u i32.eqz return end
+	c 't' i32.eq if
+		s integer i32.wrap_i64 ST fd_fdstat_get if 0 return end
+		ST i32.load8_u 2 i32.eq return
+	end
+	s c 'h' i32.eq c 'L' i32.eq i32.or stat if 0 return end
+	ST i32.load8_u offset=16 =t
+	c 'b' i32.eq if t 1 i32.eq return end
+	c 'c' i32.eq if t 2 i32.eq return end
+	c 'd' i32.eq if t 3 i32.eq return end
+	c 'f' i32.eq if t 4 i32.eq return end
+	c 'h' i32.eq c 'L' i32.eq i32.or if t 7 i32.eq return end
+	c 'S' i32.eq if t 5 i32.eq t 6 i32.eq i32.or return end
+	# WASI has no fifo type: one shows as unknown
+	c 'p' i32.eq if t i32.eqz return end
+	c 's' i32.eq if ST i64.load offset=32 i64.eqz i32.eqz return end
+	c 'g' i32.eq c 'u' i32.eq i32.or c 'k' i32.eq i32.or if 0 return end
+	1
+end
+
+func binary a:i32 op:i32 b:i32 -> i32
+	local k:i32 x:i64 y:i64 dev:i64 ino:i64
+	op 3108 streq if a b streq return end
+	op 3112 streq if a b streq i32.eqz return end
+	op 3116 streq if a b strcmp 0 i32.lt_s return end
+	op 3120 streq if a b strcmp 0 i32.gt_s return end
+	op isbinop =k
+	k 7 i32.ge_s if
+		k 7 i32.eq if
+			a 0 stat if 0 return end
+			ST i64.load =dev ST i64.load offset=8 =ino
+			b 0 stat if 0 return end
+			ST i64.load dev i64.eq ST i64.load offset=8 ino i64.eq i32.and return
+		end
+		a 0 stat if k 9 i32.eq b 0 stat i32.eqz i32.and return end
+		ST i64.load offset=48 =x
+		b 0 stat if k 8 i32.eq return end
+		ST i64.load offset=48 =y
+		k 8 i32.eq if x y i64.gt_u return end
+		x y i64.lt_u return
+	end
+	a integer =x
+	b integer =y
+	k 1 i32.eq if x y i64.eq return end
+	k 2 i32.eq if x y i64.ne return end
+	k 3 i32.eq if x y i64.gt_s return end
+	k 4 i32.eq if x y i64.ge_s return end
+	k 5 i32.eq if x y i64.lt_s return end
+	x y i64.le_s
+end
+
+# the value of the n args from arg i, by the spec's rules for 0 to 4 args
+func eval i:i32 n:i32 -> i32
+	n i32.eqz if 0 return end
+	n 1 i32.eq if i arg i32.load8_u i32.const 0 i32.ne return end
+	n 2 i32.eq if
+		i arg 3096 streq if i 1 i32.add 1 eval i32.eqz return end
+		i arg isunop if i arg i 1 i32.add arg unary return end
+		3072 0 2 die
+	end
+	n 3 i32.eq if
+		i 1 i32.add arg isop if i arg i 1 i32.add arg i 2 i32.add arg binary return end
+		i arg 3096 streq if i 1 i32.add 2 eval i32.eqz return end
+		i arg 3100 streq i 2 i32.add arg 3104 streq i32.and if i 1 i32.add 1 eval return end
+		3072 0 2 die
+	end
+	n 4 i32.eq if
+		i arg 3096 streq if i 1 i32.add 3 eval i32.eqz return end
+		i arg 3100 streq i 3 i32.add arg 3104 streq i32.and if i 1 i32.add 2 eval return end
+	end
+	3072 0 2 die
+	0
+end
+
+func main
+	local n:i32
+	init
+	argc 1 i32.sub =n
+	tool 3092 streq if
+		n i32.eqz if 3200 0 2 die end
+		n arg 3088 streq i32.eqz if 3200 0 2 die end
+		n 1 i32.sub =n
+	end
+	1 n eval i32.eqz proc_exit
+end
+export main "_start"

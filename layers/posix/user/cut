@@ -1,0 +1,83 @@
+#!/bin/awk -f
+# cut -b list [-n] [file ..], cut -c list [file ..], cut -f list [-d delim] [-s] [file ..]
+# Writes the bytes, characters (the same in the C locale) or fields of each line that list picks.
+# list is numbers & ranges a-b, -b, a-, by commas or blanks. Fields are split by delim, a tab by
+# default; -s leaves out lines with no delim, which are otherwise written whole. -n changes nothing
+# opt(spec): the next option letter, "" when there are none left. A letter followed by : in spec
+# takes a value, put in optarg. Starts at optind, which must be set to 1
+function opt(spec,   a, c, i) {
+	if (!optpos) {
+		if (optind >= ARGC) return ""
+		a = ARGV[optind]
+		if (a == "--") { optind++; return "" }
+		if (a !~ /^-./) return ""
+		optpos = 2
+	}
+	a = ARGV[optind]; c = substr(a, optpos++, 1)
+	i = index(spec, c)
+	if (!i || c == ":") usage("unknown option -" c)
+	if (substr(spec, i + 1, 1) == ":") {
+		if (optpos <= length(a)) optarg = substr(a, optpos)
+		else if (++optind < ARGC) optarg = ARGV[optind]
+		else usage("a value is wanted after -" c)
+		optind++; optpos = 0
+	} else if (optpos > length(a)) { optind++; optpos = 0 }
+	return c
+}
+function usage(m) { print "cut" ": " m > "/dev/stderr"; exit 2 }
+function warn(m) { print "cut" ": " m > "/dev/stderr"; st = 1 }
+# the file for operand f: - is stdin
+function fname(f) { return f == "-" ? "/dev/stdin" : f }
+# the n parts of a split line by the one byte d, in p
+function splitd(s, p, d,   n, i) {
+	n = 0
+	while ((i = index(s, d)) > 0) { p[++n] = substr(s, 1, i - 1); s = substr(s, i + 1) }
+	p[++n] = s
+	return n
+}
+function picked(i) { return (i in sel) || (from && i >= from) }
+function line(s,   n, i, out, first) {
+	if (mode != "f") {
+		out = ""
+		n = length(s)
+		for (i = 1; i <= n; i++) if (picked(i)) out = out substr(s, i, 1)
+		print out
+		return
+	}
+	if (!index(s, delim)) { if (!sflag) print s; return }
+	n = splitd(s, part, delim)
+	out = ""; first = 1
+	for (i = 1; i <= n; i++) if (picked(i)) { out = out (first ? "" : delim) part[i]; first = 0 }
+	print out
+}
+BEGIN {
+	optind = 1
+	while ((c = opt("b:c:d:f:ns")) != "") {
+		if (c ~ /[bcf]/) { if (mode != "") usage("only one of -b -c -f"); mode = c; list = optarg }
+		else if (c == "d") { delim = optarg; if (length(delim) != 1) usage("-d wants one character") }
+		else if (c == "s") sflag = 1
+	}
+	if (mode == "") usage("-b, -c or -f is wanted")
+	if (delim == "") delim = "\t"
+	n = split(list, r, /[, ]+/)
+	if (n == 0) usage("an empty list")
+	for (i = 1; i <= n; i++) {
+		if (r[i] !~ /^([0-9]+|[0-9]+-|-[0-9]+|[0-9]+-[0-9]+)$/ || r[i] ~ /(^|-)0+($|-)/) usage("bad list: " list)
+		k = index(r[i], "-")
+		if (!k) { sel[r[i] + 0] = 1; continue }
+		a = k == 1 ? 1 : substr(r[i], 1, k - 1) + 0
+		b = substr(r[i], k + 1)
+		if (b == "") { if (!from || a < from) from = a; continue }
+		b += 0
+		if (b < a) usage("bad range: " r[i])
+		for (j = a; j <= b; j++) sel[j] = 1
+	}
+	if (optind >= ARGC) ARGV[ARGC++] = "-"
+	for (; optind < ARGC; optind++) {
+		f = fname(ARGV[optind])
+		while ((e = (getline s < f)) > 0) line(s)
+		if (e < 0) warn(ARGV[optind] ": can't open")
+		if (f != "/dev/stdin") close(f)
+	}
+	exit st
+}

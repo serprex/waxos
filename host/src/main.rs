@@ -2,12 +2,12 @@
 // In waxos the kernel loads it into ring 0 & answers its Linux syscalls,
 // so the same binary runs in both places.
 //
-// waxhost                 the shell, /bin/wash.wasm, reading commands from stdin
+// waxhost                 runs the command in /etc/waxos/init, which the layer picks
 // waxhost wawk args..     run one command & exit with its status
 // Each command runs on a thread of its own: see proc.rs
 //
-// Commands are WASI programs in $WAXBIN (default /bin). wawk & luwa are too:
-// shims in user/ that load the runtimes from /lib, see CONSOLIDATE.md
+// Commands are WASI programs in $WAXBIN (default /bin), wasm or wat, or scripts starting
+// with #!. wawk & luwa are too: shims that load the runtimes from /lib
 use std::path::PathBuf;
 
 mod proc;
@@ -62,8 +62,13 @@ fn main() {
 	};
 	let _ = ENGINE.set(engine);
 	let code = if args.is_empty() {
-		println!("waxos: wasm in ring 0. Type help for commands");
-		command(&["wash".into(), "-i".into()])
+		match std::fs::read_to_string("/etc/waxos/init") {
+			Ok(s) if s.split_whitespace().next().is_some() => command(&s.split_whitespace().map(String::from).collect::<Vec<_>>()),
+			_ => {
+				eprintln!("waxhost: no command in /etc/waxos/init");
+				1
+			}
+		}
 	} else {
 		command(&args)
 	};
@@ -75,7 +80,7 @@ pub fn command(args: &[String]) -> i32 {
 	let r = match wasi::find(&args[0]) {
 		Some(file) => wasi::run(ENGINE.get().unwrap(), &file, args),
 		None => {
-			eprintln!("{}: unknown command, try help", args[0]);
+			eprintln!("{}: not found", args[0]);
 			Ok(127)
 		}
 	};

@@ -1,0 +1,77 @@
+#!/bin/awk -f
+# expr operand ..: evaluates an expression made of the args, & writes its value. Lowest first:
+#   a | b   a if it's neither empty nor 0, else b if that's neither, else 0
+#   a & b   a if neither is empty or 0, else 0
+#   a = b  a != b  a < b  a <= b  a > b  a >= b   1 or 0, as integers if both are, else as text
+#   a + b  a - b     a * b  a / b  a % b   integers only     ( a )
+# Status 0 when the value is neither empty nor 0, 1 when it is, 2 for a bad expression.
+# a : re (matching) comes with the regex work, phase 2 of plans/POSIX.md
+function fail(m) { print "expr: " m > "/dev/stderr"; exit 2 }
+function isint(v) { return v ~ /^-?[0-9]+$/ }
+function null(v) { return v == "" || (isint(v) && v + 0 == 0) }
+function peek() { return pos < ARGC ? ARGV[pos] : "" }
+function or_(   a, b) {
+	a = and_()
+	while (pos < ARGC && ARGV[pos] == "|") { pos++; b = and_(); a = !null(a) ? a : !null(b) ? b : 0 }
+	return a
+}
+function and_(   a, b) {
+	a = cmp_()
+	while (pos < ARGC && ARGV[pos] == "&") { pos++; b = cmp_(); a = null(a) || null(b) ? 0 : a }
+	return a
+}
+function cmp_(   a, b, op, r) {
+	a = add_()
+	while (pos < ARGC && (op = ARGV[pos]) ~ /^(=|!=|<|<=|>|>=)$/) {
+		pos++
+		b = add_()
+		if (isint(a) && isint(b)) { a += 0; b += 0 }
+		else { a = a ""; b = b "" }
+		r = op == "=" ? a == b : op == "!=" ? a != b : op == "<" ? a < b : op == "<=" ? a <= b : op == ">" ? a > b : a >= b
+		a = r ? 1 : 0
+	}
+	return a
+}
+function add_(   a, b, op) {
+	a = mul_()
+	while (pos < ARGC && (op = ARGV[pos]) ~ /^[-+]$/) {
+		pos++
+		b = mul_()
+		if (!isint(a) || !isint(b)) fail("non-integer argument")
+		a = op == "+" ? a + b : a - b
+	}
+	return a
+}
+function mul_(   a, b, op) {
+	a = prim()
+	while (pos < ARGC && (op = ARGV[pos]) ~ /^[*\/%]$/) {
+		pos++
+		b = prim()
+		if (!isint(a) || !isint(b)) fail("non-integer argument")
+		if (op != "*" && b + 0 == 0) fail("division by zero")
+		a = op == "*" ? a * b : op == "/" ? int(a / b) : a % b
+	}
+	return a
+}
+function prim(   v) {
+	if (pos >= ARGC) fail("missing operand")
+	if (ARGV[pos] == ":") fail(": is not done yet")
+	if (ARGV[pos] == "(") {
+		pos++
+		v = or_()
+		if (peek() != ")" || pos >= ARGC) fail("missing )")
+		pos++
+		return v
+	}
+	return ARGV[pos++]
+}
+BEGIN {
+	pos = 1
+	if (ARGV[1] == "--" && ARGC > 2) pos = 2
+	if (pos >= ARGC) fail("missing operand")
+	v = or_()
+	if (pos < ARGC) fail(ARGV[pos] == ":" ? ": is not done yet" : "syntax error at " ARGV[pos])
+	if (isint(v)) v = sprintf("%d", v)
+	print v
+	exit null(v) ? 1 : 0
+}

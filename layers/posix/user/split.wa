@@ -1,0 +1,86 @@
+# split [-l line_count] [-a suffix_length] [file [name]], split -b n[k|m] [-a suffix_length] [file [name]]
+# Writes file (stdin for - or none) in pieces of 1000 lines, or line_count lines or n bytes, to files
+# named name (x by default) & a suffix: aa, ab .. zz, or as many letters as -a says
+include "../lib/io.wa"
+
+data spec at=3072 "l:a:b:\0"
+data prefix at=3080 "x\0"
+data used at=3088 "out of suffixes\0"
+
+global name mut i32
+global plen mut i32
+global slen mut i32
+global piece mut i32
+global out mut i32
+
+# opens the next piece's file
+func next
+	local i:i32 n:i32
+	flush
+	out 1 i32.gt_s if out fd_close drop end
+	name plen i32.add slen i32.add 0 i32.store8
+	piece =n
+	slen =i
+	while i do
+		i 1 i32.sub =i
+		name plen i32.add i i32.add n 26 i32.rem_u 'a' i32.add i32.store8
+		n 26 i32.div_u =n
+	end
+	n if 3088 0 1 die end
+	inc piece
+	name 0 openout =out
+	out -1 i32.eq if 1 proc_exit end
+	out =ofd
+end
+
+func main
+	local c:i32 lines:i64 bytes:i64 left:i64 rd:i32 fd:i32 src:i32 started:i32 p:i32
+	init
+	i64.const 1000 =lines
+	2 =slen
+	loop $o
+		3072 getopt :=c
+		-1 i32.ne if
+			c 'l' i32.eq if optarg needed =lines i64.const 0 =bytes end
+			c 'a' i32.eq if optarg needed i32.wrap_i64 =slen end
+			c 'b' i32.eq if
+				optarg num =bytes
+				numend i32.load8_u =p
+				p 'k' i32.eq if bytes i64.const 1024 i64.mul =bytes numend 1 i32.add =numend end
+				p 'm' i32.eq if bytes i64.const 1048576 i64.mul =bytes numend 1 i32.add =numend end
+				numend i32.load8_u if 0 =numok end
+				numok i32.eqz if 2112 optarg 2 die end
+			end
+			br $o
+		end
+	end
+	lines i64.const 1 i64.lt_s bytes i64.const 0 i64.lt_s i32.or slen 1 i32.lt_s i32.or slen 64 i32.gt_s i32.or if 2112 0 2 die end
+	2160 =src
+	3080 =p
+	optind argc i32.lt_s if optind arg =src end
+	optind 1 i32.add argc i32.lt_s if optind 1 i32.add arg =p end
+	optind 2 i32.add argc i32.lt_s if 2184 0 2 die end
+	p strlen =plen
+	plen slen i32.add 1 i32.add alloc =name
+	name p plen memory.copy
+	src openin :=fd
+	-1 i32.eq if done end
+	fd reader =rd
+	-1 =out
+	loop $l
+		rd getc :=c
+		-1 i32.eq if
+			flush
+			out 1 i32.gt_s if out fd_close drop end
+			done
+		end
+		left i64.eqz if
+			next
+			bytes i64.eqz if -> i64 lines else bytes end =left
+		end
+		c putc
+		bytes i64.eqz i32.eqz c 10 i32.eq i32.or if left i64.const 1 i64.sub =left end
+		br $l
+	end
+end
+export main "_start"

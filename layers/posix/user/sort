@@ -1,0 +1,178 @@
+#!/bin/awk -f
+# sort [-m] [-o output] [-bdfinru] [-t char] [-k keydef] .. [file ..], sort -c|-C [-bdfinru] [-t char] [-k keydef] [file]
+# Sorts the lines of the files (stdin for - or none) by bytes, or by keys. Lines with equal keys go by
+# their bytes, but with -u only the first of them is written.
+#   -b  skip blanks at a key's start   -d  only blanks & letters & digits count   -f  a-z as A-Z
+#   -i  only printable bytes count     -n  by number                               -r  backwards
+#   -t c  fields are split by c, not by blanks (which then start each field)       -o file  write to file
+#   -k start[type][,end[type]]   a key: field.char to field.char (.char 0 at the end is the field's end),
+#         type being letters of bdfinr for this key alone
+#   -c  check the input is sorted, saying where it isn't (-C says nothing); status 1 when it isn't
+#   -m  the files are sorted already: they're just sorted again
+# opt(spec): the next option letter, "" when there are none left. A letter followed by : in spec
+# takes a value, put in optarg. Starts at optind, which must be set to 1
+function opt(spec,   a, c, i) {
+	if (!optpos) {
+		if (optind >= ARGC) return ""
+		a = ARGV[optind]
+		if (a == "--") { optind++; return "" }
+		if (a !~ /^-./) return ""
+		optpos = 2
+	}
+	a = ARGV[optind]; c = substr(a, optpos++, 1)
+	i = index(spec, c)
+	if (!i || c == ":") usage("unknown option -" c)
+	if (substr(spec, i + 1, 1) == ":") {
+		if (optpos <= length(a)) optarg = substr(a, optpos)
+		else if (++optind < ARGC) optarg = ARGV[optind]
+		else usage("a value is wanted after -" c)
+		optind++; optpos = 0
+	} else if (optpos > length(a)) { optind++; optpos = 0 }
+	return c
+}
+function usage(m) { print "sort" ": " m > "/dev/stderr"; exit 2 }
+function warn(m) { print "sort" ": " m > "/dev/stderr"; st = 1 }
+# the file for operand f: - is stdin
+function fname(f) { return f == "-" ? "/dev/stdin" : f }
+# the bounds of each field of s, in fs & fe, giving how many
+function fields(s,   n, i, len, c, blank, prev) {
+	len = length(s)
+	n = 1; fs[1] = 1
+	if (tab != "") {
+		for (i = 1; i <= len; i++) if (substr(s, i, 1) == tab) { fe[n] = i - 1; fs[++n] = i + 1 }
+		fe[n] = len
+		return n
+	}
+	prev = 1
+	for (i = 1; i <= len; i++) {
+		c = substr(s, i, 1)
+		blank = c == " " || c == "\t"
+		if (blank && !prev) { fe[n] = i - 1; fs[++n] = i }
+		prev = blank
+	}
+	fe[n] = len
+	return n
+}
+function skipblanks(s, p, lim) {
+	while (p <= lim && substr(s, p, 1) ~ /[ \t]/) p++
+	return p
+}
+# key k of line s
+function key(s, k,   n, a, b, sf, ef) {
+	if (nkeys == 0) {
+		a = 1; b = length(s)
+		if (opts[k] ~ /b/) a = skipblanks(s, 1, b)
+		return fix(substr(s, a, b - a + 1), opts[k])
+	}
+	n = fields(s)
+	sf = kf1[k]
+	if (sf > n) return ""
+	a = fs[sf]
+	if (kb1[k]) a = skipblanks(s, a, fe[sf])
+	a += kc1[k] - 1
+	ef = kf2[k]
+	if (ef == 0 || ef > n) b = length(s)
+	else if (kc2[k] == 0) b = fe[ef]
+	else {
+		b = fs[ef]
+		if (kb2[k]) b = skipblanks(s, b, fe[ef])
+		b += kc2[k] - 1
+		if (b > fe[ef]) b = fe[ef]
+	}
+	return a > b ? "" : fix(substr(s, a, b - a + 1), opts[k])
+}
+function fix(s, o) {
+	if (o ~ /d/) gsub(/[^ \t0-9A-Za-z]/, "", s)
+	if (o ~ /i/) gsub(/[^ -~]/, "", s)
+	if (o ~ /f/) s = toupper(s)
+	if (o ~ /n/) { match(s, /^[ \t]*-?[0-9]*(\.[0-9]*)?/); return substr(s, RSTART, RLENGTH) + 0 }
+	return s
+}
+# <0, 0 or >0 as line i goes before, with or after line j, by keys alone
+function keycmp(i, j,   k, a, b, r) {
+	for (k = 1; k <= (nkeys ? nkeys : 1); k++) {
+		a = K[i, k]; b = K[j, k]
+		if (opts[k] ~ /n/) r = a < b ? -1 : a > b
+		else r = (a "") < (b "") ? -1 : (a "") > (b "")
+		if (r) return opts[k] ~ /r/ ? -r : r
+	}
+	return 0
+}
+function cmp(i, j,   r) {
+	r = keycmp(i, j)
+	if (r || uflag) return r
+	r = (L[i] "") < (L[j] "") ? -1 : (L[i] "") > (L[j] "")
+	return gopts ~ /r/ ? -r : r
+}
+function msort(lo, hi,   mid, i, j, k) {
+	if (hi - lo < 1) return
+	mid = int((lo + hi) / 2)
+	msort(lo, mid); msort(mid + 1, hi)
+	i = lo; j = mid + 1; k = lo
+	while (i <= mid && j <= hi) T[k++] = cmp(O[j], O[i]) < 0 ? O[j++] : O[i++]
+	while (i <= mid) T[k++] = O[i++]
+	while (j <= hi) T[k++] = O[j++]
+	for (k = lo; k <= hi; k++) O[k] = T[k]
+}
+# a key's start or end: field[.char][type]. Gives the type letters
+function pos(s, end_, k,   f, c, t) {
+	if (!match(s, /^[0-9]+(\.[0-9]+)?/)) usage("bad key: " s)
+	f = substr(s, 1, RLENGTH); t = substr(s, RLENGTH + 1)
+	if (t !~ /^[bdfinr]*$/) usage("bad key: " s)
+	c = index(f, ".") ? substr(f, index(f, ".") + 1) + 0 : (end_ ? 0 : 1)
+	f = int(f)
+	if (f < 1 || (!end_ && c < 1)) usage("bad key: " s)
+	if (end_) { kf2[k] = f; kc2[k] = c; kb2[k] = t ~ /b/ }
+	else { kf1[k] = f; kc1[k] = c; kb1[k] = t ~ /b/ }
+	return t
+}
+BEGIN {
+	optind = 1
+	while ((c = opt("cCmo:bdfinrut:k:")) != "") {
+		if (c == "c" || c == "C") check = c
+		else if (c == "o") outf = optarg
+		else if (c == "u") uflag = 1
+		else if (c == "t") { if (length(optarg) != 1) usage("-t wants one character"); tab = optarg }
+		else if (c == "k") keys[++nkeys] = optarg
+		else if (c != "m") gopts = gopts c
+	}
+	for (k = 1; k <= nkeys; k++) {
+		split(keys[k], kp, ",")
+		t = pos(kp[1], 0, k)
+		if (index(keys[k], ",")) t = t pos(kp[2], 1, k)
+		else kf2[k] = 0
+		# a key with no type letters of its own takes the global ones
+		opts[k] = t == "" ? gopts : t
+		if (t == "" && gopts ~ /b/) { kb1[k] = 1; kb2[k] = 1 }
+	}
+	if (!nkeys) opts[1] = gopts
+	if (optind >= ARGC) ARGV[ARGC++] = "-"
+	if (check != "" && ARGC - optind > 1) usage("-c takes one file")
+	n = 0
+	for (; optind < ARGC; optind++) {
+		f = fname(ARGV[optind])
+		while ((e = (getline s < f)) > 0) L[++n] = s
+		if (e < 0) { print "sort: " ARGV[optind] ": can't open" > "/dev/stderr"; exit 2 }
+		if (f != "/dev/stdin") close(f)
+	}
+	for (i = 1; i <= n; i++) {
+		O[i] = i
+		for (k = 1; k <= (nkeys ? nkeys : 1); k++) K[i, k] = key(L[i], k)
+	}
+	if (check != "") {
+		for (i = 2; i <= n; i++) {
+			r = cmp(i - 1, i)
+			if (r > 0 || (uflag && r == 0)) {
+				if (check == "c") print "sort: disorder: " L[i] > "/dev/stderr"
+				exit 1
+			}
+		}
+		exit 0
+	}
+	msort(1, n)
+	out = outf == "" ? "/dev/stdout" : outf
+	for (i = 1; i <= n; i++) {
+		if (uflag && i > 1 && keycmp(O[i - 1], O[i]) == 0) continue
+		print L[O[i]] > out
+	}
+}

@@ -1,0 +1,60 @@
+#!/bin/awk -f
+# uniq [-c|-d|-u] [-f fields] [-s chars] [input_file [output_file]]: writes each line once, though it
+# repeats on the lines after it. -c puts the count first, -d writes only lines that repeat, -u only
+# lines that don't. Lines are compared after skipping fields fields (blanks then non-blanks) & then chars bytes
+# opt(spec): the next option letter, "" when there are none left. A letter followed by : in spec
+# takes a value, put in optarg. Starts at optind, which must be set to 1
+function opt(spec,   a, c, i) {
+	if (!optpos) {
+		if (optind >= ARGC) return ""
+		a = ARGV[optind]
+		if (a == "--") { optind++; return "" }
+		if (a !~ /^-./) return ""
+		optpos = 2
+	}
+	a = ARGV[optind]; c = substr(a, optpos++, 1)
+	i = index(spec, c)
+	if (!i || c == ":") usage("unknown option -" c)
+	if (substr(spec, i + 1, 1) == ":") {
+		if (optpos <= length(a)) optarg = substr(a, optpos)
+		else if (++optind < ARGC) optarg = ARGV[optind]
+		else usage("a value is wanted after -" c)
+		optind++; optpos = 0
+	} else if (optpos > length(a)) { optind++; optpos = 0 }
+	return c
+}
+function usage(m) { print "uniq" ": " m > "/dev/stderr"; exit 2 }
+function warn(m) { print "uniq" ": " m > "/dev/stderr"; st = 1 }
+# the file for operand f: - is stdin
+function fname(f) { return f == "-" ? "/dev/stdin" : f }
+function key(s,   i) {
+	for (i = 0; i < nfield; i++) sub(/^[ \t]*[^ \t]*/, "", s)
+	return substr(s, nchar + 1)
+}
+function put() {
+	if ((dflag && n < 2) || (uflag && n > 1)) return
+	if (cflag) printf "%d %s\n", n, prev > out
+	else print prev > out
+}
+BEGIN {
+	optind = 1
+	while ((c = opt("cdf:s:u")) != "") {
+		if (c == "c") cflag = 1
+		else if (c == "d") dflag = 1
+		else if (c == "u") uflag = 1
+		else if (c == "f") { if (optarg !~ /^[0-9]+$/) usage("bad -f: " optarg); nfield = optarg + 0 }
+		else if (c == "s") { if (optarg !~ /^[0-9]+$/) usage("bad -s: " optarg); nchar = optarg + 0 }
+	}
+	if (ARGC - optind > 2) usage("too many operands")
+	in_ = optind < ARGC ? fname(ARGV[optind]) : "/dev/stdin"
+	out = optind + 1 < ARGC && ARGV[optind + 1] != "-" ? ARGV[optind + 1] : "/dev/stdout"
+	n = 0
+	while ((e = (getline s < in_)) > 0) {
+		k = key(s) ""
+		if (n && k == pk) { n++; continue }
+		if (n) put()
+		prev = s; pk = k; n = 1
+	}
+	if (e < 0) { print "uniq: " ARGV[optind] ": can't open" > "/dev/stderr"; exit 1 }
+	if (n) put()
+}

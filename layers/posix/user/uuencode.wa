@@ -1,0 +1,71 @@
+# uuencode [-m] [file] decode_pathname: writes file (or stdin) as text: the old uuencode format, or
+# base64 with -m. waxos has no file modes yet, so the mode written is always 644
+include "../lib/io.wa"
+
+data spec at=3072 "m\0"
+data begin at=3080 "begin 644 \0"
+data begin64 at=3096 "begin-base64 644 \0"
+data end at=3120 "`\nend\n\0"
+data end64 at=3128 "====\n\0"
+data b64 at=3136 "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+global m mut i32
+
+func enc v:i32 -> i32
+	m if 3136 v i32.add i32.load8_u return end
+	v i32.eqz if '`' return end
+	v 32 i32.add
+end
+
+func main
+	local c:i32 fd:i32 rd:i32 line:i32 n:i32 i:i32 v:i32 want:i32
+	init
+	loop $o
+		3072 getopt :=c
+		-1 i32.ne if 1 =m br $o end
+	end
+	argc optind i32.sub =n
+	n 1 i32.lt_s if 2208 0 2 die end
+	n 2 i32.gt_s if 2184 0 2 die end
+	0 =fd
+	n 2 i32.eq if
+		optind arg openin :=fd
+		-1 i32.eq if done end
+		inc optind
+	end
+	m if -> i32 3096 else 3080 end outs
+	optind arg outs 10 putc
+	fd reader =rd
+	64 alloc =line
+	m if -> i32 57 else 45 end =want
+	loop $l
+		0 =n
+		block $full
+			loop $b
+				n want i32.ge_s br_if $full
+				rd getc :=c
+				-1 i32.eq br_if $full
+				line n i32.add c i32.store8
+				inc n
+				br $b
+			end
+		end
+		m i32.eqz if n enc putc end
+		line n i32.add 0 i32.store16
+		line n i32.add 0 i32.store8 offset=2
+		0 =i
+		while i n i32.lt_s do
+			line i i32.add i32.load8_u 16 i32.shl line i i32.add i32.load8_u offset=1 8 i32.shl i32.or line i i32.add i32.load8_u offset=2 i32.or =v
+			v 18 i32.shr_u 63 i32.and enc putc
+			v 12 i32.shr_u 63 i32.and enc putc
+			m i32.eqz i 1 i32.add n i32.lt_s i32.or if -> i32 v 6 i32.shr_u 63 i32.and enc else '=' end putc
+			m i32.eqz i 2 i32.add n i32.lt_s i32.or if -> i32 v 63 i32.and enc else '=' end putc
+			i 3 i32.add =i
+		end
+		n if 10 putc end
+		n want i32.eq br_if $l
+	end
+	m if -> i32 3128 else 3120 end outs
+	done
+end
+export main "_start"

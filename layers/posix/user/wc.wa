@@ -1,0 +1,81 @@
+# wc [-c|-m] [-lw] [file ..]: counts newlines, words & bytes (-c) or characters (-m) of each file,
+# & a total when there's more than one. Characters are UTF-8: bytes that don't continue one
+include "../lib/io.wa"
+
+data spec at=3072 "cmlw\0"
+data total at=3088 "total\0"
+
+global fl mut i32
+global fw mut i32
+global fc mut i32
+global fm mut i32
+global tl mut i64
+global tw mut i64
+global tc mut i64
+
+func show l:i64 w:i64 c:i64 name:i32
+	local first:i32
+	1 =first
+	fl if l 10 0 0 outu 0 =first end
+	fw if first i32.eqz if ' ' putc end w 10 0 0 outu 0 =first end
+	fc fm i32.or if first i32.eqz if ' ' putc end c 10 0 0 outu end
+	name if ' ' putc name outs end
+	10 putc
+end
+
+func count fd:i32 name:i32 shown:i32
+	local r:i32 c:i32 inword:i32 l:i64 w:i64 n:i64 i:i32 len:i32 e:i32
+	BUF =r
+	loop $l
+		0 BUF i32.store
+		4 BUFLEN i32.store
+		fd 0 1 8 fd_read :=e
+		if name e fail return end
+		8 i32.load :=len
+		i32.eqz if
+			l w n shown if -> i32 name else 0 end show
+			tl l i64.add =tl tw w i64.add =tw tc n i64.add =tc
+			return
+		end
+		fm i32.eqz if n len i64.extend_i32_u i64.add =n end
+		0 =i
+		for i len do
+			BUF i i32.add i32.load8_u =c
+			fm if c 0xc0 i32.and 0x80 i32.ne if n i64.const 1 i64.add =n end end
+			c 10 i32.eq if l i64.const 1 i64.add =l end
+			c 32 i32.eq c 9 i32.sub 5 i32.lt_u i32.or if
+				0 =inword
+			else inword i32.eqz then
+				1 =inword
+				w i64.const 1 i64.add =w
+			end
+		end
+		br $l
+	end
+end
+
+func main
+	local c:i32 fd:i32 n:i32
+	init
+	loop $o
+		3072 getopt :=c
+		-1 i32.ne if
+			c 'c' i32.eq if 1 =fc 0 =fm end
+			c 'm' i32.eq if 1 =fm 0 =fc end
+			c 'l' i32.eq if 1 =fl end
+			c 'w' i32.eq if 1 =fw end
+			br $o
+		end
+	end
+	fc fm i32.or fl i32.or fw i32.or i32.eqz if 1 =fc 1 =fl 1 =fw end
+	optind argc i32.ge_s if 0 2160 0 count done end
+	argc optind i32.sub =n
+	while optind argc i32.lt_s do
+		optind arg openin :=fd
+		-1 i32.ne if fd optind arg 1 count fd closein end
+		inc optind
+	end
+	n 1 i32.gt_s if tl tw tc 3088 show end
+	done
+end
+export main "_start"

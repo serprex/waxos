@@ -1,4 +1,4 @@
-// Runs WASI preview1 programs: /bin/NAME.wasm or /bin/NAME.wat, started at _start.
+// Runs WASI preview1 programs: $WAXBIN/NAME, wasm or wat, started at _start, or scripts with #!.
 // Only the calls simple tools need. Paths are plain host paths: a relative path is
 // relative to the current dir, whichever dir fd it's opened from.
 // The waxos module adds what WASI lacks: spawn, wait, pipe & chdir for a shell, & making
@@ -752,19 +752,51 @@ fn link(mut s: impl AsContextMut<Data = Wasi>, module: &Module, rt: Option<Insta
 	Ok(i)
 }
 
-// The program file for a command name: /bin/NAME.wasm, else /bin/NAME.wat
+// The program file for a command name: $WAXBIN/NAME, NAME.wasm or NAME.wat.
+// A path with a / is tried as is, then with those extensions
+// With $WAXBIN set, /bin/NAME is $WAXBIN/NAME, so #!/bin/awk scripts run on Linux too
 pub fn find(name: &str) -> Option<PathBuf> {
-	if name.contains('/') {
-		let p = PathBuf::from(name);
-		return p.is_file().then_some(p);
+	let p = match name.strip_prefix("/bin/") {
+		Some(n) if std::env::var_os("WAXBIN").is_some() => crate::bin().join(n),
+		_ if name.contains('/') => PathBuf::from(name),
+		_ => crate::bin().join(name),
+	};
+	if p.is_file() {
+		return Some(p);
 	}
-	let bin = crate::bin();
-	["wasm", "wat"].iter().map(|ext| bin.join(format!("{name}.{ext}"))).find(|p| p.is_file())
+	let name = p.file_name()?.to_string_lossy().into_owned();
+	["wasm", "wat"].iter().map(|ext| p.with_file_name(format!("{name}.{ext}"))).find(|p| p.is_file())
+}
+
+// For a script starting "#!interp arg", the command that runs it: interp [arg] file args..
+fn script(file: &PathBuf, text: &[u8], args: &[String]) -> Option<Vec<String>> {
+	let line = text.strip_prefix(b"#!")?;
+	let line = String::from_utf8_lossy(&line[..line.iter().position(|&c| c == b'\n').unwrap_or(line.len())]).into_owned();
+	let line = line.trim();
+	// as on Linux, all after the interpreter is one arg
+	let (interp, arg) = match line.split_once([' ', '\t']) {
+		Some((i, a)) => (i, Some(a.trim())),
+		None => (line, None),
+	};
+	let mut v = vec![interp.to_string()];
+	v.extend(arg.filter(|a| !a.is_empty()).map(String::from));
+	v.push(file.to_string_lossy().into_owned());
+	v.extend(args[1..].iter().cloned());
+	Some(v)
 }
 
 // Runs a program to its end, giving its exit status
 pub fn run(engine: &Engine, file: &PathBuf, args: &[String]) -> Result<i32> {
-	let module = compile(engine, &std::fs::read(file)?)?;
+	let text = std::fs::read(file)?;
+	if let Some(args) = script(file, &text, args) {
+		// a script's interpreter can't be a script, so this ends
+		let Some(f) = find(&args[0]).filter(|f| std::fs::read(f).is_ok_and(|t| !t.starts_with(b"#!"))) else {
+			eprintln!("{}: bad interpreter {}", file.display(), args[0]);
+			return Ok(126);
+		};
+		return run(engine, &f, &args);
+	}
+	let module = compile(engine, &text)?;
 	let (tx, rx) = channel();
 	let wasi = Wasi {
 		args: args.to_vec(),

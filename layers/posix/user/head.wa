@@ -1,0 +1,78 @@
+# head [-n number | -c number] [file ..]: the first lines (10 by default) or bytes of each file.
+# With more than one file, each starts with "==> file <==", after a blank line but for the first
+include "../lib/io.wa"
+
+data spec at=3072 "n:c:\0"
+data hd1 at=3080 "==> \0"
+data hd2 at=3088 " <==\n\0"
+
+global count mut i64
+global bytes mut i32
+
+# copies the first count lines or bytes of fd
+func head fd:i32 name:i32
+	local left:i64 got:i32 i:i32 e:i32
+	count =left
+	block $done
+	loop $l
+		left i64.eqz br_if $done
+		0 BUF i32.store
+		4 BUFLEN i32.store
+		fd 0 1 8 fd_read :=e
+		if name e fail br $done end
+		8 i32.load :=got
+		i32.eqz br_if $done
+		bytes if
+			left got i64.extend_i32_u i64.lt_u if left i32.wrap_i64 =got end
+			left got i64.extend_i32_u i64.sub =left
+		else
+			0 =i
+			block $end
+				while i got i32.lt_u do
+					BUF i i32.add i32.load8_u 10 i32.eq if
+						left i64.const 1 i64.sub :=left
+						i64.eqz if inc i br $end end
+					end
+					inc i
+				end
+			end
+			i =got
+		end
+		BUF got putn
+		br $l
+	end
+	end
+end
+
+func main
+	local c:i32 fd:i32 many:i32 first:i32
+	init
+	i64.const 10 =count
+	loop $o
+		3072 getopt :=c
+		-1 i32.ne if
+			c 'c' i32.eq =bytes
+			optarg needed =count
+			count i64.const 0 i64.lt_s if 2112 optarg 2 die end
+			br $o
+		end
+	end
+	optind argc i32.ge_s if 0 2160 head done end
+	argc optind i32.sub 1 i32.gt_s =many
+	1 =first
+	while optind argc i32.lt_s do
+		optind arg openin :=fd
+		-1 i32.ne if
+			many if
+				first i32.eqz if 10 putc end
+				3080 outs optind arg outs 3088 outs
+			end
+			0 =first
+			fd optind arg head
+			fd closein
+		end
+		inc optind
+	end
+	done
+end
+export main "_start"
