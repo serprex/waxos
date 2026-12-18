@@ -10,6 +10,7 @@ extern crate alloc;
 
 mod boot;
 mod cpu;
+mod data;
 mod elf;
 mod fs;
 mod idt;
@@ -128,7 +129,7 @@ extern "C" fn kmain(info: u32) -> ! {
 	} else {
 		""
 	};
-	mem::init_heap(256 << 20);
+	mem::init_heap(64 << 20);
 	time::init();
 	kprintln!("waxos: {} MiB free, TSC {} MHz", mem::free_bytes() >> 20, time::hz() / 1_000_000);
 
@@ -137,7 +138,7 @@ extern "C" fn kmain(info: u32) -> ! {
 	for m in mods {
 		let tar = unsafe { core::slice::from_raw_parts(m.paddr as *const u8, m.size as usize) };
 		fs.load_tar(tar);
-		// the files were copied to the heap
+		// the files were copied to pages of their own
 		mem::free(m.paddr as usize, (m.paddr + m.size) as usize);
 	}
 	fs.add_devs();
@@ -151,7 +152,7 @@ extern "C" fn kmain(info: u32) -> ! {
 	};
 	sys::init(fs, opts.split(' ').any(|w| w == "strace"));
 	task::init();
-	let Some(img) = sys::file("/waxhost") else {
+	let Some(img) = sys::image("/waxhost") else {
 		kprintln!("waxos: no /waxhost in the initrd");
 		exit(1)
 	};

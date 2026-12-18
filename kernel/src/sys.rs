@@ -2,7 +2,8 @@
 // waxhost is a static musl program; its `syscall` instruction jumps to sys_entry at CPL 0.
 // sysret would drop to ring 3, so sys_entry returns with popfq & jmp instead.
 // It switches to the thread's kernel stack first, as the program may have data under its rsp (the red zone)
-use crate::fs::{EEXIST, EINVAL, EISDIR, ELOOP, ENOENT, ENOTDIR, EPERM, Dev, Fs, Node, S_IFIFO, S_IFREG, now};
+use crate::data::Data;
+use crate::fs::{FIFO_SIZE, Fifo, MAX_INODES, ENOSPC, EEXIST, EINVAL, EISDIR, ELOOP, ENOENT, ENOTDIR, EPERM, Dev, Fs, Node, S_IFIFO, S_IFREG, now};
 use crate::{kprintln, mem, serial, task, time};
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -87,9 +88,12 @@ const EFAULT: isize = 14;
 const ENOTTY: isize = 25;
 const ECHILD: isize = 10;
 const ESPIPE: isize = 29;
+const EPIPE: isize = 32;
 const ERANGE: isize = 34;
 
 const AT_FDCWD: isize = -100;
+// a write this small to a fifo goes in whole
+const PIPE_BUF: usize = 4096;
 
 enum Fd {
 	Con,
@@ -156,11 +160,16 @@ pub fn init(fs: Fs, strace: bool) {
 	}
 }
 
-pub fn file(path: &str) -> Option<&'static [u8]> {
+// A copy of the file at path, in pages of its own from mem::alloc
+pub fn image(path: &str) -> Option<&'static [u8]> {
 	let s = sys();
 	let ino = s.fs.lookup(0, path).ok()?;
 	match s.fs.node(ino) {
-		Node::File(b) => Some(b),
+		Node::File(d) => {
+			let b = unsafe { buf(mem::alloc(d.len())?, d.len()) };
+			d.read(0, b);
+			Some(b)
+		}
 		_ => None,
 	}
 }
@@ -207,10 +216,13 @@ extern "C" fn sys_dispatch(r: &Regs) -> isize {
 					}
 				}
 			}
-			// opening a fifo to read waits for a writer
-			if let Some(ino) = unsafe { sys().fifo_open(r.nr, r.a) } {
-				while sys().writers(ino) == 0 {
-					task::yield_now();
+			// writing one waits for room, or for no readers
+			if matches!(r.nr, 1 | 18 | 20) {
+				if let Some(ino) = sys().fifo_fd(r.a[0]) {
+					let n = if r.nr == 20 { 1 } else { r.a[2].min(PIPE_BUF) };
+					while sys().ends(ino, false) > 0 && sys().fifo(ino).is_some_and(|f| FIFO_SIZE - f.buf.len() < n) {
+						task::yield_now();
+					}
 				}
 			}
 			// poll waits until a fd is ready or the time in ms is up; less than 0 is forever
@@ -223,6 +235,16 @@ extern "C" fn sys_dispatch(r: &Regs) -> isize {
 			}
 			let res = unsafe { sys().call(r.nr, r.a) };
 			sys().sweep();
+			// opening a fifo to read waits for a writer, & to write for a reader
+			if let (2 | 257, Ok(fd)) = (r.nr, res) {
+				if let Some((ino, write)) = sys().fifo_alone(fd) {
+					let opens = |s: &mut Sys| s.fifo(ino).map(|f| f.opens[write as usize]);
+					let seen = opens(sys());
+					while sys().ends(ino, write) == 0 && opens(sys()) == seen {
+						task::yield_now();
+					}
+				}
+			}
 			res
 		}
 	};
@@ -317,16 +339,15 @@ impl Sys {
 		self.fs.inode(ino).atime = now();
 		let data = match self.fs.node(ino) {
 			Node::File(d) => d,
-			Node::Fifo(d) => {
-				let n = b.len().min(d.len());
-				b[..n].copy_from_slice(&d[..n]);
-				d.drain(..n);
+			Node::Fifo(f) => {
+				let n = b.len().min(f.buf.len());
+				b[..n].copy_from_slice(&f.buf[..n]);
+				f.buf.drain(..n);
 				return Ok(n);
 			}
 			_ => return Err(EISDIR),
 		};
-		let n = b.len().min(data.len().saturating_sub(p));
-		b[..n].copy_from_slice(&data[p..p + n]);
+		let n = data.read(p, b);
 		if at.is_none() {
 			self.setpos(fd, p + n);
 		}
@@ -344,27 +365,28 @@ impl Sys {
 		if !w {
 			return Err(EBADF);
 		}
+		let readers = self.ends(ino, false);
 		let t = now();
 		let i = self.fs.inode(ino);
 		i.mtime = t;
 		i.ctime = t;
 		let data = match &mut i.node {
 			Node::File(d) => d,
-			Node::Fifo(d) => {
-				d.extend_from_slice(b);
-				return Ok(b.len());
+			Node::Fifo(_) if readers == 0 => return Err(EPIPE),
+			Node::Fifo(_) if mem::heap_tight() => return Err(ENOSPC),
+			Node::Fifo(f) => {
+				let n = b.len().min(FIFO_SIZE - f.buf.len());
+				f.buf.extend_from_slice(&b[..n]);
+				return Ok(n);
 			}
 			_ => return Err(EISDIR),
 		};
 		let p = if append { data.len() } else { at.unwrap_or(pos) };
-		if data.len() < p + b.len() {
-			data.resize(p + b.len(), 0);
-		}
-		data[p..p + b.len()].copy_from_slice(b);
+		let n = data.write(p, b)?;
 		if at.is_none() {
-			self.setpos(fd, p + b.len());
+			self.setpos(fd, p + n);
 		}
-		Ok(b.len())
+		Ok(n)
 	}
 
 	fn open(&mut self, dirfd: usize, path: &str, flags: usize, mode: usize) -> Result<usize, isize> {
@@ -391,12 +413,16 @@ impl Sys {
 			Node::Dir(_) => Fd::Dir { ino, pos: 0 },
 			Node::Link(_) => return Err(ELOOP),
 			_ if flags & O_DIRECTORY != 0 => return Err(ENOTDIR),
-			Node::Fifo(_) => Fd::File { ino, pos: 0, append: false, r: acc != 1, w: acc != 0 },
+			Node::Fifo(f) => {
+				f.opens[0] += (acc != 1) as usize;
+				f.opens[1] += (acc != 0) as usize;
+				Fd::File { ino, pos: 0, append: false, r: acc != 1, w: acc != 0 }
+			}
 			Node::Dev(Dev::Tty) => Fd::Con,
 			&mut Node::Dev(dev) => Fd::Dev { dev, ino },
 			Node::File(data) => {
-				if flags & O_TRUNC != 0 && acc != 0 && !data.is_empty() {
-					data.clear();
+				if flags & O_TRUNC != 0 && acc != 0 && data.len() > 0 {
+					data.resize(0)?;
 					let t = now();
 					let i = self.fs.inode(ino);
 					i.mtime = t;
@@ -451,7 +477,11 @@ impl Sys {
 			st[5] = d.rdev();
 		}
 		st[6] = size;
-		st[8] = size.div_ceil(512); // st_blocks
+		// st_blocks: a file's holes take none
+		st[8] = match &i.node {
+			Node::File(d) => (d.pages() * mem::PAGE / 512) as u64,
+			_ => size.div_ceil(512),
+		};
 		for (k, t) in [(9, i.atime), (11, i.mtime), (13, i.ctime)] {
 			st[k] = t / 1_000_000_000;
 			st[k + 1] = t % 1_000_000_000;
@@ -530,9 +560,7 @@ impl Sys {
 		};
 		if flags & MAP_ANON == 0 {
 			// a file is copied in; changes aren't written back
-			let mut b = alloc::vec![0u8; len];
-			let n = self.read(fd, &mut b, Some(off)).inspect_err(|_| mem::free(at, at + len))?;
-			unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), at as *mut u8, n) };
+			self.read(fd, unsafe { buf(at, len) }, Some(off)).inspect_err(|_| mem::free(at, at + len))?;
 		}
 		Ok(at)
 	}
@@ -575,7 +603,7 @@ impl Sys {
 				257 => self.open(a[0], cstr(a[1])?, a[2], a[3]),
 				3 => {
 					self.fd(a[0])?;
-					self.fds[a[0]] = None;
+					self.close(a[0]);
 					Ok(0)
 				}
 				4 | 6 => {
@@ -659,6 +687,8 @@ impl Sys {
 						_ => Err(ENOTTY),
 					}
 				}
+				// less than 0
+				17 | 18 if a[3] as isize <= -1 => Err(EINVAL),
 				17 => self.read(a[0], buf(a[1], a[2]), Some(a[3])),
 				18 => self.write(a[0], buf(a[1], a[2]), Some(a[3])),
 				19 | 20 => {
@@ -707,6 +737,7 @@ impl Sys {
 					while self.fds.len() <= a[1] {
 						self.fds.push(None);
 					}
+					self.close(a[1]);
 					self.fds[a[1]] = Some(f);
 					Ok(a[1])
 				}
@@ -857,6 +888,15 @@ impl Sys {
 					}
 					Ok(0)
 				}
+				// sysinfo: total & free memory in bytes
+				99 => {
+					let mut s = [0u64; 14];
+					s[4] = mem::MAPPED as u64;
+					s[5] = mem::free_bytes() as u64;
+					s[13] = 1;
+					put(a[0], s);
+					Ok(0)
+				}
 				102 | 104 | 107 | 108 => Ok(0),
 				131 => {
 					if a[1] != 0 {
@@ -940,16 +980,29 @@ impl Sys {
 		} else if self.is_con(fd) {
 			unsafe { (*core::ptr::addr_of_mut!(serial::TTY)).poll() as u16 }
 		} else if let Some(ino) = self.fifo_fd(fd) {
-			let gone = self.writers(ino) == 0;
-			match self.fs.node(ino) {
-				Node::Fifo(d) if !d.is_empty() => 1,
+			let gone = self.ends(ino, true) == 0;
+			match self.fifo(ino) {
+				Some(f) if !f.buf.is_empty() => 1,
 				_ if gone => 0x10,
 				_ => 0,
 			}
 		} else {
 			1
 		};
-		read | ev & 4
+		// a fifo takes more when there's room. 8 is that its readers are gone
+		let write = match self.fifo_fd(fd) {
+			Some(ino) if ev & 4 != 0 => {
+				if self.ends(ino, false) == 0 {
+					8
+				} else if self.fifo(ino).is_some_and(|f| FIFO_SIZE - f.buf.len() >= PIPE_BUF) {
+					4
+				} else {
+					0
+				}
+			}
+			_ => ev & 4,
+		};
+		read | write
 	}
 
 	// the inode of a fd on a fifo
@@ -958,28 +1011,41 @@ impl Sys {
 		matches!(self.fs.node(ino), Node::Fifo(_)).then_some(ino)
 	}
 
+	fn fifo(&mut self, ino: usize) -> Option<&mut Fifo> {
+		match self.fs.nodes.get_mut(ino)?.as_mut()?.node {
+			Node::Fifo(ref mut f) => Some(f),
+			_ => None,
+		}
+	}
+
 	// whether a read of fifo ino has to wait: nothing's there, but it may come
 	fn fifo_waits(&mut self, ino: usize) -> bool {
-		matches!(self.fs.nodes.get(ino), Some(Some(i)) if matches!(&i.node, Node::Fifo(d) if d.is_empty())) && self.writers(ino) > 0
+		self.fifo(ino).is_some_and(|f| f.buf.is_empty()) && self.ends(ino, true) > 0
 	}
 
-	fn writers(&self, ino: usize) -> usize {
-		self.fds.iter().filter(|f| matches!(f, Some(Fd::File { ino: i, w: true, .. }) if *i == ino)).count()
+	// how many fds have ino open to write, or to read
+	fn ends(&self, ino: usize, write: bool) -> usize {
+		self.fds.iter().filter(|f| matches!(f, Some(Fd::File { ino: i, r, w, .. }) if *i == ino && if write { *w } else { *r })).count()
 	}
 
-	// for open & openat that read a fifo, & would wait for a writer: its inode
-	unsafe fn fifo_open(&mut self, nr: usize, a: [usize; 6]) -> Option<usize> {
-		let (dirfd, p, flags) = match nr {
-			2 => (AT_FDCWD as usize, a[0], a[1]),
-			257 => (a[0], a[1], a[2]),
-			_ => return None,
-		};
-		// O_RDONLY & no O_NONBLOCK
-		if flags & 3 != 0 || flags & 0x800 != 0 {
-			return None;
+	// for a fd just opened on a fifo with no one at the other end: its inode, & whether that's a writer
+	fn fifo_alone(&mut self, fd: usize) -> Option<(usize, bool)> {
+		let ino = self.fifo_fd(fd)?;
+		let Ok(&mut Fd::File { r, w, .. }) = self.fd(fd) else { return None };
+		(r != w && self.ends(ino, r) == 0).then_some((ino, r))
+	}
+
+	// Closes fd if it's open. What's left in a fifo goes with the last fd on it
+	fn close(&mut self, fd: usize) {
+		let ino = self.fifo_fd(fd);
+		self.fds[fd] = None;
+		if let Some(ino) = ino {
+			if self.ends(ino, true) + self.ends(ino, false) == 0 {
+				if let Some(f) = self.fifo(ino) {
+					f.buf = Vec::new();
+				}
+			}
 		}
-		let ino = self.at(dirfd, unsafe { cstr(p) }.ok()?, true).ok()?;
-		matches!(self.fs.node(ino), Node::Fifo(_)).then_some(ino)
 	}
 
 	fn readlink(&mut self, dirfd: usize, path: &str, out: &mut [u8]) -> Result<usize, isize> {
@@ -1029,8 +1095,8 @@ impl Sys {
 	fn mknod(&mut self, dirfd: usize, path: &str, mode: usize, rdev: usize) -> Result<usize, isize> {
 		let base = self.base(dirfd, path)?;
 		let node = match mode as u32 & 0o170000 {
-			S_IFIFO => Node::Fifo(Vec::new()),
-			0 | S_IFREG => Node::File(Vec::new()),
+			S_IFIFO => Node::Fifo(Fifo::default()),
+			0 | S_IFREG => Node::File(Data::default()),
 			crate::fs::S_IFCHR => Node::Dev(Dev::from_rdev(rdev as u64).ok_or(EPERM)?),
 			_ => return Err(EPERM),
 		};
@@ -1041,7 +1107,7 @@ impl Sys {
 		let t = now();
 		let i = self.fs.inode(ino);
 		let Node::File(d) = &mut i.node else { return Err(EINVAL) };
-		d.resize(len, 0);
+		d.resize(len)?;
 		i.mtime = t;
 		i.ctime = t;
 		Ok(0)
@@ -1067,26 +1133,18 @@ impl Sys {
 		Ok(0)
 	}
 
-	// struct statfs: all of memory is the disk, the files' bytes used
+	// struct statfs: the disk is the pages files hold & those they can still have
 	fn statfs(&mut self, out: usize) -> Result<usize, isize> {
-		let mut used = 0u64;
-		let mut files = 0u64;
-		for i in self.fs.nodes.iter().flatten() {
-			files += 1;
-			used += match &i.node {
-				Node::File(d) => d.len().div_ceil(4096) as u64,
-				_ => 1,
-			};
-		}
-		let free = mem::free_bytes() as u64 / 4096;
+		let (used, free) = mem::file_pages();
+		let (used, free) = (used as u64, free as u64);
 		let mut st = [0u64; 15];
 		st[0] = 0x0102_1994; // tmpfs
 		st[1] = 4096;
 		st[2] = used + free;
 		st[3] = free;
 		st[4] = free;
-		st[5] = files + free;
-		st[6] = free;
+		st[5] = MAX_INODES as u64;
+		st[6] = MAX_INODES.saturating_sub(self.fs.count()) as u64;
 		st[8] = 255; // longest name
 		st[9] = 4096;
 		unsafe { put(out, st) };

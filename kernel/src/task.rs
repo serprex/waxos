@@ -18,14 +18,16 @@ const ENOMEM: isize = 12;
 const ENOSYS: isize = 38;
 const ETIMEDOUT: isize = 110;
 
-// What the syscall stub reads through gs: one per CPU
+// What the syscall & timer stubs read through gs: one per CPU
 #[repr(C)]
 pub struct Cpu {
 	kstack_top: usize,
 	user_rsp: usize,
+	// 1 while the CPU halts in cpu::idle
+	idle: usize,
 }
 
-static mut CPU0: Cpu = Cpu { kstack_top: 0, user_rsp: 0 };
+static mut CPU0: Cpu = Cpu { kstack_top: 0, user_rsp: 0, idle: 0 };
 
 // The FPU & SSE registers, as fxsave stores them
 #[repr(C, align(16))]
@@ -110,6 +112,9 @@ global_asm!(
 .section .text
 .global timer_entry
 timer_entry:
+	# halted in the kernel: only wake it
+	cmpq $0, %gs:16
+	jne timer_idle
 	cld
 	push %rax
 	push %rbx
@@ -159,6 +164,13 @@ timer_entry:
 	pop %rdx
 	pop %rcx
 	pop %rbx
+	pop %rax
+	iretq
+timer_idle:
+	push %rax
+	# the local APIC's EOI
+	mov $0xfee000b0, %eax
+	movl $0, (%rax)
 	pop %rax
 	iretq
 "#,
@@ -261,7 +273,7 @@ fn schedule() {
 			crate::exit(1);
 		}
 		// nothing to run until a timer is up: wait for it
-		core::hint::spin_loop();
+		crate::cpu::idle(soonest - now);
 	};
 	// time spent waiting above is no one's
 	s.threads[next].mark = time::mono_ns();

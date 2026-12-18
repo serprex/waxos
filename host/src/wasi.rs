@@ -41,6 +41,38 @@ struct Wasi {
 	sys: Linker<Wasi>,
 	// the instance making the system call now, if known
 	cur: Option<Instance>,
+	limit: Limit,
+}
+
+// The most a command's memories, tables & GC heap can hold together
+const MOST: usize = 512 << 20;
+
+#[derive(Default)]
+struct Limit {
+	held: usize,
+}
+
+impl Limit {
+	// Whether from bytes can become to. Growing moves a memory, so the new one has to fit beside the old
+	fn grow(&mut self, from: usize, to: usize) -> bool {
+		let held = self.held.saturating_add(to.saturating_sub(from));
+		if held > MOST || !crate::proc::room(to) {
+			return false;
+		}
+		self.held = held;
+		true
+	}
+}
+
+// memory.grow gives -1 when these say no
+impl wasmtime::ResourceLimiter for Limit {
+	fn memory_growing(&mut self, from: usize, to: usize, max: Option<usize>) -> Result<bool> {
+		Ok(max.is_none_or(|m| to <= m) && self.grow(from, to))
+	}
+	fn table_growing(&mut self, from: usize, to: usize, max: Option<usize>) -> Result<bool> {
+		// an entry is a pointer
+		Ok(max.is_none_or(|m| to <= m) && self.grow(from.saturating_mul(8), to.saturating_mul(8)))
+	}
 }
 
 enum Obj {
@@ -78,6 +110,7 @@ fn errno(e: &std::io::Error) -> i32 {
 		20 => ENOTDIR,
 		21 => 31,
 		22 => EINVAL,
+		27 => 22,
 		28 => 51,
 		16 => 10,
 		18 => 75,
@@ -99,10 +132,31 @@ fn mem(c: &mut Caller<Wasi>) -> Result<Memory> {
 }
 
 fn bytes(c: &mut Caller<Wasi>, p: i32, n: i32) -> Result<Vec<u8>> {
+	let (b, _) = slice(c, p, n)?;
+	let mut v = space(b.len())?;
+	v.copy_from_slice(b);
+	Ok(v)
+}
+
+// n zero bytes, or an error when there's no memory for them. vec! would end waxhost
+fn space(n: usize) -> Result<Vec<u8>> {
+	let mut v = Vec::new();
+	if v.try_reserve_exact(n).is_err() {
+		wasmtime::bail!("out of memory");
+	}
+	v.resize(n, 0);
+	Ok(v)
+}
+
+// The n bytes at p in the program's memory, & our own data
+fn slice<'a>(c: &'a mut Caller<Wasi>, p: i32, n: i32) -> Result<(&'a mut [u8], &'a mut Wasi)> {
 	let m = mem(c)?;
-	let mut b = vec![0; n as u32 as usize];
-	m.read(&*c, p as u32 as usize, &mut b)?;
-	Ok(b)
+	let (d, w) = m.data_and_store_mut(c);
+	let p = p as u32 as usize;
+	match d.get_mut(p..p + n as u32 as usize) {
+		Some(b) => Ok((b, w)),
+		None => wasmtime::bail!("out of bounds memory access"),
+	}
 }
 
 fn put(c: &mut Caller<Wasi>, p: i32, b: &[u8]) -> Result<()> {
@@ -121,10 +175,74 @@ fn put64(c: &mut Caller<Wasi>, p: i32, v: u64) -> Result<()> {
 
 // The (ptr, len) pairs of an iovec list
 fn iovs(c: &mut Caller<Wasi>, p: i32, n: i32) -> Result<Vec<(i32, i32)>> {
-	let b = bytes(c, p, n * 8)?;
+	let Some(len) = (n as u32).checked_mul(8) else { wasmtime::bail!("out of bounds memory access") };
+	let b = bytes(c, p, len as i32)?;
 	Ok(b.chunks(8)
 		.map(|v| (i32::from_le_bytes(v[0..4].try_into().unwrap()), i32::from_le_bytes(v[4..8].try_into().unwrap())))
 		.collect())
+}
+
+// the most one read or write moves, as on Linux. The program asks again for the rest
+const MAXIO: usize = i32::MAX as usize;
+
+// Writes an iovec list with f, which gets the bytes & how many went before them. Puts the count at res
+fn gather(c: &mut Caller<Wasi>, iv: i32, n: i32, res: i32, f: impl Fn(&Wasi, &[u8], usize) -> Option<std::io::Result<usize>>) -> Result<i32> {
+	let v = iovs(c, iv, n)?;
+	let total = v.iter().fold(0usize, |t, &(_, len)| t.saturating_add(len as u32 as usize));
+	let mut done = 0;
+	if v.len() != 1 && total <= crate::proc::PIPE_SIZE {
+		// few bytes go as one write, so a pipe's reader gets them together
+		let mut all = Vec::new();
+		for (p, len) in v {
+			all.extend_from_slice(slice(c, p, len)?.0);
+		}
+		match f(c.data(), &all, 0) {
+			None => return Ok(EBADF),
+			Some(Err(e)) => return Ok(errno(&e)),
+			Some(Ok(k)) => done = k,
+		}
+	} else {
+		for (p, len) in v {
+			let (b, w) = slice(c, p, len)?;
+			let want = b.len().min(MAXIO - done);
+			match f(w, &b[..want], done) {
+				None => return Ok(EBADF),
+				Some(Err(e)) if done == 0 => return Ok(errno(&e)),
+				Some(Err(_)) => break,
+				Some(Ok(k)) => {
+					done += k;
+					if k < b.len() {
+						break;
+					}
+				}
+			}
+		}
+	}
+	put32(c, res, done as u32)?;
+	Ok(0)
+}
+
+// Reads to an iovec list with f, which gets where to & how many came before. Puts the count at res
+fn scatter(c: &mut Caller<Wasi>, iv: i32, n: i32, res: i32, f: impl Fn(&Wasi, &mut [u8], usize) -> Option<std::io::Result<usize>>) -> Result<i32> {
+	let mut done = 0;
+	for (p, len) in iovs(c, iv, n)? {
+		let (b, w) = slice(c, p, len)?;
+		let want = b.len().min(MAXIO - done);
+		match f(w, &mut b[..want], done) {
+			None => return Ok(EBADF),
+			Some(Err(e)) if done == 0 => return Ok(errno(&e)),
+			Some(Err(_)) => break,
+			Some(Ok(k)) => {
+				done += k;
+				// a short read ends it, as readv does
+				if k < b.len() {
+					break;
+				}
+			}
+		}
+	}
+	put32(c, res, done as u32)?;
+	Ok(0)
 }
 
 fn path(c: &mut Caller<Wasi>, dir: i32, p: i32, n: i32) -> Result<std::result::Result<PathBuf, i32>> {
@@ -466,50 +584,24 @@ fn linker(engine: &Engine) -> Result<Linker<Wasi>> {
 	})?;
 	l.func_wrap(m, "poll_oneoff", |mut c: Caller<Wasi>, subs: i32, events: i32, n: i32, res: i32| poll(&mut c, subs, events, n, res, false))?;
 	l.func_wrap(m, "random_get", |mut c: Caller<Wasi>, p: i32, n: i32| {
-		let mut b = vec![0u8; n as u32 as usize];
-		if File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).is_err() {
+		let (b, _) = slice(&mut c, p, n)?;
+		if File::open("/dev/urandom").and_then(|mut f| f.read_exact(b)).is_err() {
 			// no urandom: a counter mixed up is enough for hash seeds
 			let mut x = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1;
-			for v in &mut b {
+			for v in b {
 				x ^= x << 13;
 				x ^= x >> 7;
 				x ^= x << 17;
 				*v = x as u8;
 			}
 		}
-		put(&mut c, p, &b)?;
 		Ok(0)
 	})?;
 	l.func_wrap(m, "fd_write", |mut c: Caller<Wasi>, fd: i32, iv: i32, n: i32, res: i32| {
-		let mut all = Vec::new();
-		for (p, len) in iovs(&mut c, iv, n)? {
-			all.extend(bytes(&mut c, p, len)?);
-		}
-		let Some(r) = c.data().fds.get(fd as usize).and_then(|f| f.as_ref()?.write(&all)) else { return Ok(EBADF) };
-		if let Err(e) = r {
-			return Ok(errno(&e));
-		}
-		put32(&mut c, res, all.len() as u32)?;
-		Ok(0)
+		gather(&mut c, iv, n, res, |w, b, _| w.fds.get(fd as usize)?.as_ref()?.write(b))
 	})?;
 	l.func_wrap(m, "fd_read", |mut c: Caller<Wasi>, fd: i32, iv: i32, n: i32, res: i32| {
-		let mut total = 0;
-		for (p, len) in iovs(&mut c, iv, n)? {
-			let mut b = vec![0u8; len as u32 as usize];
-			let Some(r) = c.data().fds.get(fd as usize).and_then(|f| f.as_ref()?.read(&mut b)) else { return Ok(EBADF) };
-			let k = match r {
-				Ok(k) => k,
-				Err(e) => return Ok(errno(&e)),
-			};
-			put(&mut c, p, &b[..k])?;
-			total += k;
-			// a short read ends it, as readv does
-			if k < b.len() {
-				break;
-			}
-		}
-		put32(&mut c, res, total as u32)?;
-		Ok(0)
+		scatter(&mut c, iv, n, res, |w, b, _| w.fds.get(fd as usize)?.as_ref()?.read(b))
 	})?;
 	l.func_wrap(m, "fd_seek", |mut c: Caller<Wasi>, fd: i32, off: i64, whence: i32, res: i32| {
 		let to = match whence {
@@ -551,38 +643,17 @@ fn linker(engine: &Engine) -> Result<Linker<Wasi>> {
 			Ok(f) => f,
 			Err(e) => return Ok(e),
 		};
-		let mut total = 0;
-		for (p, len) in iovs(&mut c, iv, n)? {
-			let mut b = vec![0u8; len as u32 as usize];
-			let r = f.lock().unwrap().read_at(&mut b, (off as u64).wrapping_add(total as u64));
-			let k = match r {
-				Ok(k) => k,
-				Err(e) => return Ok(errno(&e)),
-			};
-			put(&mut c, p, &b[..k])?;
-			total += k;
-			if k < b.len() {
-				break;
-			}
-		}
-		put32(&mut c, res, total as u32)?;
-		Ok(0)
+		scatter(&mut c, iv, n, res, |_, b, done| Some(f.lock().unwrap().read_at(b, (off as u64).wrapping_add(done as u64))))
 	})?;
 	l.func_wrap(m, "fd_pwrite", |mut c: Caller<Wasi>, fd: i32, iv: i32, n: i32, off: i64, res: i32| {
 		let f = match file(c.data(), fd) {
 			Ok(f) => f,
 			Err(e) => return Ok(e),
 		};
-		let mut all = Vec::new();
-		for (p, len) in iovs(&mut c, iv, n)? {
-			all.extend(bytes(&mut c, p, len)?);
-		}
-		let r = f.lock().unwrap().write_all_at(&all, off as u64);
-		if let Err(e) = r {
-			return Ok(errno(&e));
-		}
-		put32(&mut c, res, all.len() as u32)?;
-		Ok(0)
+		gather(&mut c, iv, n, res, |_, b, done| {
+			let f = f.lock().unwrap();
+			Some(crate::proc::all(b, |b, at| f.write_at(b, (off as u64).wrapping_add((done + at) as u64))))
+		})
 	})?;
 	let sync: [(&str, fn(&File) -> std::io::Result<()>); 2] = [("fd_sync", File::sync_all), ("fd_datasync", File::sync_data)];
 	for (name, f) in sync {
@@ -1108,11 +1179,13 @@ fn waxos(l: &mut Linker<Wasi>) -> Result<()> {
 	l.func_wrap(m, "mem_read", |mut c: Caller<Wasi>, h: i32, from: i32, to: i32, n: i32| -> Result<i32> {
 		let Some(Obj::Inst(_, Some(im))) = obj(c.data(), h) else { return Ok(EBADF) };
 		let im = *im;
-		let mut b = vec![0u8; n as u32 as usize];
-		if im.read(&c, from as u32 as usize, &mut b).is_err() {
+		let m = mem(&mut c)?;
+		let fits = |m: Memory, p: i32| p as u32 as usize + n as u32 as usize <= m.data_size(&c);
+		if !fits(im, from) || !fits(m, to) {
 			return Ok(EFAULT);
 		}
-		let m = mem(&mut c)?;
+		let mut b = space(n as u32 as usize)?;
+		im.read(&c, from as u32 as usize, &mut b)?;
 		Ok(m.write(&mut c, to as u32 as usize, &b).map_or(EFAULT, |_| 0))
 	})?;
 	// mem_write(inst, to, from, len): copies len bytes at from in our memory to inst's at to,
@@ -1422,11 +1495,13 @@ pub fn run(engine: &Engine, file: &PathBuf, args: &[String], cx: Ctx) -> Result<
 		objs: Vec::new(),
 		sys: linker(engine)?,
 		cur: None,
+		limit: Limit::default(),
 	};
 	// 3 & 4, unless it was given those
 	add_fd(&mut wasi, Fd::Pre("."));
 	add_fd(&mut wasi, Fd::Pre("/"));
 	let mut store = Store::new(engine, wasi);
+	store.limiter(|w| &mut w.limit);
 	let r = link(&mut store, &module, None, None)
 		.and_then(|i| {
 			store.data_mut().mem = i.get_memory(&mut store, "memory");

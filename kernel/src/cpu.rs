@@ -4,6 +4,8 @@
 use crate::{mem, serial, time};
 use core::arch::asm;
 
+static mut PER_10MS: u32 = 0;
+
 const APIC: usize = 0xfee0_0000;
 const APIC_EOI: usize = 0xb0;
 const APIC_SVR: usize = 0xf0;
@@ -84,8 +86,29 @@ pub fn init(timer: u64) {
 		let t0 = time::rdtsc();
 		while time::rdtsc() - t0 < time::hz() / 100 {}
 		let per_10ms = u32::MAX - apic(APIC_COUNT).read_volatile();
-		// periodic
+		PER_10MS = per_10ms;
+		slices();
+	}
+}
+
+// Sets the timer to go each SLICE_MS
+unsafe fn slices() {
+	unsafe {
 		apic(APIC_TIMER).write_volatile(1 << 17 | TIMER_VECTOR as u32);
-		apic(APIC_INIT).write_volatile((per_10ms as u64 * SLICE_MS / 10).max(1) as u32);
+		apic(APIC_INIT).write_volatile((PER_10MS as u64 * SLICE_MS / 10).max(1) as u32);
+	}
+}
+
+// Halts until the timer goes, set for ns from now. It can end sooner, so look again after
+pub fn idle(ns: u64) {
+	unsafe {
+		let count = (ns as u128 * PER_10MS as u128 / 10_000_000).clamp(1, u32::MAX as u128);
+		// once, not each time it's counted down
+		apic(APIC_TIMER).write_volatile(TIMER_VECTOR as u32);
+		apic(APIC_INIT).write_volatile(count as u32);
+		// the timer's code must leave the thread's kernel stack alone, as we're on it: see timer_entry.
+		// sti takes effect after hlt starts, so the timer can't go unseen between them
+		asm!("movq $1, %gs:16", "sti", "hlt", "cli", "movq $0, %gs:16", options(att_syntax));
+		slices();
 	}
 }

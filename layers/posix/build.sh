@@ -5,8 +5,8 @@ cp "$1/bin/test$2" "$1/bin/[$2"
 # the tests, to run once there's a sh: sh /test/run.sh
 mkdir -p "$1/test"
 cp layers/posix/test/*.sh "$1/test/"
-# retest tries lib/bre.wa & lib/ere.wa for test/re.sh, wasitest tries WASI calls for test/wasi.sh
-for t in retest wasitest; do
+# retest tries lib/bre.wa & lib/ere.wa for test/re.sh, wasitest tries WASI calls for test/wasi.sh, badcall wrong ones
+for t in retest wasitest badcall; do
 	LC_ALL=C awk -f wawk/rt/make.awk layers/posix/test/$t.wa "$1/test/$t"
 	rm -f "$1/test/$t.d"
 done

@@ -6,6 +6,9 @@ import { ns, random, bytes, text, EBADF, EFAULT, EINVAL } from './fs.js';
 
 const SYSTEM = ['wasi_snapshot_preview1', 'waxos', 'math'];
 
+// the most bytes one write takes; the count it gives says how far it got
+const MAXIO = 1 << 28;
+
 // a func that traps. Wasm can't catch a trap, so proc_exit uses it to end the program
 const trap = new WebAssembly.Instance(
 	new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 4, 1, 96, 0, 0, 3, 2, 1, 0, 7, 5, 1, 1, 116, 0, 0, 10, 5, 1, 3, 0, 0, 11])),
@@ -132,11 +135,15 @@ function run({ module, wasm, args, env, pid, exec }) {
 
 	const u8 = () => new Uint8Array(mem.buffer);
 	const view = () => new DataView(mem.buffer);
+	// traps when n bytes at p aren't all in memory
+	const within = (p, n) => {
+		if ((p >>> 0) + (n >>> 0) > mem.buffer.byteLength) throw new WebAssembly.RuntimeError('out of bounds memory access');
+	};
 	const get = (p, n) => {
 		p >>>= 0;
 		n >>>= 0;
 		// slice would cut it short
-		if (p + n > mem.buffer.byteLength) throw new WebAssembly.RuntimeError('out of bounds memory access');
+		within(p, n);
 		return u8().slice(p, p + n);
 	};
 	const str = (p, n) => text(get(p, n));
@@ -193,6 +200,7 @@ function run({ module, wasm, args, env, pid, exec }) {
 
 	const read = (fd, iv, n, off, res) => {
 		const list = iovs(iv, n);
+		for (const [p, len] of list) within(p, len);
 		const e = call('read', fd, list.reduce((a, v) => a + v[1], 0), off);
 		if (e) return e;
 		let at = 0;
@@ -206,11 +214,13 @@ function run({ module, wasm, args, env, pid, exec }) {
 	};
 	const write = (fd, iv, n, off, res) => {
 		const list = iovs(iv, n);
-		const b = new Uint8Array(list.reduce((a, v) => a + v[1], 0));
+		const b = new Uint8Array(Math.min(list.reduce((a, v) => a + v[1], 0), MAXIO));
 		let at = 0;
 		for (const [p, len] of list) {
-			b.set(get(p, len), at);
-			at += len;
+			// checks all of it, even when there's no room left
+			const part = get(p, len).subarray(0, b.length - at);
+			b.set(part, at);
+			at += part.length;
 		}
 		return num32(res, 'write', fd, b, off);
 	};
@@ -396,8 +406,9 @@ function run({ module, wasm, args, env, pid, exec }) {
 		getcwd: (p, n, res) => sized(p, res, 'getcwd', n),
 		getpid: () => pid,
 		module_new: (p, n) => {
+			const b = get(p, n);
 			try {
-				return keep(new WebAssembly.Module(get(p, n)));
+				return keep(new WebAssembly.Module(b));
 			} catch (e) {
 				return keep(String(e.message), true);
 			}

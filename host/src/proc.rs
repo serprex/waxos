@@ -10,14 +10,42 @@ use std::os::fd::FromRawFd;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicI32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 // how much a pipe holds before its writer waits
-const PIPE_SIZE: usize = 64 << 10;
+pub const PIPE_SIZE: usize = 64 << 10;
 // each command's stack. Wasm calls may use 4 MiB of it, see max_wasm_stack; the rest is for waxhost
 const STACK: usize = 8 << 20;
 // how many threads are kept for later commands once theirs ends. Each keeps its stack
 const MAXIDLE: usize = 4;
+
+// memory commands leave free in waxos, for waxhost itself: a failed allocation there ends everything.
+// It's less than the kernel keeps from files, so rm still runs when /tmp is full
+const RESERVE: usize = 64 << 20;
+
+// Whether there's room for n more bytes. Only waxos can say: Linux counts its file cache as used
+pub fn room(n: usize) -> bool {
+	static WAXOS: OnceLock<bool> = OnceLock::new();
+	let waxos = *WAXOS.get_or_init(|| {
+		// SAFETY: uname only writes to u
+		let u = unsafe {
+			let mut u: libc::utsname = std::mem::zeroed();
+			libc::uname(&mut u);
+			u
+		};
+		u.sysname.iter().zip(b"waxos\0").all(|(a, b)| *a as u8 == *b)
+	});
+	if !waxos {
+		return true;
+	}
+	// SAFETY: sysinfo only writes to s
+	let s = unsafe {
+		let mut s: libc::sysinfo = std::mem::zeroed();
+		libc::sysinfo(&mut s);
+		s
+	};
+	s.freeram as usize >= n.saturating_add(RESERVE)
+}
 
 // Counts changes to pipes & commands that ended, so poll & wait can sleep until there's one
 static CHANGES: AtomicU64 = AtomicU64::new(0);
@@ -157,6 +185,21 @@ impl End {
 	}
 }
 
+// Writes b with f, which gets what's left & how many went before. An error after some went gives that count
+pub fn all(b: &[u8], mut f: impl FnMut(&[u8], usize) -> std::io::Result<usize>) -> std::io::Result<usize> {
+	let mut done = 0;
+	while done < b.len() {
+		match f(&b[done..], done) {
+			Ok(0) => break,
+			Ok(k) => done += k,
+			Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+			Err(e) if done == 0 => return Err(e),
+			Err(_) => break,
+		}
+	}
+	Ok(done)
+}
+
 // What a command has open at one of its fds. Copies share the file & its position
 #[derive(Clone)]
 pub enum Fd {
@@ -198,13 +241,16 @@ impl Fd {
 			_ => return None,
 		})
 	}
-	// None when it isn't for writing
-	pub fn write(&self, b: &[u8]) -> Option<std::io::Result<()>> {
+	// None when it isn't for writing. Gives less than b's length when an error came after that many
+	pub fn write(&self, b: &[u8]) -> Option<std::io::Result<usize>> {
 		Some(match self {
-			Fd::Std(1) => std::io::stdout().write_all(b),
-			Fd::Std(2) => std::io::stderr().write_all(b),
-			Fd::PipeW(p) => p.write(b),
-			Fd::File(f) => f.lock().unwrap().write_all(b),
+			Fd::Std(1) => std::io::stdout().write_all(b).map(|_| b.len()),
+			Fd::Std(2) => std::io::stderr().write_all(b).map(|_| b.len()),
+			Fd::PipeW(p) => p.write(b).map(|_| b.len()),
+			Fd::File(f) => {
+				let mut f = f.lock().unwrap();
+				all(b, |b, _| f.write(b))
+			}
 			_ => return None,
 		})
 	}
@@ -335,6 +381,9 @@ pub fn spawn(words: Vec<String>, cx: Ctx, done: impl FnOnce(i32, Times) + Send +
 			Ok(()) => return Ok(()),
 			Err(e) => job = e.0,
 		}
+	}
+	if !room(STACK) {
+		return Err(std::io::ErrorKind::OutOfMemory.into());
 	}
 	std::thread::Builder::new().stack_size(STACK).spawn(move || {
 		let (tx, rx) = channel();

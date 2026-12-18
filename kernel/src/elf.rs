@@ -18,7 +18,8 @@ fn u64at(b: &[u8], at: usize) -> usize {
 	u64::from_le_bytes(b[at..at + 8].try_into().unwrap()) as usize
 }
 
-pub fn run(img: &[u8], argv: &[&str], envp: &[&str]) -> Result<core::convert::Infallible, &'static str> {
+// img is in pages from mem::alloc, which are freed once it's loaded
+pub fn run(img: &'static [u8], argv: &[&str], envp: &[&str]) -> Result<core::convert::Infallible, &'static str> {
 	if img.len() < 64 || &img[..4] != b"\x7fELF" || img[4] != 2 || u16at(img, 18) != 62 {
 		return Err("not an x86_64 ELF file");
 	}
@@ -62,6 +63,7 @@ pub fn run(img: &[u8], argv: &[&str], envp: &[&str]) -> Result<core::convert::In
 			_ => {}
 		}
 	}
+	mem::free(img.as_ptr() as usize, img.as_ptr() as usize + img.len());
 
 	let stack = mem::alloc(STACK).ok_or("no memory for the stack")?;
 	let mut sp = stack + STACK;

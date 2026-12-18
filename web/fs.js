@@ -6,11 +6,13 @@ export const EBUSY = 10;
 export const ECHILD = 12;
 export const EEXIST = 20;
 export const EFAULT = 21;
+export const EFBIG = 22;
 export const EINVAL = 28;
 export const EIO = 29;
 export const EISDIR = 31;
 export const ELOOP = 32;
 export const ENOENT = 44;
+export const ENOSPC = 51;
 export const ENOTDIR = 54;
 export const ENOTEMPTY = 55;
 export const ENOTSUP = 58;
@@ -18,6 +20,9 @@ export const EPERM = 63;
 export const EPIPE = 64;
 export const ERANGE = 68;
 export const ESPIPE = 70;
+
+// the most bytes a file can have, as in the kernel
+const MAXFILE = 2 ** 32;
 
 // the S_IF bits stat gives for each kind
 export const FIFO = 0o010000;
@@ -227,7 +232,13 @@ export class Fs {
 	// Sets a file's length, filling with zeros
 	resize(i, n) {
 		if (n > i.buf.length) {
-			const b = new Uint8Array(Math.max(n, i.buf.length * 2));
+			if (n > MAXFILE) throw EFBIG;
+			let b;
+			try {
+				b = new Uint8Array(Math.max(n, Math.min(i.buf.length * 2, MAXFILE)));
+			} catch {
+				throw ENOSPC;
+			}
 			b.set(i.buf.subarray(0, i.size));
 			i.buf = b;
 		} else if (n < i.size) i.buf.fill(0, n, i.size);

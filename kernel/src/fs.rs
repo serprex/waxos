@@ -1,19 +1,33 @@
 // A file system in memory, filled from a ustar archive (QEMU's -initrd) at boot.
 // Files can be made, written, renamed, linked & removed; nothing is saved.
 // Each inode has a mode, owner, link count & times, as POSIX wants
+use crate::data::Data;
+use crate::mem;
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 pub enum Node {
-	File(Vec<u8>),
+	File(Data),
 	Dir(BTreeMap<String, usize>),
 	// a symbolic link & the path it holds
 	Link(String),
-	// a named pipe: what's been written & not read yet
-	Fifo(Vec<u8>),
+	// a named pipe
+	Fifo(Fifo),
 	// a character device, as in /dev
 	Dev(Dev),
+}
+
+// how much a fifo holds before its writer waits
+pub const FIFO_SIZE: usize = 64 << 10;
+
+#[derive(Default)]
+pub struct Fifo {
+	// what's been written & not read yet
+	pub buf: Vec<u8>,
+	// how many times it's been opened to read & to write, so an open that waits
+	// for the other end sees one that came & went
+	pub opens: [usize; 2],
 }
 
 #[derive(Clone, Copy)]
@@ -63,6 +77,8 @@ pub struct Inode {
 pub struct Fs {
 	// by inode number; a free one is None. 0 is the root
 	pub nodes: Vec<Option<Inode>>,
+	// how many of those are None
+	free: usize,
 	// those with no names left, oldest first. sweep frees them when they're not in use
 	gone: Vec<usize>,
 }
@@ -74,8 +90,13 @@ pub const EEXIST: isize = 17;
 pub const ENOTDIR: isize = 20;
 pub const EISDIR: isize = 21;
 pub const EINVAL: isize = 22;
+pub const EFBIG: isize = 27;
+pub const ENOSPC: isize = 28;
 pub const ENOTEMPTY: isize = 39;
 pub const ELOOP: isize = 40;
+
+// how many inodes there can be
+pub const MAX_INODES: usize = 1 << 16;
 
 // the S_IF bits stat gives for each kind
 pub const S_IFIFO: u32 = 0o010000;
@@ -107,7 +128,7 @@ impl Inode {
 
 impl Fs {
 	pub fn new() -> Fs {
-		Fs { nodes: alloc::vec![Some(Inode::new(Node::Dir(BTreeMap::new()), 0o755))], gone: Vec::new() }
+		Fs { nodes: alloc::vec![Some(Inode::new(Node::Dir(BTreeMap::new()), 0o755))], free: 0, gone: Vec::new() }
 	}
 
 	pub fn inode(&mut self, ino: usize) -> &mut Inode {
@@ -196,11 +217,18 @@ impl Fs {
 		self.walk(cwd, path, follow, 0)
 	}
 
+	// How many inodes there are
+	pub fn count(&self) -> usize {
+		self.nodes.len() - self.free
+	}
+
 	fn add(&mut self, n: Inode) -> usize {
 		// a free number is used again
-		if let Some(i) = self.nodes.iter().skip(1).position(Option::is_none) {
-			self.nodes[i + 1] = Some(n);
-			return i + 1;
+		if self.free > 0 {
+			let i = self.nodes.iter().position(Option::is_none).unwrap();
+			self.nodes[i] = Some(n);
+			self.free -= 1;
+			return i;
 		}
 		self.nodes.push(Some(n));
 		self.nodes.len() - 1
@@ -212,6 +240,9 @@ impl Fs {
 		if name.is_empty() || name == "." || name == ".." || self.dir(p)?.contains_key(name) {
 			return Err(EEXIST);
 		}
+		if mem::heap_tight() || self.count() >= MAX_INODES {
+			return Err(ENOSPC);
+		}
 		let mut i = Inode::new(node, mode);
 		i.parent = p;
 		let ino = self.add(i);
@@ -221,7 +252,7 @@ impl Fs {
 	}
 
 	pub fn create(&mut self, cwd: usize, path: &str, dir: bool, mode: u32) -> Result<usize, isize> {
-		let n = if dir { Node::Dir(BTreeMap::new()) } else { Node::File(Vec::new()) };
+		let n = if dir { Node::Dir(BTreeMap::new()) } else { Node::File(Data::default()) };
 		self.make(cwd, path, n, mode)
 	}
 
@@ -247,6 +278,7 @@ impl Fs {
 				kept.push(ino);
 			} else {
 				self.nodes[ino] = None;
+				self.free += 1;
 			}
 		}
 		self.gone = kept;
@@ -283,6 +315,9 @@ impl Fs {
 		let (p, name) = self.parent(cwd, to)?;
 		if name.is_empty() || name == "." || name == ".." || self.dir(p)?.contains_key(name) {
 			return Err(EEXIST);
+		}
+		if mem::heap_tight() {
+			return Err(ENOSPC);
 		}
 		self.dir(p)?.insert(name.into(), ino);
 		self.touch_dir(p);
@@ -413,10 +448,16 @@ impl Fs {
 			let data = &tar[at + 512..(at + 512 + size).min(tar.len())];
 			// owners aren't kept: waxos has one user, root
 			match h[156] {
-				b'0' | 0 => self.put(&name, Some(Node::File(data.to_vec())), mode, mtime),
+				b'0' | 0 => {
+					let mut d = Data::default();
+					if d.write(0, data).unwrap_or(0) < data.len() {
+						crate::kprintln!("waxos: no memory for /{name}");
+					}
+					self.put(&name, Some(Node::File(d)), mode, mtime)
+				}
 				b'5' => self.put(&name, None, mode, mtime),
 				b'2' => self.put(&name, Some(Node::Link(field(157, 100).into())), 0o777, mtime),
-				b'6' => self.put(&name, Some(Node::Fifo(Vec::new())), mode, mtime),
+				b'6' => self.put(&name, Some(Node::Fifo(Fifo::default())), mode, mtime),
 				b'1' => {
 					let _ = self.link(0, field(157, 100), &name, false);
 					None

@@ -384,6 +384,7 @@ export class Kernel {
 		const { f } = this.fd(p, fd);
 		if (off !== null) this.seekable(p, fd);
 		if (!f.r) throw EBADF;
+		if (off < 0) throw EINVAL;
 		n = Math.min(n, DATA);
 		if (f.t === 'con') return this.readTty(p, n);
 		const q = this.pipeOf(f);
@@ -406,6 +407,7 @@ export class Kernel {
 		const { f } = this.fd(p, fd);
 		if (off !== null) this.seekable(p, fd);
 		if (!f.w) throw EBADF;
+		if (off < 0) throw EINVAL;
 		if (f.t === 'con' || (f.i?.kind === CHR && f.i.val === DEV.tty)) {
 			if (this.host.full?.()) this.wait(p, [this.outWait]);
 			this.host.write(f.n ?? 1, b);
