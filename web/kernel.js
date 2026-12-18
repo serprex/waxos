@@ -1,0 +1,760 @@
+// The system that waxos programs run on in a browser or node: files, pipes & processes.
+// It stands in for the kernel & waxhost, & gives what host/src/wasi.rs does.
+// Each process is a worker, see proc.js. A system call is a message {op, args} to here; the worker
+// then sleeps on memory it shares with us until reply puts the result there. So calls here never wait:
+// one that can't be done yet is tried again when what it waits for changes
+import {
+	Fs, now, newPipe, random, bytes, text, DEV, FIFO, CHR, DIR, REG, LNK,
+	EBADF, ECHILD, EEXIST, EINVAL, EIO, EISDIR, ENOENT, ENOTDIR, EPERM, EPIPE, ERANGE, ESPIPE,
+} from './fs.js';
+
+// how much a pipe holds before its writer waits
+const PIPE_SIZE = 64 << 10;
+// how much data a call can give
+export const DATA = 1 << 20;
+const HEAD = 32;
+// The shared memory's parts. ctl is i32s: state, errno, length of data & whether the call waited
+export const views = (mem) => ({ ctl: new Int32Array(mem, 0, 4), val: new Float64Array(mem, 16, 1), data: new Uint8Array(mem, HEAD) });
+// what files can take up in all, as df shows it
+const DISK = 1 << 30;
+// idle workers kept ready, as starting one takes a while
+const IDLE = 3;
+
+// thrown by a call that has to wait
+const WAIT = Symbol('wait');
+
+export class Kernel {
+	// host has:
+	//   worker(onmessage, onerror)  starts a worker running proc.js's run: gives { post, kill }
+	//   tty                         whether the console is a terminal
+	//   write(fd, bytes)            puts bytes on the console
+	//   full()                      whether the console has too much to show yet. Call wrote() once it hasn't
+	//   want()                      called when a program waits for input
+	//   exit(status)                called when the first process ends
+	constructor(host) {
+		this.host = host;
+		this.fs = new Fs();
+		this.procs = new Map();
+		this.idle = [];
+		this.npid = 1;
+		// input not read yet: lines, where an empty one is end of file. ended is for when there's no more
+		this.input = [];
+		this.ended = false;
+		this.ttyWait = new Set();
+		this.outWait = new Set();
+	}
+
+	boot(tar) {
+		this.fs.loadTar(tar);
+		this.fs.addDevs();
+		while (this.idle.length < IDLE) this.idle.push(this.worker());
+	}
+
+	// Runs the first process: args, or the command in /etc/waxos/init. Gives its status when it can't
+	start(args, cwd = '/', term = 'dumb') {
+		if (!args.length) {
+			const i = this.fs.find('/etc/waxos/init');
+			args = i ? text(i.buf.subarray(0, i.size)).split(/\s+/).filter(Boolean) : [];
+		}
+		const env = ['HOME=/', 'PATH=/bin', 'TERM=' + term, 'TMPDIR=/tmp', 'LC_ALL=C'];
+		const con = () => ({ t: 'con' });
+		this.npid = 1;
+		if (!args.length || !this.command(args[0], cwd)) {
+			this.host.write(2, bytes(`${args[0] ?? 'waxos'}: not found\n`));
+			this.host.exit(127);
+			return;
+		}
+		this.spawn(null, args, env, cwd, 0o022, [con(), con(), con()]);
+	}
+
+	// Input from the console; null is end of file
+	typed(b) {
+		this.input.push(b ?? new Uint8Array(0));
+		this.wake(this.ttyWait);
+	}
+
+	end() {
+		this.ended = true;
+		this.wake(this.ttyWait);
+	}
+
+	wrote() {
+		this.wake(this.outWait);
+	}
+
+	// ^C: stops all but the first process. There are no signals, so if the shell then doesn't
+	// ask for input soon, it's in a loop, & is started again
+	interrupt() {
+		const sh = this.procs.get(1);
+		if (!sh) return;
+		this.input = [];
+		this.stopAll();
+		clearTimeout(this.restart);
+		this.restart = setTimeout(() => {
+			if (this.procs.get(1) !== sh || this.ttyWait.has(sh)) return;
+			const cwd = this.fs.isDir(sh.cwd) ? sh.cwd : '/';
+			sh.parent = { gone: true };
+			this.stop(sh, 130);
+			this.stopAll();
+			this.start([], cwd);
+		}, 500);
+	}
+
+	stopAll() {
+		for (const p of [...this.procs.values()]) if (p.pid !== 1) this.stop(p, 130);
+	}
+
+	stop(p, status) {
+		p.w.kill();
+		p.w = null;
+		this.exited(p, status, [0, 0]);
+	}
+
+	worker() {
+		const mem = new SharedArrayBuffer(HEAD + DATA);
+		const w = { p: null, ...views(mem) };
+		const on = (m) => {
+			const p = w.p;
+			if (!p) return;
+			if (m.op === 'exit') {
+				w.p = p.w = null;
+				if (this.idle.length < IDLE) this.idle.push(w);
+				else w.kill();
+				this.exited(p, m.status, m.times);
+				return;
+			}
+			p.call = m;
+			p.st = null;
+			w.ctl[3] = 0;
+			this.call(p);
+		};
+		const bad = (e) => {
+			const p = w.p;
+			this.idle = this.idle.filter((x) => x !== w);
+			if (!p) return;
+			this.say(p, `${p.args[0]}: ${e?.message ?? e}\n`);
+			this.stop(p, 1);
+		};
+		Object.assign(w, this.host.worker(on, bad));
+		w.post({ mem });
+		return w;
+	}
+
+	// Runs a process's call, or tries it again
+	call(p) {
+		let e = 0;
+		let r;
+		try {
+			r = this[`sys_${p.call.op}`](p, ...p.call.args);
+		} catch (x) {
+			if (x === WAIT) return;
+			if (typeof x !== 'number') console.error(x);
+			e = typeof x === 'number' ? x : EIO;
+		}
+		const { ctl, val, data } = p.w;
+		ctl[1] = e;
+		ctl[2] = 0;
+		if (r instanceof Uint8Array) {
+			data.set(r);
+			ctl[2] = r.length;
+		} else val[0] = r ?? 0;
+		Atomics.store(ctl, 0, 1);
+		Atomics.notify(ctl, 0);
+	}
+
+	// Makes p's call wait until wake(q)
+	wait(p, q) {
+		p.w.ctl[3] = 1;
+		p.on = q;
+		q.add(p);
+		throw WAIT;
+	}
+
+	wake(q) {
+		for (const p of [...q]) {
+			if (!q.delete(p)) continue;
+			p.on = null;
+			this.call(p);
+		}
+	}
+
+	// ---- processes
+
+	// The program file for a command name, as find in wasi.rs
+	command(name, cwd) {
+		const path = name.includes('/') ? join(cwd, name) : '/bin/' + name;
+		for (const p of [path, path + '.wasm']) {
+			const i = this.fs.find(p);
+			if (i?.kind === REG) return [p, i];
+		}
+		return null;
+	}
+
+	// Starts a process. io has the open files that become its stdin, stdout & stderr
+	spawn(parent, args, env, cwd, umask, io) {
+		const p = { pid: this.npid++, parent, args, env, cwd, umask, fds: [], live: new Set(), done: new Map(), kids: [0, 0], waits: new Set(), on: null, w: null };
+		for (const [i, f] of io.entries()) p.fds.push({ f: this.hold(f), std: i });
+		p.fds.push({ f: this.hold({ t: 'dir', pre: '.' }) }, { f: this.hold({ t: 'dir', pre: '/' }) });
+		this.procs.set(p.pid, p);
+		parent?.live.add(p.pid);
+		let [path, i] = this.command(args[0], cwd);
+		let b = i.buf.subarray(0, i.size);
+		const fail = (why, status) => {
+			this.say(p, why + '\n');
+			// the parent has to hear of the pid first
+			queueMicrotask(() => this.exited(p, status, [0, 0]));
+			return p.pid;
+		};
+		if (b[0] === 35 && b[1] === 33) {
+			// a script: "#!interp arg" runs interp arg file args.. All after interp is one arg
+			const end = b.indexOf(10);
+			const [, interp, arg] = /^(\S*)\s*(.*)$/.exec(text(b.subarray(2, end < 0 ? b.length : end)).trim());
+			const c = this.command(interp, cwd);
+			p.args = args = [interp, ...(arg ? [arg] : []), path, ...args.slice(1)];
+			i = c?.[1];
+			b = i?.buf.subarray(0, i.size);
+			// an interpreter can't be a script
+			if (!i || (b[0] === 35 && b[1] === 33)) return fail(`${path}: bad interpreter ${interp}`, 126);
+		}
+		try {
+			i.module ??= new WebAssembly.Module(b);
+		} catch (e) {
+			return fail(`${args[0]}: not a wasm program or a #! script: ${e.message}`, 1);
+		}
+		p.w = this.idle.shift() ?? this.worker();
+		p.w.p = p;
+		// the next command won't have to wait for a worker to start
+		if (!this.idle.length) this.idle.push(this.worker());
+		p.w.post({ module: i.module, wasm: b.slice(), args, env, pid: p.pid });
+		return p.pid;
+	}
+
+	// A process ended: t is its CPU time in ns, user & system
+	exited(p, status, t) {
+		if (!this.procs.delete(p.pid)) return;
+		p.on?.delete(p);
+		p.gone = true;
+		for (const e of p.fds) if (e) this.release(e.f);
+		p.fds = [];
+		const par = p.parent;
+		if (!par) {
+			this.stopAll();
+			this.host.exit(status);
+		} else if (!par.gone) {
+			par.done.set(p.pid, [status, t[0] + p.kids[0], t[1] + p.kids[1]]);
+			this.wake(par.waits);
+		}
+	}
+
+	// Writes to p's stderr for us, if it can be done now
+	say(p, s) {
+		const f = p.fds[2]?.f;
+		const b = bytes(s);
+		if (f?.t === 'con') this.host.write(2, b);
+		else if (f?.t === 'pipe' || f?.i?.kind === FIFO) this.pushPipe(f.p ?? f.i.val, b);
+		else if (f?.i?.kind === REG) {
+			this.fs.write(f.i, b, f.append ? f.i.size : f.pos);
+			f.pos += b.length;
+		}
+	}
+
+	// ---- open files. An f is shared by each fd that has it, with refs counting those. t is
+	// con, file, pipe or dir. A file has i, pos, append, r & w. A pipe has p & w. A dir has path or pre
+
+	// the pipe behind f, if there is one
+	pipeOf(f) {
+		return f.t === 'pipe' ? f.p : f.i?.kind === FIFO ? f.i.val : null;
+	}
+
+	hold(f) {
+		const p = this.pipeOf(f);
+		if (p && !f.refs) {
+			if (f.r) (p.readers++, p.ropens++);
+			if (f.w) (p.writers++, p.wopens++);
+		}
+		f.refs = (f.refs ?? 0) + 1;
+		return f;
+	}
+
+	release(f) {
+		if (--f.refs) return;
+		const p = this.pipeOf(f);
+		if (!p) return;
+		if (f.r) p.readers--;
+		if (f.w) p.writers--;
+		// a fifo nobody has open forgets what it held
+		if (!p.readers && !p.writers) (p.bufs = []), (p.size = 0);
+		this.wake(p.wait);
+	}
+
+	add(p, f) {
+		let n = p.fds.findIndex((e) => !e);
+		if (n < 0) n = p.fds.length;
+		p.fds[n] = { f: this.hold(f) };
+		return n;
+	}
+
+	fd(p, n) {
+		const e = p.fds[n];
+		if (!e) throw EBADF;
+		return e;
+	}
+
+	// The file at fd n, for calls that need an offset
+	file(p, n) {
+		const e = this.fd(p, n);
+		if (e.std !== undefined || e.f.t !== 'file') throw ESPIPE;
+		return e.f;
+	}
+
+	seekable(p, n) {
+		const f = this.file(p, n);
+		if (f.i.kind === FIFO) throw ESPIPE;
+		return f;
+	}
+
+	pushPipe(q, b) {
+		if (!b.length) return;
+		q.bufs.push(b);
+		q.size += b.length;
+		this.wake(q.wait);
+	}
+
+	readPipe(p, q, n) {
+		if (!q.size) {
+			if (q.writers && n) this.wait(p, q.wait);
+			return new Uint8Array(0);
+		}
+		const out = new Uint8Array(Math.min(n, q.size));
+		let at = 0;
+		while (at < out.length) {
+			const b = q.bufs[0];
+			const k = Math.min(b.length, out.length - at);
+			out.set(b.subarray(0, k), at);
+			at += k;
+			if (k === b.length) q.bufs.shift();
+			else q.bufs[0] = b.subarray(k);
+		}
+		q.size -= at;
+		// later, as this call must be answered first
+		queueMicrotask(() => this.wake(q.wait));
+		return out;
+	}
+
+	readTty(p, n) {
+		if (!n) return new Uint8Array(0);
+		const b = this.input[0];
+		if (!b) {
+			if (this.ended) return new Uint8Array(0);
+			this.host.want();
+			this.wait(p, this.ttyWait);
+		}
+		if (n >= b.length) return this.input.shift();
+		this.input[0] = b.subarray(n);
+		return b.subarray(0, n);
+	}
+
+	// Reads up to n bytes, at off or where f is
+	sys_read(p, fd, n, off) {
+		const e = this.fd(p, fd);
+		const f = e.f;
+		if (off !== null) this.seekable(p, fd);
+		if (f.t === 'dir' || !(e.std === undefined ? f.r ?? true : e.std === 0)) throw EBADF;
+		n = Math.min(n, DATA);
+		if (f.t === 'con') return this.readTty(p, n);
+		const q = this.pipeOf(f);
+		if (q) return this.readPipe(p, q, n);
+		const i = f.i;
+		if (i.kind === CHR) {
+			if (i.val === DEV.tty) return this.readTty(p, n);
+			const b = new Uint8Array(i.val === DEV.null ? 0 : n);
+			return i.val === DEV.random ? random(b) : b;
+		}
+		const at = off ?? f.pos;
+		const b = i.buf.subarray(Math.min(at, i.size), Math.min(at + n, i.size));
+		i.atime = now();
+		if (off === null) f.pos += b.length;
+		return b;
+	}
+
+	// Writes all of b
+	sys_write(p, fd, b, off) {
+		const e = this.fd(p, fd);
+		const f = e.f;
+		if (off !== null) this.seekable(p, fd);
+		if (f.t === 'dir' || !(e.std === undefined ? f.w ?? true : e.std > 0)) throw EBADF;
+		if (f.t === 'con' || (f.i?.kind === CHR && f.i.val === DEV.tty)) {
+			if (this.host.full?.()) this.wait(p, this.outWait);
+			this.host.write(e.std === 2 ? 2 : 1, b);
+			return b.length;
+		}
+		const q = this.pipeOf(f);
+		if (q) {
+			// st is how much went in so far
+			p.st ??= 0;
+			while (p.st < b.length) {
+				if (!q.readers) throw EPIPE;
+				const room = PIPE_SIZE - q.size;
+				if (room <= 0) this.wait(p, q.wait);
+				const part = b.subarray(p.st, p.st + room);
+				p.st += part.length;
+				this.pushPipe(q, part);
+			}
+			return b.length;
+		}
+		if (f.i.kind === CHR) return b.length;
+		const at = f.append ? f.i.size : off ?? f.pos;
+		this.fs.write(f.i, b, at);
+		if (off === null) f.pos = at + b.length;
+		return b.length;
+	}
+
+	sys_seek(p, fd, off, whence) {
+		const f = this.seekable(p, fd);
+		if (whence > 2) throw EINVAL;
+		if (f.i.kind === CHR) return 0;
+		const to = off + [0, f.pos, f.i.size][whence];
+		if (to < 0) throw EINVAL;
+		return (f.pos = to);
+	}
+
+	// 0 for a file, which is always ready for poll_oneoff, else an error
+	sys_isfile(p, fd) {
+		this.file(p, fd);
+	}
+
+	sys_sync(p, fd) {
+		const e = this.fd(p, fd);
+		if (e.std !== undefined || (e.f.t !== 'file' && e.f.t !== 'dir')) throw EINVAL;
+		if (e.f.t === 'dir') this.fs.lookup(this.dirPath(p, e.f));
+	}
+
+	sys_renumber(p, from, to) {
+		const e = this.fd(p, from);
+		const old = this.fd(p, to);
+		if (from === to) return;
+		p.fds[to] = e;
+		p.fds[from] = null;
+		this.release(old.f);
+	}
+
+	sys_close(p, fd) {
+		const e = this.fd(p, fd);
+		p.fds[fd] = null;
+		this.release(e.f);
+	}
+
+	// WASI's file type for a fd. The standard ones are char devices only on a terminal
+	sys_fdtype(p, fd) {
+		const { f, std } = this.fd(p, fd);
+		if (f.t === 'con') return this.host.tty ? 2 : 0;
+		if (std !== undefined || f.t === 'pipe') return 0;
+		return f.t === 'dir' ? 3 : f.i.kind === CHR ? 2 : 4;
+	}
+
+	// the name of a dir given to every program
+	sys_prestat(p, fd) {
+		const f = this.fd(p, fd).f;
+		if (!f.pre) throw EBADF;
+		return bytes(f.pre);
+	}
+
+	// ---- paths
+
+	dirPath(p, f) {
+		return f.pre ? (f.pre === '.' ? p.cwd : f.pre) : f.path;
+	}
+
+	// The whole path for name from dir fd d. With d null it's from the current dir
+	path(p, d, name) {
+		if (d === null) return join(p.cwd, name);
+		const e = this.fd(p, d);
+		if (e.f.t !== 'dir') throw ENOTDIR;
+		return join(this.dirPath(p, e.f), name);
+	}
+
+	// what's open in fd, or null for the standard ones & the console
+	inodeOf(p, fd) {
+		const { f, std } = this.fd(p, fd);
+		if (f.t === 'dir') return this.fs.lookup(this.dirPath(p, f));
+		return std === undefined ? f.i ?? null : null;
+	}
+
+	// WASI's filestat. null is the console
+	filestat(i) {
+		if (!i) return u64s(0, 0, 2, 0, 0, 0, 0, 0);
+		const { size, nlink } = this.fs.stat(i);
+		return u64s(1, i.ino, ftype(i), nlink, size, i.atime, i.mtime, i.ctime);
+	}
+
+	// waxos.stat's result, as putstat in wasi.rs. null is the console
+	putstat(i) {
+		const t = now();
+		const s = i ? this.fs.stat(i) : { size: 0, nlink: 1, rdev: 0x401 };
+		i ??= { ino: 0, kind: CHR, mode: 0o620, uid: 0, gid: 0, atime: t, mtime: t, ctime: t };
+		return u64s(
+			i.ino ? 1 : 0, i.ino, pair(i.kind | i.mode, s.nlink), pair(i.uid, i.gid),
+			s.size, i.atime, i.mtime, i.ctime, Math.ceil(s.size / 512), s.rdev,
+		);
+	}
+
+	sys_fdfilestat(p, fd) {
+		return this.filestat(this.inodeOf(p, fd));
+	}
+
+	sys_filestat(p, d, name, follow) {
+		return this.filestat(this.fs.lookup(this.path(p, d, name), follow));
+	}
+
+	sys_stat(p, name, follow) {
+		return this.putstat(this.fs.lookup(this.path(p, null, name), follow));
+	}
+
+	sys_fstat(p, fd) {
+		const e = this.fd(p, fd);
+		if (e.std === undefined && e.f.t === 'pipe') throw ESPIPE;
+		return this.putstat(this.inodeOf(p, fd));
+	}
+
+	// path_open: oflags 1 create, 2 directory, 4 excl, 8 trunc
+	sys_open(p, d, name, of, read, write, append) {
+		// st is set when this waits for the other end of a fifo: our fd & how often that end was opened
+		if (p.st) {
+			const q = p.fds[p.st.fd].f.i.val;
+			if (q[p.st.key] === p.st.n) this.wait(p, q.wait);
+			return p.st.fd;
+		}
+		const path = this.path(p, d, name);
+		if (of & 2 || (!(of & 1) && this.fs.isDir(path))) {
+			if (!this.fs.isDir(path)) throw this.fs.lookup(path) && ENOTDIR;
+			return this.add(p, { t: 'dir', path });
+		}
+		const w = write || (of & 9) !== 0 || append;
+		const r = read || !w;
+		if (append && of & 8) throw EINVAL;
+		const excl = (of & 5) === 5;
+		let i;
+		try {
+			i = this.fs.lookup(path, !excl);
+		} catch (e) {
+			if (e !== ENOENT || !(of & 1)) throw e;
+			i = this.fs.make(path, REG, 0o666 & ~p.umask);
+			of &= ~4;
+		}
+		if (excl && of & 4) throw EEXIST;
+		if (i.kind === DIR) throw EISDIR;
+		if (i.kind === REG && of & 8 && i.size) this.fs.resize(i, 0);
+		const q = i.kind === FIFO ? i.val : null;
+		const fd = this.add(p, { t: 'file', i, pos: 0, append, r, w });
+		if (q) {
+			this.wake(q.wait);
+			// opening one end of a fifo waits for the other
+			if (!(r && w) && !(r ? q.writers : q.readers)) {
+				const key = r ? 'wopens' : 'ropens';
+				p.st = { fd, key, n: q[key] };
+				this.wait(p, q.wait);
+			}
+		}
+		return fd;
+	}
+
+	// Entries from number cookie: next cookie u64, inode u64, name length u32, type u8, 3 pad, the name.
+	// A full buffer tells the caller there may be more
+	sys_readdir(p, fd, len, cookie) {
+		const f = this.fd(p, fd).f;
+		if (f.t !== 'dir') throw ENOTDIR;
+		const dir = this.fs.dir(this.fs.lookup(this.dirPath(p, f)));
+		const names = [...dir.keys()].sort();
+		len = Math.min(len, DATA);
+		const out = new Uint8Array(len);
+		let at = 0;
+		for (let k = cookie; k < names.length && at < len; k++) {
+			const name = names[k];
+			const i = dir.get(name);
+			const e = new Uint8Array(24 + name.length);
+			const v = new DataView(e.buffer);
+			v.setBigUint64(0, BigInt(k + 1), true);
+			v.setBigUint64(8, BigInt(i.ino), true);
+			v.setUint32(16, name.length, true);
+			e[20] = ftype(i);
+			e.set(bytes(name), 24);
+			out.set(e.subarray(0, len - at), at);
+			at += Math.min(e.length, len - at);
+		}
+		return out.subarray(0, at);
+	}
+
+	sys_mkdir(p, d, name) {
+		this.fs.make(this.path(p, d, name), DIR, 0o777 & ~p.umask);
+	}
+
+	sys_remove(p, d, name, dir) {
+		this.fs.remove(this.path(p, d, name), dir);
+	}
+
+	sys_rename(p, d1, a, d2, b) {
+		this.fs.rename(this.path(p, d1, a), this.path(p, d2, b));
+	}
+
+	sys_link(p, d1, a, d2, b, follow) {
+		this.fs.link(this.path(p, d1, a), this.path(p, d2, b), follow);
+	}
+
+	sys_symlink(p, to, d, name) {
+		if (!to) throw ENOENT;
+		this.fs.make(this.path(p, d, name), LNK, 0o777, to);
+	}
+
+	sys_readlink(p, d, name, len) {
+		const i = this.fs.lookup(this.path(p, d, name), false);
+		if (i.kind !== LNK) throw EINVAL;
+		return bytes(i.val).subarray(0, Math.min(len, DATA));
+	}
+
+	// flags as WASI's fstflags: 1 atime is given, 2 atime is now, 4 mtime is given, 8 mtime is now
+	setTimes(i, at, mt, flags) {
+		const t = now();
+		if (flags & 3) i.atime = flags & 2 ? t : at;
+		if (flags & 12) i.mtime = flags & 8 ? t : mt;
+		i.ctime = t;
+	}
+
+	sys_utimes(p, d, name, follow, at, mt, flags) {
+		this.setTimes(this.fs.lookup(this.path(p, d, name), follow), at, mt, flags);
+	}
+
+	sys_futimes(p, fd, at, mt, flags) {
+		const { f, std } = this.fd(p, fd);
+		if (std !== undefined || f.pre || f.t === 'pipe') throw EINVAL;
+		this.setTimes(this.inodeOf(p, fd), at, mt, flags);
+	}
+
+	sys_truncate(p, fd, size) {
+		const { f, std } = this.fd(p, fd);
+		if (std !== undefined || f.t !== 'file' || !f.w || f.i.kind !== REG || size < 0) throw EINVAL;
+		this.fs.resize(f.i, size);
+	}
+
+	sys_chmod(p, name, mode) {
+		const i = this.fs.lookup(this.path(p, null, name));
+		i.mode = mode & 0o7777;
+		i.ctime = now();
+	}
+
+	sys_chown(p, name, uid, gid, follow) {
+		const i = this.fs.lookup(this.path(p, null, name), follow);
+		if (uid >= 0) i.uid = uid;
+		if (gid >= 0) i.gid = gid;
+		i.ctime = now();
+	}
+
+	sys_umask(p, mask) {
+		const old = p.umask;
+		p.umask = mask & 0o777;
+		return old;
+	}
+
+	// makes a fifo, a file or one of the devices we have
+	sys_mknod(p, name, mode, rdev) {
+		const kind = mode & 0o170000 || REG;
+		const path = this.path(p, null, name);
+		if (kind === CHR ? !Object.values(DEV).includes(rdev) : kind !== FIFO && kind !== REG) throw EPERM;
+		this.fs.make(path, kind, mode & ~p.umask, kind === CHR ? rdev : undefined);
+	}
+
+	// 6 u64s: block size, blocks, free blocks, free blocks for users, inodes, free inodes
+	sys_statvfs(p, name) {
+		this.fs.lookup(this.path(p, null, name));
+		const [size, n] = this.fs.usage();
+		const free = Math.max(0, Math.floor((DISK - size) / 4096));
+		const inodes = 1 << 20;
+		return u64s(4096, DISK / 4096, free, free, inodes, Math.max(0, inodes - n));
+	}
+
+	sys_chdir(p, name) {
+		// . & .. are taken out by the text alone, so cd .. goes back out of a symlink
+		const parts = [];
+		for (const c of join(p.cwd, name).split('/')) {
+			if (c === '..') parts.pop();
+			else if (c && c !== '.') parts.push(c);
+		}
+		const path = '/' + parts.join('/');
+		this.fs.dir(this.fs.lookup(path));
+		p.cwd = path;
+	}
+
+	sys_getcwd(p, len) {
+		if (p.cwd.length > len) throw ERANGE;
+		return bytes(p.cwd);
+	}
+
+	// ---- what the shell needs
+
+	sys_pipe(p) {
+		const q = newPipe();
+		const r = this.add(p, pipeEnd(q, true));
+		const w = this.add(p, pipeEnd(q, false));
+		return new Uint8Array(new Int32Array([r, w]).buffer);
+	}
+
+	// a fd to read b from, with nothing more to come
+	sys_textfd(p, b) {
+		const q = newPipe();
+		this.pushPipe(q, b);
+		return this.add(p, pipeEnd(q, true));
+	}
+
+	// env null is ours. fds are ours that become its stdin, stdout & stderr, -1 for closed
+	sys_spawn(p, args, env, fds) {
+		const io = fds.map((n, k) => {
+			// closed: reads give end of file, writes fail
+			if (n === -1) return pipeEnd(newPipe(), k === 0);
+			const { f, std } = this.fd(p, n);
+			const ok = std !== undefined ? (k === 0) === (std === 0) : f.t === 'file' || (f.t === 'pipe' && f.r === (k === 0));
+			if (!ok) throw EBADF;
+			return f;
+		});
+		if (!args.length || !this.command(args[0], p.cwd)) throw ENOENT;
+		// a relative path is from our current dir
+		if (args[0].includes('/')) args[0] = join(p.cwd, args[0]);
+		return this.spawn(p, args, env ?? p.env, p.cwd, p.umask, io);
+	}
+
+	// Gives a pid & its status as i32s. With nohang, when none has ended the pid is 0
+	sys_wait(p, pid, nohang) {
+		const hit = pid < 0 ? Math.min(...p.done.keys()) : pid;
+		const d = p.done.get(hit);
+		if (d) {
+			p.done.delete(hit);
+			p.live.delete(hit);
+			p.kids[0] += d[1];
+			p.kids[1] += d[2];
+			return new Uint8Array(new Int32Array([hit, d[0]]).buffer);
+		}
+		if (pid < 0 ? !p.live.size : !p.live.has(pid)) throw ECHILD;
+		if (nohang) return new Uint8Array(8);
+		this.wait(p, p.waits);
+	}
+
+	// the CPU times of the commands p waited for
+	sys_kids(p) {
+		return new Uint8Array(new Float64Array(p.kids).buffer);
+	}
+}
+
+// an open file for the read or write end of pipe p
+const pipeEnd = (p, r) => ({ t: 'pipe', p, r, w: !r });
+
+// numbers as the bytes of u64s
+const u64s = (...a) => new Uint8Array(new BigUint64Array(a.map(BigInt)).buffer);
+// two u32s as one u64
+const pair = (lo, hi) => BigInt(lo) | (BigInt(hi) << 32n);
+
+function join(dir, name) {
+	return name.startsWith('/') ? name : dir.replace(/\/$/, '') + '/' + name;
+}
+
+// WASI's file type. It has none for a fifo
+function ftype(i) {
+	return { [CHR]: 2, [DIR]: 3, [REG]: 4, [LNK]: 7 }[i.kind] ?? 0;
+}

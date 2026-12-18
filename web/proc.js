@@ -1,0 +1,471 @@
+// Runs a program in a worker, giving it the imports host/src/wasi.rs does.
+// What needs files, pipes or other processes is asked of kernel.js, & this worker sleeps until
+// it answers. The rest is done here
+import { views } from './kernel.js';
+import { ns, random, bytes, text, EBADF, EFAULT, EINVAL, ENOTSUP, ESPIPE } from './fs.js';
+
+const SYSTEM = ['wasi_snapshot_preview1', 'waxos', 'math'];
+
+// a func that traps. Wasm can't catch a trap, so proc_exit uses it to end the program
+const trap = new WebAssembly.Instance(
+	new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 4, 1, 96, 0, 0, 3, 2, 1, 0, 7, 5, 1, 1, 116, 0, 0, 10, 5, 1, 3, 0, 0, 11])),
+).exports.t;
+
+const clock = (id) => (id === 0 ? performance.timeOrigin : 0) + performance.now();
+
+// ---- enough of the wasm format to make a func of a given type
+
+function reader(b, i) {
+	return {
+		u8: () => b[i++],
+		u() {
+			let n = 0;
+			for (let k = 0; ; k += 7) {
+				const c = b[i++];
+				n |= (c & 127) << k;
+				if (c < 128) return n >>> 0;
+			}
+		},
+		skip: (n) => (i += n),
+		at: () => i,
+	};
+}
+
+// a module's sections by id: where each starts, where its contents do & its end
+function sections(b) {
+	const out = {};
+	for (let i = 8; i < b.length; ) {
+		const r = reader(b, i + 1);
+		const n = r.u();
+		out[b[i]] = [i, r.at(), r.at() + n];
+		i = r.at() + n;
+	}
+	return out;
+}
+
+// the type index of func n of module b
+function typeOf(b, n) {
+	const s = sections(b);
+	let k = 0;
+	if (s[2]) {
+		const r = reader(b, s[2][1]);
+		// a value type: (ref ht) & (ref null ht) have a heap type after
+		const val = () => [0x63, 0x64].includes(r.u8()) && r.u();
+		const limits = () => {
+			const f = r.u8();
+			r.u();
+			if (f & 1) r.u();
+		};
+		for (let c = r.u(); c > 0; c--) {
+			r.skip(r.u());
+			r.skip(r.u());
+			const kind = r.u8();
+			if (kind === 0) {
+				const t = r.u();
+				if (k++ === n) return t;
+			} else if (kind === 1) (val(), limits());
+			else if (kind === 2) limits();
+			else if (kind === 3) (val(), r.u8());
+			else (r.u8(), r.u());
+		}
+	}
+	const r = reader(b, s[3][1]);
+	r.u();
+	for (; k < n; k++) r.u();
+	return r.u();
+}
+
+// A func of module b's type t that calls f. It's made by a module with the same types
+// that imports f & exports it
+function typed(b, t, f) {
+	const leb = [];
+	for (; t > 127; t >>>= 7) leb.push((t & 127) | 128);
+	leb.push(t);
+	const [from, , to] = sections(b)[1];
+	const m = [0, 97, 115, 109, 1, 0, 0, 0, ...b.subarray(from, to)];
+	m.push(2, 4 + leb.length, 1, 0, 0, 0, ...leb, 7, 4, 1, 0, 0, 0);
+	return new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array(m)), { '': { '': f } }).exports[''];
+}
+
+// ---- system calls
+
+let post, ctl, val, data;
+
+// Gets messages from the kernel: first the shared memory, then a program for each run
+export function message(m, send) {
+	if (m.mem) {
+		post = send;
+		({ ctl, val, data } = views(m.mem));
+	} else post(run(m));
+}
+
+function run({ module, wasm, args, env, pid }) {
+	let mem;
+	let status = null;
+	// modules, errors & instances made with waxos calls. Handle h is objs[h - 1]
+	const objs = [];
+	const t0 = performance.now();
+	// ms spent in calls, & in those that waited, which isn't CPU time
+	let sys = 0;
+	let idle = 0;
+
+	// Asks the kernel. Gives an errno; the result is in val, or data up to ctl[2]
+	const call = (op, ...args) => {
+		const t = performance.now();
+		Atomics.store(ctl, 0, 0);
+		post({ op, args });
+		Atomics.wait(ctl, 0, 0);
+		const d = performance.now() - t;
+		if (ctl[3]) idle += d;
+		else sys += d;
+		return ctl[1];
+	};
+	const times = () => [Math.max(0, performance.now() - t0 - sys - idle) * 1e6, sys * 1e6];
+
+	const u8 = () => new Uint8Array(mem.buffer);
+	const view = () => new DataView(mem.buffer);
+	const get = (p, n) => {
+		p >>>= 0;
+		n >>>= 0;
+		// slice would cut it short
+		if (p + n > mem.buffer.byteLength) throw new WebAssembly.RuntimeError('out of bounds memory access');
+		return u8().slice(p, p + n);
+	};
+	const str = (p, n) => text(get(p, n));
+	const put = (p, b) => u8().set(b, p >>> 0);
+	const put32 = (p, v) => view().setUint32(p >>> 0, v, true);
+	const put64 = (p, v) => view().setBigUint64(p >>> 0, BigInt(v), true);
+	const get32 = (p) => view().getInt32(p >>> 0, true);
+	const result = () => data.subarray(0, ctl[2]);
+	const iovs = (p, n) => Array.from({ length: n }, (_, i) => [get32(p + 8 * i) >>> 0, get32(p + 8 * i + 4) >>> 0]);
+
+	// calls whose result goes at res: as a number, or as bytes
+	const num32 = (res, ...a) => {
+		const e = call(...a);
+		if (!e) put32(res, val[0]);
+		return e;
+	};
+	const num64 = (res, ...a) => {
+		const e = call(...a);
+		if (!e) put64(res, val[0]);
+		return e;
+	};
+	const blob = (res, ...a) => {
+		const e = call(...a);
+		if (!e) put(res, result());
+		return e;
+	};
+	// bytes at buf & how many at res
+	const sized = (buf, res, ...a) => {
+		const e = blob(buf, ...a);
+		if (!e) put32(res, ctl[2]);
+		return e;
+	};
+
+	// lists of strings as args_get & environ_get give them: pointers, then the text
+	const strings = (list, ptrs, buf) => {
+		for (const [i, s] of list.entries()) {
+			put32(ptrs + 4 * i, buf);
+			put(buf, bytes(s + '\0'));
+			buf += s.length + 1;
+		}
+		return 0;
+	};
+	const sizes = (list, count, size) => {
+		put32(count, list.length);
+		put32(size, list.reduce((n, s) => n + s.length + 1, 0));
+		return 0;
+	};
+	// words each ending in a 0, as spawn takes them
+	const words = (p, n) => {
+		const w = str(p, n).split('\0');
+		if (w.at(-1) === '') w.pop();
+		return w;
+	};
+
+	const read = (fd, iv, n, off, res) => {
+		const list = iovs(iv, n);
+		const e = call('read', fd, list.reduce((a, v) => a + v[1], 0), off);
+		if (e) return e;
+		let at = 0;
+		for (const [p, len] of list) {
+			const b = data.subarray(at, Math.min(at + len, ctl[2]));
+			put(p, b);
+			at += b.length;
+		}
+		put32(res, at);
+		return 0;
+	};
+	const write = (fd, iv, n, off, res) => {
+		const list = iovs(iv, n);
+		const b = new Uint8Array(list.reduce((a, v) => a + v[1], 0));
+		let at = 0;
+		for (const [p, len] of list) {
+			b.set(get(p, len), at);
+			at += len;
+		}
+		return num32(res, 'write', fd, b, off);
+	};
+
+	const sleep = (ms) => {
+		const t = performance.now();
+		const still = new Int32Array(new SharedArrayBuffer(4));
+		for (let left = ms; left > 0; left = ms - (performance.now() - t)) Atomics.wait(still, 0, 0, left);
+		idle += performance.now() - t;
+	};
+
+	// as poll in wasi.rs: clocks & files work, other fds give ENOTSUP
+	const poll = (subs, events, n, res) => {
+		if (!n) return EINVAL;
+		const all = [];
+		for (let i = 0; i < n; i++) {
+			const v = new DataView(get(subs + 48 * i, 48).buffer);
+			const type = v.getUint8(8);
+			const id = v.getInt32(16, true);
+			let err = 0;
+			let wait = 0;
+			if (type === 0) {
+				if (id < 0 || id > 3) err = EINVAL;
+				else {
+					wait = v.getBigUint64(24, true);
+					if (v.getUint16(40, true) & 1) wait -= ns(clock(id));
+					wait = wait > 0n ? Number(wait) / 1e6 : 0;
+				}
+			} else if (type < 3) {
+				err = call('isfile', id);
+				if (err === ESPIPE) err = ENOTSUP;
+			} else return EINVAL;
+			all.push({ data: v.getBigUint64(0, true), type, err, wait });
+		}
+		const wait = Math.min(...all.map((a) => a.wait));
+		if (wait) sleep(wait);
+		const ready = all.filter((a) => a.wait <= wait);
+		for (const [i, a] of ready.entries()) {
+			const v = new DataView(new ArrayBuffer(32));
+			v.setBigUint64(0, a.data, true);
+			v.setUint16(8, a.err, true);
+			v.setUint8(10, a.type);
+			put(events + 32 * i, new Uint8Array(v.buffer));
+		}
+		put32(res, ready.length);
+		return 0;
+	};
+
+	const wasi = {
+		args_sizes_get: (n, s) => sizes(args, n, s),
+		args_get: (p, b) => strings(args, p, b),
+		environ_sizes_get: (n, s) => sizes(env, n, s),
+		environ_get: (p, b) => strings(env, p, b),
+		proc_exit: (n) => {
+			status = n;
+			trap();
+		},
+		sched_yield: () => 0,
+		clock_time_get: (id, _prec, p) => (put64(p, ns(clock(id))), 0),
+		clock_res_get: (id, p) => {
+			if (id < 0 || id > 3) return EINVAL;
+			put64(p, 1000);
+			return 0;
+		},
+		poll_oneoff: poll,
+		random_get: (p, n) => {
+			put(p, random(new Uint8Array(n >>> 0)));
+			return 0;
+		},
+		fd_write: (fd, iv, n, res) => write(fd, iv, n, null, res),
+		fd_read: (fd, iv, n, res) => read(fd, iv, n, null, res),
+		fd_pwrite: (fd, iv, n, off, res) => write(fd, iv, n, Number(off), res),
+		fd_pread: (fd, iv, n, off, res) => read(fd, iv, n, Number(off), res),
+		fd_seek: (fd, off, whence, res) => num64(res, 'seek', fd, Number(off), whence),
+		fd_tell: (fd, res) => num64(res, 'seek', fd, 0, 1),
+		fd_sync: (fd) => call('sync', fd),
+		fd_datasync: (fd) => call('sync', fd),
+		fd_renumber: (from, to) => call('renumber', from, to),
+		fd_close: (fd) => call('close', fd),
+		fd_fdstat_get: (fd, p) => {
+			const e = call('fdtype', fd);
+			if (e) return e;
+			// all rights
+			const b = new Uint8Array(24).fill(255, 8);
+			b[0] = val[0];
+			put(p, b);
+			return 0;
+		},
+		fd_fdstat_set_flags: () => 0,
+		fd_filestat_get: (fd, p) => blob(p, 'fdfilestat', fd),
+		path_filestat_get: (d, flags, p, n, res) => blob(res, 'filestat', d, str(p, n), (flags & 1) !== 0),
+		fd_prestat_get: (fd, p) => {
+			const e = call('prestat', fd);
+			if (e) return e;
+			put32(p, 0);
+			put32(p + 4, ctl[2]);
+			return 0;
+		},
+		fd_prestat_dir_name: (fd, p, n) => {
+			const e = call('prestat', fd);
+			if (!e) put(p, result().subarray(0, n));
+			return e;
+		},
+		// rights: 2 read, 64 write. fdflags 1 is append
+		path_open: (d, _df, p, n, of, rights, _ri, ff, res) =>
+			num32(res, 'open', d, str(p, n), of, (rights & 2n) !== 0n, (rights & 64n) !== 0n, (ff & 1) !== 0),
+		fd_readdir: (fd, buf, len, cookie, res) => sized(buf, res, 'readdir', fd, len >>> 0, Number(cookie)),
+		path_create_directory: (d, p, n) => call('mkdir', d, str(p, n)),
+		path_unlink_file: (d, p, n) => call('remove', d, str(p, n), false),
+		path_remove_directory: (d, p, n) => call('remove', d, str(p, n), true),
+		path_rename: (d1, p1, n1, d2, p2, n2) => call('rename', d1, str(p1, n1), d2, str(p2, n2)),
+		path_link: (d1, flags, p1, n1, d2, p2, n2) => call('link', d1, str(p1, n1), d2, str(p2, n2), (flags & 1) !== 0),
+		path_symlink: (p1, n1, d, p2, n2) => call('symlink', str(p1, n1), d, str(p2, n2)),
+		path_readlink: (d, p, n, buf, len, res) => sized(buf, res, 'readlink', d, str(p, n), len >>> 0),
+		path_filestat_set_times: (d, flags, p, n, at, mt, fst) => call('utimes', d, str(p, n), (flags & 1) !== 0, at, mt, fst),
+		fd_filestat_set_times: (fd, at, mt, fst) => call('futimes', fd, at, mt, fst),
+		fd_filestat_set_size: (fd, size) => call('truncate', fd, Number(size)),
+	};
+
+	const spawn = (argv, len, env, fds, res) => num32(res, 'spawn', words(argv, len), env, [0, 4, 8].map((k) => get32(fds + k)));
+	// keeps o, giving its handle. An error's handle is given as less than 0
+	const keep = (o, bad) => {
+		let i = objs.indexOf(null);
+		if (i < 0) i = objs.length;
+		objs[i] = o;
+		return bad ? -(i + 1) : i + 1;
+	};
+	const instance = (h) => (objs[h - 1] instanceof WebAssembly.Instance ? objs[h - 1] : null);
+	const memory = (h) => Object.values(instance(h)?.exports ?? {}).find((e) => e instanceof WebAssembly.Memory);
+
+	const waxos = {
+		spawn: (argv, len, fds, res) => spawn(argv, len, null, fds, res),
+		spawn2: (argv, len, envp, envlen, fds, res) => spawn(argv, len, words(envp, envlen), fds, res),
+		wait: (id, nohang, res) => blob(res, 'wait', id, nohang !== 0),
+		times: (res) => {
+			const e = call('kids');
+			const k = new Float64Array(data.slice(0, 16).buffer);
+			for (const [i, v] of [...times(), ...k].entries()) put64(res + 8 * i, Math.round(v));
+			return e;
+		},
+		pipe: (res) => blob(res, 'pipe'),
+		textfd: (p, n, res) => num32(res, 'textfd', get(p, n)),
+		chdir: (p, n) => call('chdir', str(p, n)),
+		getcwd: (p, n, res) => sized(p, res, 'getcwd', n),
+		getpid: () => pid,
+		module_new: (p, n) => {
+			try {
+				return keep(new WebAssembly.Module(get(p, n)));
+			} catch (e) {
+				return keep(String(e.message), true);
+			}
+		},
+		module_error: (h, p, n) => {
+			const e = objs[Math.abs(h) - 1];
+			if (typeof e !== 'string') return 0;
+			const b = new TextEncoder().encode(e);
+			put(p, b.subarray(0, Math.max(0, n)));
+			return b.length;
+		},
+		// with like not null, it's a func of like's type that calls the export
+		export_func: (h, p, n, like) => {
+			const f = instance(h)?.exports[str(p, n)];
+			if (typeof f !== 'function') return null;
+			// an exported func's name is its number in its module
+			return like ? typed(wasm, typeOf(wasm, +like.name), (...a) => f(...a)) : f;
+		},
+		mem_read: (h, from, to, n) => {
+			const m = memory(h);
+			if (!m) return EBADF;
+			from >>>= 0;
+			to >>>= 0;
+			n >>>= 0;
+			if (from + n > m.buffer.byteLength || to + n > mem.buffer.byteLength) return EFAULT;
+			put(to, new Uint8Array(m.buffer, from, n));
+			return 0;
+		},
+		// grows the instance's memory if it's too small
+		mem_write: (h, to, from, n) => {
+			const m = memory(h);
+			if (!m) return EBADF;
+			const b = get(from, n);
+			to >>>= 0;
+			const more = to + b.length - m.buffer.byteLength;
+			try {
+				if (more > 0) m.grow(Math.ceil(more / 65536));
+			} catch {
+				return EFAULT;
+			}
+			new Uint8Array(m.buffer).set(b, to);
+			return 0;
+		},
+		drop: (h) => {
+			if (objs[h - 1]) objs[h - 1] = null;
+		},
+		stat: (p, n, follow, res) => blob(res, 'stat', str(p, n), follow !== 0),
+		fstat: (fd, res) => blob(res, 'fstat', fd),
+		chmod: (p, n, mode) => call('chmod', str(p, n), mode),
+		chown: (p, n, uid, gid, follow) => call('chown', str(p, n), uid, gid, follow !== 0),
+		umask: (mask) => (call('umask', mask), val[0]),
+		mkfifo: (p, n, mode) => call('mknod', str(p, n), (mode & 0o7777) | 0o010000, 0),
+		mknod: (p, n, mode, rdev) => call('mknod', str(p, n), mode, Number(rdev)),
+		statvfs: (p, n, res) => blob(res, 'statvfs', str(p, n)),
+	};
+
+	const math = { fmod: (a, b) => a % b };
+	for (const f of ['sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'atan2', 'exp', 'log', 'pow']) math[f] = Math[f];
+
+	// Makes an instance of m. Imports from the system's modules are the system's, rt.* are rt's exports,
+	// & the rest are from's. With no rt, rt.* are from's too
+	const link = (m, rt, from) => {
+		let me;
+		const system = {
+			wasi_snapshot_preview1: wasi,
+			math,
+			waxos: {
+				...waxos,
+				instantiate: (h, r) => {
+					const mod = objs[h - 1];
+					if (!(mod instanceof WebAssembly.Module)) return keep('not a module', true);
+					if (r && !instance(r)) return keep('rt is not an instance', true);
+					try {
+						return keep(link(mod, instance(r), me));
+					} catch (e) {
+						if (status !== null) throw e;
+						return keep(String(e.message), true);
+					}
+				},
+			},
+		};
+		const build = (wrap) => {
+			const imports = {};
+			for (const { module: a, name, kind } of WebAssembly.Module.imports(m)) {
+				const own = SYSTEM.includes(a);
+				let e = own ? system[a][name] : ((a === 'rt' && rt) || from)?.exports[name];
+				if (e === undefined) throw new Error(`no import ${a}.${name}`);
+				if (wrap && !own && kind === 'function') {
+					const f = e;
+					e = (...x) => f(...x);
+				}
+				(imports[a] ??= {})[name] = e;
+			}
+			return new WebAssembly.Instance(m, imports);
+		};
+		try {
+			me = build(false);
+		} catch (e) {
+			// a func's type can differ only by its rec group: called from JS that doesn't matter
+			if (!(e instanceof WebAssembly.LinkError)) throw e;
+			me = build(true);
+		}
+		return me;
+	};
+
+	try {
+		const i = link(module, null, null);
+		mem = i.exports.memory;
+		i.exports._start();
+		status ??= 0;
+	} catch (e) {
+		if (status === null) {
+			call('write', 2, new TextEncoder().encode(`${args[0]}: ${e?.message ?? e}\n`), null);
+			status = 1;
+		}
+	}
+	return { op: 'exit', status, times: times() };
+}

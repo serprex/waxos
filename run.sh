@@ -4,6 +4,7 @@
 #   ./run.sh -l LAYER              pick a layer. See layers/ & plans/POSIX.md
 #   ./run.sh -- wawk 'BEGIN { print 1 }'   run one command & power off, exiting with its status
 #   ./run.sh -n                    only build: the root is in target/waxos/LAYER/root
+#   ./run.sh -w                    only build the web page, in target/web/LAYER/site. Needs no cargo or QEMU
 #   STRACE=1 ./run.sh ..           log each syscall waxhost makes
 #   QEMUFLAGS=.. ./run.sh ..       more flags for QEMU, as -monitor or -s
 # A layer is a dir in layers/ with a layer.conf:
@@ -12,17 +13,19 @@
 #   ext .wasm    the extension the tools get in /bin (the top layer's is used), none by default
 # Of each layer, in the initrd:
 #   root/        as is, at /
-#   user/*.wa    built with wawk's assembler to /bin; user/*.wat & scripts (#!) go to /bin as they are
+#   user/*.wa    built with wawk's assembler to /bin, user/*.wat with wasm-tools; scripts (#!) go as they are
 #   build.sh     run with the root & the extension, for other files the layer makes
 #   the source   at /src/LAYER, so waxos can rebuild the tools
 set -e
 cd "$(dirname "$0")"
 layer=posix
 build_only=
-while getopts l:n o; do
+web=
+while getopts l:nw o; do
 	case $o in
 	l) layer=$OPTARG ;;
 	n) build_only=1 ;;
+	w) web=1 ;;
 	*) exit 2 ;;
 	esac
 done
@@ -39,13 +42,17 @@ add() {
 add "$layer"
 ext=$(sed -n 's/^ext //p' "layers/$layer/layer.conf")
 
-cargo build --release -q -p waxhost --target x86_64-unknown-linux-musl
-cargo build --release -q -p waxkernel --target x86_64-unknown-none
-out=target/waxos/$layer
+if [ -n "$web" ]; then
+	out=target/web/$layer
+else
+	cargo build --release -q -p waxhost --target x86_64-unknown-linux-musl
+	cargo build --release -q -p waxkernel --target x86_64-unknown-none
+	out=target/waxos/$layer
+fi
 root=$out/root
 rm -rf $root
 mkdir -p $root/tmp $root/bin $root/lib $root/src $root/etc/waxos
-strip -o $root/waxhost target/x86_64-unknown-linux-musl/release/waxhost
+[ -n "$web" ] || strip -o $root/waxhost target/x86_64-unknown-linux-musl/release/waxhost
 
 # puts file f at dest, saying so when it replaces another layer's
 put() {
@@ -69,7 +76,11 @@ for l in $order; do
 			# make.awk also writes a .d file for ninja
 			rm -f "$root/bin/$n$ext.d"
 			;;
-		*.wat) [ -n "$ext" ] && put "$f" "$root/bin/$n" || put "$f" "$root/bin/${n%.wat}" ;;
+		*.wat)
+			n=${n%.wat}
+			[ -e "$root/bin/$n$ext" ] && echo "run.sh: $l replaces /bin/$n$ext" >&2
+			wasm-tools parse "$f" -o "$root/bin/$n$ext"
+			;;
 		# a script starts with #!
 		*) put "$f" "$root/bin/$n" ;;
 		esac
@@ -85,6 +96,16 @@ for l in $order; do
 	if [ -n "$init" ]; then echo "$init" >$root/etc/waxos/init; fi
 done
 chmod +x $root/bin/*
+if [ -n "$web" ]; then
+	site=$out/site
+	rm -rf $site
+	mkdir -p $site
+	# all but node.js, which is for the tests
+	cp web/index.html web/page.js web/sw.js web/boot.js web/worker.js web/kernel.js web/fs.js web/proc.js $site/
+	tar --format=ustar -C $root -czf $site/root.tar.gz .
+	echo "$site: serve it with any web server, as python3 -m http.server -d $site"
+	exit 0
+fi
 tar --format=ustar -C $root -cf $out/initrd.tar .
 [ -n "$build_only" ] && exit 0
 

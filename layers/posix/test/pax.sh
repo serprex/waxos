@@ -90,7 +90,7 @@ ok 0 '' pax -w -f pax.dev /dev/null
 ok 0 'c 1 3 1,3\n' pax -o 'listopt=%.1M %(devmajor)d %(devminor)d %D' -f pax.dev
 ok 0 '' pax -w -x cpio -f pax.dev2 /dev/null
 ok 0 'c 1,3\n' pax -o 'listopt=%.1M %D' -f pax.dev2
-if [ -x /waxhost ]; then
+if [ -d /etc/waxos ]; then
 	ok 0 '' pax -r -s ,/dev/,hl/, -f pax.dev
 	ok 0 '' test -c hl/null
 fi

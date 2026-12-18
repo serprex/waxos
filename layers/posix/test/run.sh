@@ -10,7 +10,8 @@
 # for output that differs between systems, like sizes & dates.
 # The expected text is from the spec, not from what GNU or BSD tools do.
 dir=$(cd "$(dirname "$0")" && pwd)
-if [ -x /waxhost ]; then
+# only waxos has this dir
+if [ -d /etc/waxos ]; then
 	x() { "$@"; }
 else
 	top=$(cd "$dir/../../.." && pwd)
