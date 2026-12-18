@@ -1,0 +1,173 @@
+# csplit [-ks] [-f prefix] [-n number] file arg..
+# Splits file at the args: line_no, /re/[offset] (makes a file), %re%[offset] (skips lines) & {num}
+# (does the last arg num more times; a line_no then splits every line_no lines). Files are prefix00,
+# prefix01.. (xx by default); the size of each is written unless -s. When an arg can't be done the files
+# made are removed, unless -k.
+include "../lib/sub.wa"
+
+data spec "ksf:n:\0"
+data m_use "usage: csplit [-ks] [-f prefix] [-n number] file arg ..\0"
+data m_xx "xx\0"
+data m_n "bad -n: \0"
+data m_range "line out of range: \0"
+data m_nomatch "no match: \0"
+data m_arg "bad arg: \0"
+data m_nodelim "no closing delimiter: \0"
+data m_norep "nothing to repeat: \0"
+
+global keep mut i32
+global quiet mut i32
+global prefix mut i32
+global digs mut i32
+# the file: where each line starts, as i32s, with the end as one more
+global lines mut i32
+global nlines mut i32
+# the current line, from 1, & the line a match split at, or 0
+global cur mut i32
+global atmatch mut i32
+global nfiles mut i32
+
+# file i's name
+func name i:i32 -> i32
+	local b:i32 k:i32 p:i32 v:i32
+	buf =b
+	b prefix prefix strlen bput
+	# more digits than asked for when i needs them
+	i =v
+	while v do inc k v 10 i32.div_u =v end
+	digs k digs k i32.gt_s select =k
+	k 1 i32.add alloc =p
+	k =v
+	while v do
+		dec v
+		p v i32.add i 10 i32.rem_u '0' i32.add i32.store8
+		i 10 i32.div_u =i
+	end
+	b p k bput
+	b btext
+end
+
+# says what's wrong, removes the files made & ends
+func give msg:i32 a:i32
+	local i:i32
+	keep i32.eqz if for i nfiles do i name unlink drop end end
+	msg a 1 die
+end
+
+func line i:i32 -> i32 lines bptr i 1 i32.sub 4 i32.mul i32.add i32.load end
+
+# writes the lines from cur up to line e to the next file
+func put e:i32
+	local f:i32 fd:i32 n:i32 r:i32
+	nfiles name =f
+	f 0 openout :=fd
+	-1 i32.eq if m_none 0 give end
+	inc nfiles
+	e line cur line i32.sub =n
+	fd cur line n write :=r
+	if f r ffail m_none 0 give end
+	fd fd_close drop
+	quiet i32.eqz if n i64.extend_i32_u outnum 10 putc end
+	e =cur
+end
+
+func step a:i32
+	local d:i32 re:i32 off:i32 i:i32 v:i64 p:i32
+	a i32.load8_u isdigit if
+		a num =v
+		numok i32.eqz if m_arg a give end
+		v cur i64.extend_i32_u i64.lt_s v nlines 1 i32.add i64.extend_i32_u i64.gt_s i32.or if m_range a give end
+		v i32.wrap_i64 put
+		0 =atmatch
+		return
+	end
+	a i32.load8_u =d
+	oneof d { '/' '%' } i32.eqz if m_arg a give end
+	a 1 i32.add d 1 redelim 0 bre =re
+	dlend i32.load8_u i32.eqz if m_nodelim a give end
+	re i32.eqz if reerr 0 give end
+	dlend 1 i32.add =p
+	p i32.load8_u if
+		p num =v
+		numok i32.eqz v i64.const -1000000000 i64.lt_s i32.or v i64.const 1000000000 i64.gt_s i32.or if m_arg a give end
+		v i32.wrap_i64 =off
+	end
+	# after a split at a match, look from the line after it
+	cur cur atmatch i32.eq i32.add =i
+	block $found
+		while i nlines i32.le_s do
+			# the line less its newline
+			i 1 i32.add line i line i32.sub =d
+			d if d i line d i32.add 1 i32.sub i32.load8_u 10 i32.eq i32.sub =d end
+			re i line d 0 RE_TEST rexec br_if $found
+			inc i
+		end
+		m_nomatch a give
+	end
+	i off i32.add =i
+	i cur i32.lt_s i nlines 1 i32.add i32.gt_s i32.or if m_range a give end
+	a i32.load8_u '/' i32.eq if i put else i =cur end
+	off if -> i32 0 else cur end =atmatch
+end
+
+func main
+	local c:i32 p:i32 fd:i32 n:i32 s:i32 i:i32 a:i32 prev:i32 v:i64
+	init
+	m_xx =prefix
+	2 =digs
+	while spec getopt :=c -1 i32.ne do
+		c 'k' i32.eq if 1 =keep end
+		c 's' i32.eq if 1 =quiet end
+		c 'f' i32.eq if optarg =prefix end
+		c 'n' i32.eq if
+			optarg num =v
+			numok i32.eqz v i64.const 1 i64.lt_s i32.or v i64.const 200 i64.gt_s i32.or if m_n optarg 2 die end
+			v i32.wrap_i64 =digs
+		end
+	end
+	argc optind i32.sub 2 i32.lt_s if m_use 0 2 die end
+	optind arg openin :=fd
+	-1 i32.eq if 1 proc_exit end
+	fd slurp :=n
+	0 i32.lt_s if optind arg 8 i32.load fail done end
+	slurped =s
+	inc optind
+	buf =lines
+	0 =i
+	while i n i32.lt_s do
+		NUMBUF s i i32.add i32.store
+		lines NUMBUF 4 bput
+		inc nlines
+		while i n i32.lt_s if -> i32 s i i32.add i32.load8_u 10 i32.ne else 0 end do inc i end
+		inc i
+	end
+	NUMBUF s n i32.add i32.store
+	lines NUMBUF 4 bput
+	1 =cur
+	while optind argc i32.lt_s do
+		optind arg =a
+		a i32.load8_u '{' i32.eq if
+			a 1 i32.add num =v
+			numend a 1 i32.add i32.eq numend i32.load16_u '}\0' i32.ne i32.or v i64.const 0 i64.lt_s i32.or if m_arg a give end
+			prev i32.eqz if m_norep a give end
+			prev i32.load8_u isdigit if
+				prev num i32.wrap_i64 =n
+				while v i64.const 0 i64.gt_s do
+					cur n i32.add :=i
+					nlines 1 i32.add i32.gt_s if m_range prev give end
+					i put
+					v i64.const 1 i64.sub =v
+				end
+			else
+				while v i64.const 0 i64.gt_s do prev step v i64.const 1 i64.sub =v end
+			end
+		else
+			a step
+			a =prev
+		end
+		inc optind
+	end
+	nlines 1 i32.add put
+	done
+end
+export main "_start"

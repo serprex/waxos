@@ -1,0 +1,112 @@
+# printf's % conversions & \ escapes, for pax's listopt & file's magic messages. Needs sub.wa
+#   p fspec                 reads the flags, width & precision at p. Gives where they end
+#   b p n ftext             adds the n bytes at p to buf b as %s would
+#   b v conv fnum           adds v as %d %i %o %u %x or %X would
+#   b p fescape             adds what the escape at p, past its \, stands for. Gives where it ends
+
+global f_left mut i32
+global f_zero mut i32
+global f_alt mut i32
+# what a number that's not negative starts with: + or a space, or 0
+global f_sign mut i32
+global f_width mut i32
+# -1 when it's not given
+global f_prec mut i32
+
+# up to 4 digits at p, the end at numend
+func f_count p:i32 -> i32
+	local v:i32
+	while p i32.load8_u isdigit do
+		v 10 i32.mul p i32.load8_u '0' i32.sub i32.add =v
+		v 4096 i32.gt_s if 4096 =v end
+		inc p
+	end
+	p =numend
+	v
+end
+
+func fspec p:i32 -> i32
+	local c:i32
+	0 =f_left 0 =f_zero 0 =f_alt 0 =f_sign
+	-1 =f_prec
+	loop $l
+		p i32.load8_u =c
+		oneof c { '-' '0' '#' '+' ' ' } if
+			inc p
+			c '-' i32.eq if 1 =f_left
+			else c '0' i32.eq then 1 =f_zero
+			else c '#' i32.eq then 1 =f_alt
+			else f_sign '+' i32.ne if c =f_sign end end
+			br $l
+		end
+	end
+	p f_count =f_width
+	numend =p
+	p i32.load8_u '.' i32.eq if p 1 i32.add f_count =f_prec numend =p end
+	p
+end
+
+func f_pad b:i32 n:i32 c:i32
+	while n 0 i32.gt_s do b c bputc dec n end
+end
+
+func ftext b:i32 p:i32 n:i32
+	f_prec 0 i32.ge_s n f_prec i32.gt_s i32.and if f_prec =n end
+	f_left i32.eqz if b f_width n i32.sub ' ' f_pad end
+	b p n bput
+	f_left if b f_width n i32.sub ' ' f_pad end
+end
+
+func fnum b:i32 v:i64 conv:i32
+	local p:i32 n:i32 base:i64 sign:i32 d:i32 zeros:i32 pre:i32
+	i64.const 10 =base
+	oneof conv { 'd' 'i' } if
+		f_sign =sign
+		v i64.const 0 i64.lt_s if '-' =sign i64.const 0 v i64.sub =v end
+	end
+	conv 'o' i32.eq if i64.const 8 =base end
+	oneof conv { 'x' 'X' } if
+		i64.const 16 =base
+		f_alt v i64.eqz i32.eqz i32.and if 1 =pre end
+	end
+	NUMBUF 100 i32.add =p
+	while v i64.eqz i32.eqz do
+		dec p
+		v base i64.rem_u i32.wrap_i64 =d
+		p d 10 i32.lt_u if -> i32 d '0' i32.add else d conv 'X' i32.eq if -> i32 55 else 87 end i32.add end i32.store8
+		v base i64.div_u =v
+	end
+	NUMBUF 100 i32.add p i32.sub =n
+	# how many 0s go before the digits
+	f_prec 0 i32.lt_s if -> i32 1 else f_prec end n i32.sub =zeros
+	conv 'o' i32.eq f_alt i32.and zeros 0 i32.le_s i32.and if 1 =zeros end
+	zeros 0 i32.lt_s if 0 =zeros end
+	f_width n i32.sub zeros i32.sub sign 0 i32.ne i32.sub pre 1 i32.shl i32.sub =d
+	f_zero f_left i32.eqz i32.and f_prec 0 i32.lt_s i32.and d 0 i32.gt_s i32.and if zeros d i32.add =zeros 0 =d end
+	f_left i32.eqz if b d ' ' f_pad end
+	sign if b sign bputc end
+	pre if b '0' bputc b conv bputc end
+	b zeros '0' f_pad
+	b p n bput
+	f_left if b d ' ' f_pad end
+end
+
+data f_escs "abfnrtv"
+data f_vals "\x07\x08\x0c\n\r\t\x0b"
+
+func fescape b:i32 p:i32 -> i32
+	local c:i32 i:i32 v:i32
+	p i32.load8_u :=c
+	i32.eqz if b '\\' bputc p return end
+	c '0' i32.sub 8 i32.lt_u if
+		while i 3 i32.lt_s p i32.load8_u '0' i32.sub 8 i32.lt_u i32.and do
+			v 8 i32.mul p i32.load8_u '0' i32.sub i32.add =v
+			inc p inc i
+		end
+		b v bputc
+		p return
+	end
+	for i 7 do f_escs i i32.add i32.load8_u c i32.eq if b f_vals i i32.add i32.load8_u bputc p 1 i32.add return end end
+	b c bputc
+	p 1 i32.add
+end

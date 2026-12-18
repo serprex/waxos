@@ -189,6 +189,7 @@ pub fn strace() -> bool {
 
 #[unsafe(no_mangle)]
 extern "C" fn sys_dispatch(r: &Regs) -> isize {
+	task::charge(true);
 	let res = match unsafe { task::call(r.nr, r.a, r as *const Regs as *const usize) } {
 		Some(res) => res,
 		None => {
@@ -212,7 +213,9 @@ extern "C" fn sys_dispatch(r: &Regs) -> isize {
 					task::yield_now();
 				}
 			}
-			unsafe { sys().call(r.nr, r.a) }
+			let res = unsafe { sys().call(r.nr, r.a) };
+			sys().sweep();
+			res
 		}
 	};
 	let v = match res {
@@ -222,10 +225,23 @@ extern "C" fn sys_dispatch(r: &Regs) -> isize {
 	if strace() {
 		kprintln!("[sys {} {:x?} = {}]", r.nr, &r.a, v);
 	}
+	task::charge(false);
 	v
 }
 
 impl Sys {
+	// Frees removed files that no fd has open & that aren't the current dir
+	fn sweep(&mut self) {
+		let Sys { fs, fds, cwd, .. } = self;
+		fs.sweep(|ino| {
+			*cwd == ino
+				|| fds.iter().flatten().any(|f| match f {
+					Fd::Con => false,
+					Fd::Dev { ino: i, .. } | Fd::File { ino: i, .. } | Fd::Dir { ino: i, .. } => *i == ino,
+				})
+		});
+	}
+
 	fn is_con(&mut self, fd: usize) -> bool {
 		matches!(self.fd(fd), Ok(Fd::Con))
 	}
@@ -407,6 +423,7 @@ impl Sys {
 			_ => None,
 		};
 		let nlink = match subdirs {
+			_ if self.fs.inode(ino).nlink == 0 => 0,
 			Some(v) => 2 + v.iter().filter(|&&c| matches!(self.fs.node(c), Node::Dir(_))).count() as u64,
 			None => self.fs.inode(ino).nlink as u64,
 		};
@@ -796,8 +813,8 @@ impl Sys {
 					self.umask = a[0] as u32 & 0o777;
 					Ok(old as usize)
 				}
-				133 => self.mknod(AT_FDCWD as usize, cstr(a[0])?, a[1]),
-				259 => self.mknod(a[0], cstr(a[1])?, a[2]),
+				133 => self.mknod(AT_FDCWD as usize, cstr(a[0])?, a[1], a[2]),
+				259 => self.mknod(a[0], cstr(a[1])?, a[2], a[3]),
 				76 => {
 					let ino = self.fs.lookup(self.cwd, cstr(a[0])?)?;
 					self.truncate(ino, a[1])
@@ -969,12 +986,13 @@ impl Sys {
 		self.set_owner(ino, uid, gid)
 	}
 
-	// makes a fifo or a regular file
-	fn mknod(&mut self, dirfd: usize, path: &str, mode: usize) -> Result<usize, isize> {
+	// makes a fifo, a regular file or one of the devices we have
+	fn mknod(&mut self, dirfd: usize, path: &str, mode: usize, rdev: usize) -> Result<usize, isize> {
 		let base = self.base(dirfd, path)?;
 		let node = match mode as u32 & 0o170000 {
 			S_IFIFO => Node::Fifo(Vec::new()),
 			0 | S_IFREG => Node::File(Vec::new()),
+			crate::fs::S_IFCHR => Node::Dev(Dev::from_rdev(rdev as u64).ok_or(EPERM)?),
 			_ => return Err(EPERM),
 		};
 		self.fs.make(base, path, node, mode as u32 & !self.umask).map(|_| 0)

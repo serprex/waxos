@@ -28,6 +28,7 @@ fault\n:
 .endr
 
 fault_common:
+	cld
 	push %rax
 	push %rbx
 	push %rcx

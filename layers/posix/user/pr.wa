@@ -1,0 +1,314 @@
+# pr [+page] [-column] [-adFmrt] [-h header] [-l lines] [-n[char][width]] [-o offset] [-s[char]] [-w width] [file ..]
+# Writes the files in pages of lines (66) lines: a 5 line header (the date, the file's name or header,
+# & the page number), the text, & 5 blank lines. With -t, or when lines is under 11, only the text.
+#   +page  start at that page    -column  in that many columns, down each (across with -a)
+#   -d  double spaced   -F  a form feed ends each page   -m  the files side by side, one a column
+#   -n  numbered, width (5) digits & char (a tab) after    -o offset  spaces before each line
+#   -r  no messages for files that can't be opened         -s  columns split by char (a tab), not padded
+#   -w  width of a line with columns (72)
+# The date is when the file was changed, or now for stdin & -m. Times are UTC.
+# Left out: -e & -i (tabs in & out), & -p (waits on a terminal).
+# $DATE_NOW (seconds since 1970) stands in for the time now in tests
+include "../lib/sub.wa"
+include "../lib/date.wa"
+
+data m_val "a value is wanted after -\0"
+data m_bad "unknown option -\0"
+data m_cols "bad column count\0"
+data m_now "DATE_NOW=\0"
+data m_page "  Page \0"
+data m_date "%b %e %H:%M %Y  \0"
+
+global lines mut i32
+global width mut i32
+global cols mut i32
+global first mut i32
+global across mut i32
+global dbl mut i32
+global ff mut i32
+global notitle mut i32
+global nflag mut i32
+global nchar mut i32
+global nwidth mut i32
+# the char between columns, or -1 to pad them
+global sep mut i32
+global offset mut i32
+global title mut i32
+# the time in the header, in seconds
+global when mut i64
+global page mut i32
+# the lines of the file: a buf of pairs, a line's ptr & length
+global text mut i32
+global lineno mut i32
+global line mut i32
+global out mut i32
+
+# writes the line in out, & empties it
+func outline
+	local i:i32
+	for i offset do ' ' putc end
+	out bline
+	out bclear
+end
+
+func pagehead name:i32
+	inc page
+	page first i32.lt_s notitle i32.or if return end
+	outline outline
+	when out m_date strftime
+	out name name strlen bput
+	out m_page m_page strlen bput
+	out page i64.extend_i32_u 1 '0' dt_num
+	outline
+	outline outline
+end
+
+# n is how many lines of the page's text are left
+func trailer n:i32
+	page first i32.lt_s if return end
+	ff if 12 putc return end
+	notitle if return end
+	n 5 i32.add =n
+	while n 0 i32.gt_s do outline dec n end
+end
+
+# adds the n bytes at p to out as a column: cut & padded to its width, unless -s. The last isn't padded
+func column p:i32 n:i32 last:i32
+	local w:i32
+	sep 0 i32.ge_s if out p n bput return end
+	width cols i32.div_s =w
+	n w 1 i32.sub i32.gt_s if w 1 i32.sub =n end
+	n 0 i32.gt_s if out p n bput end
+	last if return end
+	while n w i32.lt_s do out ' ' bputc inc n end
+end
+
+# takes the spaces off out's end
+func trim
+	local n:i32
+	out blen =n
+	while n 0 i32.gt_s if -> i32 out bptr n i32.add 1 i32.sub i32.load8_u ' ' i32.eq else 0 end do dec n end
+	out n i32.store offset=4
+end
+
+# adds b to the text as a line, with its number when -n
+func addline b:i32
+	local t:i32 v:i32 k:i32 i:i32
+	buf =t
+	nflag if
+		inc lineno
+		lineno =v
+		while v do inc k v 10 i32.div_u =v end
+		k =i
+		while i nwidth i32.lt_s do t ' ' bputc inc i end
+		lineno =v
+		while k do
+			NUMBUF 32 i32.add k i32.add v 10 i32.rem_u '0' i32.add i32.store8
+			v 10 i32.div_u =v
+			dec k
+		end
+		t NUMBUF 33 i32.add lineno i64.extend_i32_u digs bput
+		t nchar bputc
+	end
+	t b bptr b blen bput
+	text t 8 bput
+end
+
+func digs v:i64 -> i32
+	local n:i32
+	1 =n
+	while v i64.const 9 i64.gt_u do v i64.const 10 i64.div_u =v inc n end
+	n
+end
+
+# writes the text as pages
+func pages name:i32
+	local n:i32 per:i32 at:i32 k:i32 rows:i32 i:i32 j:i32 idx:i32 used:i32 body:i32 end_:i32 last:i32
+	notitle if -> i32 lines else lines 10 i32.sub end =body
+	dbl if body 1 i32.add 2 i32.div_s =body end
+	body 1 i32.lt_s if 1 =body end
+	text blen 8 i32.div_u =n
+	body cols i32.mul =per
+	while at n i32.lt_s do
+		name pagehead
+		n at i32.sub =k
+		k per i32.gt_s if per =k end
+		at k i32.add =end_
+		k cols i32.add 1 i32.sub cols i32.div_s =rows
+		0 =used
+		0 =i
+		for i rows do
+			0 =j
+			block $row
+				while j cols i32.lt_s do
+					across if -> i32 at i cols i32.mul i32.add j i32.add else at j rows i32.mul i32.add i i32.add end =idx
+					idx end_ i32.ge_s br_if $row
+					j sep 0 i32.gt_s i32.and if out sep bputc end
+					j cols 1 i32.sub i32.eq idx across if -> i32 1 else rows end i32.add end_ i32.ge_s i32.or =last
+					text bptr idx 8 i32.mul i32.add =idx
+					cols 1 i32.eq if out idx i32.load idx i32.load offset=4 bput
+					else idx i32.load idx i32.load offset=4 last column end
+					inc j
+				end
+			end
+			cols 1 i32.gt_s if trim end
+			page first i32.ge_s if
+				outline
+				inc used
+				dbl if outline inc used end
+			else out bclear end
+		end
+		lines notitle if -> i32 5 else 10 end i32.sub used i32.sub trailer
+		at per i32.add =at
+	end
+end
+
+# the files from optind on, side by side
+func merge
+	local n:i32 rs:i32 j:i32 any:i32 r:i32 fd:i32
+	argc optind i32.sub =n
+	n 4 i32.mul alloc =rs
+	for j n do
+		optind j i32.add arg openin :=fd
+		-1 i32.ne if rs j 4 i32.mul i32.add fd reader i32.store end
+	end
+	loop $l
+		0 =any
+		0 =j
+		out bclear
+		for j n do
+			line bclear
+			rs j 4 i32.mul i32.add i32.load :=r
+			if
+				r line readln 1 i32.eq if 1 =any
+				else rs j 4 i32.mul i32.add 0 i32.store end
+			end
+			j sep 0 i32.gt_s i32.and if out sep bputc end
+			line bptr line blen j n 1 i32.sub i32.eq column
+		end
+		any if
+			sep 0 i32.lt_s if trim end
+			line out bcopy
+			line addline
+			br $l
+		end
+	end
+	out bclear
+	# each line made above is a whole one now
+	1 =cols
+	title if -> i32 title else m_none end pages
+end
+
+# a number in the args at p, which has to be all of it
+func count p:i32 -> i32
+	local v:i64
+	p needed =v
+	v i64.const 0 i64.lt_s v i64.const 1000000 i64.gt_s i32.or if m_badnum p 2 die end
+	v i32.wrap_i64
+end
+
+func main
+	local a:i32 c:i32 mflag:i32 quiet:i32 p:i32 fd:i32 r:i32 e:i32 now_:i64
+	init
+	66 =lines
+	72 =width
+	1 =cols
+	1 =first
+	5 =nwidth
+	9 =nchar
+	-1 =sep
+	m_now getenv :=p
+	if -> i64 p num else 0 now i64.const 1000000000 i64.div_s end =now_
+	# options by hand: +page & -column don't fit getopt, & -n -s take optional values
+	block $opts
+	loop $o
+		optind argc i32.ge_s br_if $opts
+		optind arg =a
+		a i32.load8_u '+' i32.eq a 1 i32.add i32.load8_u isdigit i32.and if
+			a 1 i32.add count =first
+			inc optind
+			br $o
+		end
+		a i32.load8_u '-' i32.ne a i32.load8_u offset=1 i32.eqz i32.or br_if $opts
+		inc optind
+		inc a
+		a i32.load16_u '-\0' i32.eq br_if $opts
+		while $c a i32.load8_u :=c do
+			c isdigit if
+				a num i32.wrap_i64 =cols
+				numend =a
+				cols 1 i32.lt_s if m_cols 0 2 die end
+				br $c
+			end
+			inc a
+			c 'a' i32.eq if 1 =across
+			else c 'd' i32.eq then 1 =dbl
+			else oneof c { 'F' 'f' } then 1 =ff
+			else c 'm' i32.eq then 1 =mflag
+			else c 'r' i32.eq then 1 =quiet
+			else c 't' i32.eq then 1 =notitle
+			else c 'p' i32.eq then nop
+			else c 'n' i32.eq then
+				1 =nflag
+				a i32.load8_u 0 i32.ne a i32.load8_u isdigit i32.eqz i32.and if a i32.load8_u =nchar inc a end
+				a i32.load8_u isdigit if a num i32.wrap_i64 =nwidth numend =a end
+			else c 's' i32.eq then
+				9 =sep
+				a i32.load8_u if a i32.load8_u =sep inc a end
+			else oneof c { 'h' 'l' 'o' 'w' } then
+				a i32.load8_u i32.eqz if
+					optind argc i32.ge_s if m_val 0 c die2 end
+					optind arg =a
+					inc optind
+				end
+				c 'h' i32.eq if a =title
+				else c 'l' i32.eq then a count =lines
+				else c 'o' i32.eq then a count =offset
+				else a count =width end
+				br $o
+			else m_bad 0 c die2 end
+		end
+		br $o
+	end
+	end
+	lines 11 i32.lt_s if 1 =notitle end
+	lines 1 i32.lt_s if 1 =lines end
+	buf =text
+	buf =line
+	buf =out
+	optind argc i32.ge_s if ARGV m_dash i32.store 0 =optind 1 =argc end
+	mflag if
+		argc optind i32.sub =cols
+		now_ =when
+		merge
+		done
+	end
+	0 reader =r
+	while $files optind argc i32.lt_s do
+		optind arg =p
+		inc optind
+		p m_dash streq if
+			0 =fd
+			now_ =when
+			m_none =p
+		else
+			p 0 open :=fd
+			-1 i32.eq if
+				quiet if 1 =status else p 8 i32.load fail end
+				br $files
+			end
+			p 1 stat i32.eqz if ST i64.load offset=48 i64.const 1000000000 i64.div_s =when end
+		end
+		r fd rreset
+		text bclear
+		0 =lineno
+		0 =page
+		while r line readln :=e 1 i32.eq do line addline end
+		e if p 8 i32.load fail end
+		title if title =p end
+		p pages
+		fd closein
+	end
+	done
+end
+export main "_start"

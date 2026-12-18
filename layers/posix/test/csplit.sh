@@ -15,3 +15,10 @@ bad 1 '2\n' csplit c.txt 2 '/zz/'
 ok 1 '' test -e xx00
 bad 1 '2\n' csplit -f "a'b" c.txt 2 '/zz/'
 ok 1 '' test -e "a'b00"
+rm -f xx* p0*
+printf '1a\n2b\n3cc\n4\n5\n6\n7\n' >c2.txt
+ok 0 '6\n12\n' csplit c2.txt '/\(.\)\1/'
+ok 0 '3cc\n4\n5\n6\n7\n' cat xx01
+rm -f xx*
+# a line number then {1} splits every that many lines
+ok 0 '3\n7\n8\n' csplit c2.txt 2 '{1}'

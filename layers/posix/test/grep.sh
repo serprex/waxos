@@ -17,6 +17,20 @@ ok 0 'A.c\n' grep -x 'A.c' g.txt
 bad 2 '' grep x nonexist
 ok 2 '' grep -s x nonexist
 bad 0 '' grep -q abc nonexist g.txt
-bad 2 '' grep '\(a\)\1' g.txt
 printf 'abc\n' >pats
 ok 0 'abc\n' grep -f pats g.txt
+# back-references
+printf 'abab\nabba\naa\nxyzzy\n' >br.txt
+ok 0 'abab\naa\n' grep '\(a\(b*\)\)\1' br.txt
+ok 0 'abba\naa\nxyzzy\n' grep '\(.\)\1' br.txt
+ok 0 'abba\naa\nxyzzy\n' grep -E '(.)\1' br.txt
+ok 0 'abab\n' grep -x '\(..\)\1' br.txt
+ok 0 'abab\nabba\naa\n' grep -i -x '\(A\).*' br.txt
+bad 2 '' grep '\1a' br.txt
+bad 2 '' grep 'a\(' br.txt
+ok 0 'abc\n' grep -F -i BC g.txt
+ok 1 '' grep -F -x ab g.txt
+ok 0 'g.txt:2\nbr.txt:0\n' grep -c c g.txt br.txt
+printf 'no newline' | ok 0 'no newline\n' grep new
+printf '' | ok 1 '' grep ''
+printf 'a\\b\n' | ok 0 'a\\b\n' grep 'a\\b'

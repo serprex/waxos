@@ -38,6 +38,10 @@ impl Dev {
 			Dev::Tty => 0x500,
 		}
 	}
+
+	pub fn from_rdev(n: u64) -> Option<Dev> {
+		[Dev::Null, Dev::Zero, Dev::Random, Dev::Tty].into_iter().find(|d| d.rdev() == n)
+	}
 }
 
 pub struct Inode {
@@ -46,7 +50,7 @@ pub struct Inode {
 	pub mode: u32,
 	pub uid: u32,
 	pub gid: u32,
-	// names it has; dirs count theirs when stat asks
+	// names it has, 0 once removed; dirs count theirs when stat asks
 	pub nlink: u32,
 	// times in ns since 1970
 	pub atime: u64,
@@ -57,8 +61,10 @@ pub struct Inode {
 }
 
 pub struct Fs {
-	// by inode number; a removed one is None. 0 is the root
+	// by inode number; a free one is None. 0 is the root
 	pub nodes: Vec<Option<Inode>>,
+	// those with no names left, oldest first. sweep frees them when they're not in use
+	gone: Vec<usize>,
 }
 
 pub const EPERM: isize = 1;
@@ -101,7 +107,7 @@ impl Inode {
 
 impl Fs {
 	pub fn new() -> Fs {
-		Fs { nodes: alloc::vec![Some(Inode::new(Node::Dir(BTreeMap::new()), 0o755))] }
+		Fs { nodes: alloc::vec![Some(Inode::new(Node::Dir(BTreeMap::new()), 0o755))], gone: Vec::new() }
 	}
 
 	pub fn inode(&mut self, ino: usize) -> &mut Inode {
@@ -137,6 +143,10 @@ impl Fs {
 		let start = if path.starts_with('/') { 0 } else { cwd };
 		let ino = if dir.is_empty() { start } else { self.walk(start, dir, true, 0)? };
 		self.dir(ino)?;
+		// nothing can be made in a removed dir
+		if self.inode(ino).nlink == 0 {
+			return Err(ENOENT);
+		}
 		Ok((ino, name))
 	}
 
@@ -215,14 +225,31 @@ impl Fs {
 		self.make(cwd, path, n, mode)
 	}
 
-	// One name less for ino: it goes when it has none
+	// One name less for ino: with none left it goes when it's not in use
 	fn unlink_ino(&mut self, ino: usize) {
 		let i = self.inode(ino);
 		i.nlink = i.nlink.saturating_sub(1);
 		i.ctime = now();
-		if i.nlink == 0 || matches!(i.node, Node::Dir(_)) {
-			self.nodes[ino] = None;
+		if i.nlink == 0 {
+			self.gone.push(ino);
 		}
+	}
+
+	// Frees the inodes with no names that used says aren't open
+	pub fn sweep(&mut self, used: impl Fn(usize) -> bool) {
+		if self.gone.is_empty() {
+			return;
+		}
+		let mut kept: Vec<usize> = Vec::new();
+		for ino in core::mem::take(&mut self.gone) {
+			// a dir in use needs its parent for "..". Dirs are removed before their parents
+			if used(ino) || kept.iter().any(|&k| self.inode(k).parent == ino) {
+				kept.push(ino);
+			} else {
+				self.nodes[ino] = None;
+			}
+		}
+		self.gone = kept;
 	}
 
 	pub fn remove(&mut self, cwd: usize, path: &str, dir: bool) -> Result<(), isize> {

@@ -1,9 +1,17 @@
-# file [-dh] file .., or file -i [-h] file ..: says what kind of file each is: directory, fifo,
+# file [-dh] [-M file] [-m file] file .., or file -i [-h] file ..: says what kind of file each is: directory, fifo,
 # socket, block special, character special, symbolic link to .., empty, or for a regular file
 # from its first bytes: commands text (#!), WebAssembly module, compressed data, tar archive,
 # cpio archive, archive, ascii text, UTF-8 text or data. -i says just regular file. -h doesn't
-# follow symlinks. Left out: -m & -M, as there are no magic files; -d is what file does anyway
-include "../lib/fs.wa"
+# follow symlinks.
+# -m & -M name files of tests, done in the order given, where -d is the tests above. With -m alone those come
+# after it, with -M not at all. A test is a line of 4 fields split by tabs or spaces: offset type value message.
+#   offset   a number; with > before it, the test is only for when the last one without a > passed
+#   type     d or u then C S I L or 1 2 4 8 (4) for a signed or unsigned number & maybe &mask, or s for a string;
+#            or byte short long string. Numbers are little-endian
+#   value    a number after one of = < > & ^ (= if none), or x for any. In a string \ escapes work, also "\ "
+#   message  what to write, with a printf conversion for the value found
+include "../lib/sub.wa"
+include "../lib/format.wa"
 
 data spec "dhim:M:\0"
 data t_dir "directory\0"
@@ -24,17 +32,26 @@ data t_utf8 "UTF-8 text\0"
 data t_data "data\0"
 data t_reg "regular file\0"
 data t_cant "cannot open\0"
-data m_magic "no magic files in waxos: -\0"
+data m_test "bad test in \0"
+data types "byte\0short\0long\0string\0\0"
 data s_ustar "ustar\0"
 data s_cpio "070707\0"
 data s_ar "!<arch>\n\0"
 data s_gz "gzip compressed data\0"
-data m_use "usage: file [-dh] file .., or file -i [-h] file ..\0"
+data m_use "usage: file [-dh] [-M file] [-m file] file .., or file -i [-h] file ..\0"
 
-# what the n bytes at b look like
+# the tests of -m & -M, TSIZE bytes each: whether it has a >, the offset, the type (d u or s), its size, the
+# comparison, the message, the mask & the value, which for s is the text's ptr. With -d there's one of type
+# 0, the tests this tool knows
+const TSIZE 40
+global tests mut i32
+# the file being tested: an fd, its size & how much of its start is in BUF
+global tfd mut i32
+global size mut i64
+global have mut i32
+
+# what the n bytes at b start with, or 0
 func guess b:i32 n:i32 -> i32
-	local i:i32 c:i32 hi:i32 k:i32
-	n i32.eqz if t_empty return end
 	n 2 i32.ge_s if
 		b i32.load16_u '#!' i32.eq if t_cmd return end
 		b i32.load16_u '\x1f\x9d' i32.eq if t_z return end
@@ -44,6 +61,12 @@ func guess b:i32 n:i32 -> i32
 	n 262 i32.ge_s if b 257 i32.add s_ustar 5 memcmp i32.eqz if t_tar return end end
 	n 6 i32.ge_s if b s_cpio 6 memcmp i32.eqz if t_cpio return end end
 	n 8 i32.ge_s if b s_ar 8 memcmp i32.eqz if t_ar return end end
+	0
+end
+
+# what kind of text the n bytes at b are, or data
+func guesstext b:i32 n:i32 -> i32
+	local i:i32 c:i32 hi:i32 k:i32
 	# text: no NULs or odd control bytes, & bytes past 127 only as UTF-8
 	0 =i
 	while i n i32.lt_s do
@@ -73,19 +96,232 @@ func guess b:i32 n:i32 -> i32
 	hi if -> i32 t_utf8 else t_ascii end
 end
 
+# a number at p: 0x is hex, 0 octal, & with sign a - can come first. Its end is at numend
+func cnum p:i32 sign:i32 -> i64
+	local v:i64 base:i32 d:i32 neg:i32
+	10 =base
+	sign p i32.load8_u '-' i32.eq i32.and if 1 =neg inc p end
+	p i32.load8_u '0' i32.eq if
+		8 =base
+		p i32.load8_u offset=1 32 i32.or 'x' i32.eq if 16 =base p 2 i32.add =p end
+	end
+	loop $l
+		p i32.load8_u =d
+		d isdigit if -> i32 d '0' i32.sub else d isletter if -> i32 d 32 i32.or 'a' i32.sub 10 i32.add else 99 end end =d
+		d base i32.lt_u if
+			v base i64.extend_i32_u i64.mul d i64.extend_i32_u i64.add =v
+			inc p
+			br $l
+		end
+	end
+	p =numend
+	neg if i64.const 0 v i64.sub =v end
+	v
+end
+
+func blanks p:i32 -> i32
+	while p i32.load8_u ' ' i32.eq p i32.load8_u 9 i32.eq i32.or do inc p end
+	p
+end
+
+# v as the number of size bytes it fits in, signed for type d
+func fit v:i64 type:i32 size:i32 -> i64
+	local sh:i64
+	i64.const 64 size 8 i32.mul i64.extend_i32_u i64.sub =sh
+	v sh i64.shl =v
+	type 'd' i32.eq if v sh i64.shr_s return end
+	v sh i64.shr_u
+end
+
+# reads a line of tests into q. 0 when it's wrong
+func parsetest p:i32 q:i32 -> i32
+	local c:i32 k:i32 l:i32 type:i32 n:i32 b:i32
+	p blanks =p
+	p i32.load8_u '>' i32.eq if q 1 i32.store inc p end
+	p i32.load8_u isdigit i32.eqz if 0 return end
+	q p 0 cnum i64.store32 offset=4
+	numend blanks =p
+	# the type: a name or letters
+	types =l
+	block $type
+		loop $t
+			l i32.load8_u if
+				l strlen =n
+				p l n memcmp i32.eqz if
+					p n i32.add =p
+					k 3 i32.eq if -> i32 's' else 'd' end =type
+					# byte 1, short 2, long 8; string is cut later
+					k 2 i32.eq if -> i32 8 else k 1 i32.add end =n
+					br $type
+				end
+				l n i32.add 1 i32.add =l
+				inc k
+				br $t
+			end
+		end
+		p i32.load8_u =type
+		oneof type { 'd' 's' 'u' } i32.eqz if 0 return end
+		inc p
+		4 =n
+		type 's' i32.ne if
+			p i32.load8_u =c
+			c 'C' i32.eq if 1 =n inc p
+			else c 'S' i32.eq then 2 =n inc p
+			else c 'I' i32.eq then inc p
+			else c 'L' i32.eq then 8 =n inc p
+			else c isdigit then p num i32.wrap_i64 =n numend =p end
+			n 1 i32.lt_s n 8 i32.gt_s i32.or if 0 return end
+		end
+	end
+	q type i32.store offset=8
+	q n i32.store offset=12
+	q i64.const -1 i64.store offset=24
+	p i32.load8_u '&' i32.eq type 's' i32.ne i32.and if
+		q p 1 i32.add 0 cnum i64.store offset=24
+		numend =p
+	end
+	p i32.load8_u =c
+	oneof c { ' ' 9 } i32.eqz if 0 return end
+	p blanks =p
+	type 's' i32.eq if
+		buf =b
+		loop $s
+			p i32.load8_u =c
+			oneof c { 0 ' ' 9 } i32.eqz if
+				inc p
+				c '\\' i32.eq if b p fescape =p else b c bputc end
+				br $s
+			end
+		end
+		q b blen i32.store offset=12
+		q b btext i64.extend_i32_u i64.store offset=32
+	else
+		p i32.load8_u =c
+		oneof c { '=' '<' '>' '&' '^' 'x' } if inc p else '=' =c end
+		q c i32.store offset=16
+		c 'x' i32.ne if
+			p =k
+			q p 1 cnum type n fit i64.store offset=32
+			numend :=p
+			k i32.eq if 0 return end
+		end
+	end
+	p blanks =p
+	q p strdup i32.store offset=20
+	1
+end
+
+func readtests name:i32
+	local fd:i32 r:i32 b:i32 e:i32 q:i32 p:i32
+	name openin :=fd
+	-1 i32.eq if 1 proc_exit end
+	fd reader =r
+	buf =b
+	while $l r b readln :=e 1 i32.eq do
+		b btext =p
+		p blanks i32.load8_u i32.eqz p i32.load8_u '#' i32.eq i32.or br_if $l
+		TSIZE alloc =q
+		p q parsetest i32.eqz if m_test warn 2 name puts 2 colon 2 write drop 2 p puts 2 newline 1 proc_exit end
+		tests q TSIZE bput
+	end
+	e if name 8 i32.load fail 1 proc_exit end
+	fd closein
+end
+
+# n bytes of the file from offset at: where they are, or 0 when the file's too short
+func piece at:i32 n:i32 -> i32
+	local p:i32
+	at i64.extend_i32_u n i64.extend_i32_u i64.add size i64.gt_u if 0 return end
+	at i64.extend_i32_u n i64.extend_i32_u i64.add have i64.extend_i32_u i64.le_u if BUF at i32.add return end
+	n alloc =p
+	tfd at i64.extend_i32_u 0 NUMBUF fd_seek if 0 return end
+	0 p i32.store
+	4 n i32.store
+	tfd 0 1 8 fd_read 8 i32.load n i32.ne i32.or if 0 return end
+	p
+end
+
+# does the test at q. When it passes, adds its message to out
+func dotest q:i32 out:i32 -> i32
+	local p:i32 n:i32 type:i32 v:i64 want:i64 op:i32 i:i32 m:i32 c:i32
+	q i32.load offset=12 =n
+	q i32.load offset=8 =type
+	q i32.load offset=4 n piece :=p
+	i32.eqz if 0 return end
+	q i64.load offset=32 =want
+	q i32.load offset=16 =op
+	type 's' i32.eq if
+		p want i32.wrap_i64 n memcmp if 0 return end
+	else
+		n =i
+		while i do dec i v i64.const 8 i64.shl p i i32.add i64.load8_u i64.or =v end
+		v q i64.load offset=24 i64.and type n fit =v
+		block $yes
+			op 'x' i32.eq br_if $yes
+			op '=' i32.eq v want i64.eq i32.and br_if $yes
+			op '<' i32.eq type 'd' i32.eq if -> i32 v want i64.lt_s else v want i64.lt_u end i32.and br_if $yes
+			op '>' i32.eq type 'd' i32.eq if -> i32 v want i64.gt_s else v want i64.gt_u end i32.and br_if $yes
+			op '&' i32.eq v want i64.and want i64.eq i32.and br_if $yes
+			op '^' i32.eq v want i64.and want i64.ne i32.and br_if $yes
+			0 return
+		end
+	end
+	q i32.load offset=20 =m
+	while $l m i32.load8_u :=c do
+		inc m
+		c '\\' i32.eq if out m fescape =m br $l end
+		c '%' i32.ne if out c bputc br $l end
+		m i32.load8_u '%' i32.eq if out c bputc inc m br $l end
+		m fspec =m
+		m i32.load8_u =c
+		c if inc m end
+		# the l of %ld & the like says nothing new
+		oneof c { 'l' 'h' } if m i32.load8_u =c c if inc m end end
+		oneof c { 'd' 'i' 'o' 'u' 'x' 'X' } type 's' i32.ne i32.and if out v c fnum
+		else out p n ftext end
+	end
+	1
+end
+
+# does all the tests, with what they say in out
+func classify out:i32 deft:i32
+	local i:i32 q:i32 k:i32 hit:i32
+	while $l i tests blen i32.lt_u do
+		tests bptr i i32.add =q
+		i TSIZE i32.add =i
+		# past the first that passes only its >s are done
+		hit q i32.load i32.eqz i32.and if return end
+		q i32.load offset=8 i32.eqz if
+			BUF have guess :=k
+			if out k k strlen bput return end
+			br $l
+		end
+		q i32.load hit i32.eqz i32.and br_if $l
+		q out dotest q i32.load i32.eqz i32.and if 1 =hit end
+	end
+	hit if return end
+	deft if -> i32 BUF have guesstext else t_data end =k
+	out k k strlen bput
+end
+
 func main
-	local c:i32 nofollow:i32 reg:i32 p:i32 e:i32 fd:i32 n:i32 k:i32 t:i32
+	local c:i32 nofollow:i32 reg:i32 p:i32 e:i32 k:i32 t:i32 deft:i32 big:i32 out:i32
 	init
+	buf =tests
+	buf =out
 	loop $o
 		spec getopt :=c
 		-1 i32.ne if
 			c 'h' i32.eq if 1 =nofollow end
 			c 'i' i32.eq if 1 =reg end
-			c 'm' i32.eq c 'M' i32.eq i32.or if NUMBUF c i32.store16 m_magic NUMBUF 2 die end
+			c 'd' i32.eq if 1 =deft tests TSIZE alloc TSIZE bput end
+			c 'm' i32.eq if optarg readtests end
+			c 'M' i32.eq if optarg readtests 1 =big end
 			br $o
 		end
 	end
 	optind argc i32.ge_s if m_use 0 2 die end
+	deft big i32.or i32.eqz if 1 =deft tests TSIZE alloc TSIZE bput end
 	while optind argc i32.lt_s do
 		optind arg =p
 		p outs ':' putc ' ' putc
@@ -103,14 +339,18 @@ func main
 			k S_IFCHR i32.eq if t_chr outs br $next end
 			ST i64.load offset=32 i64.eqz if t_empty outs br $next end
 			reg if t_reg outs br $next end
-			p 0 open :=fd
-			-1 i32.eq if t_cant outs br $next end
+			p 0 open =tfd
+			tfd -1 i32.eq if t_cant outs br $next end
+			ST i64.load offset=32 =size
 			0 BUF i32.store
-			4 4096 i32.store
-			fd 0 1 8 fd_read :=e
-			fd fd_close drop
-			if t_cant outs br $next end
-			BUF 8 i32.load guess outs
+			4 BUFLEN i32.store
+			tfd 0 1 8 fd_read :=e
+			if tfd fd_close drop t_cant outs br $next end
+			8 i32.load =have
+			out bclear
+			out deft classify
+			out bptr out blen putn
+			tfd fd_close drop
 		end
 		10 putc
 		inc optind

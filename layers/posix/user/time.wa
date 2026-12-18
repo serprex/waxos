@@ -1,0 +1,56 @@
+# time [-p] utility [arg ..]: runs utility, then writes how long it took to stderr, in seconds:
+#   real  from start to end
+#   user  CPU time in its own code & that of commands it ran & waited for
+#   sys   the same, for CPU time in the system
+# The format is -p's with or without it. Only a utility can be timed: sh's `time a | b` times a.
+# Status: the utility's, 126 can't run it, 127 not found, 2 for bad usage
+include "../lib/io.wa"
+
+import func spawn "waxos" "spawn" argv:i32 len:i32 fds:i32 res:i32 -> i32
+import func wait "waxos" "wait" pid:i32 nohang:i32 res:i32 -> i32
+import func times "waxos" "times" res:i32 -> i32
+
+data spec "p\0"
+data notfound ": not found\0"
+data m_real "real \0"
+data m_user "user \0"
+data m_sys "sys \0"
+# what times gives: our user & sys, then those of the commands we waited for
+reserve TIMES 32
+
+# writes "name seconds", with 3 digits after the point
+func line name:i32 ns:i64
+	name outs
+	ns i64.const 1000000000 i64.div_u outnum
+	'.' putc
+	ns i64.const 1000000 i64.div_u i64.const 1000 i64.rem_u 10 3 '0' outu
+	10 putc
+end
+
+func main
+	local e:i32 last:i32 start:i64
+	init
+	while spec getopt -1 i32.ne do end
+	optind argc i32.ge_s if m_missing 0 2 die end
+	argc 1 i32.sub arg =last
+	# now writes to NUMBUF, so it goes before the fds
+	1 now =start
+	NUMBUF 0 i32.store
+	NUMBUF 1 i32.store offset=4
+	NUMBUF 2 i32.store offset=8
+	optind arg last last strlen i32.add 1 i32.add optind arg i32.sub NUMBUF NUMBUF 16 i32.add spawn :=e
+	if
+		e 44 i32.eq if optind arg warn 2 notfound puts 2 newline 127 proc_exit end
+		optind arg e fail 126 proc_exit
+	end
+	NUMBUF i32.load offset=16 0 NUMBUF 16 i32.add wait drop
+	NUMBUF i32.load offset=20 =status
+	1 now start i64.sub =start
+	TIMES times drop
+	2 =ofd
+	m_real start line
+	m_user TIMES i64.load offset=16 line
+	m_sys TIMES i64.load offset=24 line
+	done
+end
+export main "_start"

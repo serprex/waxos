@@ -73,6 +73,16 @@ ok 0 'a\nb\n' sh -c 'echo a >shr; echo b >>shr; cat <shr'
 bad 0 'c\n' sh -c 'set -C; echo a >shr; echo c >|shr; cat shr'
 ok 0 'e\n' sh -c '{ echo e >&2; } 2>&1 >/dev/null'
 ok 0 'x\n' sh -c 'exec 3>shr; echo x >&3; exec 3>&-; cat shr'
+# files exec opened stay open while an fd has them
+ok 0 'a\nb\n' sh -c 'echo a >shk; echo b >shl; exec 3<shk; exec 4<&3 3<&-; exec 3<shl; cat <&4; cat <&3'
+ok 0 'a\n' sh -c 'echo a >shk; echo b >shl; exec 3<shk; { exec 3<&-; } 3<shl; cat <&3'
+ok 0 'a\n' sh -c 'echo a >shk; { exec 3<shk; exec 4<shk 4<&-; cat <&3; } >shl; cat shl'
+ok 0 'a\n' sh -c 'echo a >shk; f() { exec 3<shk; }; f; cat <&3'
+ok 0 'a\n' sh -c 'echo a >shk; { exec 3<shk; } >shl; cat <&3'
+ok 0 'a\n' sh -c 'echo a >shk; for i in 1 2 3; do exec 3<shk; done; cat <&3'
+ok 0 'a\n' sh -c 'echo a >shk; echo b >shl; { exec 4<&3; } 3<shk; exec 5<shl; cat <&4'
+ok 0 'x\na\n' sh -c 'echo a >shk; exec <shk; echo x | cat; cat'
+ok 0 'b\na\n' sh -c 'echo a >shk; echo b >shl; exec 3<shk; { exec 3<shl; cat <&3; } 3<shl; cat <&3'
 ok 0 'in\n' sh -c 'echo in >shr; read x <shr; echo $x'
 bad 1 '' sh -c 'cat <nosuchfile'
 # compound commands & lists
@@ -164,3 +174,43 @@ E
 # a here-doc bigger than a pipe
 awk 'BEGIN { print "v=V; wc -c <<E"; for (i = 0; i < 9000; i++) print "line $v " i; print "E" }' >shb
 ok 0 '106890\n' sh shb
+# $LINENO
+cat >shl <<'E'
+echo $LINENO
+
+# a comment
+echo $LINENO ${LINENO} $((LINENO + 1))
+for i in a b; do
+	echo $i $LINENO
+done
+f() {
+	echo f $LINENO
+}
+f
+(echo sub $LINENO
+echo sub $LINENO)
+echo $(echo $LINENO
+echo $LINENO) $LINENO
+{ echo pipe $LINENO
+echo pipe $LINENO; } | cat
+echo a \
+	b; echo $LINENO
+cat <<X
+here $LINENO
+X
+echo $LINENO
+eval 'echo eval $LINENO'
+set -u -f
+(echo $LINENO)
+. ./shm
+echo $LINENO
+LINENO=100
+echo $LINENO
+E
+printf '\necho dot $LINENO\n' >shm
+ok 0 '1\n4 4 5\na 6\nb 6\nf 2\nsub 12\nsub 13\n14 15 14\npipe 16\npipe 17\na b\n19\nhere 20\n23\neval 24\n26\ndot 2\n28\n101\n' sh shl
+ok 0 '1\n' env LINENO=7 sh -c 'echo $LINENO'
+ok 0 '+ echo 1\n1\n' sh -c 'set -x; (echo $LINENO) 2>&1'
+# times: ours, then those of the commands it ran
+ok 0 '0mNs 0mNs\n0mNs 0mNs\n' sh -c 'times | sed "s/[0-9]*\.[0-9][0-9]s/Ns/g"'
+ok 0 'yes\n' sh -c 'awk "BEGIN { while (i < 3000000) i++ }"; times >t.out; { read a; read u s; } <t.out; case $u in 0m0.00s) echo "no $u";; *) echo yes; esac'

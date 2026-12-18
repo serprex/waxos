@@ -11,7 +11,8 @@
 #   alias cd command false getopts hash pwd read true type ulimit umask unalias wait
 # - an alias's value can't have ; & | ( ) or a newline in it
 # - trap keeps actions for all signals, but waxos has no signals yet, so only EXIT runs
-# - ulimit only says unlimited. $PPID & $LINENO aren't set. There's no job control (set -m) or line editing
+# - $LINENO is the line of the command in the script, or in the function from where its definition starts
+# - ulimit only says unlimited. $PPID isn't set. There's no job control (set -m) or line editing
 # How it works: commands are run straight from their text, there's no tree. To find where one ends before it runs
 # (a compound command, or $(..)), it's read once with skip above 0, which runs nothing.
 # waxos has no fork: what must run apart from this shell runs in a new wash -c, whose text starts with our
@@ -28,6 +29,7 @@ import func getcwd "waxos" "getcwd" p:i32 n:i32 res:i32 -> i32
 import func getpid "waxos" "getpid" -> i32
 import func xstat "waxos" "stat" p:i32 n:i32 follow:i32 res:i32 -> i32
 import func umask "waxos" "umask" mask:i32 -> i32
+import func times "waxos" "times" res:i32 -> i32
 import func textfd "waxos" "textfd" p:i32 n:i32 res:i32 -> i32
 import func environ_sizes_get "wasi_snapshot_preview1" "environ_sizes_get" n:i32 size:i32 -> i32
 import func environ_get "wasi_snapshot_preview1" "environ_get" p:i32 buf:i32 -> i32
@@ -45,6 +47,9 @@ const TFD 2856
 # files opened for redirects, closed once the command ends
 const OPENED 2896
 const MAXOPEN 256
+# files exec's redirects left open, closed once none of our fds is one
+const MAXKEPT 64
+reserve KEPT 256
 const PIDS 3920
 const MAXPIDS 40
 # a here-doc's end word
@@ -157,13 +162,13 @@ data M_TRAPW "trap -- \0"
 data M_SETM "set -o \0"
 data M_SETP "set +o \0"
 data M_UNLIM "unlimited\n\0"
-data M_TIMES "0m0.00s 0m0.00s\n0m0.00s 0m0.00s\n\0"
 data M_ILLOPT "illegal option -- \0"
 data M_NEEDARG "option requires an argument -- \0"
 data M_ON "\ton\n\0"
 data M_OFF "\toff\n\0"
 data M_BIGARGS "args too long\0"
 data M_OPTIND "OPTIND\0"
+data M_LINENO "LINENO=\0"
 data M_OPTARG "OPTARG\0"
 data M_IFS "IFS\0"
 data M_PS1 "PS1\0"
@@ -263,6 +268,11 @@ global ineof mut i32
 # the text being run: pos up to srcend
 global pos mut i32
 global srcend mut i32
+# for $LINENO: the text being run, the number of its first line & where the command being run starts
+global lbase mut i32
+global lend mut i32
+global lnum mut i32
+global lcmd mut i32
 # where the last command's terminator is, as & or ;
 global pend mut i32
 # the newline after a here-doc's command, & where its text ends: going past the newline goes there. 0 is none
@@ -340,6 +350,11 @@ global sst mut i32
 global cst mut i32
 # files in OPENED
 global nopen mut i32
+# files in KEPT
+global nkept mut i32
+# the last begin that's waiting for its finish, or 0. Its part of the stack is: SFD as it was, 40 bytes,
+# then nopen as it was, a bit for each fd it changed, & the begin before it
+global lastbegin mut i32
 # the command's words in AV: how many, & which is its name (those before are name=value)
 global nw mut i32
 global ci mut i32
@@ -707,9 +722,36 @@ func delvar q:i32
 	vend e q i32.sub i32.sub =vend
 end
 
+func islineno p:i32 n:i32 -> i32
+	n 6 i32.eq if p M_LINENO 6 same return end
+	0
+end
+
+# the newlines from p to e
+func newlines p:i32 e:i32 -> i32
+	local n:i32
+	while p e i32.lt_u do
+		p i32.load8_u '\n' i32.eq if inc n end
+		inc p
+	end
+	n
+end
+
+# the line p is on, or the command's when p isn't in the text being run
+func lineat p:i32 -> i32
+	p lbase i32.lt_u p lend i32.gt_u i32.or if lcmd =p end
+	lnum lbase p newlines i32.add
+end
+
 # sets the variable whose name is the n bytes at p to the text at v. Gives 1 & says so when it can't
 func setvar p:i32 n:i32 v:i32 -> i32
 	local q:i32 f:i32 len:i32 e:i32
+	p n islineno if
+		# the lines after are counted from it
+		v i32.load8_u '-' i32.eq if -> i32 0 v 1 i32.add atoi i32.sub else v atoi end
+		lcmd lineat i32.sub lnum i32.add =lnum
+		0 return
+	end
 	v strlen =len
 	p n findvar :=q
 	if
@@ -918,6 +960,10 @@ func buildc p:i32 n:i32 words:i32 -> i32
 		'\n' cput
 		v v strlen i32.add 1 i32.add =v
 	end
+	# the text's first line is as it is here
+	M_LINENO cputs
+	p lineat 1 i32.sub optletters i32.load8_u 0 i32.ne i32.sub numtext cputs
+	'\n' cput
 	optletters i32.load8_u if M_SET cputs DASH cputs '\n' cput end
 	words if
 		for i nw do
@@ -1418,6 +1464,7 @@ end
 # the value of the variable named by the n bytes at p, or 0. In a=1 b=$a, b gets 1
 func lookup p:i32 n:i32 -> i32
 	local i:i32
+	p n islineno if lcmd lineat numtext return end
 	wasg if
 		ntok =i
 		while i do
@@ -2655,11 +2702,46 @@ func opened f:i32
 	nopen MAXOPEN i32.lt_s if OPENED nopen 4 i32.mul i32.add f i32.store inc nopen end
 end
 
+# whether file f is one of our fds, or will be when a redirect ends
+func inuse f:i32 -> i32
+	local b:i32 j:i32
+	for j 10 do j sfd f i32.eq if 1 return end end
+	lastbegin =b
+	while b do
+		0 =j
+		for j 10 do
+			b i32.load offset=44 j i32.shr_u 1 i32.and if
+				b j 4 i32.mul i32.add i32.load f i32.eq if 1 return end
+			end
+		end
+		b i32.load offset=48 =b
+	end
+	0
+end
+
+func keep f:i32
+	nkept MAXKEPT i32.lt_s if KEPT nkept 4 i32.mul i32.add f i32.store inc nkept end
+end
+
+# closes the files opened since m, but keeps those an exec made ours
 func closeto m:i32
+	local f:i32
 	while nopen m i32.gt_s do
 		dec nopen
-		OPENED nopen 4 i32.mul i32.add i32.load fd_close drop
+		OPENED nopen 4 i32.mul i32.add i32.load :=f
+		inuse if f keep else f fd_close drop end
 	end
+end
+
+# closes the files in KEPT that aren't in use
+func dropkept
+	local i:i32 n:i32 f:i32
+	for i nkept do
+		KEPT i 4 i32.mul i32.add i32.load :=f
+		inuse if KEPT n 4 i32.mul i32.add f i32.store inc n
+		else f fd_close drop end
+	end
+	n =nkept
 end
 
 # opens the file a redirect of kind k names. Gives the fd, or -1 with the errno at 8
@@ -2715,9 +2797,12 @@ end
 
 # makes the tokens' redirects ours, till finish. Gives 0 when one can't be
 func begin -> i32
-	local m:i32
-	sp 44 i32.add STKEND i32.gt_u if M_ROOM say 0 return end
+	local m:i32 i:i32 set:i32
+	sp 52 i32.add STKEND i32.gt_u if M_ROOM say 0 return end
 	nopen =m
+	for i ntok do
+		i tok T_WORD i32.ne if set 1 i tokfd i32.shl i32.or =set end
+	end
 	sp SFD 40 memory.copy
 	addto sp 40
 	m i32push
@@ -2728,17 +2813,29 @@ func begin -> i32
 		m closeto
 		0 return
 	end
+	set i32push
+	lastbegin i32push
+	sp 52 i32.sub =lastbegin
 	SFD TFD 40 memory.copy
 	1
 end
 
 func finish
-	local m:i32
+	local m:i32 set:i32 i:i32
+	i32pop =lastbegin
+	i32pop =set
 	i32pop =m
 	sp 40 i32.sub =sp
-	# exec's stay
-	keepfds if 0 =keepfds m =nopen return end
-	SFD sp 40 memory.copy
+	# exec's stay, & only what this changed is put back, as an exec in it may have changed more
+	keepfds if
+		0 =keepfds
+		m closeto
+		dropkept
+		return
+	end
+	for i 10 do
+		set i i32.shr_u 1 i32.and if SFD i 4 i32.mul i32.add sp i 4 i32.mul i32.add i32.load i32.store end
+	end
 	m closeto
 end
 
@@ -2840,9 +2937,17 @@ func strlen0 p:i32 n:i32
 	sp n i32.sub 1 i32.sub =sp
 end
 
-# runs the n bytes of text at p, as eval, . & the like do
-func subrun p:i32 n:i32
-	local ps:i32 se:i32 h0:i32 h1:i32
+# runs the n bytes of text at p, as eval, . & the like do. line is the number of its first line
+func subrun p:i32 n:i32 line:i32
+	local ps:i32 se:i32 h0:i32 h1:i32 lb:i32 le:i32 ln:i32 lc:i32
+	lbase =lb
+	lend =le
+	lnum =ln
+	lcmd =lc
+	p =lbase
+	p =lcmd
+	p n i32.add =lend
+	line =lnum
 	pos =ps
 	srcend =se
 	hdnl =h0
@@ -2854,6 +2959,10 @@ func subrun p:i32 n:i32
 	0 =ampend
 	list
 	stray
+	lb =lbase
+	le =lend
+	ln =lnum
+	lc =lcmd
 	ps =pos
 	se =srcend
 	h0 =hdnl
@@ -2888,7 +2997,8 @@ func callfn f:i32 -> i32
 	loops =l0
 	0 =loops
 	inc depth
-	f 20 i32.add f i32.load offset=12 i32.add f i32.load offset=16 subrun
+	f 20 i32.add f i32.load offset=12 i32.add f i32.load offset=16
+	f 20 i32.add f 20 i32.add f i32.load offset=12 i32.add newlines 1 i32.add subrun
 	dec depth
 	l0 =loops
 	jump J_RET i32.eq if 0 =jump end
@@ -3078,7 +3188,7 @@ func doexit st:i32
 		TRAPS 1 i32.add spush =p
 		p if
 			0 TRAPS i32.store8
-			p p strlen subrun
+			p p strlen lcmd lineat subrun
 		end
 	end
 	st 255 i32.and proc_exit
@@ -3141,6 +3251,7 @@ func pipeline -> i32
 		first i32.eqz if blanksnl end
 		blanks
 		pos =s
+		skip i32.eqz if s =lcmd end
 		hdnl =h0
 		hdend =h1
 		pos srcend i32.ge_u if M_MISSING wrong E_ERR return end
@@ -3302,6 +3413,7 @@ func andor
 		dec skip
 		bad if return end
 		t E_AMP i32.eq if
+			s =lcmd
 			sp =s0
 			fdsfrom
 			s pend h1 withdocs 8 i32.load spawnc =pid
@@ -3857,7 +3969,7 @@ func doeval -> i32
 	sp =q
 	q 1 i32.sub 0 i32.store8
 	0 =status
-	p q p i32.sub 1 i32.sub subrun
+	p q p i32.sub 1 i32.sub lcmd lineat subrun
 	p =sp
 	status
 end
@@ -3888,7 +4000,7 @@ func dodot -> i32
 	inc sp
 	0 =status
 	inc depth
-	q n q i32.sub subrun
+	q n q i32.sub 1 subrun
 	dec depth
 	jump J_RET i32.eq if 0 =jump end
 	q =sp
@@ -4526,6 +4638,26 @@ func dowait -> i32
 	st
 end
 
+# our user & system time, then those of the commands waited for, as 0m0.00s
+func dotimes -> i32
+	local i:i32 t:i64
+	RES times drop
+	for i 4 do
+		RES i 8 i32.mul i32.add i64.load i64.const 10000000 i64.div_u =t
+		out t i64.const 6000 i64.div_u numtext64 puts
+		out 'm' wputb
+		t i64.const 6000 i64.rem_u =t
+		out t i64.const 100 i64.div_u numtext64 puts
+		out '.' wputb
+		t i64.const 100 i64.rem_u =t
+		# two digits: 100 more, less its 1
+		out t i64.const 100 i64.add numtext64 1 i32.add puts
+		out 's' wputb
+		out i 1 i32.and if -> i32 '\n' else ' ' end wputb
+	end
+	0
+end
+
 func doulimit -> i32
 	local i:i32
 	1 =i
@@ -4555,7 +4687,7 @@ func builtin b:i32 -> i32
 	case B_RET doreturn return
 	case B_SET doset return
 	case B_SHIFT doshift return
-	case B_TIMES out M_TIMES puts 0 return
+	case B_TIMES dotimes return
 	case B_TRAP dotrap return
 	case B_UNSET dounset return
 	case B_ALIAS doalias return
@@ -4631,6 +4763,9 @@ end
 # runs the n bytes of commands at p. A wrong one ends the shell, unless it's interactive
 func run p:i32 n:i32
 	local s0:i32
+	p =lbase
+	p =lcmd
+	p n i32.add =lend
 	p =pos
 	p n i32.add =srcend
 	0 =bad
@@ -4649,6 +4784,8 @@ func run p:i32 n:i32
 	sp =s0
 	list
 	stray
+	# the number of the next line read
+	p n i32.add lineat =lnum
 	0 =jump
 	0 =skip
 	bad if
@@ -4757,6 +4894,7 @@ func main
 	CBUF CBUF 16384 i32.add args_get drop
 	getenv
 	getpid =shpid
+	1 =lnum
 	1 =i
 	block $opts
 		loop $l
@@ -4845,6 +4983,7 @@ func main
 				sp 1 i32.sub ' ' i32.store8
 				p spush drop
 				n n strlen run
+				1 =lnum
 			end
 			STK =sp
 		end

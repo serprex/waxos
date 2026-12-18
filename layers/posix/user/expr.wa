@@ -1,0 +1,202 @@
+# expr operand ..: evaluates an expression made of the args, & writes its value. Lowest first:
+#   a | b   a if it's neither empty nor 0, else b if that's neither, else 0
+#   a & b   a if neither is empty or 0, else 0
+#   a = b  a != b  a < b  a <= b  a > b  a >= b   1 or 0, as integers if both are, else as text
+#   a + b  a - b     a * b  a / b  a % b   integers only, of 64 bits
+#   a : re   matches the BRE re at the start of a: what \( \) matched, else how many bytes matched
+#   ( a )
+# Status 0 when the value is neither empty nor 0, 1 when it is, 2 for a bad expression.
+include "../lib/sub.wa"
+
+data m_int "not an integer: \0"
+data m_div "division by zero\0"
+data m_paren "missing )\0"
+data m_syntax "syntax error at \0"
+data m_dd "--\0"
+data m_zero "0\0"
+data m_one "1\0"
+data m_lp "(\0"
+data m_rp ")\0"
+data m_colon ":\0"
+data m_or "|\0"
+data m_and "&\0"
+# their place here +1 is what op gives
+data adds "+\0-\0\0"
+data muls "*\0/\0%\0\0"
+data cmps "=\0!=\0<\0<=\0>\0>=\0\0"
+
+# -, then digits
+func isint p:i32 -> i32
+	p i32.load8_u '-' i32.eq if inc p end
+	p i32.load8_u i32.eqz if 0 return end
+	while p i32.load8_u do
+		p i32.load8_u isdigit i32.eqz if 0 return end
+		inc p
+	end
+	1
+end
+
+func null p:i32 -> i32
+	p i32.load8_u i32.eqz if 1 return end
+	p isint i32.eqz if 0 return end
+	p num i64.eqz
+end
+
+# v as text
+func text v:i64 -> i32
+	local p:i32 neg:i32
+	v i64.const 0 i64.lt_s =neg
+	24 alloc 23 i32.add =p
+	neg if i64.const 0 v i64.sub =v end
+	loop $l
+		dec p
+		p v i64.const 10 i64.rem_u i32.wrap_i64 '0' i32.add i32.store8
+		v i64.const 10 i64.div_u :=v
+		i64.eqz i32.eqz br_if $l
+	end
+	neg if dec p p '-' i32.store8 end
+	p
+end
+
+func int p:i32 -> i64
+	p isint i32.eqz if m_int p 2 die end
+	p num
+end
+
+# takes the next arg if it's in the list at l: gives its place there from 1, else 0
+func op l:i32 -> i32
+	local i:i32
+	optind argc i32.ge_s if 0 return end
+	while l i32.load8_u do
+		inc i
+		optind arg l streq if inc optind i return end
+		l l strlen i32.add 1 i32.add =l
+	end
+	0
+end
+
+# takes the next arg if it's t
+func is t:i32 -> i32
+	optind argc i32.ge_s if 0 return end
+	optind arg t streq i32.eqz if 0 return end
+	inc optind
+	1
+end
+
+func prim -> i32
+	local v:i32
+	optind argc i32.ge_s if m_missing 0 2 die end
+	m_lp is if
+		ors =v
+		m_rp is i32.eqz if m_paren 0 2 die end
+		v return
+	end
+	optind arg =v
+	inc optind
+	v
+end
+
+func match -> i32
+	local a:i32 re:i32 ok:i32 n:i32 p:i32
+	prim =a
+	while m_colon is do
+		prim 0 bre :=re
+		i32.eqz if reerr 0 2 die end
+		re a a strlen 0 RE_AT rexec =ok
+		re regroups if
+			m_none =p
+			ok if -> i32 1 regstart 0 i32.ge_s else 0 end if
+				1 regend 1 regstart i32.sub =n
+				n 1 i32.add alloc =p
+				p a 1 regstart i32.add n memory.copy
+			end
+			p =a
+		else
+			ok if -> i32 0 regend else 0 end i64.extend_i32_u text =a
+		end
+	end
+	a
+end
+
+func mul -> i32
+	local a:i32 k:i32 x:i64 y:i64
+	match =a
+	while muls op :=k do
+		a int =x
+		match int =y
+		k 1 i32.ne y i64.eqz i32.and if m_div 0 2 die end
+		# dividing by -1 is done as times -1, as the least integer has no negative
+		y i64.const -1 i64.eq k 2 i32.eq i32.and if 1 =k end
+		k 1 i32.eq if x y i64.mul =x
+		else k 2 i32.eq then x y i64.div_s =x
+		else x y i64.rem_s =x end
+		x text =a
+	end
+	a
+end
+
+func sum -> i32
+	local a:i32 k:i32 x:i64 y:i64
+	mul =a
+	while adds op :=k do
+		a int =x
+		mul int =y
+		k 1 i32.eq if -> i64 x y i64.add else x y i64.sub end text =a
+	end
+	a
+end
+
+func cmp -> i32
+	local a:i32 b:i32 k:i32 d:i32
+	sum =a
+	while cmps op :=k do
+		sum =b
+		a isint b isint i32.and if
+			a num b num i64.gt_s a num b num i64.lt_s i32.sub =d
+		else a b strcmp =d end
+		switch $sw k
+		case 1 d i32.eqz =d br $sw
+		case 2 d 0 i32.ne =d br $sw
+		case 3 d 0 i32.lt_s =d br $sw
+		case 4 d 0 i32.le_s =d br $sw
+		case 5 d 0 i32.gt_s =d br $sw
+		case 6 d 0 i32.ge_s =d br $sw
+		end
+		d if -> i32 m_one else m_zero end =a
+	end
+	a
+end
+
+func ands -> i32
+	local a:i32 b:i32
+	cmp =a
+	while m_and is do
+		cmp =b
+		a null b null i32.or if m_zero =a end
+	end
+	a
+end
+
+func ors -> i32
+	local a:i32 b:i32
+	ands =a
+	while m_or is do
+		ands =b
+		a null if b null if -> i32 m_zero else b end =a end
+	end
+	a
+end
+
+func main
+	local v:i32
+	init
+	argc 1 i32.gt_s if 1 arg m_dd streq if 2 =optind end end
+	ors =v
+	optind argc i32.lt_s if m_syntax optind arg 2 die end
+	# a number is written plainly, less zeros before it
+	v isint if v num text =v end
+	v outs 10 putc
+	v null =status
+	done
+end
+export main "_start"

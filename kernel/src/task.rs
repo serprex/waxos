@@ -54,6 +54,10 @@ struct Thread {
 	timed_out: bool,
 	// set to 0 & woken when the thread ends, for pthread_join
 	clear_tid: usize,
+	// CPU time used so far in ns: the program's & the kernel's for it. mark is when it was last added to
+	user: u64,
+	sys: u64,
+	mark: u64,
 }
 
 struct Sched {
@@ -98,12 +102,15 @@ ctx_switch:
 
 // The timer interrupt, on the TSS's interrupt stack. It moves what the CPU pushed to the
 // thread's kernel stack, unused while the program runs, saves the registers there, & lets
-// preempt() switch threads. When this thread is picked again it carries on from there
+// preempt() switch threads. When this thread is picked again it carries on from there.
+// cld as the program may be in a backwards copy, which would make the kernel's copies go backwards
+// too; iretq puts its flags back
 global_asm!(
 	r#"
 .section .text
 .global timer_entry
 timer_entry:
+	cld
 	push %rax
 	push %rbx
 	mov %gs:0, %rax
@@ -161,6 +168,7 @@ timer_entry:
 #[unsafe(no_mangle)]
 extern "C" fn preempt() {
 	crate::cpu::eoi();
+	charge(true);
 	yield_now();
 }
 
@@ -195,6 +203,9 @@ pub fn init() {
 				until: u64::MAX,
 				timed_out: false,
 				clear_tid: 0,
+				user: 0,
+				sys: 0,
+				mark: time::mono_ns(),
 			}],
 			cur: 0,
 			next_tid: 2,
@@ -208,6 +219,16 @@ pub fn tid() -> usize {
 	s.threads[s.cur].tid
 }
 
+// Adds the time since mark to the running thread's: to user when the kernel is entered, else to sys
+pub fn charge(user: bool) {
+	let s = sched();
+	let t = &mut s.threads[s.cur];
+	let now = time::mono_ns();
+	let d = now.saturating_sub(t.mark);
+	if user { t.user += d } else { t.sys += d }
+	t.mark = now;
+}
+
 // Lets another thread run, if one can
 pub fn yield_now() {
 	schedule();
@@ -216,6 +237,7 @@ pub fn yield_now() {
 // Runs the next thread that can run, round robin, & comes back when this one is picked again.
 // The current thread's state says whether it can be: set it before calling
 fn schedule() {
+	charge(false);
 	let s = sched();
 	let n = s.threads.len();
 	let next = loop {
@@ -241,6 +263,8 @@ fn schedule() {
 		// nothing to run until a timer is up: wait for it
 		core::hint::spin_loop();
 	};
+	// time spent waiting above is no one's
+	s.threads[next].mark = time::mono_ns();
 	if next != s.cur {
 		switch(next);
 	}
@@ -353,6 +377,22 @@ pub unsafe fn call(nr: usize, a: [usize; 6], regs: *const usize) -> Option<Resul
 				Ok(0)
 			}
 			202 => futex(a),
+			// getrusage, for this thread only: user & system time as seconds & us, then 14 counts left 0
+			98 => {
+				if a[0] != 1 {
+					return Some(Err(EINVAL));
+				}
+				charge(false);
+				let s = sched();
+				let t = &s.threads[s.cur];
+				let mut r = [0u64; 18];
+				for (i, ns) in [t.user, t.sys].into_iter().enumerate() {
+					r[i * 2] = ns / 1_000_000_000;
+					r[i * 2 + 1] = ns % 1_000_000_000 / 1000;
+				}
+				put(a[1], r);
+				Ok(0)
+			}
 			// nanosleep, clock_nanosleep
 			35 => wait(State::Sleep, time::mono_ns().saturating_add(ts(a[0]))).or(Ok(0)),
 			230 => {
@@ -458,6 +498,9 @@ unsafe fn clone(a: [usize; 6], regs: *const usize) -> Result<usize, isize> {
 			until: u64::MAX,
 			timed_out: false,
 			clear_tid: if flags & CLONE_CHILD_CLEARTID != 0 { a[3] } else { 0 },
+			user: 0,
+			sys: 0,
+			mark: 0,
 		});
 	}
 	Ok(tid)

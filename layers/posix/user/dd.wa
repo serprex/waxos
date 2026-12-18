@@ -2,21 +2,41 @@
 #   if=file  of=file   ibs=n obs=n (512)   bs=n (both, & each block is written as read)   cbs=n
 #   skip=n  input blocks to pass over   seek=n  output blocks to pass over   count=n  input blocks to copy
 #   conv=  block unblock (to & from cbs byte records), lcase ucase swab noerror notrunc sync
+#          ascii (from EBCDIC), & unblock with cbs; ebcdic ibm (to EBCDIC), & block with cbs
+# of= is cut at the seek= point, so what's before it stays; with notrunc it's not cut at all.
 # A number can end in k (1024) or b (512), & be a product like 2x512.
 # Then on stderr: "w+p records in", "w+p records out", whole & part blocks.
-# Left out: conv=ascii ebcdic ibm (the EBCDIC tables), & seek= keeps the blocks it passes over only
-# with notrunc, since waxos can't yet cut a file to a length
 include "../lib/io.wa"
 
+import func fd_filestat_set_size "wasi_snapshot_preview1" "fd_filestat_set_size" fd:i32 size:i64 -> i32
+
+# the POSIX table for conv=ebcdic: each ASCII byte's EBCDIC. ibm's differs in 5 places
+data ebcdic
+	0 1 2 3 55 45 46 47 22 5 37 11 12 13 14 15
+	16 17 18 19 60 61 50 38 24 25 63 39 28 29 30 31
+	64 90 127 123 91 108 80 125 77 93 92 78 107 96 75 97
+	240 241 242 243 244 245 246 247 248 249 122 94 76 126 110 111
+	124 193 194 195 196 197 198 199 200 201 209 210 211 212 213 214
+	215 216 217 226 227 228 229 230 231 232 233 173 224 189 154 109
+	121 129 130 131 132 133 134 135 136 137 145 146 147 148 149 150
+	151 152 153 162 163 164 165 166 167 168 169 192 79 208 95 7
+	32 33 34 35 36 21 6 23 40 41 42 43 44 9 10 27
+	48 49 26 51 52 53 54 8 56 57 58 59 4 20 62 225
+	65 66 67 68 69 70 71 72 73 81 82 83 84 85 86 87
+	88 89 98 99 100 101 102 103 104 105 112 113 114 115 116 117
+	118 119 120 128 138 139 140 141 142 143 144 106 155 156 157 158
+	159 160 170 171 172 74 174 175 176 177 178 179 180 181 182 183
+	184 185 186 187 188 161 190 191 202 203 204 205 206 207 218 219
+	220 221 222 223 234 235 236 237 238 239 250 251 252 253 254 255
+
 data badop "bad operand: \0"
-data notdone "not done yet: conv=\0"
 data recin " records in\n\0"
 data recout " records out\n\0"
 data readerr "read error\0"
 data names "if\0of\0ibs\0obs\0bs\0cbs\0skip\0seek\0count\0conv\0\0"
 data convs "block\0unblock\0lcase\0ucase\0swab\0noerror\0notrunc\0sync\0ascii\0ebcdic\0ibm\0\0"
 
-enum { C_BLOCK C_UNBLOCK C_LCASE C_UCASE C_SWAB C_NOERROR C_NOTRUNC C_SYNC }
+enum { C_BLOCK C_UNBLOCK C_LCASE C_UCASE C_SWAB C_NOERROR C_NOTRUNC C_SYNC C_ASCII C_EBCDIC C_IBM }
 
 global ibs mut i32
 global obs mut i32
@@ -34,6 +54,9 @@ global win mut i64
 global pin mut i64
 global wout mut i64
 global pout mut i64
+# what each byte read (ascii) or written (ebcdic & ibm) becomes, or 0 for no change
+global intab mut i32
+global outtab mut i32
 
 # which of the 0 separated words at list the n bytes at p are, -1 if none
 func which list:i32 p:i32 n:i32 -> i32
@@ -75,6 +98,7 @@ func size p:i32 -> i64
 end
 
 func emit1 c:i32
+	outtab if outtab c i32.add i32.load8_u =c end
 	obuf olen2 i32.add c i32.store8
 	inc olen2
 	olen2 obs i32.ge_s if obuf obs writeout 0 =olen2 end
@@ -147,7 +171,6 @@ func main
 				while q i32.load8_u 0 i32.ne q i32.load8_u ',' i32.ne i32.and do inc q end
 						convs p q p i32.sub which =t
 				t 0 i32.lt_s if badop a 2 die end
-				t C_SYNC i32.gt_s if notdone p 2 die end
 				conv 1 t i32.shl i32.or =conv
 				q i32.load8_u if q 1 i32.add =p br $c end
 			end
@@ -157,6 +180,25 @@ func main
 	bs if bs =ibs bs =obs end
 	ibs 1 i32.lt_s obs 1 i32.lt_s i32.or if badop 0 2 die end
 	conv 3 i32.and if cbs 1 i32.lt_s if badop 0 2 die end end
+	C_ASCII on C_EBCDIC on i32.add C_IBM on i32.add 1 i32.gt_s if badop 0 2 die end
+	C_ASCII on if
+		256 alloc =intab
+		0 =i
+		for i 256 do intab ebcdic i i32.add i32.load8_u i32.add i i32.store8 end
+		cbs if conv 1 C_UNBLOCK i32.shl i32.or =conv end
+	end
+	C_EBCDIC on C_IBM on i32.or if
+		ebcdic =outtab
+		C_IBM on if
+			outtab 95 i32.store8 offset=0x5e
+			outtab 161 i32.store8 offset=0x7e
+			outtab 154 i32.store8 offset=0xcb
+			outtab 173 i32.store8 offset=0xd5
+			outtab 189 i32.store8 offset=0xe5
+		end
+		cbs if conv 1 C_BLOCK i32.shl i32.or =conv end
+	end
+	conv 3 i32.and 3 i32.eq if badop 0 2 die end
 	# bs= with only these conversions writes each block as read
 	conv 1 C_NOERROR i32.shl 1 C_NOTRUNC i32.shl i32.or 1 C_SYNC i32.shl i32.or -1 i32.xor i32.and i32.eqz bs 0 i32.ne i32.and =t
 	ibs alloc =ibuf
@@ -166,13 +208,14 @@ func main
 	inname if inname openin :=fd -1 i32.eq if 1 proc_exit end end
 	1 =out
 	outname if
-		CWD 1 outname outname strlen C_NOTRUNC on if -> i32 1 else 9 end
+		CWD 1 outname outname strlen 1
 		i64.const 64 i64.const 0 0 8 path_open :=e
 		if outname e fail 1 proc_exit end
 		8 i32.load =out
-		seek i64.eqz i32.eqz if
-			out seek obs i64.extend_i32_u i64.mul 0 NUMBUF fd_seek drop
-		end
+		seek obs i64.extend_i32_u i64.mul =v
+		# only a regular file can be cut: others say no, & that's fine
+		C_NOTRUNC on i32.eqz if out v fd_filestat_set_size drop end
+		v i64.eqz i32.eqz if out v 0 NUMBUF fd_seek drop end
 	end
 	# skip: seek a file, read past anything else
 	skip i64.eqz i32.eqz if
@@ -203,6 +246,10 @@ func main
 		C_SYNC on n ibs i32.lt_s i32.and if
 			ibuf n i32.add conv 3 i32.and if -> i32 ' ' else 0 end ibs n i32.sub memory.fill
 			ibs =n
+		end
+		intab if
+			0 =i
+			for i n do ibuf i i32.add intab ibuf i i32.add i32.load8_u i32.add i32.load8_u i32.store8 end
 		end
 		C_SWAB on if
 			0 =i

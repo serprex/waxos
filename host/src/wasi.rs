@@ -5,10 +5,11 @@
 // The waxos module adds what WASI lacks: spawn, wait, pipe & chdir for a shell, & making
 // modules at run time for compilers & for shims that run a language runtime, see CONSOLIDATE.md
 use crate::Exit;
-use crate::proc::{End, In, Out, Stdio};
+use crate::proc::{End, In, Out, Stdio, Times};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -33,16 +34,18 @@ struct Wasi {
 	env: Vec<String>,
 	// the current dir, always a whole path
 	cwd: PathBuf,
+	// the permission bits new files leave out
+	umask: u32,
 	pid: i32,
 	fds: Vec<Option<Fd>>,
 	// the program's exported memory, set once it's made
 	mem: Option<Memory>,
-	// commands it started: each sends its pid & status on tx when it ends.
+	// commands it started: each sends its pid, status & times on tx when it ends.
 	// live are those not waited for yet, done those that ended but weren't waited for
-	tx: Sender<(i32, i32)>,
-	rx: Receiver<(i32, i32)>,
+	tx: Sender<(i32, i32, Times)>,
+	rx: Receiver<(i32, i32, Times)>,
 	live: BTreeSet<i32>,
-	done: BTreeMap<i32, i32>,
+	done: BTreeMap<i32, (i32, Times)>,
 	// modules, their errors & instances made with waxos calls. Handle h is objs[h - 1]
 	objs: Vec<Option<Obj>>,
 	// the system's imports
@@ -618,6 +621,7 @@ fn linker(engine: &Engine) -> Result<Linker<Wasi>> {
 					.create(of & 1 != 0 && of & 4 == 0)
 					.create_new(of & 5 == 5)
 					.truncate(of & 8 != 0)
+					.mode(0o666 & !c.data().umask)
 					.open(&path);
 				match r {
 					Ok(f) => Fd::File(Arc::new(Mutex::new(f))),
@@ -667,15 +671,16 @@ fn linker(engine: &Engine) -> Result<Linker<Wasi>> {
 		put32(&mut c, res, out.len() as u32)?;
 		Ok(0)
 	})?;
-	let simple: [(&str, fn(PathBuf) -> std::io::Result<()>); 3] = [
-		("path_create_directory", |p| std::fs::create_dir(p)),
-		("path_unlink_file", |p| std::fs::remove_file(p)),
-		("path_remove_directory", |p| std::fs::remove_dir(p)),
+	// each gets the path & the umask
+	let simple: [(&str, fn(PathBuf, u32) -> std::io::Result<()>); 3] = [
+		("path_create_directory", |p, um| std::fs::DirBuilder::new().mode(0o777 & !um).create(p)),
+		("path_unlink_file", |p, _| std::fs::remove_file(p)),
+		("path_remove_directory", |p, _| std::fs::remove_dir(p)),
 	];
 	for (name, f) in simple {
 		l.func_wrap(m, name, move |mut c: Caller<Wasi>, dir: i32, p: i32, n: i32| {
 			match path(&mut c, dir, p, n)? {
-				Ok(p) => Ok(f(p).map_or_else(|e| errno(&e), |_| 0)),
+				Ok(p) => Ok(f(p, c.data().umask).map_or_else(|e| errno(&e), |_| 0)),
 				Err(e) => Ok(e),
 			}
 		})?;
@@ -818,8 +823,8 @@ fn start(c: &mut Caller<Wasi>, argv: i32, len: i32, env: Vec<String>, fds: i32, 
 	}
 	let pid = crate::proc::next_pid();
 	let tx = w.tx.clone();
-	let cx = crate::proc::Ctx { env, cwd: w.cwd.clone(), pid };
-	if crate::proc::spawn(words, Stdio(i, o, e), cx, move |code| { let _ = tx.send((pid, code)); }).is_err() {
+	let cx = crate::proc::Ctx { env, cwd: w.cwd.clone(), pid, umask: w.umask };
+	if crate::proc::spawn(words, Stdio(i, o, e), cx, move |code, t| { let _ = tx.send((pid, code, t)); }).is_err() {
 		return Ok(11); // EAGAIN
 	}
 	c.data_mut().live.insert(pid);
@@ -855,7 +860,8 @@ fn waxos(l: &mut Linker<Wasi>) -> Result<()> {
 			let w = c.data_mut();
 			let hit = if pid < 0 { w.done.keys().next().copied() } else { w.done.contains_key(&pid).then_some(pid) };
 			if let Some(p) = hit {
-				let st = w.done.remove(&p).unwrap();
+				let (st, t) = w.done.remove(&p).unwrap();
+				crate::proc::add_kids(t);
 				w.live.remove(&p);
 				put32(&mut c, res, p as u32)?;
 				put32(&mut c, res + 4, st as u32)?;
@@ -866,8 +872,8 @@ fn waxos(l: &mut Linker<Wasi>) -> Result<()> {
 			}
 			let got = if nohang != 0 { w.rx.try_recv().ok() } else { w.rx.recv().ok() };
 			match got {
-				Some((p, st)) => {
-					w.done.insert(p, st);
+				Some((p, st, t)) => {
+					w.done.insert(p, (st, t));
 				}
 				None => {
 					put32(&mut c, res, 0)?;
@@ -875,6 +881,15 @@ fn waxos(l: &mut Linker<Wasi>) -> Result<()> {
 				}
 			}
 		}
+	})?;
+	// times(res): puts 4 u64s at res, CPU times in ns: ours in user code, ours in the system,
+	// & the same two for the commands we waited for, with those they waited for
+	l.func_wrap(m, "times", |mut c: Caller<Wasi>, res: i32| {
+		let (t, k) = crate::proc::times();
+		for (i, v) in t.into_iter().chain(k).enumerate() {
+			put64(&mut c, res + i as i32 * 8, v)?;
+		}
+		Ok(0)
 	})?;
 	// pipe(res): puts a pipe's read fd at res & its write fd at res+4
 	l.func_wrap(m, "pipe", |mut c: Caller<Wasi>, res: i32| {
@@ -1073,12 +1088,20 @@ fn waxos_fs(l: &mut Linker<Wasi>) -> Result<()> {
 		let r = if follow != 0 { std::os::unix::fs::chown(a, u, g) } else { std::os::unix::fs::lchown(a, u, g) };
 		Ok(r.map_or_else(|e| errno(&e), |_| 0))
 	})?;
-	// umask(mask): sets the bits new files leave out, giving the old ones. Shared by all commands for now
-	l.func_wrap(m, "umask", |mask: i32| unsafe { libc::umask(mask as libc::mode_t & 0o777) as i32 })?;
+	// umask(mask): sets the bits new files leave out, giving the old ones. Each command has its own,
+	// which starts as that of the command that ran it
+	l.func_wrap(m, "umask", |mut c: Caller<Wasi>, mask: i32| std::mem::replace(&mut c.data_mut().umask, mask as u32 & 0o777) as i32)?;
 	// mkfifo(path, len, mode): makes a fifo, its mode less the umask
 	l.func_wrap(m, "mkfifo", |mut c: Caller<Wasi>, p: i32, n: i32, mode: i32| {
 		let a = cpath(&wpath(&mut c, p, n)?);
+		let mode = mode as u32 & !c.data().umask;
 		Ok(libc_errno(unsafe { libc::mkfifo(a.as_ptr(), mode as libc::mode_t) }))
+	})?;
+	// mknod(path, len, mode, rdev): makes a device file. mode has its kind, S_IFCHR or S_IFBLK, & is less the umask
+	l.func_wrap(m, "mknod", |mut c: Caller<Wasi>, p: i32, n: i32, mode: i32, rdev: i64| {
+		let a = cpath(&wpath(&mut c, p, n)?);
+		let mode = mode as u32 & !c.data().umask;
+		Ok(libc_errno(unsafe { libc::mknod(a.as_ptr(), mode as libc::mode_t, rdev as libc::dev_t) }))
 	})?;
 	// statvfs(path, len, res): the file system path is on, at res as u64s: block size, blocks, free
 	// blocks, free blocks for users, inodes, free inodes
@@ -1256,6 +1279,7 @@ pub fn run(engine: &Engine, file: &PathBuf, args: &[String]) -> Result<i32> {
 		args: args.to_vec(),
 		env: cx.env,
 		cwd: cx.cwd,
+		umask: cx.umask,
 		pid: cx.pid,
 		fds: vec![Some(Fd::In), Some(Fd::Out), Some(Fd::Err), Some(Fd::Pre(".")), Some(Fd::Pre("/"))],
 		mem: None,

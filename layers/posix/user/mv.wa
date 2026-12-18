@@ -1,40 +1,61 @@
 # mv [-if] source target, or mv [-if] source .. dir: renames each source to target, or into dir
 # with its last name. -i asks before replacing a file, -f doesn't (the last given counts).
-# Between file systems a regular file is copied & removed; a dir there isn't moved
-include "../lib/fs.wa"
+# Between file systems it copies source with its mode, owner & times, & then removes it. When some of it
+# can't be copied, all of source stays
+include "../lib/copy.wa"
 
 data spec "if\0"
 data m_use "usage: mv [-if] source target, or mv [-if] source .. dir\0"
 data m_notdir "not a dir: \0"
-data m_same "same file: \0"
-data q_over "replace \0"
 
-global inter mut i32
+# removes p & all in it
+func rmtree p:i32
+	local e:i32 list:i32 i:i32
+	p 0 stat :=e if p e ffail return end
+	ST isdir i32.eqz if p unlink :=e if p e ffail end return end
+	p dirnames :=list i32.eqz if p 8 i32.load ffail return end
+	1 =i
+	while i list i32.load i32.le_s do
+		p list i 4 i32.mul i32.add i32.load join rmtree
+		inc i
+	end
+	p rmdir :=e if p e ffail end
+end
 
 func mv src:i32 dst:i32
-	local e:i32 m:i32
+	local e:i32 st:i32 d:i32
 	src 0 stat :=e if src e ffail return end
-	ST i32.load offset=16 =m
-	ST2 ST 72 memory.copy
+	ST isdir =d
+	ST2 ST 80 memory.copy
 	dst 0 stat i32.eqz if
 		ST2 ST samefile if m_same warn 2 src puts 2 newline 1 =status return end
 		inter if q_over dst ask i32.eqz if return end end
 	end
 	src dst rename :=e
 	i32.eqz if return end
-	# another file system: a regular file is copied
-	e 75 i32.ne m S_IFMT i32.and S_IFREG i32.ne i32.or if src e ffail return end
-	dst 0 stat i32.eqz if dst unlink drop end
-	src dst copyfile :=e if dst e ffail return end
-	dst m 4095 i32.and chmod drop
-	dst ST2 i64.load offset=40 ST2 i64.load offset=48 5 1 utimes drop
-	dst dst strlen ST2 i32.load offset=24 ST2 i32.load offset=28 1 wchown drop
-	src unlink :=e if src e ffail end
+	e 75 i32.ne if src e ffail return end
+	# another file system: what's at dst goes first. A dir there must be empty, & only a dir can take its place
+	dst 0 stat i32.eqz if
+		ST isdir =e
+		d e i32.ne if dst d if -> i32 54 else 31 end ffail return end
+		e if -> i32 dst rmdir else dst unlink end :=e
+		if dst e ffail return end
+	end
+	status =st
+	0 =status
+	1 =rec
+	1 =pres
+	'P' =walk
+	MADE 0 80 memory.fill
+	src dst 1 copy
+	status i32.eqz if src rmtree end
+	st status i32.or =status
 end
 
 func main
 	local c:i32 t:i32 dir:i32
 	init
+	getumask =mask
 	loop $o
 		spec getopt :=c
 		-1 i32.ne if c 'i' i32.eq =inter br $o end

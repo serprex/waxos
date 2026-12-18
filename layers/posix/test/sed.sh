@@ -39,3 +39,41 @@ ok 0 'one\n' sed -f script -e 1q s.txt
 bad 1 '' sed 'k' s.txt
 bad 1 '' sed 'b nolabel' s.txt
 bad 1 '' sed '{p' s.txt
+# back-references, i, & what the delimiter can be
+printf 'abab cdcd\nxy\n' | ok 0 '<ab> <cd>\nxy\n' sed 's/\(..\)\1/<\1>/g'
+printf 'aabb\n' | ok 0 '[a][b]\n' sed -E 's/(.)\1/[\1]/g'
+printf 'abba\nabab\n' | ok 0 'abba\n' sed -n '/\(.\)\(.\)\2\1/p'
+printf 'Foo fOO\n' | ok 0 'x x\n' sed 's/foo/x/gi'
+printf 'a|b\n' | ok 0 'a-b\n' sed 's|a\|b|a-b|'
+printf 'a,b\n' | ok 0 'a;b\n' sed 's,\,,;,'
+printf 'a/b\n' | ok 0 'a-b\n' sed 's/[/]/-/'
+printf 'a&b\n' | ok 0 'a&&b\n' sed 's/&/\&&/'
+printf 'ab\n' | ok 0 'a\nb\n' sed 's/b/\
+b/'
+printf 'a\nb\n' | ok 0 'b a\n' sed -n '1h;2{G;s/\n/ /;p;}'
+printf '1\n2\n3\n' | ok 0 '1\n2\n3\n' sed '$!N;1!P;D'
+printf 'x1\nx2\nx3\n' | ok 0 'x2\nx3\n!\n' sed '$!{h;d;};x;G;a\
+!'
+printf 'a b\n' | ok 0 'a\\\nb\n' sed 'y/ /\n/;s/\n/\\&/'
+printf 'a/b\\\n' | ok 0 'a\\b/\n' sed 'y/\/\\/\\\//'
+printf 'a\nb\n' | ok 0 'a\n!\nb\n!\n' sed 'a !'
+printf '1\n2\n3\n4\n' | ok 0 '1\n4\n' sed '2,/3/d'
+printf '1\n2\n3\n4\n' | ok 0 '1\n3\n4\n' sed '2,1d'
+printf '1\n2\n3\n4\n' | ok 0 '1\n2\n3\n4\n' sed ':a;N;$!ba'
+printf 'ab\n' | ok 0 'ab$\n' sed -n 'l'
+printf 'x\n' | ok 0 'x\nx\n' sed 'w /dev/stdout'
+printf 'no newline' | ok 0 'no newline\n' sed ''
+: >none
+ok 0 '' sed p none
+ok 0 'one\n' sed 1q s.txt nosuch
+bad 1 'one\ntwo\nthree\nfour\n' sed '' nosuch s.txt
+ok 0 'one\ntwo\nthree\nfour\none\n' sed 5q s.txt s.txt
+ok 0 '8\n' sed -n '$=' s.txt s.txt
+ok 0 'X\n' sed -n '/nomatch/!{s/.*/X/;p;q;}' s.txt
+bad 1 '' sed 's/a/b' s.txt
+bad 1 '' sed 's/a/b/0' s.txt
+bad 1 '' sed 'y/ab/c/' s.txt
+bad 1 '' sed 's/\(a/b/' s.txt
+bad 1 '' sed '//p' s.txt
+bad 1 '' sed 'pp' s.txt
+bad 1 '' sed '1p}' s.txt

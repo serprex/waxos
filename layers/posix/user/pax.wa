@@ -1,8 +1,8 @@
 # pax: archives. Lists by default; -r reads (extracts), -w writes, -r -w copies into a dir.
-#   pax [-cdnv] [-H|-L] [-f archive] [pattern ..]
-#   pax -r [-cdiknuv] [-H|-L] [-f archive] [-o options] [-p string] [pattern ..]
-#   pax -w [-dituvX] [-H|-L] [-b blocksize] [[-a] -f archive] [-o options] [-x format] [file ..]
-#   pax -r -w [-diklntuvX] [-H|-L] [-o options] [-p string] [file ..] directory
+#   pax [-cdnv] [-H|-L] [-f archive] [-o options] [-s replstr].. [pattern ..]
+#   pax -r [-cdiknuv] [-H|-L] [-f archive] [-o options] [-p string] [-s replstr].. [pattern ..]
+#   pax -w [-dituvX] [-H|-L] [-b blocksize] [[-a] -f archive] [-o options] [-s replstr].. [-x format] [file ..]
+#   pax -r -w [-diklntuvX] [-H|-L] [-o options] [-p string] [-s replstr].. [file ..] directory
 # Formats: ustar, pax (ustar, with extended headers for names, links & sizes too big for it; the
 # default) & cpio (the odc one). Reading tells which it is.
 #   -f the archive, else stdin or stdout     -a add to the end of the archive
@@ -17,34 +17,58 @@
 #   -t is taken & does nothing: access times aren't changed by reading
 # With -w & no file operands, the names come from stdin, one a line. A pattern matching a dir
 # takes all below it. Patterns are shell patterns (see ../lib/fnmatch.wa).
-# Left out: -i (renaming as asked), -s (needs regular expressions) & -o's options, which are taken
-# & ignored. Device files aren't written or made
-include "../lib/fs.wa"
-include "../../base/fnmatch.wa"
+#   -s /old/new/[gpsS]  changes names as ed's s does. The first -s that matches a name is the one used, & a
+#      name that becomes empty is left out. p shows it, S does what symlinks hold too
+#   -i asks on /dev/tty for each name: an empty line leaves it out, . keeps its name, else it's the new name
+#   -o  for -x pax: delete=pattern exthdr.name=string globexthdr.name=string linkdata times, & keyword=value
+#       or keyword:=value for an extended header's keywords. listopt=format says how to list
+# invalid= is checked but changes nothing, as any bytes will do in a name here
+include "../lib/sub.wa"
+include "../lib/date.wa"
+include "../lib/format.wa"
 
-data spec "rwacdiklnstuvXHLb:f:o:p:s:x:\0"
-data m_use "usage: pax [-r] [-w] [-acdiklntuvXHL] [-b blocksize] [-f archive] [-p string] [-x format] [file|pattern ..]\0"
+import func getpid "waxos" "getpid" -> i32
+
+data spec "rwacdiklntuvXHLb:f:o:p:s:x:\0"
+data m_use "usage: pax [-r] [-w] [-acdiklntuvXHL] [-b blocksize] [-f archive] [-o options] [-p string] [-s replstr] [-x format] [file|pattern ..]\0"
 data m_ustar "ustar\0"
 data m_pax "pax\0"
 data m_cpio "cpio\0"
 data m_fmt "unknown format: \0"
-data m_notdone "not done in waxos: -\0"
 data m_bad "not an archive, or a broken one\0"
 data m_long "too long for ustar: \0"
-data m_nodev "device files aren't made: \0"
 data m_trailer "TRAILER!!!\0"
 data m_magic "070707\0"
-data m_paxh "PaxHeaders/\0"
+data m_exthdr "%d/PaxHeaders.%p/%f\0"
+data m_tmpdir "TMPDIR=\0"
+data m_tmp "/tmp\0"
+data m_globhdr "/GlobalHead.%p.%n\0"
 data k_path "path\0"
 data k_link "linkpath\0"
 data k_size "size\0"
 data k_mtime "mtime\0"
+data k_atime "atime\0"
+data k_uid "uid\0"
+data k_gid "gid\0"
+data k_uname "uname\0"
+data k_gname "gname\0"
 data m_arrow " -> \0"
 data m_eqeq " == \0"
 data m_block "bad block size: \0"
 data m_lnk "link to \0"
 data m_cpiolong "cpio can't hold: \0"
-data months "JanFebMarAprMayJunJulAugSepOctNovDec"
+data d_old "%b %e  %Y\0"
+data d_new "%b %e %H:%M\0"
+data m_list "%b %e %H:%M %Y\0"
+data m_subst "bad -s: \0"
+data m_opt "bad -o: \0"
+data m_to " >> \0"
+data m_tty "/dev/tty\0"
+data m_ask "name for \0"
+data m_notty "can't ask on /dev/tty\0"
+# -o's keywords that aren't an extended header's
+data opts "delete\0exthdr.name\0globexthdr.name\0invalid\0linkdata\0listopt\0times\0\0"
+data invals "binary\0bypass\0rename\0UTF-8\0write\0\0"
 
 global rflag mut i32
 global wflag mut i32
@@ -77,6 +101,25 @@ global todir mut i32
 global todirst mut i32
 # bytes written, to pad the archive to a block
 global written mut i64
+# -s: a buf of SUBSZ byte entries, the regex, the new text & whether it has g, p & S
+const SUBSZ 20
+global subs mut i32
+global namebuf mut i32
+global iflag mut i32
+global tty mut i32
+# -o: patterns for delete, the names of extended headers, listopt's format & whether linkdata & times were there
+global deletes mut i32
+global exthdr mut i32
+global globhdr mut i32
+global listopt mut i32
+global linkdata mut i32
+global times mut i32
+# extended headers' keywords & values, bufs of pairs of pointers to text. In the order they count, the last
+# most: -o's with =, the archive's global ones, the member's & -o's with :=
+global recs_og mut i32
+global recs_g mut i32
+global recs_x mut i32
+global recs_ox mut i32
 # hard links seen: dev ino i64s & the first name, 24 bytes each
 global links mut i32
 global nlinks mut i32
@@ -96,6 +139,13 @@ global e_gname mut i32
 global e_dev mut i32
 global e_ino mut i32
 global e_nlink mut i32
+# a device file's number
+global e_rdev mut i64
+# the times in ns; the access time is -1 when the archive has none
+global e_mns mut i64
+global e_ans mut i64
+# the header of the member being read, 0 for cpio
+global e_head mut i32
 # its kind, as ustar's type: '0' file, '1' hard link, '2' symlink, '3' & '4' devices, '5' dir, '6' fifo
 global e_type mut i32
 
@@ -181,9 +231,10 @@ end
 # Reads the member at p of the n byte archive at a into e_*: gives where the next is, 0 at the end,
 # -1 when it's bad
 func member a:i32 n:i32 p:i32 -> i32
-	local h:i32 k:i32 sz:i64 xp:i32 xn:i32 q:i32 gname:i32 glink:i32
+	local h:i32 k:i32 sz:i64 q:i32 gname:i32 glink:i32
 	0 =e_link
-	0 =xp
+	i64.const 0 =e_rdev
+	recs_x bclear
 	loop $again
 		p 512 i32.add n i32.gt_u if p n i32.ge_u if -> i32 0 else -1 end return end
 		a p i32.add =h
@@ -193,9 +244,9 @@ func member a:i32 n:i32 p:i32 -> i32
 		h 124 i32.add 12 oct =sz
 		h i32.load8_u offset=156 =k
 		k 'x' i32.eq k 'g' i32.eq i32.or if
-			# an extended header: its records go to the next member; g's are taken the same way
-			h 512 i32.add =xp
-			sz i32.wrap_i64 =xn
+			# an extended header: x's records are for the next member, g's for all after it
+			p 512 i32.add sz i32.wrap_i64 i32.add n i32.gt_u if -1 return end
+			h 512 i32.add sz i32.wrap_i64 k 'x' i32.eq if -> i32 recs_x else recs_g end records
 			p 512 i32.add sz i32.wrap_i64 511 i32.add -512 i32.and i32.add =p
 			br $again
 		end
@@ -234,41 +285,204 @@ func member a:i32 n:i32 p:i32 -> i32
 		e_gname h 297 i32.add 32 memory.copy
 		gname if gname =e_name end
 		glink if glink =e_link end
-		xp if xp xn records end
+		oneof k { '3' '4' } if h 329 i32.add 8 oct h 337 i32.add 8 oct mkdev =e_rdev end
+		h =e_head
+		extended
 		h 512 i32.add =e_data
 		p 512 i32.add e_size i32.wrap_i64 511 i32.add -512 i32.and i32.add :=q
 		n i32.gt_u if -1 return end
-		# only files have data
-		k '0' i32.eq k '7' i32.eq i32.or i32.eqz if i64.const 0 =e_size end
+		# only files have data, & hard links with -o linkdata
+		oneof k { '0' '1' '7' } i32.eqz if i64.const 0 =e_size end
 		k '7' i32.eq if '0' =e_type end
 		q return
 	end
 	-1
 end
 
-# takes a pax extended header's "len key=value\n" records into e_*
-func records p:i32 n:i32
-	local stop:i32 len:i32 k:i32 v:i32 ve:i32 s:i32
+# adds a pax extended header's "len key=value\n" records to the list
+func records p:i32 n:i32 list:i32
+	local stop:i32 len:i32 k:i32 v:i32 ve:i32 s:i32 key:i32
 	p n i32.add =stop
-	while p stop i32.lt_u do
+	while $l p stop i32.lt_u do
 		0 =len
 		p =k
-		while k i32.load8_u '0' i32.sub 10 i32.lt_u do len 10 i32.mul k i32.load8_u '0' i32.sub i32.add =len inc k end
-		len i32.eqz if return end
+		while k i32.load8_u isdigit len 100000000 i32.lt_u i32.and do len 10 i32.mul k i32.load8_u '0' i32.sub i32.add =len inc k end
+		len i32.eqz p len i32.add stop i32.gt_u i32.or if return end
 		inc k
 		k =v
-		while v i32.load8_u '=' i32.ne v p len i32.add i32.lt_u i32.and do inc v end
-		v 0 i32.store8
-		inc v
+		while v p len i32.add i32.lt_u if -> i32 v i32.load8_u '=' i32.ne else 0 end do inc v end
 		p len i32.add 1 i32.sub =ve
+		v ve i32.ge_u if return end
+		v k i32.sub 1 i32.add alloc =key
+		key k v k i32.sub memory.copy
+		inc v
 		ve v i32.sub 1 i32.add alloc =s
 		s v ve v i32.sub memory.copy
-		k k_path streq if s =e_name end
-		k k_link streq if s =e_link end
-		k k_size streq if s num =e_size end
-		k k_mtime streq if s num =e_mtime end
 		p len i32.add =p
+		key deleted br_if $l
+		list key s addrec
 	end
+end
+
+func addrec list:i32 key:i32 val:i32
+	NUMBUF key i32.store
+	NUMBUF val i32.store offset=4
+	list NUMBUF 8 bput
+end
+
+# whether -o delete= says to leave keyword key out
+func deleted key:i32 -> i32
+	local i:i32
+	for i deletes blen 4 i32.div_u do
+		deletes bptr i 4 i32.mul i32.add i32.load key fnmatch if 1 return end
+	end
+	0
+end
+
+# the last value for key in the list, 0 for none
+func findrec list:i32 key:i32 -> i32
+	local i:i32 q:i32
+	list blen 8 i32.div_u =i
+	while i do
+		dec i
+		list bptr i 8 i32.mul i32.add =q
+		q i32.load key streq if q i32.load offset=4 return end
+	end
+	0
+end
+
+# what the extended headers & -o say key is, or 0. An empty value is as none
+func xval key:i32 -> i32
+	local v:i32
+	recs_ox key findrec :=v i32.eqz if
+		recs_x key findrec :=v i32.eqz if
+			recs_g key findrec :=v i32.eqz if recs_og key findrec =v end
+		end
+	end
+	v if v i32.load8_u i32.eqz if 0 =v end end
+	v
+end
+
+# the seconds in text s, with a fraction, as ns
+func timens s:i32 -> i64
+	local t:i64 f:i64 neg:i32
+	s i32.load8_u '-' i32.eq =neg
+	s num i64.const 1000000000 i64.mul =t
+	numend =s
+	s i32.load8_u '.' i32.eq if
+		inc s
+		i64.const 100000000 =f
+		while s i32.load8_u isdigit do
+			s i32.load8_u '0' i32.sub i64.extend_i32_u f i64.mul neg if -> i64 i64.const -1 else i64.const 1 end i64.mul t i64.add =t
+			f i64.const 10 i64.div_u =f
+			inc s
+		end
+	end
+	t
+end
+
+# puts what the extended headers & -o say in e_*
+func extended
+	local s:i32
+	e_mtime i64.const 1000000000 i64.mul =e_mns
+	i64.const -1 =e_ans
+	k_path xval :=s if s =e_name end
+	k_link xval :=s if s =e_link end
+	k_size xval :=s if s num =e_size end
+	k_uid xval :=s if s num i32.wrap_i64 =e_uid end
+	k_gid xval :=s if s num i32.wrap_i64 =e_gid end
+	k_uname xval :=s if s =e_uname end
+	k_gname xval :=s if s =e_gname end
+	k_mtime xval :=s if s timens =e_mns e_mns i64.const 1000000000 i64.div_s =e_mtime end
+	k_atime xval :=s if s timens =e_ans end
+end
+
+# device numbers, as Linux has them in a stat
+func mkdev maj:i64 min:i64 -> i64
+	maj i64.const 4095 i64.and i64.const 8 i64.shl min i64.const 255 i64.and i64.or
+	min i64.const -256 i64.and i64.const 12 i64.shl i64.or
+	maj i64.const -4096 i64.and i64.const 32 i64.shl i64.or
+end
+func major d:i64 -> i64 d i64.const 8 i64.shr_u i64.const 4095 i64.and d i64.const 32 i64.shr_u i64.const -4096 i64.and i64.or end
+func minor d:i64 -> i64 d i64.const 255 i64.and d i64.const 12 i64.shr_u i64.const 4294967040 i64.and i64.or end
+
+# Names as -s & -i change them
+
+# reads -s's /old/new/flags
+func addsubst s:i32
+	local q:i32 d:i32 c:i32
+	SUBSZ alloc =q
+	s i32.load8_u :=d
+	i32.eqz if m_subst s 2 die end
+	s 1 i32.add d 1 redelim 0 bre :=c
+	i32.eqz if reerr 0 2 die end
+	q c i32.store
+	dlend i32.load8_u d i32.ne if m_subst s 2 die end
+	q dlend 1 i32.add d repdelim i32.store offset=4
+	dlend i32.load8_u d i32.ne if m_subst s 2 die end
+	dlend 1 i32.add =dlend
+	while dlend i32.load8_u :=c do
+		c 'g' i32.eq if q 1 i32.store offset=8
+		else c 'p' i32.eq then q 1 i32.store offset=12
+		else c 'S' i32.eq then q 1 i32.store offset=16
+		else c 's' i32.eq then q 0 i32.store offset=16
+		else m_subst s 2 die end
+		dlend 1 i32.add =dlend
+	end
+	subs q SUBSZ bput
+end
+
+# what -s makes of name, which may be "". With link it's what a symlink holds, for those with S
+func subname name:i32 link:i32 -> i32
+	local i:i32 q:i32
+	for $l i subs blen SUBSZ i32.div_u do
+		subs bptr i SUBSZ i32.mul i32.add =q
+		link if q i32.load offset=16 i32.eqz br_if $l end
+		q i32.load name name strlen q i32.load offset=4 1 q i32.load offset=8 namebuf subst i32.eqz br_if $l
+		namebuf btext =i
+		q i32.load offset=12 if flush 2 name puts 2 m_to puts 2 i puts 2 newline end
+		i return
+	end
+	name
+end
+
+# for -i: the new name for name, "" to leave it out
+func askname name:i32 -> i32
+	local n:i32 c:i32
+	tty i32.eqz if
+		CWD 1 m_tty m_tty strlen 0 i64.const 66 i64.const 0 0 8 path_open if m_notty 0 1 die end
+		8 i32.load =tty
+	end
+	flush
+	tty m_ask puts tty name puts tty qmark 2 write drop
+	namebuf bclear
+	loop $l
+		0 NUMBUF i32.store
+		4 1 i32.store
+		tty 0 1 8 fd_read 8 i32.load i32.eqz i32.or if m_notty 0 1 die end
+		NUMBUF i32.load8_u :=c
+		10 i32.ne if namebuf c bputc br $l end
+	end
+	# blanks alone are as an empty line
+	namebuf btext =n
+	n =c
+	while c i32.load8_u ' ' i32.eq c i32.load8_u 9 i32.eq i32.or do inc c end
+	c i32.load8_u i32.eqz if c return end
+	n dot streq if name return end
+	n
+end
+
+# puts -s's & -i's new names in e_*. Gives 0 when the member is to be left out
+func renamed -> i32
+	e_name 0 subname =e_name
+	e_name i32.load8_u i32.eqz if 0 return end
+	e_link if
+		# what a hard link links to was renamed in the same way
+		e_type '1' i32.eq if e_link 0 subname =e_link
+		else e_link 1 subname =e_link end
+	end
+	iflag if e_name askname =e_name end
+	e_name i32.load8_u 0 i32.ne
 end
 
 # the odc cpio member whose header is at h
@@ -281,6 +495,10 @@ func cpio h:i32 p:i32 a:i32 n:i32 -> i32
 	h 30 i32.add 6 oct i32.wrap_i64 =e_gid
 	h 36 i32.add 6 oct i32.wrap_i64 =e_nlink
 	h 48 i32.add 11 oct =e_mtime
+	e_mtime i64.const 1000000000 i64.mul =e_mns
+	i64.const -1 =e_ans
+	0 =e_head
+	0 =e_link
 	h 59 i32.add 6 oct i32.wrap_i64 =ns
 	h 65 i32.add 11 oct =e_size
 	p 76 i32.add ns i32.add e_size i32.wrap_i64 i32.add :=q
@@ -298,6 +516,7 @@ func cpio h:i32 p:i32 a:i32 n:i32 -> i32
 	m S_IFIFO i32.eq if '6' =e_type end
 	m S_IFCHR i32.eq if '3' =e_type end
 	m S_IFBLK i32.eq if '4' =e_type end
+	oneof e_type { '3' '4' } if h 42 i32.add 6 oct =e_rdev end
 	m S_IFLNK i32.eq if
 		'2' =e_type
 		e_size i32.wrap_i64 1 i32.add alloc =e_link
@@ -318,7 +537,8 @@ func kindchar t:i32 -> i32
 end
 
 func list
-	local s:i64 d:i64 r:i64
+	local s:i64
+	listopt if listfmt return end
 	vflag i32.eqz if e_name outs 10 putc return end
 	e_mode NUMBUF 32 i32.add modestr
 	NUMBUF 32 i32.add e_type kindchar i32.store8
@@ -329,20 +549,194 @@ func list
 	e_gname if -> i32 e_gname i32.load8_u else 0 end if e_gname outs else e_gid i64.extend_i32_u outnum end
 	' ' putc e_size 10 8 ' ' outu ' ' putc
 	e_mtime =s
-	s i64.const 86400 i64.div_s =d
-	s d i64.const 86400 i64.mul i64.sub =r
-	d civil
-	months cm i32.wrap_i64 1 i32.sub 3 i32.mul i32.add 3 putn
-	' ' putc cd 10 2 ' ' outu ' ' putc
-	s nowsec i64.const 15778476 i64.sub i64.gt_s s nowsec i64.const 3600 i64.add i64.le_s i32.and if
-		r i64.const 3600 i64.div_s 10 2 '0' outu ':' putc r i64.const 3600 i64.rem_s i64.const 60 i64.div_s 10 2 '0' outu
-	else
-		' ' putc cy 10 4 ' ' outu
-	end
+	namebuf bclear
+	s namebuf s nowsec i64.const 15778476 i64.sub i64.gt_s s nowsec i64.const 3600 i64.add i64.le_s i32.and if -> i32 d_new else d_old end strftime
+	namebuf bptr namebuf blen putn
 	' ' putc e_name outs
 	e_type '2' i32.eq if m_arrow outs e_link outs end
 	e_type '1' i32.eq if m_eqeq outs e_link outs end
 	10 putc
+end
+
+# the bits of e_mode for its kind, as cpio & stat have them
+func kindbits -> i32
+	e_type '5' i32.eq if S_IFDIR return end
+	e_type '2' i32.eq if S_IFLNK return end
+	e_type '6' i32.eq if S_IFIFO return end
+	e_type '3' i32.eq if S_IFCHR return end
+	e_type '4' i32.eq if S_IFBLK return end
+	S_IFREG
+end
+
+# fields that listopt can name, in this order
+data fields "name\0mode\0uid\0gid\0size\0mtime\0typeflag\0linkname\0uname\0gname\0devmajor\0devminor\0path\0linkpath\0atime\0prefix\0magic\0version\0chksum\0dev\0ino\0nlink\0rdev\0namesize\0filesize\0\0"
+
+# v as text, in new memory
+func numt v:i64 -> i32
+	local b:i32
+	buf =b
+	b v 1 '0' dt_num
+	b btext
+end
+
+# the n bytes of the header's field at off, in new memory
+func hfield off:i32 n:i32 -> i32
+	local s:i32
+	n 1 i32.add alloc =s
+	e_head if s e_head off i32.add n memory.copy end
+	s
+end
+
+# the value of listopt's field named by the n bytes at p, as text
+func field p:i32 n:i32 -> i32
+	local key:i32 l:i32 i:i32 s:i32 cp:i32
+	n 1 i32.add alloc =key
+	key p n memory.copy
+	fields =l
+	# c_ is how cpio's fields are named
+	key i32.load16_u 'c_' i32.eq if key 2 i32.add =key 1 =cp end
+	block $no
+		loop $l
+			l i32.load8_u i32.eqz br_if $no
+			l key streq i32.eqz if l l strlen i32.add 1 i32.add =l inc i br $l end
+		end
+		switch i
+		# the name as it is in the header
+		case 0 e_head i32.eqz if e_name return end 0 100 hfield return
+		# only cpio's mode has the kind of file in it
+		case 1 e_mode cp if -> i32 kindbits else 0 end i32.or i64.extend_i32_u numt return
+		case 2 e_uid i64.extend_i32_u numt return
+		case 3 e_gid i64.extend_i32_u numt return
+		case 4 case 24 e_size numt return
+		case 5 e_mtime numt return
+		case 6 2 alloc =s s e_type i32.store8 s return
+		case 7 case 13 e_link if -> i32 e_link else m_none end return
+		case 8 e_uname if -> i32 e_uname else m_none end return
+		case 9 e_gname if -> i32 e_gname else m_none end return
+		case 10 e_rdev major numt return
+		case 11 e_rdev minor numt return
+		case 12 e_name return
+		case 14 e_ans i64.const 0 i64.lt_s if m_none return end e_ans i64.const 1000000000 i64.div_s numt return
+		case 15 345 155 hfield return
+		case 16 e_head if -> i32 257 5 hfield else m_magic end return
+		case 17 263 2 hfield return
+		case 18 e_head i32.eqz if m_none return end e_head 148 i32.add 8 oct numt return
+		case 19 e_dev i64.extend_i32_u numt return
+		case 20 e_ino i64.extend_i32_u numt return
+		case 21 e_nlink i64.extend_i32_u numt return
+		case 22 e_rdev numt return
+		case 23 e_name strlen 1 i32.add i64.extend_i32_u numt return
+		end
+	end
+	key xval :=s
+	if -> i32 s else m_none end
+end
+
+# %F: the values of the , separated fields at p that aren't empty, with / between. With none it's the path
+func pathfields p:i32 n:i32 -> i32
+	local b:i32 k:i32 s:i32
+	n i32.eqz if e_name return end
+	buf =b
+	loop $l
+		0 =k
+		while k n i32.lt_s if -> i32 p k i32.add i32.load8_u ',' i32.ne else 0 end do inc k end
+		p k field =s
+		s i32.load8_u if
+			b blen if b '/' bputc end
+			b s s strlen bput
+		end
+		p k i32.add 1 i32.add =p
+		n k i32.sub 1 i32.sub :=n
+		0 i32.gt_s br_if $l
+	end
+	b btext
+end
+
+# writes the member as -o listopt= says
+func listfmt
+	local p:i32 c:i32 key:i32 klen:i32 sub:i32 o:i32 b:i32 s:i32
+	buf =o
+	buf =b
+	listopt =p
+	while $l p i32.load8_u :=c do
+		inc p
+		c '\\' i32.eq if o p fescape =p br $l end
+		c '%' i32.ne if o c bputc br $l end
+		p i32.load8_u '%' i32.eq if o '%' bputc inc p br $l end
+		0 =klen
+		0 =sub
+		p =key
+		# (keyword) or (keyword=subformat) goes before the conversion, on either side of the width
+		p listkey =klen
+		klen if dlend =p end
+		p fspec =p
+		klen i32.eqz if p =key p listkey =klen klen if dlend =p p i32.load8_u isletter i32.eqz if p fspec =p end end end
+		klen if
+			inc key
+			0 =s
+			while s klen i32.lt_s if -> i32 key s i32.add i32.load8_u '=' i32.ne else 0 end do inc s end
+			s klen i32.lt_s if
+				klen s i32.sub alloc =sub
+				sub key s i32.add 1 i32.add klen s i32.sub 1 i32.sub memory.copy
+				s =klen
+			end
+		end
+		p i32.load8_u :=c
+		i32.eqz if m_opt listopt 2 die end
+		inc p
+		b bclear
+		c 'T' i32.eq if
+			klen if -> i32 key klen field else k_mtime 5 field end =s
+			s i32.load8_u if s num b sub if -> i32 sub else m_list end strftime end
+			o b bptr b blen ftext
+			br $l
+		end
+		c 'M' i32.eq if
+			e_mode kindbits i32.or NUMBUF 32 i32.add modestr
+			b NUMBUF 32 i32.add 10 bput
+			o b bptr b blen ftext
+			br $l
+		end
+		c 'D' i32.eq if
+			oneof e_type { '3' '4' } if
+				b e_rdev major 1 '0' dt_num
+				b ',' bputc
+				b e_rdev minor 1 '0' dt_num
+			else
+				klen if o key klen field num 'u' fnum br $l end
+				b ' ' bputc
+			end
+			o b bptr b blen ftext
+			br $l
+		end
+		oneof c { 'F' 'L' } if
+			key klen pathfields =s
+			b s s strlen bput
+			c 'L' i32.eq e_type '2' i32.eq i32.and if
+				b m_arrow 4 bput
+				b e_link e_link strlen bput
+			end
+			o b bptr b blen ftext
+			br $l
+		end
+		klen if -> i32 key klen field else e_name end =s
+		c 's' i32.eq if o s s strlen ftext br $l end
+		c 'c' i32.eq if o s s i32.load8_u 0 i32.ne ftext br $l end
+		oneof c { 'd' 'i' 'o' 'u' 'x' 'X' } if o s num c fnum br $l end
+		m_opt listopt 2 die
+	end
+	o bline
+end
+
+# how long the (keyword) at p is, less its ( ), or 0 when there's none. dlend is past it
+func listkey p:i32 -> i32
+	local q:i32
+	p i32.load8_u '(' i32.ne if 0 return end
+	p =q
+	while q i32.load8_u 0 i32.ne q i32.load8_u ')' i32.ne i32.and do inc q end
+	q i32.load8_u i32.eqz if 0 return end
+	q 1 i32.add =dlend
+	q p i32.sub 1 i32.sub
 end
 
 # Making files
@@ -366,15 +760,22 @@ end
 
 # the mode, owner & times -p says to keep, for what was made at p
 func finish p:i32 isdir:i32 islink:i32
-	local fst:i32
+	local fst:i32 uid:i32 gid:i32
+	keepown if
+		# names count more than numbers, when we know them
+		e_uid =uid
+		e_gid =gid
+		e_uname if e_uname i32.load8_u if 0 e_uname 0 idlook :=fst 0 i32.ge_s if fst =uid end end end
+		e_gname if e_gname i32.load8_u if 1 e_gname 0 idlook :=fst 0 i32.ge_s if fst =gid end end end
+		p p strlen uid gid islink i32.eqz wchown :=fst
+		if p fst ffail end
+	end
 	islink i32.eqz if
 		p keepmode if -> i32 e_mode else e_mode mask -1 i32.xor i32.and 1023 i32.and end chmod drop
 	end
-	keepown if p p strlen e_uid e_gid islink i32.eqz wchown drop end
-	keepm if
-		keepa if -> i32 5 else 6 end =fst
-		p e_mtime i64.const 1000000000 i64.mul e_mtime i64.const 1000000000 i64.mul fst islink i32.eqz utimes drop
-	end
+	keepm if -> i32 4 else 0 end =fst
+	keepa e_ans i64.const 0 i64.ge_s i32.and if fst 1 i32.or =fst end
+	fst if p e_ans e_mns fst islink i32.eqz utimes drop end
 end
 
 # makes e_* at p, the data from n bytes at data, or copied from file src when it's not 0
@@ -395,15 +796,21 @@ func make p:i32 src:i32 -> i32
 		1 return
 	end
 	e_type '1' i32.eq if
-		e_link p 0 link :=e if p e ffail 0 return end
-		1 return
+		e_link p 0 link :=e
+		i32.eqz if 1 return end
+		# without what it links to, its own data will do
+		e_size i64.eqz src 0 i32.ne i32.or if p e ffail 0 return end
 	end
 	e_type '6' i32.eq if
 		p p strlen 384 wmkfifo :=e if p e ffail 0 return end
 		p 0 0 finish
 		1 return
 	end
-	e_type '3' i32.eq e_type '4' i32.eq i32.or if m_nodev warn 2 p puts 2 newline 1 =status 0 return end
+	oneof e_type { '3' '4' } if
+		p p strlen kindbits 384 i32.or e_rdev wmknod :=e if p e ffail 0 return end
+		p 0 0 finish
+		1 return
+	end
 	src if
 		lflag if src p 0 link i32.eqz if 1 return end end
 		src p copyfile :=e if p e ffail 0 return end
@@ -441,19 +848,7 @@ func seenlink st:i32 name:i32 -> i32
 	0
 end
 
-# v in decimal at p: gives how many digits
-func putdec p:i32 v:i64 -> i32
-	local n:i32 i:i32
-	v ndig =n
-	n =i
-	while i 0 i32.gt_s do
-		i 1 i32.sub =i
-		p i i32.add v i64.const 10 i64.rem_u i32.wrap_i64 '0' i32.add i32.store8
-		v i64.const 10 i64.div_u =v
-	end
-	n
-end
-
+# how many digits v has
 func ndig v:i64 -> i32
 	local n:i32
 	1 =n
@@ -468,29 +863,101 @@ func strncpy d:i32 s:i32 n:i32
 	d s k memory.copy
 end
 
-# writes a pax extended header with one record, "len key=value\n", for the member after it
-func xheader key:i32 val:i32
-	local h:i32 rec:i32 n:i32 m:i32 d:i32
+# adds a "len key=value\n" record to b
+func putrec b:i32 key:i32 val:i32
+	local n:i32 m:i32
 	key strlen val strlen i32.add 3 i32.add =n
 	n n i64.extend_i32_u ndig i32.add =m
 	n m i64.extend_i32_u ndig i32.add =m
-	m 1 i32.add alloc =rec
-	rec rec m i64.extend_i32_u putdec i32.add =d
-	d ' ' i32.store8
-	d 1 i32.add key key strlen memory.copy
-	d 1 i32.add key strlen i32.add =d
-	d '=' i32.store8
-	d 1 i32.add val val strlen memory.copy
-	d 1 i32.add val strlen i32.add 10 i32.store8
+	b m i64.extend_i32_u 1 '0' dt_num
+	b ' ' bputc
+	b key key strlen bput
+	b '=' bputc
+	b val val strlen bput
+	b 10 bputc
+end
+
+# a record pax makes itself, unless -o gives one or deletes it
+func autorec b:i32 key:i32 val:i32
+	recs_ox key findrec recs_og key findrec i32.or key deleted i32.or if return end
+	b key val putrec
+end
+
+# all the records in the list but those deleted
+func putrecs b:i32 list:i32
+	local i:i32 q:i32
+	for i list blen 8 i32.div_u do
+		list bptr i 8 i32.mul i32.add =q
+		q i32.load deleted i32.eqz if b q i32.load q i32.load offset=4 putrec end
+	end
+end
+
+# ns as seconds with a fraction, in new memory
+func nstext ns:i64 -> i32
+	local b:i32 s:i64
+	buf =b
+	ns i64.const 1000000000 i64.div_u =s
+	b s 1 '0' dt_num
+	ns i64.const 1000000000 i64.rem_u :=s
+	i64.eqz i32.eqz if b '.' bputc b s 9 '0' dt_num end
+	b btext
+end
+
+# an extended header's own name: fmt with %d %f %p %n %% in it filled in
+func hdrname fmt:i32 -> i32
+	local b:i32 c:i32 f:i32 k:i32
+	buf =b
+	e_name if e_name lastname =f end
+	while $l fmt i32.load8_u :=c do
+		inc fmt
+		c '%' i32.ne fmt i32.load8_u i32.eqz i32.or if b c bputc br $l end
+		fmt i32.load8_u =c
+		inc fmt
+		c 'd' i32.eq if
+			# the dir the name is in
+			e_name strlen =k
+			while k 1 i32.gt_s if -> i32 e_name k i32.add 1 i32.sub i32.load8_u '/' i32.eq else 0 end do dec k end
+			while k 0 i32.gt_s if -> i32 e_name k i32.add 1 i32.sub i32.load8_u '/' i32.ne else 0 end do dec k end
+			k 1 i32.gt_s if dec k end
+			k if b e_name k bput else b '.' bputc end
+		else c 'f' i32.eq then b f f strlen bput
+		else c 'p' i32.eq then b getpid i64.extend_i32_u 1 '0' dt_num
+		# there's only ever one global header, the first
+		else c 'n' i32.eq then b '1' bputc
+		else b c bputc end
+	end
+	b btext
+end
+
+# writes the records in b as an extended header of that type, named name
+func xheader b:i32 type:i32 name:i32
+	local h:i32
+	b blen i32.eqz if return end
 	512 alloc =h
-	h m_paxh 11 memory.copy
-	h 11 i32.add e_name lastname 88 strncpy
-	h m i64.extend_i32_u rest
-	h 'x' i32.store8 offset=156
+	h name 100 strncpy
+	h b blen i64.extend_i32_u rest
+	h type i32.store8 offset=156
 	h checksum
 	h 512 emit
-	rec m emit
-	512 m 511 i32.and i32.sub 511 i32.and zeros
+	b bptr b blen emit
+	512 b blen 511 i32.and i32.sub 511 i32.and zeros
+end
+
+# the archive's first member, from -o keyword=value
+func globalheader
+	local b:i32 s:i32
+	fmt 'x' i32.ne recs_og blen i32.eqz i32.or if return end
+	buf =b
+	b recs_og putrecs
+	globhdr i32.eqz if
+		m_tmpdir getenv =s
+		s if s i32.load8_u i32.eqz if 0 =s end end
+		s if -> i32 s else m_tmp end m_globhdr cat2 =globhdr
+	end
+	0 =e_name
+	420 =e_mode 0 =e_uid 0 =e_gid
+	nowsec =e_mtime
+	b 'g' globhdr hdrname xheader
 end
 
 # the fields of a ustar header at h but the names & type: mode, uid, gid, size, mtime & magic
@@ -499,6 +966,10 @@ func rest h:i32 size:i64
 	h 108 i32.add 7 e_uid i64.extend_i32_u putoct drop
 	h 116 i32.add 7 e_gid i64.extend_i32_u putoct drop
 	h 124 i32.add 11 size putoct drop
+	oneof e_type { '3' '4' } if
+		h 329 i32.add 7 e_rdev major putoct drop
+		h 337 i32.add 7 e_rdev minor putoct drop
+	end
 	h 136 i32.add 11 e_mtime putoct drop
 	h 257 i32.add m_ustar 6 memory.copy
 	h 263 i32.add '00' i32.store16
@@ -514,8 +985,10 @@ end
 
 # writes e_* as a ustar member, its data from file p
 func ustar p:i32
-	local h:i32 n:i32 i:i32 split:i32 big:i32
+	local h:i32 n:i32 i:i32 split:i32 big:i32 x:i32 data_:i32
 	512 alloc =h
+	buf =x
+	fmt 'x' i32.eq if x recs_ox putrecs end
 	e_name strlen =n
 	n 100 i32.le_s if
 		h e_name n memory.copy
@@ -532,31 +1005,40 @@ func ustar p:i32
 			h e_name split i32.add 1 i32.add n split i32.sub 1 i32.sub memory.copy
 		else
 			fmt 'x' i32.ne if m_long warn 2 e_name puts 2 newline 1 =status return end
-			k_path e_name xheader
+			x k_path e_name autorec
 			h e_name lastname 100 strncpy
 		end
 	end
 	e_link if
 		e_link strlen 100 i32.gt_s if
 			fmt 'x' i32.ne if m_long warn 2 e_link puts 2 newline 1 =status return end
-			k_link e_link xheader
+			x k_link e_link autorec
 		end
 		h 157 i32.add e_link 100 strncpy
 	end
 	e_size i64.const 8589934591 i64.gt_u =big
 	big if
 		fmt 'x' i32.ne if m_long warn 2 e_name puts 2 newline 1 =status return end
-		24 alloc =i
-		i e_size putdec drop
-		k_size i xheader
+		x k_size e_size numt autorec
 	end
-	h e_type '0' i32.eq big i32.eqz i32.and if -> i64 e_size else i64.const 0 end rest
+	fmt 'x' i32.eq if
+		e_uid 2097151 i32.gt_u if x k_uid e_uid i64.extend_i32_u numt autorec end
+		e_gid 2097151 i32.gt_u if x k_gid e_gid i64.extend_i32_u numt autorec end
+		times if
+			x k_atime e_ans nstext autorec
+			x k_mtime e_mns nstext autorec
+		end
+	end
+	# a hard link has no data, but for -o linkdata
+	e_type '0' i32.eq e_type '1' i32.eq e_size i64.eqz i32.eqz i32.and i32.or =data_
+	x 'x' exthdr hdrname xheader
+	h data_ big i32.eqz i32.and if -> i64 e_size else i64.const 0 end rest
 	h e_type i32.store8 offset=156
 	e_uname if h 265 i32.add e_uname 32 strncpy end
 	e_gname if h 297 i32.add e_gname 32 strncpy end
 	h checksum
 	h 512 emit
-	e_type '0' i32.eq if p filedata end
+	data_ if p filedata end
 end
 
 # copies file p's e_size bytes out, & pads them to 512
@@ -592,18 +1074,16 @@ func cpiom p:i32
 	e_name strlen 1 i32.add =ns
 	76 alloc =h
 	h m_magic 6 memory.copy
-	e_mode =m
-	e_type '5' i32.eq if m S_IFDIR i32.or =m end
-	e_type '0' i32.eq e_type '1' i32.eq i32.or if m S_IFREG i32.or =m end
-	e_type '2' i32.eq if m S_IFLNK i32.or =m end
-	e_type '6' i32.eq if m S_IFIFO i32.or =m end
+	e_mode kindbits i32.or =m
+	# the end's has no mode
+	e_type '9' i32.eq if 0 =m end
 	h 6 i32.add 6 e_dev 262143 i32.and i64.extend_i32_u putoct drop
 	h 12 i32.add 6 e_ino 262143 i32.and i64.extend_i32_u putoct drop
 	h 18 i32.add 6 m i64.extend_i32_u putoct drop
 	h 24 i32.add 6 e_uid 262143 i32.and i64.extend_i32_u putoct drop
 	h 30 i32.add 6 e_gid 262143 i32.and i64.extend_i32_u putoct drop
 	h 36 i32.add 6 e_nlink i64.extend_i32_u putoct drop
-	h 42 i32.add 6 i64.const 0 putoct drop
+	h 42 i32.add 6 e_rdev i64.const 262143 i64.and putoct drop
 	h 48 i32.add 11 e_mtime putoct drop
 	h 59 i32.add 6 ns i64.extend_i32_u putoct drop
 	# a symlink's data is what it holds
@@ -626,7 +1106,10 @@ func fromfile p:i32 st:i32
 	st i32.load offset=20 =e_nlink
 	st i32.load offset=8 =e_ino
 	st i32.load =e_dev
-	st i64.load offset=48 i64.const 1000000000 i64.div_s =e_mtime
+	st i64.load offset=48 =e_mns
+	e_mns i64.const 1000000000 i64.div_s =e_mtime
+	st i64.load offset=40 =e_ans
+	st i64.load offset=72 =e_rdev
 	st i64.load offset=32 =e_size
 	e_uid 0 idname =e_uname
 	e_gid 1 idname =e_gname
@@ -654,17 +1137,18 @@ func put p:i32 top:i32
 	todir if st todirst samefile if return end end
 	p st fromfile
 	block $done
-		e_type '3' i32.eq e_type '4' i32.eq i32.or if m_nodev warn 2 p puts 2 newline 1 =status br $done end
+		renamed i32.eqz br_if $done
 		todir if
-			todir p join =d
-			e_type '5' i32.eq i32.eqz e_type '2' i32.ne i32.and if d p make drop br $done end
+			xtras
+			todir e_name join =d
+			e_type '0' i32.eq if d p make drop br $done end
 			d 0 make drop
 			br $done
 		end
 		vflag if flush 2 p puts 2 newline end
 		e_type '0' i32.eq e_nlink 1 i32.gt_u i32.and if
-			st p seenlink :=first
-			if fmt 'c' i32.ne if '1' =e_type first =e_link i64.const 0 =e_size end end
+			st e_name seenlink :=first
+			if fmt 'c' i32.ne if '1' =e_type first =e_link fmt 'x' i32.eq linkdata i32.and i32.eqz if i64.const 0 =e_size end end end
 		end
 		fmt 'c' i32.eq if p cpiom else p ustar end
 	end
@@ -680,10 +1164,81 @@ func put p:i32 top:i32
 	end
 end
 
+# in copy mode -o's keywords change what's made, as if it had been through an archive
+func xtras
+	local s:i32
+	k_uid xval :=s if s num i32.wrap_i64 =e_uid end
+	k_gid xval :=s if s num i32.wrap_i64 =e_gid end
+	k_uname xval :=s if s =e_uname end
+	k_gname xval :=s if s =e_gname end
+	k_mtime xval :=s if s timens =e_mns end
+	k_atime xval :=s if s timens =e_ans end
+end
+
+# the next option in -o's text s: key, = or := or neither, & the value, where \ goes before a ,
+func addopts s:i32
+	local key:i32 val:i32 n:i32 c:i32 k:i32 l:i32 forced:i32 has:i32
+	buf =n
+	loop $opt
+		while s i32.load8_u :=c ' ' i32.eq c 9 i32.sub 5 i32.lt_u i32.or do inc s end
+		c i32.eqz if return end
+		c ',' i32.eq if inc s br $opt end
+		n bclear
+		while s i32.load8_u :=c 0 i32.ne c '=' i32.ne i32.and c ',' i32.ne i32.and s i32.load16_u ':=' i32.ne i32.and do
+			n c bputc
+			inc s
+		end
+		n btext =key
+		c ':' i32.eq =forced
+		forced if inc s '=' =c end
+		c '=' i32.eq =has
+		has if inc s end
+		0 =k
+		opts =l
+		while l i32.load8_u if -> i32 l key streq i32.eqz else 0 end do l l strlen i32.add 1 i32.add =l inc k end
+		# listopt takes all that's left
+		k 5 i32.eq has i32.and if
+			listopt if -> i32 listopt s cat2 else s end =listopt
+			return
+		end
+		n bclear
+		has if
+			while s i32.load8_u :=c 0 i32.ne c ',' i32.ne i32.and do
+				c '\\' i32.eq s i32.load8_u offset=1 ',' i32.eq i32.and if inc s ',' =c end
+				n c bputc
+				inc s
+			end
+		end
+		n btext =val
+		has k 4 i32.ne k 6 i32.ne i32.and i32.ne if m_opt key 2 die end
+		switch $sw k
+		case 0
+			NUMBUF val i32.store
+			deletes NUMBUF 4 bput
+			br $sw
+		case 1 val =exthdr br $sw
+		case 2 val =globhdr br $sw
+		case 3
+			invals =l
+			while l i32.load8_u if -> i32 l val streq i32.eqz else 0 end do l l strlen i32.add 1 i32.add =l end
+			l i32.load8_u i32.eqz if m_opt val 2 die end
+			br $sw
+		case 4 1 =linkdata br $sw
+		case 6 1 =times br $sw
+		default
+			key i32.load8_u i32.eqz if m_opt s 2 die end
+			forced if -> i32 recs_ox else recs_og end key val addrec
+			br $sw
+		end
+		br $opt
+	end
+end
+
 # ends the archive: the end blocks or trailer, & padding to the block size
 func finisharch
 	local pad:i32
 	fmt 'c' i32.eq if
+		i64.const 0 =e_rdev
 		0 =e_dev 0 =e_ino 0 =e_mode 0 =e_uid 0 =e_gid 1 =e_nlink i64.const 0 =e_mtime i64.const 0 =e_size
 		m_trailer =e_name '9' =e_type
 		0 cpiom
@@ -719,6 +1274,9 @@ func main
 	1 =keepm
 	1 =keepa
 	'x' =fmt
+	m_exthdr =exthdr
+	buf =subs buf =namebuf buf =deletes
+	buf =recs_og buf =recs_g buf =recs_x buf =recs_ox
 	0 now i64.const 1000000000 i64.div_s =nowsec
 	loop $o
 		spec getopt :=c
@@ -736,7 +1294,9 @@ func main
 			c 'X' i32.eq if 1 =xdev end
 			c 'H' i32.eq c 'L' i32.eq i32.or if c =walk end
 			c 'f' i32.eq if optarg =arch end
-			c 'i' i32.eq c 's' i32.eq i32.or if NUMBUF c i32.store16 m_notdone NUMBUF 2 die end
+			c 'i' i32.eq if 1 =iflag end
+			c 's' i32.eq if optarg addsubst end
+			c 'o' i32.eq if optarg addopts end
 			c 'b' i32.eq if
 				optarg needed =v
 				v i64.const 0 i64.le_s v i64.const 511 i64.and i64.const 0 i64.ne i32.or if m_block optarg 2 die end
@@ -788,6 +1348,7 @@ func main
 				end
 				fd =ofd
 			end
+			globalheader
 		end
 		optind argc i32.lt_s if
 			while optind argc i32.lt_s do
@@ -832,7 +1393,7 @@ func main
 		a n p member :=q
 		0 i32.gt_s if
 			e_name selected if
-				rflag if e_name 0 make drop else list end
+				renamed if rflag if e_name 0 make drop else list end end
 			end
 			q =p
 			br $l

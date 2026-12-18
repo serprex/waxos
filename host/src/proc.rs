@@ -146,13 +146,18 @@ impl Out {
 #[derive(Clone)]
 pub struct Stdio(pub In, pub Out, pub Out);
 
-// What else a command starts with: its environment, current dir & pid
+// What else a command starts with: its environment, current dir, pid & umask
 #[derive(Clone)]
 pub struct Ctx {
 	pub env: Vec<String>,
 	pub cwd: std::path::PathBuf,
 	pub pid: i32,
+	pub umask: u32,
 }
+
+// The umask waxhost started with. Its own is made 0, as each command has one & applies it itself.
+// SAFETY: umask only swaps a number
+static UMASK: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| unsafe { libc::umask(0) } as u32);
 
 thread_local! {
 	static CTX: std::cell::RefCell<Option<Ctx>> = const { std::cell::RefCell::new(None) };
@@ -164,6 +169,7 @@ pub fn ctx() -> Ctx {
 		env: std::env::vars().map(|(k, v)| format!("{k}={v}")).collect(),
 		cwd: std::env::current_dir().unwrap_or_else(|_| "/".into()),
 		pid: 1,
+		umask: *UMASK,
 	})
 }
 
@@ -215,8 +221,34 @@ pub fn next_pid() -> i32 {
 	NEXT_PID.fetch_add(1, Ordering::Relaxed)
 }
 
+// User & system CPU time, in ns
+pub type Times = [u64; 2];
+
+thread_local! {
+	// the times of the commands this one started & waited for, & of those they waited for
+	static KIDS: std::cell::Cell<Times> = const { std::cell::Cell::new([0; 2]) };
+}
+
+pub fn add_kids(t: Times) {
+	let k = KIDS.get();
+	KIDS.set([k[0] + t[0], k[1] + t[1]]);
+}
+
+// This command's times so far, & its waited for commands'. A command is one thread
+pub fn times() -> (Times, Times) {
+	// SAFETY: getrusage only writes to r
+	let r = unsafe {
+		let mut r: libc::rusage = std::mem::zeroed();
+		libc::getrusage(libc::RUSAGE_THREAD, &mut r);
+		r
+	};
+	let ns = |t: libc::timeval| t.tv_sec as u64 * 1_000_000_000 + t.tv_usec as u64 * 1000;
+	([ns(r.ru_utime), ns(r.ru_stime)], KIDS.get())
+}
+
 // Starts a command on a thread of its own with this stdio & ctx. done gets its exit status
-pub fn spawn(words: Vec<String>, io: Stdio, cx: Ctx, done: impl FnOnce(i32) + Send + 'static) -> std::io::Result<JoinHandle<()>> {
+// & times, with those of the commands it waited for
+pub fn spawn(words: Vec<String>, io: Stdio, cx: Ctx, done: impl FnOnce(i32, Times) + Send + 'static) -> std::io::Result<JoinHandle<()>> {
 	std::thread::Builder::new().stack_size(STACK).spawn(move || {
 		STDIO.set(io);
 		CTX.set(Some(cx));
@@ -224,6 +256,7 @@ pub fn spawn(words: Vec<String>, io: Stdio, cx: Ctx, done: impl FnOnce(i32) + Se
 		flush();
 		// drop our pipe ends now, so the next command sees end of file
 		STDIO.set(Stdio(In::Std, Out::Std, Out::Err));
-		done(code)
+		let (t, k) = times();
+		done(code, [t[0] + k[0], t[1] + k[1]])
 	})
 }

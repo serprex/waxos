@@ -37,5 +37,60 @@ ok 0 '' pax -w -f pax.l pax.long
 ok 0 "pax.long\npax.long/$L\npax.long/$L/f\n" pax -f pax.l
 bad 1 '' pax -w -x ustar -f pax.u pax.long
 bad 2 '' pax -w -x nosuch pax.d
-bad 2 '' pax -s ,a,b, -f pax.tar
 printf junk | bad 1 '' pax
+# -s
+ok 0 'P/d\nP/d/a\nP/d/l\nP/d/s\nP/d/s/b\n' pax -s ',pax.,P/,' -f pax.tar
+ok 0 'pax.d\npax.d/l\npax.d/s\npax.d/s/b\n' pax -s ',.*/a$,,' -f pax.tar
+ok 0 'Pax.d\nPax.d/a\nPax.d/l\nPax.d/s\nPax.d/s/b\n' pax -s ,p,P, -s ,a,A,g -f pax.tar
+bad 0 'qax.d\nqax.d/a\nqax.d/l\nqax.d/s\nqax.d/s/b\n' pax -s ,p,q,p -f pax.tar
+ok 0 'paxd.\npaxd./a\npaxd./l\npaxd./s\npaxd./s/b\n' pax -s ',\(.\)\(d\),\2\1,' -f pax.tar
+bad 2 '' pax -s ,a,b -f pax.tar
+bad 2 '' pax -s '' -f pax.tar
+ok 0 '' pax -w -s ,pax.d,new, -f pax.s pax.d
+ok 0 'new\nnew/a\nnew/l\nnew/s\nnew/s/b\n' pax -f pax.s
+ok 0 '' pax -r -s ,new,px1, -s ,zz,yy, -f pax.s
+ok 0 'hello' cat px1/a
+ok 0 '' pax -r -s ,^a,A,S -s ,new,px2, -f pax.s
+ok 0 'A\n' readlink px2/l
+# a link to a renamed file links to its new name
+mkdir hl; printf 1 >hl/x; ln hl/x hl/y
+ok 0 '' pax -w -f pax.hl hl
+ok 0 '' pax -r -s ,hl,hm, -f pax.hl
+ok 0 '' test hm/x -ef hm/y
+# -o
+rm -r hm
+ok 0 '' pax -w -o linkdata -f pax.ld hl
+ok 0 'hl 0\nhl/x 1\nhl/y 1\n' pax -o 'listopt=%F %(size)d' -f pax.ld
+ok 0 '' pax -r -s ,hl,hm, -f pax.ld
+ok 0 '' test hm/x -ef hm/y
+x touch -d 2001-02-03T04:05:06.25Z hl/x
+ok 0 '' pax -w -o times -f pax.t hl/x
+ok 0 'hl/x|981173106|Feb  3 04:05 2001|2001-02-03\n' pax -o 'listopt=%(path)s|%(mtime)s|%T|%(mtime=%F)T' -f pax.t
+ok 0 '1\n' sh -c 'grep -c "mtime=981173106.250000000" pax.t'
+rm hl/x
+ok 0 '' pax -r -f pax.t
+ok 0 '' pax -w -o times -f pax.t2 hl/x
+ok 0 '1\n' sh -c 'grep -c "mtime=981173106.250000000" pax.t2'
+ok 0 '-rw-r--r--|-|0644|[hl/x      ]|[hl/]|root x\n' pax -o 'uname:=root,gname:=x' -o 'listopt=%M|%.1M|%#.4(mode)o|[%-10F]|[%.3s]|%(uname)s %(gname)s' -f pax.t
+ok 0 'l -> a\n' pax -o 'listopt=%L' -s ,.*/l,l, -f pax.tar pax.d/l
+# keywords: = goes in a global header, := in each file's, & delete takes them out
+ok 0 '' pax -w -o comment=hi,uname=glob,gname:=each -f pax.k pax.d/a pax.d/s/b
+ok 0 'glob each hi\nglob each hi\n' pax -o 'listopt=%(uname)s %(gname)s %(comment)s' -f pax.k
+ok 0 'glob mine\nglob mine\n' pax -o gname:=mine -o 'listopt=%(uname)s %(gname)s' -f pax.k
+ok 0 '[]\n[]\n' pax -o 'delete=comm*' -o 'listopt=[%(comment)s]' -f pax.k
+ok 0 'a,b\na,b\n' pax -o 'comment:=a\,b' -o 'listopt=%(comment)s' -f pax.k
+ok 0 '' pax -w -o 'gname:=g,exthdr.name=%d+%f%%' -f pax.e pax.d/s/b
+ok 0 '1\n' sh -c 'grep -c "pax.d/s+b%" pax.e'
+bad 2 '' pax -o linkdata=1 -f pax.tar
+bad 2 '' pax -o invalid=what -f pax.tar
+ok 0 '' pax -rw -o mtime:=1000000000 pax.d/a pax.c
+ok 0 'Sep 2001\n' sh -c 'ls -l pax.c/pax.d/a | { read m l u g s a b c d; echo $a $c; }'
+# devices
+ok 0 '' pax -w -f pax.dev /dev/null
+ok 0 'c 1 3 1,3\n' pax -o 'listopt=%.1M %(devmajor)d %(devminor)d %D' -f pax.dev
+ok 0 '' pax -w -x cpio -f pax.dev2 /dev/null
+ok 0 'c 1,3\n' pax -o 'listopt=%.1M %D' -f pax.dev2
+if [ -x /waxhost ]; then
+	ok 0 '' pax -r -s ,/dev/,hl/, -f pax.dev
+	ok 0 '' test -c hl/null
+fi
