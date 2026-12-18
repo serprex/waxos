@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds waxos & boots it in QEMU, with the serial console on this terminal.
 #   ./run.sh                       the posix layer, & its sh
-#   ./run.sh -l demo               the demo layer: wash, help, awk & Lua. See layers/ & plans/POSIX.md
+#   ./run.sh -l LAYER              pick a layer. See layers/ & plans/POSIX.md
 #   ./run.sh -- wawk 'BEGIN { print 1 }'   run one command & power off, exiting with its status
 #   ./run.sh -n                    only build: the root is in target/waxos/LAYER/root
 #   STRACE=1 ./run.sh ..           log each syscall waxhost makes
