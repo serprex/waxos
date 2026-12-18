@@ -9,6 +9,7 @@ use crate::proc::{End, In, Out, Stdio};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -68,6 +69,7 @@ const EINVAL: i32 = 28;
 const EFAULT: i32 = 21;
 const EIO: i32 = 29;
 const ENOTDIR: i32 = 54;
+const ENOTSUP: i32 = 58;
 pub const ESPIPE: i32 = 70;
 
 fn errno(e: &std::io::Error) -> i32 {
@@ -92,7 +94,7 @@ fn errno(e: &std::io::Error) -> i32 {
 		38 => 52,
 		39 => 55,
 		40 => 32,
-		95 => 58,
+		95 => ENOTSUP,
 		_ => EIO,
 	}
 }
@@ -265,6 +267,75 @@ fn filestat(c: &mut Caller<Wasi>, p: i32, m: &std::fs::Metadata) -> Result<i32> 
 	Ok(0)
 }
 
+// The time in ns: clock 0 is since 1970, the others since the first call
+fn clock(id: i32) -> u64 {
+	if id == 0 {
+		std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64)
+	} else {
+		static START: OnceLock<std::time::Instant> = OnceLock::new();
+		START.get_or_init(std::time::Instant::now).elapsed().as_nanos() as u64
+	}
+}
+
+// The file at fd, or why it can't be read or written at an offset
+fn file(w: &Wasi, fd: i32) -> std::result::Result<Arc<Mutex<File>>, i32> {
+	match w.fds.get(fd as usize) {
+		Some(Some(Fd::File(f))) => Ok(f.clone()),
+		Some(Some(_)) => Err(ESPIPE),
+		_ => Err(EBADF),
+	}
+}
+
+// poll_oneoff(subs, events, n, res): waits until one of n subscriptions is ready, then puts an event
+// for each that is, & how many at res. Files are always ready. Other fds can't be waited on yet:
+// they give ENOTSUP
+fn poll(c: &mut Caller<Wasi>, subs: i32, events: i32, n: i32, res: i32) -> Result<i32> {
+	if n == 0 {
+		return Ok(EINVAL);
+	}
+	let Some(len) = (n as u32).checked_mul(48) else { return Ok(EINVAL) };
+	let b = bytes(c, subs, len as i32)?;
+	let u64_at = |s: &[u8], i: usize| u64::from_le_bytes(s[i..i + 8].try_into().unwrap());
+	// for each: its user data, type, error & how long until it's ready in ns
+	let mut all = Vec::new();
+	for s in b.chunks(48) {
+		// a subscription: user data u64, type u8, then at 16 the clock's id u32, or the fd
+		let id = i32::from_le_bytes(s[16..20].try_into().unwrap());
+		let (err, wait) = match s[8] {
+			// at 24 the time u64, & at 40 flags u16: 1 when it's a time on the clock, not from now
+			0 if !(0..4).contains(&id) => (EINVAL, 0),
+			0 if s[40] & 1 != 0 => (0, u64_at(s, 24).saturating_sub(clock(id))),
+			0 => (0, u64_at(s, 24)),
+			1 | 2 => match file(c.data(), id) {
+				Ok(_) => (0, 0),
+				Err(ESPIPE) => (ENOTSUP, 0),
+				Err(e) => (e, 0),
+			},
+			_ => return Ok(EINVAL),
+		};
+		all.push((u64_at(s, 0), s[8], err, wait));
+	}
+	let wait = all.iter().map(|a| a.3).min().unwrap_or(0);
+	if wait > 0 {
+		// show what's written so far, as a read of stdin does
+		crate::proc::flush();
+		// the kernel takes the longest time to mean forever
+		std::thread::sleep(std::time::Duration::from_nanos(wait.min(i64::MAX as u64)));
+	}
+	// an event: user data u64, error u16, type u8, then at 16 how many bytes are ready & flags, left 0
+	let mut out = Vec::new();
+	for (data, ty, err, _) in all.iter().filter(|a| a.3 <= wait) {
+		let mut e = [0u8; 32];
+		e[..8].copy_from_slice(&data.to_le_bytes());
+		e[8..10].copy_from_slice(&(*err as u16).to_le_bytes());
+		e[10] = *ty;
+		out.extend(e);
+	}
+	put(c, events, &out)?;
+	put32(c, res, out.len() as u32 / 32)?;
+	Ok(0)
+}
+
 fn linker(engine: &Engine) -> Result<Linker<Wasi>> {
 	let mut l = Linker::new(engine);
 	let m = "wasi_snapshot_preview1";
@@ -287,15 +358,18 @@ fn linker(engine: &Engine) -> Result<Linker<Wasi>> {
 	l.func_wrap(m, "proc_exit", |_: Caller<Wasi>, code: i32| -> Result<()> { Err(Exit(code).into()) })?;
 	l.func_wrap(m, "sched_yield", || 0)?;
 	l.func_wrap(m, "clock_time_get", |mut c: Caller<Wasi>, id: i32, _prec: i64, p: i32| {
-		let t = if id == 0 {
-			std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64)
-		} else {
-			static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-			START.get_or_init(std::time::Instant::now).elapsed().as_nanos() as u64
-		};
+		let t = clock(id);
 		put64(&mut c, p, t)?;
 		Ok(0)
 	})?;
+	l.func_wrap(m, "clock_res_get", |mut c: Caller<Wasi>, id: i32, p: i32| {
+		if !(0..4).contains(&id) {
+			return Ok(EINVAL);
+		}
+		put64(&mut c, p, 1)?;
+		Ok(0)
+	})?;
+	l.func_wrap(m, "poll_oneoff", |mut c: Caller<Wasi>, subs: i32, events: i32, n: i32, res: i32| poll(&mut c, subs, events, n, res))?;
 	l.func_wrap(m, "random_get", |mut c: Caller<Wasi>, p: i32, n: i32| {
 		let mut b = vec![0u8; n as u32 as usize];
 		if File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).is_err() {
@@ -373,6 +447,81 @@ fn linker(engine: &Engine) -> Result<Linker<Wasi>> {
 			}
 			Err(e) => Ok(errno(&e)),
 		}
+	})?;
+	l.func_wrap(m, "fd_tell", |mut c: Caller<Wasi>, fd: i32, res: i32| {
+		let f = match file(c.data(), fd) {
+			Ok(f) => f,
+			Err(e) => return Ok(e),
+		};
+		let r = f.lock().unwrap().stream_position();
+		match r {
+			Ok(p) => {
+				put64(&mut c, res, p)?;
+				Ok(0)
+			}
+			Err(e) => Ok(errno(&e)),
+		}
+	})?;
+	// these two leave the file's position be
+	l.func_wrap(m, "fd_pread", |mut c: Caller<Wasi>, fd: i32, iv: i32, n: i32, off: i64, res: i32| {
+		let f = match file(c.data(), fd) {
+			Ok(f) => f,
+			Err(e) => return Ok(e),
+		};
+		let mut total = 0;
+		for (p, len) in iovs(&mut c, iv, n)? {
+			let mut b = vec![0u8; len as u32 as usize];
+			let r = f.lock().unwrap().read_at(&mut b, (off as u64).wrapping_add(total as u64));
+			let k = match r {
+				Ok(k) => k,
+				Err(e) => return Ok(errno(&e)),
+			};
+			put(&mut c, p, &b[..k])?;
+			total += k;
+			if k < b.len() {
+				break;
+			}
+		}
+		put32(&mut c, res, total as u32)?;
+		Ok(0)
+	})?;
+	l.func_wrap(m, "fd_pwrite", |mut c: Caller<Wasi>, fd: i32, iv: i32, n: i32, off: i64, res: i32| {
+		let f = match file(c.data(), fd) {
+			Ok(f) => f,
+			Err(e) => return Ok(e),
+		};
+		let mut all = Vec::new();
+		for (p, len) in iovs(&mut c, iv, n)? {
+			all.extend(bytes(&mut c, p, len)?);
+		}
+		let r = f.lock().unwrap().write_all_at(&all, off as u64);
+		if let Err(e) = r {
+			return Ok(errno(&e));
+		}
+		put32(&mut c, res, all.len() as u32)?;
+		Ok(0)
+	})?;
+	let sync: [(&str, fn(&File) -> std::io::Result<()>); 2] = [("fd_sync", File::sync_all), ("fd_datasync", File::sync_data)];
+	for (name, f) in sync {
+		l.func_wrap(m, name, move |c: Caller<Wasi>, fd: i32| match c.data().fds.get(fd as usize) {
+			Some(Some(Fd::File(d))) => f(&d.lock().unwrap()).map_or_else(|e| errno(&e), |_| 0),
+			Some(Some(Fd::Dir(d))) => File::open(d).and_then(|d| f(&d)).map_or_else(|e| errno(&e), |_| 0),
+			Some(Some(Fd::Pre(d))) => File::open(pre(c.data(), d)).and_then(|d| f(&d)).map_or_else(|e| errno(&e), |_| 0),
+			Some(Some(_)) => EINVAL,
+			_ => EBADF,
+		})?;
+	}
+	// moves from to the number to, closing what was there. Both must be open
+	l.func_wrap(m, "fd_renumber", |mut c: Caller<Wasi>, from: i32, to: i32| {
+		let fds = &mut c.data_mut().fds;
+		let (from, to) = (from as usize, to as usize);
+		if !matches!((fds.get(from), fds.get(to)), (Some(Some(_)), Some(Some(_)))) {
+			return EBADF;
+		}
+		if from != to {
+			fds[to] = fds[from].take();
+		}
+		0
 	})?;
 	l.func_wrap(m, "fd_close", |mut c: Caller<Wasi>, fd: i32| {
 		match c.data_mut().fds.get_mut(fd as usize) {

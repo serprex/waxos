@@ -1,0 +1,131 @@
+# wasitest: tries WASI calls the tools don't use, for test/wasi.sh. Built to /test/wasitest.
+# Makes the file wt in the current dir. Writes the name of each check that fails
+include "../lib/io.wa"
+
+import func clock_res_get "wasi_snapshot_preview1" "clock_res_get" id:i32 res:i32 -> i32
+import func fd_tell "wasi_snapshot_preview1" "fd_tell" fd:i32 res:i32 -> i32
+import func fd_pread "wasi_snapshot_preview1" "fd_pread" fd:i32 iov:i32 n:i32 off:i64 res:i32 -> i32
+import func fd_pwrite "wasi_snapshot_preview1" "fd_pwrite" fd:i32 iov:i32 n:i32 off:i64 res:i32 -> i32
+import func fd_sync "wasi_snapshot_preview1" "fd_sync" fd:i32 -> i32
+import func fd_datasync "wasi_snapshot_preview1" "fd_datasync" fd:i32 -> i32
+import func fd_renumber "wasi_snapshot_preview1" "fd_renumber" from:i32 to:i32 -> i32
+import func pipe "waxos" "pipe" res:i32 -> i32
+
+data m_wt "wt\0"
+data m_text "abcdef\0"
+data m_xy "XY\0"
+data m_res "clock_res_get\0"
+data m_open "path_open\0"
+data m_pread "fd_pread\0"
+data m_pwrite "fd_pwrite\0"
+data m_tell "fd_tell\0"
+data m_sync "fd_sync\0"
+data m_renum "fd_renumber\0"
+data m_sleep "poll_oneoff sleep\0"
+data m_abs "poll_oneoff with a time on the clock\0"
+data m_two "poll_oneoff with two clocks\0"
+data m_file "poll_oneoff with a file\0"
+data m_pipe "poll_oneoff with a pipe\0"
+data m_bad "poll_oneoff with a bad fd\0"
+data m_zero "poll_oneoff with nothing\0"
+# 2 iovecs, results, 2 subscriptions, 2 events & text read
+reserve IOV 16
+reserve RES 8
+reserve SUBS 96
+reserve EVS 64
+reserve GOT 16
+
+# says s failed when ok is 0
+func want ok:i32 s:i32
+	ok i32.eqz if 1 s puts 1 newline 1 =status end
+end
+
+func iov i:i32 p:i32 n:i32
+	IOV i 8 i32.mul i32.add =i
+	i p i32.store
+	i n i32.store offset=4
+end
+
+# subscription i: its user data is 7 + i
+func sub i:i32 type:i32 id:i32 time:i64 flags:i32
+	local p:i32
+	SUBS i 48 i32.mul i32.add =p
+	p 0 48 memory.fill
+	p i 7 i32.add i64.extend_i32_u i64.store
+	p type i32.store8 offset=8
+	p id i32.store offset=16
+	p time i64.store offset=24
+	p flags i32.store16 offset=40
+end
+
+# polls n subscriptions, giving whether there's one event, with this user data, error & type
+func one n:i32 data:i64 err:i32 type:i32 -> i32
+	EVS 255 64 memory.fill
+	SUBS EVS n RES poll_oneoff i32.eqz
+	RES i32.load 1 i32.eq i32.and
+	EVS i64.load data i64.eq i32.and
+	EVS i32.load16_u offset=8 err i32.eq i32.and
+	EVS i32.load8_u offset=10 type i32.eq i32.and
+end
+
+func main
+	local fd:i32 fd2:i32 t:i64
+	init
+	0 RES clock_res_get i32.eqz RES i64.load i64.const 0 i64.ne i32.and m_res want
+	9 RES clock_res_get 28 i32.eq m_res want
+
+	# create & truncate, to read & write
+	3 1 m_wt 2 9 i64.const 66 i64.const 66 0 RES path_open i32.eqz m_open want
+	RES i32.load =fd
+	0 m_text 6 iov
+	fd IOV 1 RES fd_write drop
+	0 m_xy 2 iov
+	fd IOV 1 i64.const 2 RES fd_pwrite i32.eqz RES i32.load 2 i32.eq i32.and m_pwrite want
+	# abXYef from 1, in two parts, the second cut short by the end
+	0 GOT 2 iov
+	1 GOT 2 i32.add 9 iov
+	fd IOV 2 i64.const 1 RES fd_pread i32.eqz RES i32.load 5 i32.eq i32.and m_pread want
+	GOT i32.load 0x65595862 i32.eq GOT i32.load8_u offset=4 'f' i32.eq i32.and m_pread want
+	0 IOV 1 i64.const 0 RES fd_pread 70 i32.eq m_pread want
+	99 IOV 1 i64.const 0 RES fd_pread 8 i32.eq m_pread want
+	# neither moved the position
+	fd RES fd_tell i32.eqz RES i64.load i64.const 6 i64.eq i32.and m_tell want
+	0 RES fd_tell 70 i32.eq m_tell want
+	fd fd_sync fd fd_datasync i32.or 3 fd_sync i32.or i32.eqz m_sync want
+	99 fd_sync 8 i32.eq m_sync want
+
+	0 0 1 i64.const 30000000 0 sub
+	1 now =t
+	1 i64.const 7 0 0 one m_sleep want
+	1 now t i64.sub i64.const 30000000 i64.ge_u m_sleep want
+	0 0 0 0 now i64.const 30000000 i64.add 1 sub
+	1 now =t
+	1 i64.const 7 0 0 one m_abs want
+	1 now t i64.sub =t
+	t i64.const 20000000 i64.ge_u t i64.const 10000000000 i64.lt_u i32.and m_abs want
+	# a time that's gone by
+	0 0 1 i64.const 0 1 sub
+	1 i64.const 7 0 0 one m_abs want
+	# only the sooner one is ready
+	0 0 1 i64.const 60000000000 0 sub
+	1 0 1 i64.const 1000000 0 sub
+	2 i64.const 8 0 0 one m_two want
+	1 1 fd i64.const 0 0 sub
+	2 i64.const 8 0 1 one m_file want
+	1 1 99 i64.const 0 0 sub
+	2 i64.const 8 8 1 one m_bad want
+	RES pipe drop
+	1 1 RES i32.load i64.const 0 0 sub
+	2 i64.const 8 58 1 one m_pipe want
+	SUBS EVS 0 RES poll_oneoff 28 i32.eq m_zero want
+
+	3 1 m_wt 2 0 i64.const 2 i64.const 2 0 RES path_open drop
+	RES i32.load =fd2
+	fd fd2 fd_renumber i32.eqz m_renum want
+	fd RES fd_tell 8 i32.eq m_renum want
+	fd2 RES fd_tell i32.eqz RES i64.load i64.const 6 i64.eq i32.and m_renum want
+	fd2 fd2 fd_renumber i32.eqz m_renum want
+	fd2 99 fd_renumber 8 i32.eq m_renum want
+	done
+end
+export main "_start"
