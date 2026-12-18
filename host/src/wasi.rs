@@ -37,8 +37,6 @@ struct Wasi {
 	next: Option<Start>,
 	// modules, their errors & instances made with waxos calls. Handle h is objs[h - 1]
 	objs: Vec<Option<Obj>>,
-	// the system's imports
-	sys: Linker<Wasi>,
 	// the instance making the system call now, if known
 	cur: Option<Instance>,
 	limit: Limit,
@@ -547,6 +545,13 @@ fn poll(c: &mut Caller<Wasi>, subs: i32, events: i32, n: i32, res: i32, kids: bo
 	put(c, events, &out)?;
 	put32(c, res, out.len() as u32 / 32)?;
 	Ok(0)
+}
+
+// The system's imports, made once & shared by all commands, as there's one engine
+fn system(engine: &Engine) -> &'static Linker<Wasi> {
+	static SYS: OnceLock<Linker<Wasi>> = OnceLock::new();
+	// it only fails when a name is defined twice
+	SYS.get_or_init(|| linker(engine).expect("system imports"))
 }
 
 fn linker(engine: &Engine) -> Result<Linker<Wasi>> {
@@ -1387,7 +1392,7 @@ fn fit(mut s: impl AsContextMut<Data = Wasi>, e: Extern, ty: &ExternType) -> Ext
 // Makes an instance of module. Imports from the system's modules are the system's, rt.* are rt's exports,
 // & the rest are from's. With no rt, rt.* are from's too
 fn link(mut s: impl AsContextMut<Data = Wasi>, module: &Module, rt: Option<Instance>, from: Option<Instance>) -> Result<Instance> {
-	let sys = s.as_context_mut().data().sys.clone();
+	let sys = system(s.as_context_mut().engine());
 	// set once the instance is made, so system calls know who called
 	let me: Arc<OnceLock<Instance>> = Arc::new(OnceLock::new());
 	let mut ext = Vec::new();
@@ -1493,7 +1498,6 @@ pub fn run(engine: &Engine, file: &PathBuf, args: &[String], cx: Ctx) -> Result<
 		kids: cx.kids,
 		next: None,
 		objs: Vec::new(),
-		sys: linker(engine)?,
 		cur: None,
 		limit: Limit::default(),
 	};
