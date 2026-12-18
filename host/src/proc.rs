@@ -1,18 +1,61 @@
-// Processes: each command runs on a thread of its own, with its own stdin, stdout & stderr.
+// Processes: each command runs on a thread of its own, with its own fds.
 // In waxos those are the kernel's threads; with one CPU they take turns.
 // A pipe joins one command's stdout to the next one's stdin, all inside waxhost.
 // The shell is a wasm program, wash: it starts commands with waxos.spawn, see wasi.rs
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs::File;
 use std::io::{IsTerminal, Read, Write};
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::mem::ManuallyDrop;
+use std::os::fd::FromRawFd;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicI32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
-use std::thread::JoinHandle;
 
 // how much a pipe holds before its writer waits
 const PIPE_SIZE: usize = 64 << 10;
-// each command's stack, which wasm calls run on
-const STACK: usize = 32 << 20;
+// each command's stack. Wasm calls may use 4 MiB of it, see max_wasm_stack; the rest is for waxhost
+const STACK: usize = 8 << 20;
+// how many threads are kept for later commands once theirs ends. Each keeps its stack
+const MAXIDLE: usize = 4;
+
+// Counts changes to pipes & commands that ended, so poll & wait can sleep until there's one
+static CHANGES: AtomicU64 = AtomicU64::new(0);
+static WATCHERS: AtomicUsize = AtomicUsize::new(0);
+static CHANGED: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
+
+pub fn changed() {
+	CHANGES.fetch_add(1, Ordering::SeqCst);
+	if WATCHERS.load(Ordering::SeqCst) > 0 {
+		let _g = CHANGED.0.lock().unwrap();
+		CHANGED.1.notify_all();
+	}
+}
+
+// Make one, look at what's wanted, then wait: a change after it was made ends the wait
+pub struct Watch(u64);
+
+impl Watch {
+	pub fn new() -> Watch {
+		WATCHERS.fetch_add(1, Ordering::SeqCst);
+		Watch(CHANGES.load(Ordering::SeqCst))
+	}
+	// None waits as long as it takes
+	pub fn wait(&self, most: Option<std::time::Duration>) {
+		let g = CHANGED.0.lock().unwrap();
+		let same = |_: &mut ()| CHANGES.load(Ordering::SeqCst) == self.0;
+		match most {
+			None => drop(CHANGED.1.wait_while(g, same).unwrap()),
+			Some(t) => drop(CHANGED.1.wait_timeout_while(g, t, same).unwrap()),
+		}
+	}
+}
+
+impl Drop for Watch {
+	fn drop(&mut self) {
+		WATCHERS.fetch_sub(1, Ordering::SeqCst);
+	}
+}
 
 #[derive(Default)]
 struct PipeState {
@@ -51,8 +94,13 @@ impl Clone for End {
 impl Drop for End {
 	fn drop(&mut self) {
 		let mut s = self.p.s.lock().unwrap();
-		if self.write { s.writers -= 1 } else { s.readers -= 1 }
-		self.p.cv.notify_all();
+		let left = if self.write { &mut s.writers } else { &mut s.readers };
+		*left -= 1;
+		// copies come & go as commands start: only the last to go changes anything
+		if *left == 0 {
+			self.p.cv.notify_all();
+			changed();
+		}
 	}
 }
 
@@ -79,7 +127,14 @@ impl End {
 			*d = c;
 		}
 		self.p.cv.notify_all();
+		changed();
 		Ok(n)
+	}
+	// When a read or write here wouldn't wait: how many bytes it can move, & whether the other end is gone
+	pub fn ready(&self) -> Option<(usize, bool)> {
+		let s = self.p.s.lock().unwrap();
+		let (n, gone) = if self.write { (PIPE_SIZE.saturating_sub(s.buf.len()), s.readers == 0) } else { (s.buf.len(), s.writers == 0) };
+		(n > 0 || gone).then_some((n, gone))
 	}
 	pub fn write(&self, mut b: &[u8]) -> std::io::Result<()> {
 		let mut s = self.p.s.lock().unwrap();
@@ -96,122 +151,126 @@ impl End {
 			s.buf.extend(&b[..n]);
 			b = &b[n..];
 			self.p.cv.notify_all();
+			changed();
 		}
 		Ok(())
 	}
 }
 
-// Where a command reads from
+// What a command has open at one of its fds. Copies share the file & its position
 #[derive(Clone)]
-pub enum In {
-	Std,
-	Pipe(End),
+pub enum Fd {
+	// waxhost's own stdin, stdout or stderr: 0, 1 or 2
+	Std(i32),
+	// a preopened dir, given to the program by name
+	Pre(&'static str),
+	Dir(PathBuf),
 	File(Arc<Mutex<File>>),
+	PipeR(End),
+	PipeW(End),
 }
 
-// Where a command writes to
-#[derive(Clone)]
-pub enum Out {
-	Std,
-	Err,
-	Pipe(End),
-	File(Arc<Mutex<File>>),
+// waxhost's own fd n as a file, not through std's buffers
+fn std_file(n: i32) -> ManuallyDrop<File> {
+	// SAFETY: 0 to 2 are never closed, & ManuallyDrop keeps this from closing them
+	ManuallyDrop::new(unsafe { File::from_raw_fd(n) })
 }
 
-impl In {
-	pub fn read(&self, b: &mut [u8]) -> std::io::Result<usize> {
-		match self {
-			In::Std => {
-				let _ = std::io::stdout().flush();
-				std::io::stdin().read(b)
+pub fn std_meta(n: i32) -> std::io::Result<std::fs::Metadata> {
+	std_file(n).metadata()
+}
+
+pub fn std_tty(n: i32) -> bool {
+	std_file(n).is_terminal()
+}
+
+impl Fd {
+	// None when it isn't for reading
+	pub fn read(&self, b: &mut [u8]) -> Option<std::io::Result<usize>> {
+		Some(match self {
+			Fd::Std(0) => {
+				flush();
+				// what std's stdin reads ahead, poll can't see
+				(&*std_file(0)).read(b)
 			}
-			In::Pipe(p) => p.read(b),
-			In::File(f) => f.lock().unwrap().read(b),
+			Fd::PipeR(p) => p.read(b),
+			Fd::File(f) => f.lock().unwrap().read(b),
+			_ => return None,
+		})
+	}
+	// None when it isn't for writing
+	pub fn write(&self, b: &[u8]) -> Option<std::io::Result<()>> {
+		Some(match self {
+			Fd::Std(1) => std::io::stdout().write_all(b),
+			Fd::Std(2) => std::io::stderr().write_all(b),
+			Fd::PipeW(p) => p.write(b),
+			Fd::File(f) => f.lock().unwrap().write_all(b),
+			_ => return None,
+		})
+	}
+}
+
+// Writes a message of waxhost's to the stderr of the command with these fds
+pub fn say(fds: &[Option<Fd>], s: &str) {
+	if let Some(Some(f)) = fds.get(2) {
+		let _ = f.write(format!("{s}\n").as_bytes());
+	}
+}
+
+// Shows what's been written to waxhost's stdout so far
+pub fn flush() {
+	let _ = std::io::stdout().flush();
+}
+
+// The commands one started
+pub struct Kids {
+	// each sends its pid, status & times on tx when it ends
+	pub tx: Sender<(i32, i32, Times)>,
+	rx: Receiver<(i32, i32, Times)>,
+	// those not waited for yet
+	pub live: BTreeSet<i32>,
+	// of those, the ones that ended
+	pub done: BTreeMap<i32, (i32, Times)>,
+}
+
+impl Kids {
+	pub fn new() -> Kids {
+		let (tx, rx) = channel();
+		Kids { tx, rx, live: BTreeSet::new(), done: BTreeMap::new() }
+	}
+	// Notes those that ended since last time
+	pub fn reap(&mut self) {
+		while let Ok((p, st, t)) = self.rx.try_recv() {
+			self.done.insert(p, (st, t));
 		}
 	}
 }
 
-impl Out {
-	pub fn write(&self, b: &[u8]) -> std::io::Result<()> {
-		match self {
-			Out::Std => std::io::stdout().write_all(b),
-			Out::Err => std::io::stderr().write_all(b),
-			Out::Pipe(p) => p.write(b),
-			Out::File(f) => f.lock().unwrap().write_all(b),
-		}
-	}
-}
-
-// A command's stdin, stdout & stderr
-#[derive(Clone)]
-pub struct Stdio(pub In, pub Out, pub Out);
-
-// What else a command starts with: its environment, current dir, pid & umask
-#[derive(Clone)]
+// What a command starts with, besides its args
 pub struct Ctx {
 	pub env: Vec<String>,
-	pub cwd: std::path::PathBuf,
+	pub cwd: PathBuf,
 	pub pid: i32,
 	pub umask: u32,
+	pub fds: Vec<Option<Fd>>,
+	// none, unless it takes another's place with exec
+	pub kids: Kids,
 }
 
-// The umask waxhost started with. Its own is made 0, as each command has one & applies it itself.
-// SAFETY: umask only swaps a number
-static UMASK: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| unsafe { libc::umask(0) } as u32);
-
-thread_local! {
-	static CTX: std::cell::RefCell<Option<Ctx>> = const { std::cell::RefCell::new(None) };
-}
-
-// This command's Ctx. The first command has waxhost's own, & pid 1
-pub fn ctx() -> Ctx {
-	CTX.with_borrow(|c| c.clone()).unwrap_or_else(|| Ctx {
-		env: std::env::vars().map(|(k, v)| format!("{k}={v}")).collect(),
-		cwd: std::env::current_dir().unwrap_or_else(|_| "/".into()),
-		pid: 1,
-		umask: *UMASK,
-	})
-}
-
-thread_local! {
-	static STDIO: std::cell::RefCell<Stdio> = const { std::cell::RefCell::new(Stdio(In::Std, Out::Std, Out::Err)) };
-}
-
-// This command's stdin, stdout & stderr
-pub fn stdio() -> Stdio {
-	STDIO.with_borrow(|s| s.clone())
-}
-
-pub fn write_err(b: &[u8]) -> std::io::Result<()> {
-	stdio().2.write(b)
-}
-
-pub fn read(b: &mut [u8]) -> std::io::Result<usize> {
-	stdio().0.read(b)
-}
-
-pub fn write(b: &[u8]) -> std::io::Result<()> {
-	stdio().1.write(b)
-}
-
-pub fn flush() {
-	if let Out::Std = stdio().1 {
-		let _ = std::io::stdout().flush();
+impl Ctx {
+	// The first command has waxhost's own, & pid 1
+	pub fn first() -> Ctx {
+		Ctx {
+			env: std::env::vars().map(|(k, v)| format!("{k}={v}")).collect(),
+			cwd: std::env::current_dir().unwrap_or_else(|_| "/".into()),
+			pid: 1,
+			// waxhost's own is made 0, as each command has one & applies it itself
+			// SAFETY: umask only swaps a number
+			umask: unsafe { libc::umask(0) } as u32,
+			fds: (0..3).map(|n| Some(Fd::Std(n))).collect(),
+			kids: Kids::new(),
+		}
 	}
-}
-
-// Whether stdout is a terminal, so line buffered
-pub fn tty_out() -> bool {
-	matches!(stdio().1, Out::Std) && std::io::stdout().is_terminal()
-}
-
-// Whether stdin & stderr are terminals
-pub fn tty_in() -> bool {
-	matches!(stdio().0, In::Std) && std::io::stdin().is_terminal()
-}
-
-pub fn tty_err() -> bool {
-	matches!(stdio().2, Out::Err) && std::io::stderr().is_terminal()
 }
 
 static NEXT_PID: AtomicI32 = AtomicI32::new(2);
@@ -227,6 +286,8 @@ pub type Times = [u64; 2];
 thread_local! {
 	// the times of the commands this one started & waited for, & of those they waited for
 	static KIDS: std::cell::Cell<Times> = const { std::cell::Cell::new([0; 2]) };
+	// this thread's times when its command started, as commands before it used the thread too
+	static BEFORE: std::cell::Cell<Times> = const { std::cell::Cell::new([0; 2]) };
 }
 
 pub fn add_kids(t: Times) {
@@ -234,8 +295,8 @@ pub fn add_kids(t: Times) {
 	KIDS.set([k[0] + t[0], k[1] + t[1]]);
 }
 
-// This command's times so far, & its waited for commands'. A command is one thread
-pub fn times() -> (Times, Times) {
+// This thread's times
+fn thread_times() -> Times {
 	// SAFETY: getrusage only writes to r
 	let r = unsafe {
 		let mut r: libc::rusage = std::mem::zeroed();
@@ -243,20 +304,56 @@ pub fn times() -> (Times, Times) {
 		r
 	};
 	let ns = |t: libc::timeval| t.tv_sec as u64 * 1_000_000_000 + t.tv_usec as u64 * 1000;
-	([ns(r.ru_utime), ns(r.ru_stime)], KIDS.get())
+	[ns(r.ru_utime), ns(r.ru_stime)]
 }
 
-// Starts a command on a thread of its own with this stdio & ctx. done gets its exit status
+// This command's times so far, & its waited for commands'. A command is one thread
+pub fn times() -> (Times, Times) {
+	let (t, b) = (thread_times(), BEFORE.get());
+	([t[0] - b[0], t[1] - b[1]], KIDS.get())
+}
+
+// A command to run, then what tells its parent it ended
+type Job = Box<dyn FnOnce() -> Box<dyn FnOnce()> + Send>;
+
+// Threads whose command ended, waiting for another. A new thread's stack has to be cleared, which is slow in waxos
+static IDLE: Mutex<Vec<Sender<Job>>> = Mutex::new(Vec::new());
+
+// Starts a command on a thread of its own. done gets its exit status
 // & times, with those of the commands it waited for
-pub fn spawn(words: Vec<String>, io: Stdio, cx: Ctx, done: impl FnOnce(i32, Times) + Send + 'static) -> std::io::Result<JoinHandle<()>> {
-	std::thread::Builder::new().stack_size(STACK).spawn(move || {
-		STDIO.set(io);
-		CTX.set(Some(cx));
-		let code = crate::command(&words);
-		flush();
-		// drop our pipe ends now, so the next command sees end of file
-		STDIO.set(Stdio(In::Std, Out::Std, Out::Err));
+pub fn spawn(words: Vec<String>, cx: Ctx, done: impl FnOnce(i32, Times) + Send + 'static) -> std::io::Result<()> {
+	let mut job: Job = Box::new(move || {
+		KIDS.set([0; 2]);
+		BEFORE.set(thread_times());
+		let code = crate::command(words, cx);
 		let (t, k) = times();
-		done(code, [t[0] + k[0], t[1] + k[1]])
-	})
+		Box::new(move || done(code, [t[0] + k[0], t[1] + k[1]]))
+	});
+	let idle = IDLE.lock().unwrap().pop();
+	if let Some(t) = idle {
+		match t.send(job) {
+			Ok(()) => return Ok(()),
+			Err(e) => job = e.0,
+		}
+	}
+	std::thread::Builder::new().stack_size(STACK).spawn(move || {
+		let (tx, rx) = channel();
+		loop {
+			let done = job();
+			// listed before the parent hears, so its next command can have this thread
+			let mut idle = IDLE.lock().unwrap();
+			let keep = idle.len() < MAXIDLE;
+			if keep {
+				idle.push(tx.clone());
+			}
+			drop(idle);
+			done();
+			if !keep {
+				break;
+			}
+			let Ok(next) = rx.recv() else { break };
+			job = next;
+		}
+	})?;
+	Ok(())
 }

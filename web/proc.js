@@ -2,7 +2,7 @@
 // What needs files, pipes or other processes is asked of kernel.js, & this worker sleeps until
 // it answers. The rest is done here
 import { views } from './kernel.js';
-import { ns, random, bytes, text, EBADF, EFAULT, EINVAL, ENOTSUP, ESPIPE } from './fs.js';
+import { ns, random, bytes, text, EBADF, EFAULT, EINVAL } from './fs.js';
 
 const SYSTEM = ['wasi_snapshot_preview1', 'waxos', 'math'];
 
@@ -90,18 +90,26 @@ function typed(b, t, f) {
 // ---- system calls
 
 let post, ctl, val, data;
+// CPU times of the program before this one, when that ended with exec
+let spent;
 
 // Gets messages from the kernel: first the shared memory, then a program for each run
 export function message(m, send) {
 	if (m.mem) {
 		post = send;
 		({ ctl, val, data } = views(m.mem));
-	} else post(run(m));
+	} else {
+		const end = run(m);
+		if (end) post(end);
+	}
 }
 
-function run({ module, wasm, args, env, pid }) {
+function run({ module, wasm, args, env, pid, exec }) {
 	let mem;
 	let status = null;
+	// whether another program takes this one's place. The kernel has sent it already
+	let replaced = false;
+	const before = exec ? spent : [0, 0];
 	// modules, errors & instances made with waxos calls. Handle h is objs[h - 1]
 	const objs = [];
 	const t0 = performance.now();
@@ -120,7 +128,7 @@ function run({ module, wasm, args, env, pid }) {
 		else sys += d;
 		return ctl[1];
 	};
-	const times = () => [Math.max(0, performance.now() - t0 - sys - idle) * 1e6, sys * 1e6];
+	const times = () => [before[0] + Math.max(0, performance.now() - t0 - sys - idle) * 1e6, before[1] + sys * 1e6];
 
 	const u8 = () => new Uint8Array(mem.buffer);
 	const view = () => new DataView(mem.buffer);
@@ -214,37 +222,58 @@ function run({ module, wasm, args, env, pid }) {
 		idle += performance.now() - t;
 	};
 
-	// as poll in wasi.rs: clocks & files work, other fds give ENOTSUP
-	const poll = (subs, events, n, res) => {
-		if (!n) return EINVAL;
+	// as poll in wasi.rs. With kids it can wait for commands to end too
+	const poll = (subs, events, n, res, kids) => {
+		n >>>= 0;
+		// an answer from the kernel holds this many
+		if (!n || n > data.length / 16) return EINVAL;
 		const all = [];
+		// what the kernel is asked about, & whose it is
+		const ask = [];
+		const whose = [];
+		// ms until the first time is up
+		let first = Infinity;
 		for (let i = 0; i < n; i++) {
 			const v = new DataView(get(subs + 48 * i, 48).buffer);
 			const type = v.getUint8(8);
 			const id = v.getInt32(16, true);
-			let err = 0;
-			let wait = 0;
+			const a = { data: v.getBigUint64(0, true), type, wait: Infinity, got: null };
 			if (type === 0) {
-				if (id < 0 || id > 3) err = EINVAL;
-				else {
-					wait = v.getBigUint64(24, true);
-					if (v.getUint16(40, true) & 1) wait -= ns(clock(id));
-					wait = wait > 0n ? Number(wait) / 1e6 : 0;
+				if (id < 0 || id > 3) {
+					a.got = [EINVAL, 0, 0];
+					first = 0;
+				} else {
+					let t = v.getBigUint64(24, true);
+					if (v.getUint16(40, true) & 1) t -= ns(clock(id));
+					a.wait = t > 0n ? Number(t) / 1e6 : 0;
+					first = Math.min(first, a.wait);
 				}
-			} else if (type < 3) {
-				err = call('isfile', id);
-				if (err === ESPIPE) err = ENOTSUP;
+			} else if (type < (kids ? 4 : 3)) {
+				ask.push([type, id]);
+				whose.push(a);
 			} else return EINVAL;
-			all.push({ data: v.getBigUint64(0, true), type, err, wait });
+			all.push(a);
 		}
-		const wait = Math.min(...all.map((a) => a.wait));
-		if (wait) sleep(wait);
-		const ready = all.filter((a) => a.wait <= wait);
+		const t = performance.now();
+		let got = 0;
+		if (ask.length) {
+			const e = call('poll', ask, first);
+			if (e) return e;
+			const r = new Int32Array(result().slice().buffer);
+			got = r.length;
+			for (let i = 0; i < r.length; i += 4) whose[r[i]].got = r.subarray(i + 1, i + 4);
+		} else if (first) sleep(first);
+		// with nothing else ready, the first time is up
+		const past = Math.max(performance.now() - t, got ? 0 : first);
+		const ready = all.filter((a) => a.got || a.wait <= past);
 		for (const [i, a] of ready.entries()) {
+			const [err, size, gone] = a.got ?? [0, 0, 0];
 			const v = new DataView(new ArrayBuffer(32));
 			v.setBigUint64(0, a.data, true);
-			v.setUint16(8, a.err, true);
+			v.setUint16(8, err, true);
 			v.setUint8(10, a.type);
+			v.setBigUint64(16, BigInt(size), true);
+			v.setUint16(24, gone, true);
 			put(events + 32 * i, new Uint8Array(v.buffer));
 		}
 		put32(res, ready.length);
@@ -267,7 +296,7 @@ function run({ module, wasm, args, env, pid }) {
 			put64(p, 1000);
 			return 0;
 		},
-		poll_oneoff: poll,
+		poll_oneoff: (subs, events, n, res) => poll(subs, events, n, res, false),
 		random_get: (p, n) => {
 			put(p, random(new Uint8Array(n >>> 0)));
 			return 0;
@@ -297,14 +326,15 @@ function run({ module, wasm, args, env, pid }) {
 		fd_prestat_get: (fd, p) => {
 			const e = call('prestat', fd);
 			if (e) return e;
-			put32(p, 0);
+			// other fds have type 1, which libcs skip: they look from 3 up to the first that isn't open
+			put32(p, ctl[2] ? 0 : 1);
 			put32(p + 4, ctl[2]);
 			return 0;
 		},
 		fd_prestat_dir_name: (fd, p, n) => {
 			const e = call('prestat', fd);
 			if (!e) put(p, result().subarray(0, n));
-			return e;
+			return e || (ctl[2] ? 0 : EBADF);
 		},
 		// rights: 2 read, 64 write. fdflags 1 is append
 		path_open: (d, _df, p, n, of, rights, _ri, ff, res) =>
@@ -322,7 +352,12 @@ function run({ module, wasm, args, env, pid }) {
 		fd_filestat_set_size: (fd, size) => call('truncate', fd, Number(size)),
 	};
 
-	const spawn = (argv, len, env, fds, res) => num32(res, 'spawn', words(argv, len), env, [0, 4, 8].map((k) => get32(fds + k)));
+	// what spawn & exec are given: args, environment (null is ours) & pairs of its fd & ours
+	const program = (argv, len, envp, envlen, fds, n) => [
+		words(argv, len),
+		envlen === -1 ? null : words(envp, envlen),
+		Array.from({ length: n }, (_, i) => [get32(fds + 8 * i), get32(fds + 8 * i + 4)]),
+	];
 	// keeps o, giving its handle. An error's handle is given as less than 0
 	const keep = (o, bad) => {
 		let i = objs.indexOf(null);
@@ -334,9 +369,21 @@ function run({ module, wasm, args, env, pid }) {
 	const memory = (h) => Object.values(instance(h)?.exports ?? {}).find((e) => e instanceof WebAssembly.Memory);
 
 	const waxos = {
-		spawn: (argv, len, fds, res) => spawn(argv, len, null, fds, res),
-		spawn2: (argv, len, envp, envlen, fds, res) => spawn(argv, len, words(envp, envlen), fds, res),
+		// as spawn & exec in wasi.rs
+		spawn: (argv, len, envp, envlen, fds, n, res) => {
+			if (n < 0 || n > 1024) return EINVAL;
+			return num32(res, 'spawn', ...program(argv, len, envp, envlen, fds, n));
+		},
+		exec: (argv, len, envp, envlen, fds, n) => {
+			if (n < 0 || n > 1024) return EINVAL;
+			const e = call('exec', ...program(argv, len, envp, envlen, fds, n));
+			if (e) return e;
+			replaced = val[0] < 0;
+			status = val[0];
+			trap();
+		},
 		wait: (id, nohang, res) => blob(res, 'wait', id, nohang !== 0),
+		poll: (subs, events, n, res) => poll(subs, events, n, res, true),
 		times: (res) => {
 			const e = call('kids');
 			const k = new Float64Array(data.slice(0, 16).buffer);
@@ -466,6 +513,10 @@ function run({ module, wasm, args, env, pid }) {
 			call('write', 2, new TextEncoder().encode(`${args[0]}: ${e?.message ?? e}\n`), null);
 			status = 1;
 		}
+	}
+	if (replaced) {
+		spent = times();
+		return null;
 	}
 	return { op: 'exit', status, times: times() };
 }

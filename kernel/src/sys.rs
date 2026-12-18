@@ -213,6 +213,14 @@ extern "C" fn sys_dispatch(r: &Regs) -> isize {
 					task::yield_now();
 				}
 			}
+			// poll waits until a fd is ready or the time in ms is up; less than 0 is forever
+			if r.nr == 7 {
+				let ms = r.a[2] as i32;
+				let end = if ms < 0 { u64::MAX } else { time::mono_ns() + ms as u64 * 1_000_000 };
+				while (0..r.a[1]).all(|i| unsafe { sys().polled(r.a[0] + i * 8) } == 0) && time::mono_ns() < end {
+					task::yield_now();
+				}
+			}
 			let res = unsafe { sys().call(r.nr, r.a) };
 			sys().sweep();
 			res
@@ -672,11 +680,14 @@ impl Sys {
 					self.fs.lookup(base, p).map(|_| 0)
 				}
 				7 => {
-					// poll: nothing is ever pending, the standard files are open
+					// poll: sys_dispatch did the waiting
+					let mut n = 0;
 					for i in 0..a[1] {
-						put(a[0] + i * 8 + 6, 0u16);
+						let r = self.polled(a[0] + i * 8);
+						put(a[0] + i * 8 + 6, r);
+						n += (r != 0) as usize;
 					}
-					Ok(0)
+					Ok(n)
 				}
 				// mremap: musl then copies
 				25 => Err(ENOSYS),
@@ -911,6 +922,34 @@ impl Sys {
 			Fd::File { ino, .. } | Fd::Dir { ino, .. } | Fd::Dev { ino, .. } => Ok(*ino),
 			_ => Err(EINVAL),
 		}
+	}
+
+	// What's ready of the pollfd at p: fd i32, events u16. 1 is to read, 4 to write,
+	// 0x10 that a fifo's writers are gone, 0x20 a bad fd
+	unsafe fn polled(&mut self, p: usize) -> u16 {
+		let (fd, ev) = unsafe { ((p as *const i32).read_unaligned(), ((p + 4) as *const u16).read_unaligned()) };
+		if fd < 0 {
+			return 0;
+		}
+		let fd = fd as usize;
+		if self.fd(fd).is_err() {
+			return 0x20;
+		}
+		let read = if ev & 1 == 0 {
+			0
+		} else if self.is_con(fd) {
+			unsafe { (*core::ptr::addr_of_mut!(serial::TTY)).poll() as u16 }
+		} else if let Some(ino) = self.fifo_fd(fd) {
+			let gone = self.writers(ino) == 0;
+			match self.fs.node(ino) {
+				Node::Fifo(d) if !d.is_empty() => 1,
+				_ if gone => 0x10,
+				_ => 0,
+			}
+		} else {
+			1
+		};
+		read | ev & 4
 	}
 
 	// the inode of a fd on a fifo

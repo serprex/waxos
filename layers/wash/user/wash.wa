@@ -5,7 +5,7 @@
 # - '..' ".." $'..' & \ quotes, $name ${name} & all the ${name..} forms, $(..) `..` $((..)) & ~ for home
 # - splitting at $IFS, & * ? [..] for file names
 # - a | b, ! a, a && b, a || b, a & and a ; b
-# - < > >> >| <> << <<- <& >& with fds 0 to 9. A command gets only fds 0 1 2
+# - < > >> >| <> << <<- <& >& with fds 0 to 9, which commands get too
 # - { .. } ( .. ) if while until for case & functions, with redirects on them too
 # - these are built in: break : continue . eval exec exit export readonly return set shift times trap unset
 #   alias cd command false getopts hash pwd read true type ulimit umask unalias wait
@@ -17,11 +17,12 @@
 # (a compound command, or $(..)), it's read once with skip above 0, which runs nothing.
 # waxos has no fork: what must run apart from this shell runs in a new wash -c, whose text starts with our
 # variables, functions, aliases & options. These are ( .. ), $(..), a & list & a builtin, function or
-# compound command in a pipeline. Commands start with the waxos import spawn2, see waxhost's wasi.rs
+# compound command in a pipeline. Commands start with the waxos import spawn, see waxhost's wasi.rs
 include "../../base/wasi.wa"
 include "../../base/fnmatch.wa"
 
-import func spawn2 "waxos" "spawn2" argv:i32 len:i32 env:i32 envlen:i32 fds:i32 res:i32 -> i32
+import func spawn "waxos" "spawn" argv:i32 len:i32 env:i32 envlen:i32 fds:i32 n:i32 res:i32 -> i32
+import func exec "waxos" "exec" argv:i32 len:i32 env:i32 envlen:i32 fds:i32 n:i32 -> i32
 import func wait "waxos" "wait" pid:i32 nohang:i32 res:i32 -> i32
 import func pipe "waxos" "pipe" res:i32 -> i32
 import func chdir "waxos" "chdir" p:i32 n:i32 -> i32
@@ -39,7 +40,7 @@ import func fd_fdstat_get "wasi_snapshot_preview1" "fd_fdstat_get" fd:i32 res:i3
 dataspan 4096 8192
 const RES 64
 const STAT 160
-# a command's 3 fds for spawn2
+# a command's fds 0..9 for spawn: the number & ours, or -1
 const FDS 80
 # our fds 0..9, & a copy with a command's redirects: which fd of the program each is, or -1
 const SFD 2816
@@ -131,6 +132,7 @@ data M_CWANTS "-c wants a command\0"
 data M_WANTS "wants \0"
 data M_SYNTAX "syntax error\0"
 data M_ROOM "out of room\0"
+data M_NOMEM "out of memory\0"
 data M_PAREN "unclosed $(\0"
 data M_DASHC "-c\0"
 data M_UNEXP "unexpected \0"
@@ -365,6 +367,8 @@ global optlast mut i32
 global optsub mut i32
 # in the EXIT trap
 global leaving mut i32
+# the command being started takes our place
+global execing mut i32
 # exec's redirects are to stay
 global keepfds mut i32
 # where the next & that may run a list in the background is, as looked for from ampfrom, up to ampend
@@ -996,9 +1000,15 @@ func mkenv n:i32 -> i32
 	p ENVB i32.sub
 end
 
+# starts a command with the fds at FDS, its pid at RES; or in our place, when it's for exec. Gives an errno
+func launch argv:i32 len:i32 env:i32 envlen:i32 -> i32
+	execing if argv len env envlen FDS 10 exec return end
+	argv len env envlen FDS 10 RES spawn
+end
+
 # starts the args in CBUF, len bytes, with the fds at FDS. Gives the pid, or 0 with sst
 func startc len:i32 -> i32
-	CBUF len ENVB 0 mkenv FDS RES spawn2 if 126 =sst 0 return end
+	CBUF len ENVB 0 mkenv launch if 126 =sst 0 return end
 	RES i32.load
 end
 
@@ -2490,11 +2500,10 @@ func runout p:i32 n:i32 qu:i32
 	p n 0 buildc =e
 	RES pipe drop
 	RES i32.load =r
-	FDS 0 sfd i32.store
-	FDS RES i32.load offset=4 i32.store offset=4
-	FDS 2 sfd i32.store offset=8
+	fdsfrom
+	FDS RES i32.load offset=4 i32.store offset=12
 	e startc =pid
-	FDS i32.load offset=4 fd_close drop
+	FDS i32.load offset=12 fd_close drop
 	pid i32.eqz if r fd_close drop sst =cst sst =status return end
 	CBUF =q
 	block $eof
@@ -2790,7 +2799,11 @@ func finish
 end
 
 func fdsfrom
-	FDS SFD 12 memory.copy
+	local i:i32
+	for i 10 do
+		FDS i 8 i32.mul i32.add i i32.store
+		FDS i 8 i32.mul i32.add i sfd i32.store offset=4
+	end
 end
 
 # Running commands
@@ -3008,7 +3021,7 @@ func startcmd -> i32
 			n i ci i32.eq if -> i32 p else i av end e memory.copy
 			addto n e
 		end
-		ARGB n ARGB i32.sub ENVB ci mkenv FDS RES spawn2 :=e
+		ARGB n ARGB i32.sub ENVB ci mkenv launch :=e
 		if
 			e ENOENT i32.eq if
 				err w puts
@@ -3958,17 +3971,17 @@ func dodot -> i32
 end
 
 func doexec -> i32
-	local pid:i32
 	1 ba M_DD streq if inc ci end
 	nargs i32.eqz if 1 =keepfds 0 return end
 	inc ci
 	1 =plaincmd
 	# a builtin or function of that name doesn't count
-	ci av bname if 0 0 1 buildc startc =pid else startcmd =pid end
-	pid if -> i32 pid waitpid else sst end =pid
-	inter pid 126 i32.lt_s i32.or i32.eqz if pid proc_exit end
-	pid 126 i32.lt_s if pid proc_exit end
-	pid
+	1 =execing
+	ci av bname if -> i32 0 0 1 buildc startc else startcmd end drop
+	0 =execing
+	# it couldn't be run
+	inter i32.eqz if sst proc_exit end
+	sst
 end
 
 # Signals: names as trap & kill take them, or numbers. Gives the number, or -1
@@ -4827,12 +4840,25 @@ end
 
 func main
 	local i:i32 a:i32 c:i32 n:i32 cflag:i32 sflag:i32 argc:i32 argt:i32 text:i32 p:i32 on:i32
-	PAGES 2 i32.sub memory.grow drop
+	PAGES 2 i32.sub memory.grow -1 i32.eq if
+		# not say: our fds aren't set up yet
+		2 M_WASH puts
+		2 M_NOMEM puts
+		2 newline
+		2 proc_exit
+	end
 	SFD 0 i32.store
 	SFD 1 i32.store offset=4
 	SFD 2 i32.store offset=8
 	3 =i
-	for i 10 do SFD i 4 i32.mul i32.add -1 i32.store end
+	for i 10 do
+		SFD i 4 i32.mul i32.add -1 i32.store
+		# one our parent gave us, not one of the dirs all programs get
+		i STAT fd_prestat_get i32.eqz STAT i32.load8_u 1 i32.eq i32.and if
+			SFD i 4 i32.mul i32.add i i32.store
+			i keep
+		end
+	end
 	FUNCS =fend
 	ALIASES =alend
 	STK =sp

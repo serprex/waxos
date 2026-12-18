@@ -5,29 +5,18 @@
 // The waxos module adds what WASI lacks: spawn, wait, pipe & chdir for a shell, & making
 // modules at run time for compilers & for shims that run a language runtime, see CONSOLIDATE.md
 use crate::Exit;
-use crate::proc::{End, In, Out, Stdio, Times};
+use crate::proc::{Ctx, Fd, Kids};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{IsTerminal, Read, Seek, SeekFrom};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use wasmtime::{AsContextMut, Caller, Engine, Extern, ExternType, Func, Instance, Linker, Memory, Module, Result, Store};
 
-enum Fd {
-	In,
-	Out,
-	Err,
-	// a preopened dir, given to the program by name
-	Pre(&'static str),
-	Dir(PathBuf),
-	// shared, as a command started with this file as its stdin or stdout has it too
-	File(Arc<Mutex<File>>),
-	PipeR(End),
-	PipeW(End),
-}
+// spawn's fds are less than this
+const MAXFD: i32 = 1024;
 
 struct Wasi {
 	args: Vec<String>,
@@ -38,14 +27,14 @@ struct Wasi {
 	umask: u32,
 	pid: i32,
 	fds: Vec<Option<Fd>>,
+	// the fds our parent gave us that are still open. Commands we start get them too
+	given: BTreeSet<usize>,
 	// the program's exported memory, set once it's made
 	mem: Option<Memory>,
-	// commands it started: each sends its pid, status & times on tx when it ends.
-	// live are those not waited for yet, done those that ended but weren't waited for
-	tx: Sender<(i32, i32, Times)>,
-	rx: Receiver<(i32, i32, Times)>,
-	live: BTreeSet<i32>,
-	done: BTreeMap<i32, (i32, Times)>,
+	// commands it started
+	kids: Kids,
+	// set by exec: the args, environment & fds of the program that takes this one's place
+	next: Option<Start>,
 	// modules, their errors & instances made with waxos calls. Handle h is objs[h - 1]
 	objs: Vec<Option<Obj>>,
 	// the system's imports
@@ -73,7 +62,7 @@ const EFAULT: i32 = 21;
 const EIO: i32 = 29;
 const ENOTDIR: i32 = 54;
 const ENOTSUP: i32 = 58;
-pub const ESPIPE: i32 = 70;
+const ESPIPE: i32 = 70;
 
 fn errno(e: &std::io::Error) -> i32 {
 	if e.kind() == std::io::ErrorKind::BrokenPipe {
@@ -289,49 +278,152 @@ fn file(w: &Wasi, fd: i32) -> std::result::Result<Arc<Mutex<File>>, i32> {
 	}
 }
 
+// What poll waits for
+enum Src {
+	Bad(i32),
+	// a time on clock 1
+	Time(u64),
+	Pipe(crate::proc::End),
+	// waxhost's own stdin, stdout or stderr, & poll's events
+	Std(i32, i16),
+	File(Arc<Mutex<File>>, i16),
+	// a command we started, or any with -1
+	Child(i32),
+}
+
+fn source(w: &Wasi, fd: i32, write: bool) -> Src {
+	let ev = if write { libc::POLLOUT } else { libc::POLLIN };
+	match (w.fds.get(fd as usize).and_then(|f| f.as_ref()), write) {
+		(Some(Fd::Pre(_) | Fd::Dir(_)), _) => Src::Bad(ENOTSUP),
+		(Some(Fd::Std(n)), _) if (*n > 0) == write => Src::Std(*n, ev),
+		(Some(Fd::File(f)), _) => Src::File(f.clone(), ev),
+		(Some(Fd::PipeR(p)), false) | (Some(Fd::PipeW(p)), true) => Src::Pipe(p.clone()),
+		_ => Src::Bad(EBADF),
+	}
+}
+
 // poll_oneoff(subs, events, n, res): waits until one of n subscriptions is ready, then puts an event
-// for each that is, & how many at res. Files are always ready. Other fds can't be waited on yet:
-// they give ENOTSUP
-fn poll(c: &mut Caller<Wasi>, subs: i32, events: i32, n: i32, res: i32) -> Result<i32> {
+// for each that is, & how many at res. Dirs give ENOTSUP. With kids, as waxos.poll has it, there's also
+// type 3: a command we started has ended, with its pid where the fd goes, or -1 for any
+fn poll(c: &mut Caller<Wasi>, subs: i32, events: i32, n: i32, res: i32, kids: bool) -> Result<i32> {
 	if n == 0 {
 		return Ok(EINVAL);
 	}
 	let Some(len) = (n as u32).checked_mul(48) else { return Ok(EINVAL) };
 	let b = bytes(c, subs, len as i32)?;
 	let u64_at = |s: &[u8], i: usize| u64::from_le_bytes(s[i..i + 8].try_into().unwrap());
-	// for each: its user data, type, error & how long until it's ready in ns
+	// for each: its user data, type & what it waits for
 	let mut all = Vec::new();
 	for s in b.chunks(48) {
 		// a subscription: user data u64, type u8, then at 16 the clock's id u32, or the fd
 		let id = i32::from_le_bytes(s[16..20].try_into().unwrap());
-		let (err, wait) = match s[8] {
+		let src = match s[8] {
 			// at 24 the time u64, & at 40 flags u16: 1 when it's a time on the clock, not from now
-			0 if !(0..4).contains(&id) => (EINVAL, 0),
-			0 if s[40] & 1 != 0 => (0, u64_at(s, 24).saturating_sub(clock(id))),
-			0 => (0, u64_at(s, 24)),
-			1 | 2 => match file(c.data(), id) {
-				Ok(_) => (0, 0),
-				Err(ESPIPE) => (ENOTSUP, 0),
-				Err(e) => (e, 0),
-			},
+			0 if !(0..4).contains(&id) => Src::Bad(EINVAL),
+			0 => {
+				let t = u64_at(s, 24);
+				let wait = if s[40] & 1 != 0 { t.saturating_sub(clock(id)) } else { t };
+				Src::Time(clock(1).saturating_add(wait))
+			}
+			t @ (1 | 2) => source(c.data(), id, t == 2),
+			3 if kids => Src::Child(id),
 			_ => return Ok(EINVAL),
 		};
-		all.push((u64_at(s, 0), s[8], err, wait));
+		all.push((u64_at(s, 0), s[8], src));
 	}
-	let wait = all.iter().map(|a| a.3).min().unwrap_or(0);
-	if wait > 0 {
-		// show what's written so far, as a read of stdin does
-		crate::proc::flush();
-		// the kernel takes the longest time to mean forever
-		std::thread::sleep(std::time::Duration::from_nanos(wait.min(i64::MAX as u64)));
+	// for each that's ready: its error, how many bytes can move & 1 if the other end is gone
+	let mut ready: Vec<Option<(i32, usize, bool)>> = vec![None; all.len()];
+	loop {
+		let watch = crate::proc::Watch::new();
+		c.data_mut().kids.reap();
+		let w = c.data();
+		let now = clock(1);
+		// ns until the first time is up
+		let mut left = u64::MAX;
+		// fds to ask the kernel about, & whose they are
+		let mut raw: Vec<libc::pollfd> = Vec::new();
+		let mut whose = Vec::new();
+		// whether something may change that the kernel can't tell us of
+		let mut ours = false;
+		for (i, (_, _, src)) in all.iter().enumerate() {
+			ready[i] = match src {
+				Src::Bad(e) => Some((*e, 0, false)),
+				Src::Time(t) if *t <= now => Some((0, 0, false)),
+				Src::Time(t) => {
+					left = left.min(t - now);
+					None
+				}
+				Src::Pipe(p) => {
+					ours = true;
+					p.ready().map(|(n, gone)| (0, n, gone))
+				}
+				Src::Child(p) => {
+					ours = true;
+					if if *p < 0 { !w.kids.done.is_empty() } else { w.kids.done.contains_key(p) } {
+						Some((0, 0, false))
+					} else if if *p < 0 { w.kids.live.is_empty() } else { !w.kids.live.contains(p) } {
+						Some((ECHILD, 0, false))
+					} else {
+						None
+					}
+				}
+				Src::Std(fd, ev) => {
+					raw.push(libc::pollfd { fd: *fd, events: *ev, revents: 0 });
+					whose.push(i);
+					None
+				}
+				Src::File(f, ev) => {
+					// another command waiting to read it holds the lock, so it isn't ready
+					if let Ok(f) = f.try_lock() {
+						use std::os::fd::AsRawFd;
+						raw.push(libc::pollfd { fd: f.as_raw_fd(), events: *ev, revents: 0 });
+						whose.push(i);
+					} else {
+						ours = true;
+						left = left.min(10_000_000);
+					}
+					None
+				}
+			};
+		}
+		let some = ready.iter().any(Option::is_some);
+		if !some {
+			// show what's written so far, as a read of stdin does
+			crate::proc::flush();
+		}
+		if !raw.is_empty() {
+			let ms = match left.div_ceil(1_000_000).min(i32::MAX as u64) as i32 {
+				_ if some => 0,
+				// the kernel can't wait for both its fds & our pipes, so look again often
+				t if ours => t.min(10),
+				_ if left == u64::MAX => -1,
+				t => t,
+			};
+			// SAFETY: raw is a list of that many pollfds
+			unsafe { libc::poll(raw.as_mut_ptr(), raw.len() as libc::nfds_t, ms) };
+			for (r, i) in raw.iter().zip(&whose) {
+				if r.revents != 0 {
+					let e = if r.revents & libc::POLLNVAL != 0 { EBADF } else { 0 };
+					ready[*i] = Some((e, 0, r.revents & libc::POLLHUP != 0));
+				}
+			}
+		} else if !some {
+			watch.wait((left != u64::MAX).then(|| std::time::Duration::from_nanos(left)));
+		}
+		if ready.iter().any(Option::is_some) {
+			break;
+		}
 	}
-	// an event: user data u64, error u16, type u8, then at 16 how many bytes are ready & flags, left 0
+	// an event: user data u64, error u16, type u8, then at 16 how many bytes u64 & flags u16
 	let mut out = Vec::new();
-	for (data, ty, err, _) in all.iter().filter(|a| a.3 <= wait) {
+	for ((data, ty, _), r) in all.iter().zip(&ready) {
+		let Some((err, n, gone)) = r else { continue };
 		let mut e = [0u8; 32];
 		e[..8].copy_from_slice(&data.to_le_bytes());
 		e[8..10].copy_from_slice(&(*err as u16).to_le_bytes());
 		e[10] = *ty;
+		e[16..24].copy_from_slice(&(*n as u64).to_le_bytes());
+		e[24] = *gone as u8;
 		out.extend(e);
 	}
 	put(c, events, &out)?;
@@ -372,7 +464,7 @@ fn linker(engine: &Engine) -> Result<Linker<Wasi>> {
 		put64(&mut c, p, 1)?;
 		Ok(0)
 	})?;
-	l.func_wrap(m, "poll_oneoff", |mut c: Caller<Wasi>, subs: i32, events: i32, n: i32, res: i32| poll(&mut c, subs, events, n, res))?;
+	l.func_wrap(m, "poll_oneoff", |mut c: Caller<Wasi>, subs: i32, events: i32, n: i32, res: i32| poll(&mut c, subs, events, n, res, false))?;
 	l.func_wrap(m, "random_get", |mut c: Caller<Wasi>, p: i32, n: i32| {
 		let mut b = vec![0u8; n as u32 as usize];
 		if File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).is_err() {
@@ -393,13 +485,7 @@ fn linker(engine: &Engine) -> Result<Linker<Wasi>> {
 		for (p, len) in iovs(&mut c, iv, n)? {
 			all.extend(bytes(&mut c, p, len)?);
 		}
-		let r = match c.data_mut().fds.get_mut(fd as usize) {
-			Some(Some(Fd::Out)) => crate::proc::write(&all),
-			Some(Some(Fd::Err)) => crate::proc::write_err(&all),
-			Some(Some(Fd::File(f))) => f.lock().unwrap().write_all(&all),
-			Some(Some(Fd::PipeW(p))) => p.write(&all),
-			_ => return Ok(EBADF),
-		};
+		let Some(r) = c.data().fds.get(fd as usize).and_then(|f| f.as_ref()?.write(&all)) else { return Ok(EBADF) };
 		if let Err(e) = r {
 			return Ok(errno(&e));
 		}
@@ -410,13 +496,7 @@ fn linker(engine: &Engine) -> Result<Linker<Wasi>> {
 		let mut total = 0;
 		for (p, len) in iovs(&mut c, iv, n)? {
 			let mut b = vec![0u8; len as u32 as usize];
-			let w = c.data_mut();
-			let r = match w.fds.get_mut(fd as usize) {
-				Some(Some(Fd::In)) => crate::proc::read(&mut b),
-				Some(Some(Fd::File(f))) => f.lock().unwrap().read(&mut b),
-				Some(Some(Fd::PipeR(p))) => p.read(&mut b),
-				_ => return Ok(EBADF),
-			};
+			let Some(r) = c.data().fds.get(fd as usize).and_then(|f| f.as_ref()?.read(&mut b)) else { return Ok(EBADF) };
 			let k = match r {
 				Ok(k) => k,
 				Err(e) => return Ok(errno(&e)),
@@ -516,20 +596,27 @@ fn linker(engine: &Engine) -> Result<Linker<Wasi>> {
 	}
 	// moves from to the number to, closing what was there. Both must be open
 	l.func_wrap(m, "fd_renumber", |mut c: Caller<Wasi>, from: i32, to: i32| {
-		let fds = &mut c.data_mut().fds;
+		let w = c.data_mut();
+		let fds = &mut w.fds;
 		let (from, to) = (from as usize, to as usize);
 		if !matches!((fds.get(from), fds.get(to)), (Some(Some(_)), Some(Some(_)))) {
 			return EBADF;
 		}
 		if from != to {
 			fds[to] = fds[from].take();
+			w.given.remove(&to);
+			if w.given.remove(&from) {
+				w.given.insert(to);
+			}
 		}
 		0
 	})?;
 	l.func_wrap(m, "fd_close", |mut c: Caller<Wasi>, fd: i32| {
-		match c.data_mut().fds.get_mut(fd as usize) {
+		let w = c.data_mut();
+		match w.fds.get_mut(fd as usize) {
 			Some(f @ Some(_)) => {
 				*f = None;
+				w.given.remove(&(fd as usize));
 				0
 			}
 			_ => EBADF,
@@ -537,13 +624,16 @@ fn linker(engine: &Engine) -> Result<Linker<Wasi>> {
 	})?;
 	l.func_wrap(m, "fd_fdstat_get", |mut c: Caller<Wasi>, fd: i32, p: i32| {
 		let ft = match c.data().fds.get(fd as usize) {
-			// these are char devices only on a terminal, so programs know to line buffer, or prompt
-			Some(Some(Fd::Out)) if !crate::proc::tty_out() => 0,
-			Some(Some(Fd::In)) if !crate::proc::tty_in() => 0,
-			Some(Some(Fd::Err)) if !crate::proc::tty_err() => 0,
-			Some(Some(Fd::In | Fd::Out | Fd::Err)) => FT_CHAR,
+			// a char device means a terminal, so programs know to line buffer, or prompt
+			Some(Some(Fd::Std(n))) => if crate::proc::std_tty(*n) { FT_CHAR } else { 0 },
 			Some(Some(Fd::Pre(_) | Fd::Dir(_))) => FT_DIR,
-			Some(Some(Fd::File(_))) => FT_FILE,
+			Some(Some(Fd::File(f))) => {
+				let f = f.lock().unwrap();
+				match f.metadata().map_or(FT_FILE, |m| filetype(&m)) {
+					FT_CHAR if !f.is_terminal() => 0,
+					t => t,
+				}
+			}
 			Some(Some(Fd::PipeR(_) | Fd::PipeW(_))) => 0,
 			_ => return Ok(EBADF),
 		};
@@ -586,9 +676,13 @@ fn linker(engine: &Engine) -> Result<Linker<Wasi>> {
 		}
 	})?;
 	l.func_wrap(m, "fd_prestat_get", |mut c: Caller<Wasi>, fd: i32, p: i32| {
-		let Some(Some(Fd::Pre(name))) = c.data().fds.get(fd as usize) else { return Ok(EBADF) };
-		let n = name.len() as u32;
-		put32(&mut c, p, 0)?;
+		// other fds have type 1, which libcs skip: they look from 3 up to the first that isn't open
+		let (ty, n) = match c.data().fds.get(fd as usize) {
+			Some(Some(Fd::Pre(name))) => (0, name.len() as u32),
+			Some(Some(_)) => (1, 0),
+			_ => return Ok(EBADF),
+		};
+		put32(&mut c, p, ty)?;
 		put32(&mut c, p + 4, n)?;
 		Ok(0)
 	})?;
@@ -772,33 +866,6 @@ fn add_fd(w: &mut Wasi, fd: Fd) -> i32 {
 	i as i32
 }
 
-// What a command started by this program reads, if given our fd. -1 is closed: it reads end of file
-fn fd_in(w: &Wasi, fd: i32) -> Option<In> {
-	if fd == -1 {
-		return Some(In::Pipe(crate::proc::pipe().0));
-	}
-	match w.fds.get(fd as usize)? {
-		Some(Fd::In) => Some(crate::proc::stdio().0),
-		Some(Fd::File(f)) => Some(In::File(f.clone())),
-		Some(Fd::PipeR(p)) => Some(In::Pipe(p.clone())),
-		_ => None,
-	}
-}
-
-// Where a command started by this program writes, if given our fd. -1 is closed: writes fail
-fn fd_out(w: &Wasi, fd: i32) -> Option<Out> {
-	if fd == -1 {
-		return Some(Out::Pipe(crate::proc::pipe().1));
-	}
-	match w.fds.get(fd as usize)? {
-		Some(Fd::Out) => Some(crate::proc::stdio().1),
-		Some(Fd::Err) => Some(crate::proc::stdio().2),
-		Some(Fd::File(f)) => Some(Out::File(f.clone())),
-		Some(Fd::PipeW(p)) => Some(Out::Pipe(p.clone())),
-		_ => None,
-	}
-}
-
 // Words each ending in a 0, as spawn takes them
 fn words(b: &[u8]) -> Vec<String> {
 	let mut w: Vec<String> = b.split(|&x| x == 0).map(|w| String::from_utf8_lossy(w).into_owned()).collect();
@@ -808,56 +875,111 @@ fn words(b: &[u8]) -> Vec<String> {
 	w
 }
 
-// What spawn & spawn2 do, with the child's environment
-fn start(c: &mut Caller<Wasi>, argv: i32, len: i32, env: Vec<String>, fds: i32, res: i32) -> Result<i32> {
-	let mut words = words(&bytes(c, argv, len)?);
-	let (f0, f1, f2) = (get32(c, fds)?, get32(c, fds + 4)?, get32(c, fds + 8)?);
-	let w = c.data();
-	let (Some(i), Some(o), Some(e)) = (fd_in(w, f0), fd_out(w, f1), fd_out(w, f2)) else { return Ok(EBADF) };
-	if words.is_empty() || find(&words[0], &w.cwd).is_none() {
-		return Ok(ENOENT);
+// The fds of a command we start: those we were given, then changed by list, pairs of its fd & ours.
+// Gives None when one of them is bad
+fn kid_fds(w: &Wasi, list: &[i32]) -> Option<Vec<Option<Fd>>> {
+	let mut kid: Vec<Option<Fd>> = Vec::new();
+	let mut give = |i: usize, f: Option<Fd>| {
+		kid.resize(kid.len().max(i + 1), None);
+		kid[i] = f;
+	};
+	for &i in &w.given {
+		give(i, w.fds[i].clone());
 	}
-	// a relative path is from our current dir, not waxhost's
-	if words[0].contains('/') && !words[0].starts_with('/') {
-		words[0] = w.cwd.join(&words[0]).to_string_lossy().into_owned();
+	for p in list.chunks(2) {
+		if !(0..MAXFD).contains(&p[0]) {
+			return None;
+		}
+		let f = match p[1] {
+			-1 => None,
+			n => Some(match w.fds.get(n as usize)?.as_ref()? {
+				// it gets preopened dirs of its own
+				Fd::Pre(d) => Fd::Dir(pre(w, d)),
+				f => f.clone(),
+			}),
+		};
+		give(p[0] as usize, f);
 	}
-	let pid = crate::proc::next_pid();
-	let tx = w.tx.clone();
-	let cx = crate::proc::Ctx { env, cwd: w.cwd.clone(), pid, umask: w.umask };
-	if crate::proc::spawn(words, Stdio(i, o, e), cx, move |code, t| { let _ = tx.send((pid, code, t)); }).is_err() {
-		return Ok(11); // EAGAIN
+	// 0 to 2 are never free, or the next file opened would be taken for stdout.
+	// Closed ones read as end of file, & can't be written to
+	for i in 0..3 {
+		if kid.get(i).is_none_or(|f| f.is_none()) {
+			let (r, w) = crate::proc::pipe();
+			kid.resize(kid.len().max(i + 1), None);
+			kid[i] = Some(if i == 0 { Fd::PipeR(r) } else { Fd::PipeW(w) });
+		}
 	}
-	c.data_mut().live.insert(pid);
-	put32(c, res, pid as u32)?;
-	Ok(0)
+	Some(kid)
 }
 
-fn get32(c: &mut Caller<Wasi>, p: i32) -> Result<i32> {
-	let b = bytes(c, p, 4)?;
-	Ok(i32::from_le_bytes(b.try_into().unwrap()))
+// What a program starts with: its args, environment & fds
+type Start = (Vec<String>, Vec<String>, Vec<Option<Fd>>);
+
+// Reads the args spawn & exec share. The inner error is an errno
+fn prepare(c: &mut Caller<Wasi>, argv: i32, len: i32, env: i32, envlen: i32, fds: i32, n: i32) -> Result<std::result::Result<Start, i32>> {
+	if !(0..=MAXFD).contains(&n) {
+		return Ok(Err(EINVAL));
+	}
+	let mut argv = words(&bytes(c, argv, len)?);
+	let env = if envlen == -1 { c.data().env.clone() } else { words(&bytes(c, env, envlen)?) };
+	let fds: Vec<i32> = bytes(c, fds, n * 8)?.chunks(4).map(|b| i32::from_le_bytes(b.try_into().unwrap())).collect();
+	let w = c.data();
+	let Some(fds) = kid_fds(w, &fds) else { return Ok(Err(EBADF)) };
+	if argv.is_empty() || find(&argv[0], &w.cwd).is_none() {
+		return Ok(Err(ENOENT));
+	}
+	// a relative path is from our current dir, not waxhost's
+	if argv[0].contains('/') && !argv[0].starts_with('/') {
+		argv[0] = w.cwd.join(&argv[0]).to_string_lossy().into_owned();
+	}
+	Ok(Ok((argv, env, fds)))
 }
 
 // The waxos module: what a shell needs that WASI lacks. Each gives 0 or a WASI errno
 fn waxos(l: &mut Linker<Wasi>) -> Result<()> {
 	let m = "waxos";
-	// spawn(argv, len, fds, res): runs a command on a thread of its own. argv is len bytes of words,
-	// each ending in a 0. fds is 3 i32s: our fds that become its stdin, stdout & stderr, -1 for closed.
-	// It gets our environment & current dir. Puts its pid at res. ENOENT when there's no such command
-	l.func_wrap(m, "spawn", |mut c: Caller<Wasi>, argv: i32, len: i32, fds: i32, res: i32| {
-		let env = c.data().env.clone();
-		start(&mut c, argv, len, env, fds, res)
+	// spawn(argv, len, env, envlen, fds, n, res): runs a command on a thread of its own. argv is len bytes
+	// of words, each ending in a 0, & env the same for its environment, or ours with envlen -1.
+	// It gets our current dir & the fds we were given. fds has n pairs of i32s to change those: its fd,
+	// then ours, or -1 to close it. Puts its pid at res. ENOENT when there's no such command
+	l.func_wrap(m, "spawn", |mut c: Caller<Wasi>, argv: i32, len: i32, env: i32, envlen: i32, fds: i32, n: i32, res: i32| {
+		let (argv, env, fds) = match prepare(&mut c, argv, len, env, envlen, fds, n)? {
+			Ok(s) => s,
+			Err(e) => return Ok(e),
+		};
+		let w = c.data_mut();
+		let pid = crate::proc::next_pid();
+		let tx = w.kids.tx.clone();
+		let cx = Ctx { env, cwd: w.cwd.clone(), pid, umask: w.umask, fds, kids: Kids::new() };
+		if crate::proc::spawn(argv, cx, move |code, t| {
+			let _ = tx.send((pid, code, t));
+			crate::proc::changed();
+		}).is_err() {
+			return Ok(11); // EAGAIN
+		}
+		w.kids.live.insert(pid);
+		put32(&mut c, res, pid as u32)?;
+		Ok(0)
 	})?;
-	// spawn2(argv, len, env, envlen, fds, res): the same, with the environment given as argv is
-	l.func_wrap(m, "spawn2", |mut c: Caller<Wasi>, argv: i32, len: i32, env: i32, envlen: i32, fds: i32, res: i32| {
-		let env = words(&bytes(&mut c, env, envlen)?);
-		start(&mut c, argv, len, env, fds, res)
+	// exec(argv, len, env, envlen, fds, n): runs a command in our place, with args as spawn has them. It keeps
+	// our pid, current dir, umask & the commands we started. Returns only on an error
+	l.func_wrap(m, "exec", |mut c: Caller<Wasi>, argv: i32, len: i32, env: i32, envlen: i32, fds: i32, n: i32| {
+		match prepare(&mut c, argv, len, env, envlen, fds, n)? {
+			Ok(s) => {
+				c.data_mut().next = Some(s);
+				Err(Exit(0).into())
+			}
+			Err(e) => Ok(e),
+		}
 	})?;
 	// wait(pid, nohang, res): waits for that command to end, or any with pid -1.
 	// Puts its pid at res & its status at res+4. With nohang, when none has ended the pid is 0.
 	// ECHILD when there's none to wait for
 	l.func_wrap(m, "wait", |mut c: Caller<Wasi>, pid: i32, nohang: i32, res: i32| {
 		loop {
-			let w = c.data_mut();
+			let watch = crate::proc::Watch::new();
+			let w = &mut c.data_mut().kids;
+			w.reap();
 			let hit = if pid < 0 { w.done.keys().next().copied() } else { w.done.contains_key(&pid).then_some(pid) };
 			if let Some(p) = hit {
 				let (st, t) = w.done.remove(&p).unwrap();
@@ -870,18 +992,15 @@ fn waxos(l: &mut Linker<Wasi>) -> Result<()> {
 			if if pid < 0 { w.live.is_empty() } else { !w.live.contains(&pid) } {
 				return Ok(ECHILD);
 			}
-			let got = if nohang != 0 { w.rx.try_recv().ok() } else { w.rx.recv().ok() };
-			match got {
-				Some((p, st, t)) => {
-					w.done.insert(p, (st, t));
-				}
-				None => {
-					put32(&mut c, res, 0)?;
-					return Ok(0);
-				}
+			if nohang != 0 {
+				put32(&mut c, res, 0)?;
+				return Ok(0);
 			}
+			watch.wait(None);
 		}
 	})?;
+	// poll(subs, events, n, res): poll_oneoff, which can also wait for commands to end
+	l.func_wrap(m, "poll", |mut c: Caller<Wasi>, subs: i32, events: i32, n: i32, res: i32| poll(&mut c, subs, events, n, res, true))?;
 	// times(res): puts 4 u64s at res, CPU times in ns: ours in user code, ours in the system,
 	// & the same two for the commands we waited for, with those they waited for
 	l.func_wrap(m, "times", |mut c: Caller<Wasi>, res: i32| {
@@ -1058,16 +1177,20 @@ fn waxos_fs(l: &mut Linker<Wasi>) -> Result<()> {
 			Err(e) => Ok(errno(&e)),
 		}
 	})?;
-	// fstat(fd, res): the same for an open file; stdin, stdout & stderr are those waxhost has
+	// fstat(fd, res): the same for an open file. A pipe has only its mode & a link
 	l.func_wrap(m, "fstat", |mut c: Caller<Wasi>, fd: i32, res: i32| {
 		let r = match c.data().fds.get(fd as usize) {
 			Some(Some(Fd::File(f))) => f.lock().unwrap().metadata(),
 			Some(Some(Fd::Dir(d))) => std::fs::metadata(d),
 			Some(Some(Fd::Pre(d))) => std::fs::metadata(pre(c.data(), d)),
-			Some(Some(Fd::In)) => std::fs::metadata("/dev/stdin"),
-			Some(Some(Fd::Out)) => std::fs::metadata("/dev/stdout"),
-			Some(Some(Fd::Err)) => std::fs::metadata("/dev/stderr"),
-			Some(Some(_)) => return Ok(crate::wasi::ESPIPE),
+			Some(Some(Fd::Std(n))) => crate::proc::std_meta(*n),
+			Some(Some(Fd::PipeR(_) | Fd::PipeW(_))) => {
+				let mut b = [0u8; 80];
+				b[16..20].copy_from_slice(&(libc::S_IFIFO | 0o600).to_le_bytes());
+				b[20] = 1;
+				put(&mut c, res, &b)?;
+				return Ok(0);
+			}
 			_ => return Ok(EBADF),
 		};
 		match r {
@@ -1261,36 +1384,48 @@ fn script(file: &PathBuf, text: &[u8], args: &[String]) -> Option<Vec<String>> {
 	Some(v)
 }
 
-// Runs a program to its end, giving its exit status
-pub fn run(engine: &Engine, file: &PathBuf, args: &[String]) -> Result<i32> {
+// How a program ended: with this status, or by exec, with what to run in its place
+pub enum End {
+	Exit(i32),
+	Exec(Vec<String>, Ctx),
+}
+
+// Runs a program to its end
+pub fn run(engine: &Engine, file: &PathBuf, args: &[String], cx: Ctx) -> Result<End> {
 	let text = std::fs::read(file)?;
 	if let Some(args) = script(file, &text, args) {
 		// a script's interpreter can't be a script, so this ends
-		let Some(f) = find(&args[0], &crate::proc::ctx().cwd).filter(|f| std::fs::read(f).is_ok_and(|t| !t.starts_with(b"#!"))) else {
-			eprintln!("{}: bad interpreter {}", file.display(), args[0]);
-			return Ok(126);
+		let Some(f) = find(&args[0], &cx.cwd).filter(|f| std::fs::read(f).is_ok_and(|t| !t.starts_with(b"#!"))) else {
+			crate::proc::say(&cx.fds, &format!("{}: bad interpreter {}", file.display(), args[0]));
+			return Ok(End::Exit(126));
 		};
-		return run(engine, &f, &args);
+		return run(engine, &f, &args, cx);
 	}
-	let module = compile(engine, &text)?;
-	let (tx, rx) = channel();
-	let cx = crate::proc::ctx();
-	let wasi = Wasi {
+	let module = match compile(engine, &text) {
+		Ok(m) => m,
+		Err(e) => {
+			crate::proc::say(&cx.fds, &format!("{}: {e:?}", args[0]));
+			return Ok(End::Exit(1));
+		}
+	};
+	let mut wasi = Wasi {
 		args: args.to_vec(),
 		env: cx.env,
 		cwd: cx.cwd,
 		umask: cx.umask,
 		pid: cx.pid,
-		fds: vec![Some(Fd::In), Some(Fd::Out), Some(Fd::Err), Some(Fd::Pre(".")), Some(Fd::Pre("/"))],
+		given: (0..cx.fds.len()).filter(|&i| cx.fds[i].is_some()).collect(),
+		fds: cx.fds,
 		mem: None,
-		tx,
-		rx,
-		live: BTreeSet::new(),
-		done: BTreeMap::new(),
+		kids: cx.kids,
+		next: None,
 		objs: Vec::new(),
 		sys: linker(engine)?,
 		cur: None,
 	};
+	// 3 & 4, unless it was given those
+	add_fd(&mut wasi, Fd::Pre("."));
+	add_fd(&mut wasi, Fd::Pre("/"));
 	let mut store = Store::new(engine, wasi);
 	let r = link(&mut store, &module, None, None)
 		.and_then(|i| {
@@ -1299,15 +1434,20 @@ pub fn run(engine: &Engine, file: &PathBuf, args: &[String]) -> Result<i32> {
 		})
 		.and_then(|f| f.call(&mut store, ()));
 	crate::proc::flush();
+	if store.data().next.is_some() {
+		let w = store.into_data();
+		let (args, env, fds) = w.next.unwrap();
+		return Ok(End::Exec(args, Ctx { env, cwd: w.cwd, pid: w.pid, umask: w.umask, fds, kids: w.kids }));
+	}
 	let code = match r {
 		Ok(()) => 0,
 		Err(e) => match e.downcast_ref::<Exit>() {
 			Some(Exit(c)) => *c,
 			None => {
-				eprintln!("{}: {e:?}", args[0]);
+				crate::proc::say(&store.data().fds, &format!("{}: {e:?}", args[0]));
 				1
 			}
 		},
 	};
-	Ok(code)
+	Ok(End::Exit(code))
 }

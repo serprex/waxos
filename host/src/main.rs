@@ -63,29 +63,34 @@ fn main() {
 	let _ = ENGINE.set(engine);
 	let code = if args.is_empty() {
 		match std::fs::read_to_string("/etc/waxos/init") {
-			Ok(s) if s.split_whitespace().next().is_some() => command(&s.split_whitespace().map(String::from).collect::<Vec<_>>()),
+			Ok(s) if s.split_whitespace().next().is_some() => {
+				command(s.split_whitespace().map(String::from).collect(), proc::Ctx::first())
+			}
 			_ => {
 				eprintln!("waxhost: no command in /etc/waxos/init");
 				1
 			}
 		}
 	} else {
-		command(&args)
+		command(args, proc::Ctx::first())
 	};
 	std::process::exit(code);
 }
 
-// Runs one command on this thread, with its stdin & stdout
-pub fn command(args: &[String]) -> i32 {
-	let r = match wasi::find(&args[0], &proc::ctx().cwd) {
-		Some(file) => wasi::run(ENGINE.get().unwrap(), &file, args),
-		None => {
-			eprintln!("{}: not found", args[0]);
-			Ok(127)
+// Runs one command on this thread, & those that take its place with exec. Its fds are closed once it ends
+pub fn command(mut args: Vec<String>, mut cx: proc::Ctx) -> i32 {
+	loop {
+		let Some(file) = wasi::find(&args[0], &cx.cwd) else {
+			proc::say(&cx.fds, &format!("{}: not found", args[0]));
+			return 127;
+		};
+		match wasi::run(ENGINE.get().unwrap(), &file, &args, cx) {
+			Ok(wasi::End::Exit(code)) => return code,
+			Ok(wasi::End::Exec(a, c)) => (args, cx) = (a, c),
+			Err(e) => {
+				eprintln!("{}: {e:?}", args[0]);
+				return 1;
+			}
 		}
-	};
-	r.unwrap_or_else(|e| {
-		eprintln!("{}: {e:?}", args[0]);
-		1
-	})
+	}
 }

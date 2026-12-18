@@ -16,7 +16,7 @@ import func fd_filestat_get "wasi_snapshot_preview1" "fd_filestat_get" fd:i32 re
 import func path_unlink_file "wasi_snapshot_preview1" "path_unlink_file" dir:i32 p:i32 n:i32 -> i32
 import func path_remove_directory "wasi_snapshot_preview1" "path_remove_directory" dir:i32 p:i32 n:i32 -> i32
 import func path_rename "wasi_snapshot_preview1" "path_rename" d1:i32 p1:i32 n1:i32 d2:i32 p2:i32 n2:i32 -> i32
-import func spawn "waxos" "spawn" argv:i32 len:i32 fds:i32 res:i32 -> i32
+import func spawn "waxos" "spawn" argv:i32 len:i32 env:i32 envlen:i32 fds:i32 n:i32 res:i32 -> i32
 import func wait "waxos" "wait" pid:i32 nohang:i32 res:i32 -> i32
 import func pipe "waxos" "pipe" res:i32 -> i32
 import func module_new "waxos" "module_new" p:i32 n:i32 -> i32
@@ -54,8 +54,8 @@ type fa_i func anyref -> i32
 type faf func anyref funcref
 type refs array mut anyref
 
-# 32..48 digits for putdec, 48 fds for spawn, 64 results of calls
-const FDS 48
+# 32..48 digits for putdec, 64 results of calls, 128 fds for spawn
+const FDS 128
 const RES 64
 const MAXF 64
 # texts
@@ -113,6 +113,7 @@ data S_LOAD "load\0"
 data S_ARG "arg\0"
 data M_LUWA "luwa: \0"
 data M_JIT "jit: \0"
+data M_NOMEM "out of memory\0"
 data M_UNKOP "host: unknown op \0"
 data M_NOLOAD "_ENV has no load function\0"
 data M_NOCOMP "failed to compile\0"
@@ -660,10 +661,14 @@ func stdfile f:i32 fl:i32 vb:i32
 	F_VB f vb i32.store
 end
 
+# the stdin, stdout & stderr for sh
 func fds a:i32 b:i32 c:i32
-	FDS a i32.store
-	FDS 4 i32.add b i32.store
-	FDS 8 i32.add c i32.store
+	FDS 0 i32.store
+	FDS a i32.store offset=4
+	FDS 1 i32.store offset=8
+	FDS b i32.store offset=12
+	FDS 2 i32.store offset=16
+	FDS c i32.store offset=20
 end
 
 # runs wash -c with the n bytes at p, with the fds at FDS. Gives its pid, or -1
@@ -674,7 +679,7 @@ func sh p:i32 n:i32 -> i32
 	BUF S_WASH 8 memory.copy
 	BUF 8 i32.add p n memory.copy
 	BUF 8 i32.add n i32.add 0 i32.store8
-	BUF n 9 i32.add FDS RES spawn :=e
+	BUF n 9 i32.add 0 -1 FDS 3 RES spawn :=e
 	if e ferr return end
 	RES i32.load
 end
@@ -1121,7 +1126,10 @@ end
 func main
 	local a:i32 v:i32 h:i32 i:i32 argt:eqref
 	getargs
-	HEAP 65536 i32.add 16 i32.shr_u memory.size i32.sub memory.grow drop
+	HEAP 65536 i32.add 16 i32.shr_u memory.size i32.sub memory.grow -1 i32.eq if
+		2 M_LUWA puts 2 M_NOMEM puts 2 newline
+		1 proc_exit
+	end
 	# like C's: stdout is line buffered on a terminal & full buffered otherwise, stderr has no buffer
 	0 FL_R VB_FULL stdfile
 	1 RES fd_fdstat_get i32.eqz RES i32.load8_u 2 i32.eq i32.and =v

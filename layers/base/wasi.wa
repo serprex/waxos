@@ -8,6 +8,7 @@ import func fd_read "wasi_snapshot_preview1" "fd_read" fd:i32 iov:i32 n:i32 res:
 import func fd_close "wasi_snapshot_preview1" "fd_close" fd:i32 -> i32
 import func fd_readdir "wasi_snapshot_preview1" "fd_readdir" fd:i32 buf:i32 len:i32 cookie:i64 res:i32 -> i32
 import func path_open "wasi_snapshot_preview1" "path_open" dir:i32 dirflags:i32 path:i32 len:i32 oflags:i32 rights:i64 inherit:i64 fdflags:i32 res:i32 -> i32
+import func fd_prestat_get "wasi_snapshot_preview1" "fd_prestat_get" fd:i32 res:i32 -> i32
 import func args_sizes_get "wasi_snapshot_preview1" "args_sizes_get" argc:i32 size:i32 -> i32
 import func args_get "wasi_snapshot_preview1" "args_get" argv:i32 buf:i32 -> i32
 import func proc_exit "wasi_snapshot_preview1" "proc_exit" code:i32
@@ -21,8 +22,6 @@ const ARGV 4096
 const ARGS 8192
 const BUF 65536
 const BUFLEN 65536
-# the dir fd given to every program, opening paths from the current dir
-const CWD 3
 
 data d_nl "\n"
 data space " "
@@ -35,6 +34,19 @@ data eacces "permission denied\0"
 data eother "error \0"
 
 global argc mut i32
+
+# the dir fd given to every program, opening paths from the current dir. It's 3 unless our parent
+# gave us an fd with that number. 0 until it's looked for, which uses 8 to 16
+global cwdfd mut i32
+func CWD -> i32
+	cwdfd if cwdfd return end
+	3 =cwdfd
+	while cwdfd 1100 i32.lt_s do
+		cwdfd 8 fd_prestat_get i32.eqz 8 i32.load8_u i32.eqz i32.and if cwdfd return end
+		inc cwdfd
+	end
+	cwdfd
+end
 
 # writes all n bytes at p to fd. Gives 0 or an errno
 func write fd:i32 p:i32 n:i32 -> i32

@@ -5,9 +5,11 @@
 // one that can't be done yet is tried again when what it waits for changes
 import {
 	Fs, now, newPipe, random, bytes, text, DEV, FIFO, CHR, DIR, REG, LNK,
-	EBADF, ECHILD, EEXIST, EINVAL, EIO, EISDIR, ENOENT, ENOTDIR, EPERM, EPIPE, ERANGE, ESPIPE,
+	EBADF, ECHILD, EEXIST, EINVAL, EIO, EISDIR, ENOENT, ENOTDIR, ENOTSUP, EPERM, EPIPE, ERANGE, ESPIPE,
 } from './fs.js';
 
+// spawn's fds are less than this
+const MAXFD = 1024;
 // how much a pipe holds before its writer waits
 const PIPE_SIZE = 64 << 10;
 // how much data a call can give
@@ -57,14 +59,13 @@ export class Kernel {
 			args = i ? text(i.buf.subarray(0, i.size)).split(/\s+/).filter(Boolean) : [];
 		}
 		const env = ['HOME=/', 'PATH=/bin', 'TERM=' + term, 'TMPDIR=/tmp', 'LC_ALL=C'];
-		const con = () => ({ t: 'con' });
 		this.npid = 1;
 		if (!args.length || !this.command(args[0], cwd)) {
 			this.host.write(2, bytes(`${args[0] ?? 'waxos'}: not found\n`));
 			this.host.exit(127);
 			return;
 		}
-		this.spawn(null, args, env, cwd, 0o022, [con(), con(), con()]);
+		this.spawn(null, args, env, cwd, 0o022, [0, 1, 2].map((n) => ({ t: 'con', n, r: !n, w: n > 0 })));
 	}
 
 	// Input from the console; null is end of file
@@ -162,18 +163,26 @@ export class Kernel {
 		Atomics.notify(ctl, 0);
 	}
 
-	// Makes p's call wait until wake(q)
-	wait(p, q) {
+	// Makes p's call wait until wake(q) for one of the queues qs, or until ms went by
+	wait(p, qs, ms = Infinity) {
 		p.w.ctl[3] = 1;
-		p.on = q;
-		q.add(p);
+		p.on = qs;
+		for (const q of qs) q.add(p);
+		// a longer time than setTimeout takes is waited for in parts
+		if (ms < Infinity) p.timer = setTimeout(() => (this.unwait(p), this.call(p)), Math.min(Math.ceil(ms), 2 ** 31 - 1));
 		throw WAIT;
+	}
+
+	unwait(p) {
+		for (const q of p.on) q.delete(p);
+		p.on = [];
+		clearTimeout(p.timer);
 	}
 
 	wake(q) {
 		for (const p of [...q]) {
-			if (!q.delete(p)) continue;
-			p.on = null;
+			if (!q.has(p)) continue;
+			this.unwait(p);
 			this.call(p);
 		}
 	}
@@ -190,49 +199,64 @@ export class Kernel {
 		return null;
 	}
 
-	// Starts a process. io has the open files that become its stdin, stdout & stderr
-	spawn(parent, args, env, cwd, umask, io) {
-		const p = { pid: this.npid++, parent, args, env, cwd, umask, fds: [], live: new Set(), done: new Map(), kids: [0, 0], waits: new Set(), on: null, w: null };
-		for (const [i, f] of io.entries()) p.fds.push({ f: this.hold(f), std: i });
-		p.fds.push({ f: this.hold({ t: 'dir', pre: '.' }) }, { f: this.hold({ t: 'dir', pre: '/' }) });
-		this.procs.set(p.pid, p);
-		parent?.live.add(p.pid);
+	// The program for args, which a script changes to its interpreter's. Else why it can't run, & the status for that
+	load(args, cwd) {
 		let [path, i] = this.command(args[0], cwd);
 		let b = i.buf.subarray(0, i.size);
-		const fail = (why, status) => {
-			this.say(p, why + '\n');
-			// the parent has to hear of the pid first
-			queueMicrotask(() => this.exited(p, status, [0, 0]));
-			return p.pid;
-		};
 		if (b[0] === 35 && b[1] === 33) {
 			// a script: "#!interp arg" runs interp arg file args.. All after interp is one arg
 			const end = b.indexOf(10);
 			const [, interp, arg] = /^(\S*)\s*(.*)$/.exec(text(b.subarray(2, end < 0 ? b.length : end)).trim());
 			const c = this.command(interp, cwd);
-			p.args = args = [interp, ...(arg ? [arg] : []), path, ...args.slice(1)];
+			args = [interp, ...(arg ? [arg] : []), path, ...args.slice(1)];
 			i = c?.[1];
 			b = i?.buf.subarray(0, i.size);
 			// an interpreter can't be a script
-			if (!i || (b[0] === 35 && b[1] === 33)) return fail(`${path}: bad interpreter ${interp}`, 126);
+			if (!i || (b[0] === 35 && b[1] === 33)) return { args, why: `${path}: bad interpreter ${interp}`, status: 126 };
 		}
 		try {
 			i.module ??= new WebAssembly.Module(b);
 		} catch (e) {
-			return fail(`${args[0]}: not a wasm program or a #! script: ${e.message}`, 1);
+			return { args, why: `${args[0]}: not a wasm program or a #! script: ${e.message}`, status: 1 };
+		}
+		return { args, module: i.module, wasm: b.slice() };
+	}
+
+	// Gives p its fds: files has what's open at each
+	setFds(p, files) {
+		const old = p.fds;
+		p.fds = Array.from(files, (f) => (f ? { f: this.hold(f), given: true } : null));
+		// 3 & 4, unless it was given those
+		this.add(p, { t: 'dir', pre: '.' });
+		this.add(p, { t: 'dir', pre: '/' });
+		for (const e of old) if (e) this.release(e.f);
+	}
+
+	// Starts a process. files has what's open at each of its fds
+	spawn(parent, args, env, cwd, umask, files) {
+		const { why, status, ...prog } = this.load(args, cwd);
+		const p = { pid: this.npid++, parent, args: prog.args, env, cwd, umask, fds: [], live: new Set(), done: new Map(), kids: [0, 0], waits: new Set(), on: [], w: null };
+		this.setFds(p, files);
+		this.procs.set(p.pid, p);
+		parent?.live.add(p.pid);
+		if (why) {
+			this.say(p, why + '\n');
+			// the parent has to hear of the pid first
+			queueMicrotask(() => this.exited(p, status, [0, 0]));
+			return p.pid;
 		}
 		p.w = this.idle.shift() ?? this.worker();
 		p.w.p = p;
 		// the next command won't have to wait for a worker to start
 		if (!this.idle.length) this.idle.push(this.worker());
-		p.w.post({ module: i.module, wasm: b.slice(), args, env, pid: p.pid });
+		p.w.post({ ...prog, env, pid: p.pid });
 		return p.pid;
 	}
 
 	// A process ended: t is its CPU time in ns, user & system
 	exited(p, status, t) {
 		if (!this.procs.delete(p.pid)) return;
-		p.on?.delete(p);
+		this.unwait(p);
 		p.gone = true;
 		for (const e of p.fds) if (e) this.release(e.f);
 		p.fds = [];
@@ -259,7 +283,8 @@ export class Kernel {
 	}
 
 	// ---- open files. An f is shared by each fd that has it, with refs counting those. t is
-	// con, file, pipe or dir. A file has i, pos, append, r & w. A pipe has p & w. A dir has path or pre
+	// con, file, pipe or dir. All but dirs have r & w, for whether it can be read & written. The console
+	// has n, a file i, pos & append, a pipe p & a dir path or pre. A fd has given if our parent gave it
 
 	// the pipe behind f, if there is one
 	pipeOf(f) {
@@ -302,9 +327,9 @@ export class Kernel {
 
 	// The file at fd n, for calls that need an offset
 	file(p, n) {
-		const e = this.fd(p, n);
-		if (e.std !== undefined || e.f.t !== 'file') throw ESPIPE;
-		return e.f;
+		const { f } = this.fd(p, n);
+		if (f.t !== 'file') throw ESPIPE;
+		return f;
 	}
 
 	seekable(p, n) {
@@ -322,7 +347,7 @@ export class Kernel {
 
 	readPipe(p, q, n) {
 		if (!q.size) {
-			if (q.writers && n) this.wait(p, q.wait);
+			if (q.writers && n) this.wait(p, [q.wait]);
 			return new Uint8Array(0);
 		}
 		const out = new Uint8Array(Math.min(n, q.size));
@@ -347,7 +372,7 @@ export class Kernel {
 		if (!b) {
 			if (this.ended) return new Uint8Array(0);
 			this.host.want();
-			this.wait(p, this.ttyWait);
+			this.wait(p, [this.ttyWait]);
 		}
 		if (n >= b.length) return this.input.shift();
 		this.input[0] = b.subarray(n);
@@ -356,10 +381,9 @@ export class Kernel {
 
 	// Reads up to n bytes, at off or where f is
 	sys_read(p, fd, n, off) {
-		const e = this.fd(p, fd);
-		const f = e.f;
+		const { f } = this.fd(p, fd);
 		if (off !== null) this.seekable(p, fd);
-		if (f.t === 'dir' || !(e.std === undefined ? f.r ?? true : e.std === 0)) throw EBADF;
+		if (!f.r) throw EBADF;
 		n = Math.min(n, DATA);
 		if (f.t === 'con') return this.readTty(p, n);
 		const q = this.pipeOf(f);
@@ -379,13 +403,12 @@ export class Kernel {
 
 	// Writes all of b
 	sys_write(p, fd, b, off) {
-		const e = this.fd(p, fd);
-		const f = e.f;
+		const { f } = this.fd(p, fd);
 		if (off !== null) this.seekable(p, fd);
-		if (f.t === 'dir' || !(e.std === undefined ? f.w ?? true : e.std > 0)) throw EBADF;
+		if (!f.w) throw EBADF;
 		if (f.t === 'con' || (f.i?.kind === CHR && f.i.val === DEV.tty)) {
-			if (this.host.full?.()) this.wait(p, this.outWait);
-			this.host.write(e.std === 2 ? 2 : 1, b);
+			if (this.host.full?.()) this.wait(p, [this.outWait]);
+			this.host.write(f.n ?? 1, b);
 			return b.length;
 		}
 		const q = this.pipeOf(f);
@@ -395,7 +418,7 @@ export class Kernel {
 			while (p.st < b.length) {
 				if (!q.readers) throw EPIPE;
 				const room = PIPE_SIZE - q.size;
-				if (room <= 0) this.wait(p, q.wait);
+				if (room <= 0) this.wait(p, [q.wait]);
 				const part = b.subarray(p.st, p.st + room);
 				p.st += part.length;
 				this.pushPipe(q, part);
@@ -418,15 +441,58 @@ export class Kernel {
 		return (f.pos = to);
 	}
 
-	// 0 for a file, which is always ready for poll_oneoff, else an error
-	sys_isfile(p, fd) {
-		this.file(p, fd);
+	// When a read or write of fd wouldn't wait: how many bytes it can move if known, & 1 if a pipe's
+	// other end is gone. Else null, & what to wait for is put on on
+	ready(p, fd, write, on) {
+		const { f } = this.fd(p, fd);
+		if (f.t === 'dir') throw ENOTSUP;
+		const q = this.pipeOf(f);
+		if ((q || f.t === 'con') && !(write ? f.w : f.r)) throw EBADF;
+		if (q) {
+			const n = write ? Math.max(0, PIPE_SIZE - q.size) : q.size;
+			const gone = !(write ? q.readers : q.writers);
+			if (n || gone) return [n, +gone];
+			on.push(q.wait);
+			return null;
+		}
+		if (f.t !== 'con' && !(f.i.kind === CHR && f.i.val === DEV.tty)) return [0, 0];
+		if (write ? !this.host.full?.() : this.input.length || this.ended) return [0, 0];
+		if (!write) this.host.want();
+		on.push(write ? this.outWait : this.ttyWait);
+		return null;
+	}
+
+	// Waits up to ms for one of list: [type, id], with type 1 to read fd id, 2 to write it, or 3 for the
+	// command with pid id to end, any with -1. Gives 4 i32s for each that's ready: its place in list,
+	// error, bytes & whether the other end is gone
+	sys_poll(p, list, ms) {
+		p.st ??= { until: performance.now() + ms };
+		const out = [];
+		const on = [];
+		for (const [i, [type, id]] of list.entries()) {
+			try {
+				let r = [0, 0];
+				if (type < 3) r = this.ready(p, id, type === 2, on);
+				else if (id < 0 ? !p.done.size : !p.done.has(id)) {
+					if (id < 0 ? !p.live.size : !p.live.has(id)) throw ECHILD;
+					on.push(p.waits);
+					r = null;
+				}
+				if (r) out.push(i, 0, ...r);
+			} catch (e) {
+				if (typeof e !== 'number') throw e;
+				out.push(i, e, 0, 0);
+			}
+		}
+		const left = p.st.until - performance.now();
+		if (!out.length && left > 0) this.wait(p, on, left);
+		return new Uint8Array(new Int32Array(out).buffer);
 	}
 
 	sys_sync(p, fd) {
-		const e = this.fd(p, fd);
-		if (e.std !== undefined || (e.f.t !== 'file' && e.f.t !== 'dir')) throw EINVAL;
-		if (e.f.t === 'dir') this.fs.lookup(this.dirPath(p, e.f));
+		const { f } = this.fd(p, fd);
+		if (f.t !== 'file' && f.t !== 'dir') throw EINVAL;
+		if (f.t === 'dir') this.fs.lookup(this.dirPath(p, f));
 	}
 
 	sys_renumber(p, from, to) {
@@ -444,19 +510,17 @@ export class Kernel {
 		this.release(e.f);
 	}
 
-	// WASI's file type for a fd. The standard ones are char devices only on a terminal
+	// WASI's file type for a fd. A char device means a terminal
 	sys_fdtype(p, fd) {
-		const { f, std } = this.fd(p, fd);
+		const { f } = this.fd(p, fd);
 		if (f.t === 'con') return this.host.tty ? 2 : 0;
-		if (std !== undefined || f.t === 'pipe') return 0;
-		return f.t === 'dir' ? 3 : f.i.kind === CHR ? 2 : 4;
+		if (f.t === 'pipe') return 0;
+		return f.t === 'dir' ? 3 : f.i.kind === CHR ? (f.i.val === DEV.tty ? 2 : 0) : ftype(f.i);
 	}
 
-	// the name of a dir given to every program
+	// the name of a dir given to every program, or nothing for other fds
 	sys_prestat(p, fd) {
-		const f = this.fd(p, fd).f;
-		if (!f.pre) throw EBADF;
-		return bytes(f.pre);
+		return bytes(this.fd(p, fd).f.pre ?? '');
 	}
 
 	// ---- paths
@@ -473,11 +537,11 @@ export class Kernel {
 		return join(this.dirPath(p, e.f), name);
 	}
 
-	// what's open in fd, or null for the standard ones & the console
+	// what's open in fd, or null for the console & pipes
 	inodeOf(p, fd) {
-		const { f, std } = this.fd(p, fd);
+		const { f } = this.fd(p, fd);
 		if (f.t === 'dir') return this.fs.lookup(this.dirPath(p, f));
-		return std === undefined ? f.i ?? null : null;
+		return f.i ?? null;
 	}
 
 	// WASI's filestat. null is the console
@@ -511,8 +575,8 @@ export class Kernel {
 	}
 
 	sys_fstat(p, fd) {
-		const e = this.fd(p, fd);
-		if (e.std === undefined && e.f.t === 'pipe') throw ESPIPE;
+		// a pipe has only its mode & a link
+		if (this.fd(p, fd).f.t === 'pipe') return u64s(0, 0, pair(FIFO | 0o600, 1), 0, 0, 0, 0, 0, 0, 0);
 		return this.putstat(this.inodeOf(p, fd));
 	}
 
@@ -521,7 +585,7 @@ export class Kernel {
 		// st is set when this waits for the other end of a fifo: our fd & how often that end was opened
 		if (p.st) {
 			const q = p.fds[p.st.fd].f.i.val;
-			if (q[p.st.key] === p.st.n) this.wait(p, q.wait);
+			if (q[p.st.key] === p.st.n) this.wait(p, [q.wait]);
 			return p.st.fd;
 		}
 		const path = this.path(p, d, name);
@@ -552,7 +616,7 @@ export class Kernel {
 			if (!(r && w) && !(r ? q.writers : q.readers)) {
 				const key = r ? 'wopens' : 'ropens';
 				p.st = { fd, key, n: q[key] };
-				this.wait(p, q.wait);
+				this.wait(p, [q.wait]);
 			}
 		}
 		return fd;
@@ -624,14 +688,14 @@ export class Kernel {
 	}
 
 	sys_futimes(p, fd, at, mt, flags) {
-		const { f, std } = this.fd(p, fd);
-		if (std !== undefined || f.pre || f.t === 'pipe') throw EINVAL;
+		const { f } = this.fd(p, fd);
+		if (f.pre || f.t === 'pipe' || f.t === 'con') throw EINVAL;
 		this.setTimes(this.inodeOf(p, fd), at, mt, flags);
 	}
 
 	sys_truncate(p, fd, size) {
-		const { f, std } = this.fd(p, fd);
-		if (std !== undefined || f.t !== 'file' || !f.w || f.i.kind !== REG || size < 0) throw EINVAL;
+		const { f } = this.fd(p, fd);
+		if (f.t !== 'file' || !f.w || f.i.kind !== REG || size < 0) throw EINVAL;
 		this.fs.resize(f.i, size);
 	}
 
@@ -704,20 +768,44 @@ export class Kernel {
 		return this.add(p, pipeEnd(q, true));
 	}
 
-	// env null is ours. fds are ours that become its stdin, stdout & stderr, -1 for closed
-	sys_spawn(p, args, env, fds) {
-		const io = fds.map((n, k) => {
-			// closed: reads give end of file, writes fail
-			if (n === -1) return pipeEnd(newPipe(), k === 0);
-			const { f, std } = this.fd(p, n);
-			const ok = std !== undefined ? (k === 0) === (std === 0) : f.t === 'file' || (f.t === 'pipe' && f.r === (k === 0));
-			if (!ok) throw EBADF;
-			return f;
-		});
+	// What spawn & exec share: checks args & gives the files for its fds. Those are
+	// the fds we were given, then list changes them: pairs of its fd & ours, or -1 to close it
+	prepare(p, args, list) {
+		const files = p.fds.map((e) => (e?.given ? e.f : null));
+		for (const [to, from] of list) {
+			if (to < 0 || to >= MAXFD) throw EBADF;
+			const f = from === -1 ? null : this.fd(p, from).f;
+			// it gets preopened dirs of its own
+			files[to] = f?.pre ? { t: 'dir', path: this.dirPath(p, f) } : f;
+		}
+		// 0 to 2 are never free, or the next file opened would be taken for stdout.
+		// Closed ones read as end of file, & can't be written to
+		for (let i = 0; i < 3; i++) files[i] ??= pipeEnd(newPipe(), !i);
 		if (!args.length || !this.command(args[0], p.cwd)) throw ENOENT;
 		// a relative path is from our current dir
 		if (args[0].includes('/')) args[0] = join(p.cwd, args[0]);
-		return this.spawn(p, args, env ?? p.env, p.cwd, p.umask, io);
+		return files;
+	}
+
+	// env null is ours
+	sys_spawn(p, args, env, list) {
+		const files = this.prepare(p, args, list);
+		return this.spawn(p, args, env ?? p.env, p.cwd, p.umask, files);
+	}
+
+	// Runs a program in p's place, & in its worker once the old one has stopped. Gives -1, or the
+	// status to exit with when it can't run
+	sys_exec(p, args, env, list) {
+		this.setFds(p, this.prepare(p, args, list));
+		const { why, status, ...prog } = this.load(args, p.cwd);
+		p.args = prog.args;
+		p.env = env ?? p.env;
+		if (why) {
+			this.say(p, why + '\n');
+			return status;
+		}
+		p.w.post({ ...prog, env: p.env, pid: p.pid, exec: true });
+		return -1;
 	}
 
 	// Gives a pid & its status as i32s. With nohang, when none has ended the pid is 0
@@ -733,7 +821,7 @@ export class Kernel {
 		}
 		if (pid < 0 ? !p.live.size : !p.live.has(pid)) throw ECHILD;
 		if (nohang) return new Uint8Array(8);
-		this.wait(p, p.waits);
+		this.wait(p, [p.waits]);
 	}
 
 	// the CPU times of the commands p waited for
