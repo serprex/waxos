@@ -619,17 +619,34 @@ static Node *call(Node *f, Tok *t) {
 	return n;
 }
 
-static const struct { const char *name; Type *ret, *a, *b, *c; int op; } builtins[] = {
-	{ "fabs", &tdouble, &tdouble, 0, 0, 0x99 }, { "ceil", &tdouble, &tdouble, 0, 0, 0x9b }, { "floor", &tdouble, &tdouble, 0, 0, 0x9c },
-	{ "trunc", &tdouble, &tdouble, 0, 0, 0x9d }, { "rint", &tdouble, &tdouble, 0, 0, 0x9e }, { "sqrt", &tdouble, &tdouble, 0, 0, 0x9f },
-	{ "copysign", &tdouble, &tdouble, &tdouble, 0, 0xa6 }, { "clz", &tint, &tuint, 0, 0, 0x67 }, { "ctz", &tint, &tuint, 0, 0, 0x68 },
-	{ "popcount", &tint, &tuint, 0, 0, 0x69 }, { "clzll", &tllong, &tullong, 0, 0, 0x79 }, { "ctzll", &tllong, &tullong, 0, 0, 0x7a },
-	{ "bits", &tullong, &tdouble, 0, 0, 0xbd }, { "frombits", &tdouble, &tullong, 0, 0, 0xbf },
-	{ "fbits", &tuint, &tfloat, 0, 0, 0xbc }, { "ffrombits", &tfloat, &tuint, 0, 0, 0xbe },
-	{ "memsize", &tint, 0, 0, 0, 0x3f }, { "memgrow", &tint, &tint, 0, 0, 0x40 }, { "trap", &tvoid, 0, 0, 0, 0 },
-	{ "throw", &tvoid, &tint, 0, 0, 8 }, { "memcpy", &tvoid, &tint, &tint, &tint, 0xfc0a }, { "memset", &tvoid, &tint, &tint, &tint, 0xfc0b },
-	{ 0 }
-};
+static Node *asmexpr(Tok *t) {
+	need("(");
+	Type *ty = qual(typename(), 0);
+	if (ty->kind != TY_VOID && !isscalar(ty)) die(t, "__asm__ gives a number, a pointer or void");
+	need(",");
+	Tok *text = tok;
+	if (tok->kind != T_STR || tok->ty->base != &tchar) die(tok, "__asm__ needs its text");
+	tok = tok->next;
+	Node head = {0}, *cur = &head;
+	Buf args = {0};
+	while (eat(",")) {
+		Tok *at = tok;
+		// its own node, as next links the args
+		Node *a = scalar(assignexpr()), *w = node(N_CAST, a->ty, at);
+		w->a = a;
+		cur = cur->next = w;
+		put1(&args, wt(a->ty));
+	}
+	need(")");
+	put1(&args, 0);
+	// what it leaves may have more bits than a char or short
+	bool small = isint(ty) && size(ty) < 4;
+	Node *n = node(N_ASM, small ? &tint : ty, t);
+	n->b = head.next;
+	n->code = mk(sizeof *n->code);
+	assemble(text, text->str, (char *)args.p, wt(ty), n->code);
+	return small ? cast(n, ty) : n;
+}
 
 static Node *builtin(Tok *t) {
 	char *s = t->s + 10;
@@ -671,19 +688,7 @@ static Node *builtin(Tok *t) {
 	else if (!strcmp(s, "alloca")) {
 		n = node(N_ALLOCA, ptrto(&tvoid), t);
 		n->a = convert(assignexpr(), &tint, t);
-	} else {
-		int i = 0;
-		while (builtins[i].name && strcmp(builtins[i].name, s)) i++;
-		if (!builtins[i].name) die(t, "%s isn't known", t->s);
-		n = node(N_BUILTIN, builtins[i].ret, t);
-		n->op = builtins[i].op;
-		Type *ty[3] = { builtins[i].a, builtins[i].b, builtins[i].c };
-		Node **to[3] = { &n->a, &n->b, &n->c };
-		for (int j = 0; j < 3 && ty[j]; j++) {
-			if (j) need(",");
-			*to[j] = cast(rval(assignexpr()), ty[j]);
-		}
-	}
+	} else die(t, "%s isn't known", t->s);
 	need(")");
 	return n;
 }
@@ -733,6 +738,7 @@ static Node *primary(void) {
 	}
 	case T_KW:
 		if (!strcmp(t->s, "_Generic")) return generic(t);
+		if (!strcmp(t->s, "__asm__")) return asmexpr(t);
 	}
 	die(t, "expression expected before '%s'", t->kind == T_EOF ? "end of file" : t->s);
 }
@@ -1638,7 +1644,7 @@ static void addto(Node **cur, Node *n) {
 static Node *exprstmt(Node *e, Tok *t) {
 	Node *n = node(S_EXPR, NULL, t);
 	n->a = e;
-	n->sj = n->lab = sawsj;
+	n->sj = sawsj;
 	sawsj = false;
 	return n;
 }
@@ -1746,7 +1752,6 @@ static Node *localdecl(void) {
 	// they share the block's scope, so this is only a list
 	Node *b = node(S_BLOCK, NULL, head.next->tok);
 	b->a = head.next;
-	for (Node *s = b->a; s; s = s->next) b->lab |= s->lab;
 	return b;
 }
 
@@ -1758,7 +1763,6 @@ static Node *block(void) {
 		else s = stmt();
 		if (!s) continue;
 		addto(&cur, s);
-		b->lab |= s->lab;
 	}
 	b->a = head.next;
 	return b;
@@ -1767,7 +1771,6 @@ static Node *block(void) {
 static Node *condition(Node *s) {
 	Node *c = scalar(expr());
 	s->sj |= sawsj;
-	s->lab |= sawsj;
 	sawsj = false;
 	return c;
 }
@@ -1776,7 +1779,6 @@ static Node *body(Node *s) {
 	enter();
 	Node *b = stmt();
 	leave();
-	if (b) s->lab |= b->lab;
 	return b;
 }
 
@@ -1799,18 +1801,6 @@ static Node *casebody(Node *n) {
 	if (is("}")) return NULL;
 	n->a = istype(tok) && !(tok->kind == T_ID && nextis(":")) ? localdecl() : stmt();
 	return n->a;
-}
-
-// Sets lab on what has one of a switch's cases inside, & tells if s does
-static bool markcases(Node *s) {
-	if (!s) return false;
-	bool in = s->k == S_CASE;
-	if (s->k == S_BLOCK) for (Node *x = s->a; x; x = x->next) in |= markcases(x);
-	else if (s->k == S_CASE || s->k == S_LABEL) in |= markcases(s->a);
-	else if (s->k == S_IF) { in |= markcases(s->b); in |= markcases(s->c); }
-	else if (s->k == S_LOOP) in |= markcases(s->b);
-	s->lab |= in;
-	return in;
 }
 
 static Node *stmt(void) {
@@ -1871,7 +1861,6 @@ static Node *stmt(void) {
 		Node *b = node(S_BLOCK, NULL, t);
 		b->a = first;
 		first->next = n;
-		b->lab = n->lab | first->lab;
 		return b;
 	}
 	if (eat("switch")) {
@@ -1898,11 +1887,8 @@ static Node *stmt(void) {
 		for (Node *c = r; c; c = c->cnext) ncase++;
 		Node *b = n->b;
 		for (b = b && b->k == S_BLOCK ? b->a : b; b; b = n->b->k == S_BLOCK ? b->next : NULL)
-			for (Node *c = b; c && c->k == S_CASE; c = c->a) direct++;
-		if (ncase != direct) {
-			n->lab = true;
-			markcases(n->b);
-		}
+			for (Node *c = b; c && (c->k == S_CASE || c->k == S_LABEL); c = c->a) direct += c->k == S_CASE;
+		n->lab = ncase != direct;
 		return n;
 	}
 	if (is("case") || is("default")) {
@@ -1917,7 +1903,6 @@ static Node *stmt(void) {
 		n->cnext = curswitch->cases;
 		curswitch->cases = n;
 		casebody(n);
-		n->lab = n->a && n->a->lab;
 		return n;
 	}
 	if (eat("break")) {
@@ -1950,7 +1935,7 @@ static Node *stmt(void) {
 				if (e->ty->kind != TY_VOID) die(t, "a void function can't return a value");
 				n->b = e;
 			} else n->a = convert(e, r, t);
-			n->sj = n->lab = sawsj;
+			n->sj = sawsj;
 			sawsj = false;
 		} else if (r->kind != TY_VOID) warn(t, "return has no value");
 		need(";");
@@ -1959,7 +1944,6 @@ static Node *stmt(void) {
 	if (tok->kind == T_ID && nextis(":")) {
 		Node *n = node(S_LABEL, NULL, t);
 		tok = tok->next->next;
-		n->lab = true;
 		for (Node *l = labels; l; l = l->cnext)
 			if (l->tok->name == t->name) die(t, "there are two labels %s", t->s);
 		n->cnext = labels;
@@ -2039,6 +2023,7 @@ static void function(Var *f, Var *params, Tok *t) {
 	for (Node *g = gotos; g; g = g->cnext) {
 		for (g->a = labels; g->a && g->a->tok->name != g->tok->name; g->a = g->a->cnext) ;
 		if (!g->a) die(g->tok, "there's no label %s", g->tok->s);
+		g->a->uses++;
 	}
 	f->body = b;
 	Var *was = ty->params;

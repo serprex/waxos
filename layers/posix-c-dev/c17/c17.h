@@ -1,6 +1,7 @@
 // c17: a C17 compiler & linker for waxos. Each source file goes through
 //   pp.c     tokens & the preprocessor
 //   parse.c  a tree for each function, with constants folded
+//   asm.c    the code of __asm__
 //   gen.c    wasm code for each tree, with the names it uses left to fill in
 //   link.c   reads & writes .o & .a files, & joins them into a program
 // Types: char is signed, int & long & pointers have 32 bits, long double is double.
@@ -113,7 +114,7 @@ enum {
 	N_ADD, N_SUB, N_MUL, N_DIV, N_MOD, N_AND, N_OR, N_XOR, N_SHL, N_SHR,
 	N_EQ, N_NE, N_LT, N_LE, N_GT, N_GE, // keep these 16 in this order
 	N_NEG, N_BITNOT, N_NOT, N_LAND, N_LOR, N_COND, N_COMMA,
-	N_ASSIGN, N_OPASSIGN, N_CALL, N_BUILTIN, N_VAPTR, N_ALLOCA, N_SETJMP,
+	N_ASSIGN, N_OPASSIGN, N_CALL, N_ASM, N_VAPTR, N_ALLOCA, N_SETJMP,
 	N_ZERO, N_COPY, // fill a with zeros, copy b's bytes to a: v bytes
 	S_EXPR, S_BLOCK, S_IF, S_LOOP, S_SWITCH, S_CASE, S_LABEL, S_GOTO, S_BREAK, S_CONTINUE, S_RETURN
 };
@@ -128,15 +129,21 @@ struct Node {
 	double f;
 	Var *var;
 	Mem *mem;
+	Buf *code;   // of N_ASM
 	Type *opty;  // N_OPASSIGN: what it's computed as
 	int op;
 	bool post;   // N_OPASSIGN: gives the old value. S_LOOP: do while
 	// statements
-	bool lab;    // has a label inside, so it's made of pieces, see gen.c
+	bool lab;    // is made of pieces, see gen.c
 	bool sj;     // its expression calls setjmp
 	bool cont, vla; // a loop with continue, or a variable length array
 	Node *cases; // of a switch, by cnext
 	Node *cnext;
+	// S_LABEL: how many gotos it has, & for gen.c those seen so far & where the first is.
+	// blk: it's the end of a block. at: that block's depth, else its piece. S_CASE has at too
+	int uses, seen, first, at;
+	bool blk;
+	Node *in, *after, *onext; // labels whose blocks open at the start of this, or after it, by onext
 };
 
 // The output: what .o files hold
@@ -195,6 +202,9 @@ bool isflo(Type *t);
 bool isagg(Type *t);
 bool isscalar(Type *t);
 void parse(Tok *t, Unit *u);
+
+// asm.c
+void assemble(Tok *t, const char *s, const char *args, int want, Buf *b);
 
 // gen.c
 extern Unit *unit;

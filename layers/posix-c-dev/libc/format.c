@@ -35,7 +35,7 @@ static void field(Out *o, int fl, int w, const char *pre, int zeros, const char 
 static void floating(Out *o, double v, int c, int fl, int w, int prec) {
 	char pre[4], *b = NULL, exp[12];
 	int np = 0, up = isupper(c), k = tolower(c);
-	if (__builtin_bits(v) >> 63) { pre[np++] = '-'; v = -v; }
+	if (bitsof(v) >> 63) { pre[np++] = '-'; v = -v; }
 	else if (fl & (PLUS | SPACE)) pre[np++] = fl & PLUS ? '+' : ' ';
 	pre[np] = 0;
 	if (v != v || v == __builtin_inf()) {
@@ -43,7 +43,7 @@ static void floating(Out *o, double v, int c, int fl, int w, int prec) {
 		return;
 	}
 	if (k == 'a') {
-		unsigned long long m = __builtin_bits(v);
+		unsigned long long m = bitsof(v);
 		int e = m >> 52 & 2047;
 		m &= 0xfffffffffffffull;
 		if (e) { m |= 1ull << 52; e -= 1023; } else if (m) e = -1022;

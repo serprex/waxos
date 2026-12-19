@@ -2,10 +2,13 @@
 // A struct's value is its address. Each function has these locals: its params (first the place for a struct it
 // returns, last the address of the args for "..."), then fp, its frame in memory, then the rest.
 //
-// Wasm has no goto, so a statement with a label inside (lab is set) is cut into pieces. The whole function is then
+// Wasm has no goto, only jumps out of a block. So when all of a label's gotos are above it, in what its own { } holds,
+// a block opens before them & ends at the label. With other labels, for a jump back or into a statement, the function
+// is cut into pieces:
 //   loop  block.. br_table(pc)  end piece 0  end piece 1 ..  end
-// where a jump sets pc & goes round the loop. Statements with no label inside use blocks & loops as they are,
-// & can still jump out of them. A function is made again when the first time showed how many pieces there are.
+// where a jump sets pc & goes round the loop. A statement with such a label inside (lab is set) is made of pieces too.
+// The rest use blocks & loops as they are, & can still jump out of them. A label's block can't go past the start of a
+// piece, so then that label starts a piece as well. A function is made again when the first time showed how many pieces there are.
 //
 // setjmp keeps which call of the function it's in & the piece to go on from. longjmp throws its address; the function
 // catches that, & when it's its own, runs the statement with setjmp again, which now gives longjmp's value
@@ -589,14 +592,9 @@ static void gen(Node *n, bool want) {
 	case N_ASSIGN: genassign(n, want); return;
 	case N_OPASSIGN: genopassign(n, want); return;
 	case N_CALL: gencall(n, want); return;
-	case N_BUILTIN:
-		if (n->a) gen(n->a, true);
-		if (n->b) gen(n->b, true);
-		if (n->c) gen(n->c, true);
-		if (n->op > 255) op(n->op >> 8);
-		op(n->op);
-		if (n->op == 0xfc0a || n->op == 0xfc0b || n->op == 0x3f || n->op == 0x40 || n->op == 8) op(0);
-		if (n->op == 0xfc0a) op(0);
+	case N_ASM:
+		for (Node *a = n->b; a; a = a->next) gen(a->a, true);
+		putn(out, n->code->p, n->code->n);
 		if (!want && ty->kind != TY_VOID) op(0x1a);
 		return;
 	case N_VAPTR:
@@ -651,6 +649,90 @@ static void gen(Node *n, bool want) {
 	gen(n->a, want);
 	gen(n->b, want);
 	if (want) arith(n->k, n->a->ty);
+}
+
+// Labels
+
+static int ncut, ngoto;       // starts of pieces & gotos so far
+static Node **slot;           // where a block can open: the in or after of a statement, or NULL
+static int slotgoto, slotcut; // ngoto & ncut there
+static bool cutcases, again;
+
+static void slotat(Node **at) {
+	slot = at;
+	slotgoto = ngoto;
+	slotcut = ncut;
+}
+
+// Chooses which labels get a block, & sets lab
+static void plan(Node *s) {
+	if (!s) return;
+	Node **was = slot;
+	int wasgoto = slotgoto, wascut = slotcut, cuts = ncut;
+	s->in = s->after = NULL;
+	if (s->sj) ncut++;
+	switch (s->k) {
+	case S_GOTO:
+		if (!s->a->seen++) s->a->first = ngoto;
+		ngoto++;
+		return;
+	case S_LABEL: case S_CASE: {
+		bool cut = cutcases;
+		if (s->k == S_LABEL) {
+			s->blk = slot && s->uses && s->seen == s->uses && s->first >= slotgoto;
+			if (s->blk) {
+				// in front, as its block goes around those that end before it
+				s->onext = *slot;
+				*slot = s;
+			}
+			cut = s->uses && !s->blk;
+		}
+		if (cut) {
+			ncut++;
+			slotat(&s->in);
+		}
+		plan(s->a);
+		s->lab = ncut != cuts;
+		return;
+	}
+	case S_BLOCK:
+		slotat(&s->in);
+		for (Node *x = s->a; x; x = x->next) {
+			plan(x);
+			if (ncut != slotcut) slotat(&x->after);
+		}
+		break;
+	case S_IF:
+		slot = NULL;
+		plan(s->b);
+		slot = NULL;
+		plan(s->c);
+		break;
+	case S_LOOP:
+		slot = NULL;
+		plan(s->b);
+		break;
+	case S_SWITCH: {
+		bool c = cutcases;
+		cutcases = s->lab;
+		slot = NULL;
+		plan(s->b);
+		cutcases = c;
+		// now its cases start pieces too, which can change what's inside
+		if (ncut != cuts && !s->lab) again = true;
+	}
+	}
+	if (ncut != cuts) s->lab = true;
+	slot = was;
+	slotgoto = wasgoto;
+	slotcut = wascut;
+}
+
+static void openlabels(Node *l) {
+	for (; l; l = l->onext) {
+		open(0x02, 0x40);
+		l->at = depth;
+	}
 }
 
 // Statements
@@ -750,7 +832,7 @@ static void genswitch(Node *s) {
 		Target def = tbreak;
 		for (Node *c = s->cases; c; c = c->cnext) {
 			Target t = flat();
-			c->f = t.at;
+			c->at = t.at;
 			if (c->op) { def = t; continue; }
 			get(v);
 			constant(ty, c->v);
@@ -763,19 +845,24 @@ static void genswitch(Node *s) {
 	} else {
 		open(0x02, 0x40);
 		tbreak = (Target){ false, depth };
-		for (int i = 0; i < n; i++) open(0x02, 0x40);
-		// block i ends where case i starts
-		int def = n, i = 0;
-		for (Node *c = s->cases; c; c = c->cnext, i++)
-			if (c->op) def = i;
+		// block i ends at the ith case, or label with a block
+		bool blk = s->b && s->b->k == S_BLOCK;
+		int ends = 0;
+		for (Node *x = blk ? s->b->a : s->b; x; x = blk ? x->next : NULL)
+			for (Node *y = x; y && (y->k == S_CASE || y->k == S_LABEL); y = y->a)
+				if (y->k == S_CASE || y->blk) y->at = ends++;
+		for (Node *x = blk ? s->b->in : NULL; x; x = x->onext) x->at = depth + ends - x->at;
+		for (int i = 0; i < ends; i++) open(0x02, 0x40);
+		int def = ends;
+		for (Node *c = s->cases; c; c = c->cnext)
+			if (c->op) def = c->at;
 		u64 span = (u64)hi - (u64)lo;
 		if (any && n > 3 && span < (u64)n * 4 + 8) {
 			int *to = malloc((span + 1) * sizeof *to);
 			if (!to) fail("out of memory");
 			for (int j = 0; j <= (int)span; j++) to[j] = def;
-			i = 0;
-			for (Node *c = s->cases; c; c = c->cnext, i++)
-				if (!c->op) to[c->v - lo] = i;
+			for (Node *c = s->cases; c; c = c->cnext)
+				if (!c->op) to[c->v - lo] = c->at;
 			get(v);
 			constant(ty, lo);
 			arith(N_SUB, ty);
@@ -795,20 +882,19 @@ static void genswitch(Node *s) {
 			uleb(out, def);
 			free(to);
 		} else {
-			i = 0;
-			for (Node *c = s->cases; c; c = c->cnext, i++) {
+			for (Node *c = s->cases; c; c = c->cnext) {
 				if (c->op) continue;
 				get(v);
 				constant(ty, c->v);
 				arith(N_EQ, ty);
-				op2(0x0d, i);
+				op2(0x0d, c->at);
 			}
 			op2(0x0c, def);
 		}
-		bool blk = s->b && s->b->k == S_BLOCK;
 		for (Node *x = blk ? s->b->a : s->b; x; x = blk ? x->next : NULL) {
 			Node *y = x;
-			for (; y && y->k == S_CASE; y = y->a) close();
+			for (; y && (y->k == S_CASE || y->k == S_LABEL); y = y->a)
+				if (y->k == S_CASE || y->blk) close();
 			if (y) stmt(y);
 		}
 		close();
@@ -826,7 +912,11 @@ static void stmt(Node *s) {
 		framecur = f;
 		return;
 	case S_BLOCK:
-		for (Node *x = s->a; x; x = x->next) stmt(x);
+		openlabels(s->in);
+		for (Node *x = s->a; x; x = x->next) {
+			stmt(x);
+			openlabels(x->after);
+		}
 		return;
 	case S_IF: {
 		if (!s->lab) {
@@ -856,17 +946,22 @@ static void stmt(Node *s) {
 	case S_LOOP: genloop(s); framecur = f; return;
 	case S_SWITCH: genswitch(s); framecur = f; return;
 	case S_CASE:
-		place((int)s->f);
+		place(s->at);
+		openlabels(s->in);
 		if (s->a) stmt(s->a);
 		return;
 	case S_LABEL:
-		if (s->v < 0) s->v = newlabel();
-		place(s->v);
+		if (s->blk) close();
+		else if (s->uses) {
+			if (s->at < 0) s->at = newlabel();
+			place(s->at);
+			openlabels(s->in);
+		}
 		if (s->a) stmt(s->a);
 		return;
 	case S_GOTO:
-		if (s->a->v < 0) s->a->v = newlabel();
-		jump((Target){ true, s->a->v });
+		if (!s->a->blk && s->a->at < 0) s->a->at = newlabel();
+		jump((Target){ !s->a->blk, s->a->at });
 		return;
 	case S_BREAK: jump(tbreak); return;
 	case S_CONTINUE: jump(tcont); return;
@@ -898,7 +993,7 @@ static void body(Var *f, Buf *b, Var *locals, Node *labels) {
 	hasfp = wantfp;
 	out = b;
 	cur->nrel = 0;
-	for (Node *l = labels; l; l = l->cnext) l->v = -1;
+	for (Node *l = labels; l; l = l->cnext) l->at = -1;
 	rettype = ty->base;
 	if (isagg(rettype)) sretloc = newloc('i');
 	for (Var *p = ty->params; p; p = p->pnext) {
@@ -1025,6 +1120,13 @@ void genfunc(Var *f, Var *locals, Node *labels) {
 	npiece = 0;
 	wantfp = sjused = false;
 	for (int i = 0; i < cwhere; i++) where[i] = 0;
+	do {
+		again = cutcases = false;
+		ncut = ngoto = 0;
+		slot = NULL;
+		for (Node *l = labels; l; l = l->cnext) l->seen = 0;
+		plan(f->body);
+	} while (again);
 	for (int i = 0;; i++) {
 		b.n = 0;
 		body(f, &b, locals, labels);

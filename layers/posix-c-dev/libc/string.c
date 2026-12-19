@@ -6,9 +6,9 @@
 #include <signal.h>
 #include <stdio.h>
 
-void *memcpy(void *restrict a, const void *restrict b, size_t n) { __builtin_memcpy((int)a, (int)b, n); return a; }
-void *memmove(void *a, const void *b, size_t n) { __builtin_memcpy((int)a, (int)b, n); return a; }
-void *memset(void *a, int c, size_t n) { __builtin_memset((int)a, c, n); return a; }
+void *memcpy(void *restrict a, const void *restrict b, size_t n) { __asm__(void, "memory.copy", a, b, n); return a; }
+void *memmove(void *a, const void *b, size_t n) { __asm__(void, "memory.copy", a, b, n); return a; }
+void *memset(void *a, int c, size_t n) { __asm__(void, "memory.fill", a, c, n); return a; }
 
 void *memchr(const void *s, int c, size_t n) {
 	const unsigned char *p = s;
@@ -158,9 +158,9 @@ char *strndup(const char *s, size_t n) {
 }
 char *strdup(const char *s) { return strndup(s, (size_t)-1 >> 1); }
 
-int ffs(int v) { return v ? __builtin_ctz(v) + 1 : 0; }
+int ffs(int v) { return v ? __asm__(int, "i32.ctz", v) + 1 : 0; }
 int ffsl(long v) { return ffs(v); }
-int ffsll(long long v) { return v ? (int)__builtin_ctzll(v) + 1 : 0; }
+int ffsll(long long v) { return v ? __asm__(int, "i64.ctz i32.wrap_i64", v) + 1 : 0; }
 
 // By WASI's numbers, see errno.h
 static const char *const errors[] = {

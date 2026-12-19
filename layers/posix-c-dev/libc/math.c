@@ -12,10 +12,10 @@ int signgam;
 
 static double dom(void) { errno = EDOM; return NAN; }
 static double range(double v) { errno = ERANGE; return v; }
-#define frombits(b) __builtin_frombits(b)
+#define frombits(b) __asm__(double, "f64.reinterpret_i64", b)
 
 int __fpclass(double x) {
-	unsigned long long b = __builtin_bits(x) << 1;
+	unsigned long long b = bitsof(x) << 1;
 	if (b >> 53 == 2047) return b << 11 ? FP_NAN : FP_INFINITE;
 	if (!b) return FP_ZERO;
 	return b >> 53 ? FP_NORMAL : FP_SUBNORMAL;
@@ -25,14 +25,14 @@ int __fpclassf(float x) {
 	return c == FP_NORMAL && fabs(x) < 0x1p-126 ? FP_SUBNORMAL : c;
 }
 
-double fabs(double x) { return __builtin_fabs(x); }
-double sqrt(double x) { return x < 0 ? dom() : __builtin_sqrt(x); }
-double ceil(double x) { return __builtin_ceil(x); }
-double floor(double x) { return __builtin_floor(x); }
-double trunc(double x) { return __builtin_trunc(x); }
-double rint(double x) { return __builtin_rint(x); }
-double nearbyint(double x) { return __builtin_rint(x); }
-double copysign(double x, double y) { return __builtin_copysign(x, y); }
+double fabs(double x) { return __asm__(double, "f64.abs", x); }
+double sqrt(double x) { return x < 0 ? dom() : __asm__(double, "f64.sqrt", x); }
+double ceil(double x) { return __asm__(double, "f64.ceil", x); }
+double floor(double x) { return __asm__(double, "f64.floor", x); }
+double trunc(double x) { return __asm__(double, "f64.trunc", x); }
+double rint(double x) { return __asm__(double, "f64.nearest", x); }
+double nearbyint(double x) { return __asm__(double, "f64.nearest", x); }
+double copysign(double x, double y) { return __asm__(double, "f64.copysign", x, y); }
 double round(double x) {
 	double t = trunc(x);
 	return fabs(x - t) >= 0.5 ? t + copysign(1, x) : t;
@@ -63,15 +63,15 @@ double pow(double x, double y) {
 
 // The exponent as frexp has it, of a number that isn't 0, infinite or NaN
 static int expo(double x) {
-	int e = __builtin_bits(x) >> 52 & 2047;
-	return e ? e - 1022 : (int)(__builtin_bits(x * 0x1p54) >> 52 & 2047) - 1022 - 54;
+	int e = bitsof(x) >> 52 & 2047;
+	return e ? e - 1022 : (int)(bitsof(x * 0x1p54) >> 52 & 2047) - 1022 - 54;
 }
 double frexp(double x, int *e) {
 	*e = 0;
 	if (fpclassify(x) <= FP_ZERO) return x;
 	*e = expo(x);
 	if (*e < -1021) x *= 0x1p54;
-	return frombits((__builtin_bits(x) & 0x800fffffffffffffull) | 0x3fe0000000000000ull);
+	return frombits((bitsof(x) & 0x800fffffffffffffull) | 0x3fe0000000000000ull);
 }
 double scalbn(double x, int n) {
 	if (n > 1023) {
@@ -290,7 +290,7 @@ double nextafter(double x, double y) {
 	if (isnan(x) || isnan(y)) return NAN;
 	if (x == y) return y;
 	if (x == 0) return copysign(0x1p-1074, y);
-	double r = frombits(__builtin_bits(x) + ((x < y) == (x > 0) ? 1 : -1));
+	double r = frombits(bitsof(x) + ((x < y) == (x > 0) ? 1 : -1));
 	return fpclassify(r) < FP_NORMAL && fpclassify(r) != FP_NAN && !isinf(x) ? range(r) : r;
 }
 float nextafterf(float x, float y) {
@@ -318,7 +318,7 @@ static double sum(double a, double b, double *e) {
 // The sum rounded so its last bit is 1 unless it's exact. Rounding that again gives what one rounding would
 static double odd(double a, double b) {
 	double e, s = sum(a, b, &e);
-	if (e != 0 && !(__builtin_bits(s) & 1)) s = frombits(__builtin_bits(s) + ((e > 0) == (s > 0) ? 1 : -1));
+	if (e != 0 && !(bitsof(s) & 1)) s = frombits(bitsof(s) + ((e > 0) == (s > 0) ? 1 : -1));
 	return s;
 }
 double fma(double x, double y, double z) {
