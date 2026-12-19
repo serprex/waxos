@@ -29,6 +29,10 @@ rm -f o2
 printf x | bad 0 '' dd of=o2 bs=1 seek=2
 ok 0 '\0\0x' cat o2
 printf x | bad 0 '' dd of=/dev/null
+# /dev/full reads as zeros, & is always out of room
+bad 0 '\0\0\0' dd if=/dev/full bs=3 count=1
+printf x | bad 1 '' dd of=/dev/full
+bad 1 '' sh -c 'echo a | cat >/dev/full'
 # a hole takes no room & reads as zeros. Cut then made longer, what was there is gone
 ok 0 '3145728000\n' sh -c 'dd if=/dev/null of=ds bs=1048576 seek=3000 2>/dev/null; wc -c <ds | tr -d " "'
 # a browser's files have no holes

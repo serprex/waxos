@@ -32,7 +32,7 @@ export const REG = 0o100000;
 export const LNK = 0o120000;
 
 // device numbers, as Linux has them
-export const DEV = { null: 0x103, zero: 0x105, random: 0x108, tty: 0x500 };
+export const DEV = { null: 0x103, zero: 0x105, full: 0x107, random: 0x108, tty: 0x500 };
 
 // ms as ns, to the microsecond
 export const ns = (ms) => BigInt(Math.round(ms * 1000)) * 1000n;

@@ -112,6 +112,7 @@ const PAGES 170
 const ENOENT 44
 
 data M_WASH "wash: \0"
+data M_JOIN " \\\n\0"
 data M_PROMPT "$ \0"
 data M_MORE "> \0"
 data M_PS4D "+ \0"
@@ -280,6 +281,9 @@ global pend mut i32
 # the newline after a here-doc's command, & where its text ends: going past the newline goes there. 0 is none
 global hdnl mut i32
 global hdend mut i32
+# those two as they were at pend
+global pnl mut i32
+global pdend mut i32
 # a command's tokens, from tb, & whether it had any
 global ntok mut i32
 global tb mut i32
@@ -1794,10 +1798,53 @@ func oneword -> i32
 	ntok 0 i32.ne
 end
 
+# goes to the newline that ends this line: not one in quotes, $(..) or the like
+func lineend
+	local c:i32 w0:i32 q0:i32 i0:i32 start:i32
+	wp =w0
+	qf =q0
+	inw =i0
+	# whether a # here would start a comment
+	1 =start
+	inc skip
+	block $end
+		loop $l
+			bad br_if $end
+			w0 =wp
+			pos srcend i32.ge_u if M_HERE wrong br $end end
+			pos i32.load8_u =c
+			c '\n' i32.eq br_if $end
+			c '#' i32.eq start i32.and if pos srcend '\n' memchr =pos br $l end
+			inc pos
+			c delim =start
+			c '\'' i32.eq if squote
+			else c '"' i32.eq then 0 dquote
+			else c '$' i32.eq then 0 expand
+			else c '`' i32.eq then 0 bquote
+			else c '\\' i32.eq then inc pos end
+			br $l
+		end
+	end
+	dec skip
+	w0 =wp
+	q0 =qf
+	i0 =inw
+end
+
 # a here-doc: reads its end word, then finds its text, after this line & any here-docs before it.
 # strip is for <<-. Its token's word is a record: where its text starts & ends, whether it's as is, strip
 func heredoc fd:i32 strip:i32
 	local c:i32 n:i32 raw:i32 p:i32 s:i32 b:i32 r:i32 len:i32
+	# first, as here-docs in this line's $(..) use DELIM too. The text starts after this line, or after the here-doc before this one
+	hdend :=p
+	i32.eqz if
+		pos =s
+		lineend
+		bad if return end
+		pos =hdnl
+		pos 1 i32.add =p
+		s =pos
+	end
 	blanks
 	loop $w
 		pos srcend i32.lt_u if
@@ -1825,25 +1872,6 @@ func heredoc fd:i32 strip:i32
 	end
 	DELIM n i32.add 0 i32.store8
 	n i32.eqz raw i32.eqz i32.and if M_SYNTAX wrong return end
-	# the text starts after this line, or after the here-doc before this one
-	hdend :=p
-	i32.eqz if
-		pos =p
-		loop $q
-			p srcend i32.ge_u if srcend =pos M_HERE wrong return end
-			p i32.load8_u =c
-			c '\'' i32.eq c '"' i32.eq i32.or if
-				inc p
-				while p srcend i32.lt_u if -> i32 p i32.load8_u c i32.ne else 0 end do
-					p i32.load8_u '\\' i32.eq c '"' i32.eq i32.and if inc p end
-					inc p
-				end
-			else c '\\' i32.eq then inc p end
-			inc p
-			c '\n' i32.ne br_if $q
-		end
-		p 1 i32.sub =hdnl
-	end
 	p =b
 	loop $line
 		p srcend i32.ge_u if srcend =pos M_HERE wrong return end
@@ -1943,6 +1971,13 @@ func aliasat -> i32
 	1
 end
 
+# a command's terminator is at pos. Keeps the here-docs' place, as going past a newline forgets it
+func atend
+	pos =pend
+	hdnl =pnl
+	hdend =pdend
+end
+
 # reads a simple command from pos: its words & redirects go in the tokens. Gives what ended it.
 # With cmd 0 it's not a command, so name=value & aliases are just words
 func lex cmd:i32 -> i32
@@ -1967,7 +2002,7 @@ func lex cmd:i32 -> i32
 				k i32.load offset=4 =srcend
 				br $next
 			end
-			pos =pend
+			atend
 			E_END return
 		end
 		pos i32.load8_u =c
@@ -1976,7 +2011,7 @@ func lex cmd:i32 -> i32
 			pos srcend '\n' memchr =pos
 			br $next
 		end
-		pos =pend
+		atend
 		c '\n' i32.eq if newl E_SEMI return end
 		c ';' i32.eq if
 			';' ';' at2 if E_DSEMI return end
@@ -3183,27 +3218,52 @@ func nextamp -> i32
 	p
 end
 
-# the text from s to e, with the here-docs' texts found while it was read: those after h, or after this
-# line. They go on the stack. Gives where, & its length at 8
-func withdocs s:i32 e:i32 h:i32 -> i32
-	local p:i32
+# the text from s to e, less the texts of here-docs before s, & with its own after it. It goes on the stack if
+# it has to change. hn & h are hdnl & hdend as they were at s, nl & de as they were at e. Gives where, & its length at 8
+func withdocs s:i32 e:i32 hn:i32 h:i32 nl:i32 de:i32 -> i32
+	local p:i32 cut:i32 own:i32 i:i32
 	8 e s i32.sub i32.store
-	hdend i32.eqz hdend h i32.eq i32.or if s return end
-	h i32.eqz if hdnl 1 i32.add =h end
+	hn 0 i32.ne s hn i32.le_u i32.and hn e i32.lt_u i32.and =cut
+	de 0 i32.ne de h i32.ne i32.and =own
+	cut own i32.or i32.eqz if s return end
 	sp =p
-	s e s i32.sub spushn i32.eqz if s return end
+	# the texts before s's own start inside it
+	cut if
+		s hn 1 i32.add s i32.sub spushn i32.eqz if p =sp s return end
+		dec sp
+		# joined lines in their place keep $LINENO right. They can't go in a comment
+		s hn '#' memchr hn i32.eq if
+			dec sp
+			hn 1 i32.add h newlines =i
+			while i do
+				dec i
+				M_JOIN spush i32.eqz if p =sp s return end
+				dec sp
+			end
+			sp '\n' i32.store8
+			inc sp
+		end
+		h =s
+	end
+	s e s i32.sub spushn i32.eqz if p =sp s return end
 	dec sp
-	sp '\n' i32.store8
+	own if
+		# none before s on this line
+		h nl i32.le_u if nl 1 i32.add =h end
+		sp '\n' i32.store8
+		inc sp
+		h de h i32.sub spushn i32.eqz if p =sp s return end
+		dec sp
+	end
+	8 sp p i32.sub i32.store
 	inc sp
-	h hdend h i32.sub spushn i32.eqz if p =sp s return end
-	8 sp p i32.sub 1 i32.sub i32.store
 	p
 end
 
 # reads a pipeline, & runs it if live. Gives what ended it
 func pipeline -> i32
 	local first:i32 t:i32 s:i32 e:i32 k:i32 run:i32 bang:i32 inp:i32 pw:i32 nextin:i32 np:i32 pid:i32 last:i32 st:i32
-	local h0:i32 h1:i32 m:i32 a:i32 h2:i32 h3:i32 ne:i32 s0:i32 p:i32
+	local h0:i32 h1:i32 m:i32 a:i32 h2:i32 h3:i32 ne:i32 s0:i32 p:i32 s1:i32 d0:i32 d1:i32
 	1 =first
 	-1 =inp
 	blanks
@@ -3231,11 +3291,13 @@ func pipeline -> i32
 			dec skip
 			bad if E_ERR return end
 			pos =e
+			hdnl =d0
+			hdend =d1
 			blanks
 			k 3 i32.eq if inc skip end
 			kw ender if
 				startwords
-				pos =pend
+				atend
 				E_SEMI =t
 			else 0 lex =t end
 			k 3 i32.eq if dec skip end
@@ -3252,11 +3314,22 @@ func pipeline -> i32
 				t E_AND i32.eq t E_OR i32.eq i32.or bang i32.or =ne
 				ne if inc noerr end
 				k i32.eqz if mkav simple =status
-				else k 3 i32.eq then s pend deffn
+				else k 3 i32.eq then
+					# its here-docs' texts are kept with it
+					sp =s1
+					srcend =a
+					s pend h0 h1 pnl pdend withdocs =p
+					p 8 i32.load i32.add =srcend
+					p srcend deffn
+					a =srcend
+					s1 =sp
 				else k 2 i32.eq then
 					begin if
 						fdsfrom
-						s 1 i32.add e 1 i32.sub h1 withdocs 8 i32.load spawnc =pid
+						# withdocs can leave text on the stack, above what finish needs
+						sp =s1
+						s 1 i32.add e 1 i32.sub h0 h1 d0 d1 withdocs 8 i32.load spawnc =pid
+						s1 =sp
 						finish
 						pid if pid waitpid =status else sst =status end
 					else 1 =status end
@@ -3304,7 +3377,10 @@ func pipeline -> i32
 				1 =sst
 				begin if
 					fdsfrom
-					k 2 i32.eq if -> i32 i32 s 1 i32.add e 1 i32.sub else s e end h1 withdocs 8 i32.load spawnc =pid
+					# withdocs can leave text on the stack, above what finish needs
+					sp =s1
+					k 2 i32.eq if -> i32 i32 s 1 i32.add e 1 i32.sub else s e end h0 h1 d0 d1 withdocs 8 i32.load spawnc =pid
+					s1 =sp
 					finish
 				end
 			end
@@ -3379,7 +3455,7 @@ func andor
 			s =lcmd
 			sp =s0
 			fdsfrom
-			s pend h1 withdocs 8 i32.load spawnc =pid
+			s pend h0 h1 pnl pdend withdocs 8 i32.load spawnc =pid
 			s0 =sp
 			pid if pid =lastbg pid s pend addjob 0 =status else sst =status end
 			return
@@ -3463,9 +3539,11 @@ end
 
 # while list do list done, or until
 func dowhile until:i32
-	local s:i32 c:i32 st:i32 l0:i32
+	local s:i32 c:i32 st:i32 l0:i32 h0:i32 h1:i32
 	kwend =pos
 	pos =s
+	hdnl =h0
+	hdend =h1
 	live =l0
 	inc loops
 	loop $l
@@ -3480,7 +3558,13 @@ func dowhile until:i32
 		K_DONE want
 		bad i32.eqz l0 i32.and if
 			c if status =st end
-			jump c i32.or if again if s =pos br $l end end
+			jump c i32.or if again if
+				# its here-docs are read again too
+				s =pos
+				h0 =hdnl
+				h1 =hdend
+				br $l
+			end end
 		end
 	end
 	dec loops
@@ -3489,7 +3573,7 @@ end
 
 # for name [in words] do list done. With no words, it's for each arg
 func dofor
-	local ns:i32 nl:i32 n:i32 sp0:i32 i:i32 w:i32 bs:i32 t:i32 st:i32 l0:i32
+	local ns:i32 nl:i32 n:i32 sp0:i32 i:i32 w:i32 bs:i32 t:i32 st:i32 l0:i32 h0:i32 h1:i32
 	kwend =pos
 	blanks
 	pos =ns
@@ -3529,6 +3613,8 @@ func dofor
 	K_DO want
 	bad if sp0 =sp return end
 	pos =bs
+	hdnl =h0
+	hdend =h1
 	inc loops
 	sp0 =w
 	n i32.eqz l0 i32.eqz i32.or if
@@ -3545,7 +3631,13 @@ func dofor
 			status =st
 			w w strlen i32.add 1 i32.add =w
 			dec n
-			again n 0 i32.ne i32.and if bs =pos br $l end
+			again n 0 i32.ne i32.and if
+				# its here-docs are read again too
+				bs =pos
+				h0 =hdnl
+				h1 =hdend
+				br $l
+			end
 		end
 	end
 	dec loops

@@ -1,0 +1,200 @@
+cat >hello.c <<'X'
+#include <stdio.h>
+int main(int argc, char **argv) {
+	printf("hello %d %s\n", argc, argc > 1 ? argv[1] : "-");
+	return 3;
+}
+X
+ok 0 '' c17 -o hello hello.c
+ok 3 'hello 2 a b\n' ./hello 'a b'
+ok 0 '' c17 hello.c
+ok 3 'hello 1 -\n' ./a.out
+
+# parts, a library & how it's searched
+echo 'int twice(int x) { return x * 2; }' >twice.c
+echo 'int never(void) { return missing(); } int missing(void);' >broken.c
+echo 'int unused(void); int other(void) { return unused(); }' >other.c
+cat >use.c <<'X'
+#include <stdio.h>
+int twice(int);
+int main(void) { printf("%d\n", twice(N)); return 0; }
+X
+ok 0 '' c17 -c twice.c other.c
+ok 0 '' c17 -D N=21 -c use.c
+ok 0 '' c17 -o use use.o twice.o
+ok 0 '42\n' ./use
+ok 0 '' ar -rc libt.a twice.o other.o
+ok 0 'twice.o\nother.o\n' ar -t libt.a
+ok 0 '' c17 -o use use.o -L . -l t
+ok 0 '42\n' ./use
+bad 1 '' c17 -o use use.o
+bad 1 '' c17 -c broken.c
+bad 1 '' c17 nosuch.c
+bad 1 '' c17 -o use use.o -l nosuch
+bad 2 '' c17
+echo 'int main(void) { int *p = "a"; return p' >bad.c
+bad 1 '' c17 bad.c
+
+# the preprocessor
+cat >pp.c <<'X'
+#define CAT(a, b) a ## b
+#define STR(x) #x
+#define X(x) STR(x)
+#define F(x, ...) x: __VA_ARGS__
+#define f(a) a + f(a)
+CAT(ab, 12) X(CAT(a, b) "q\n") F(1, 2, 3) f(f(1))
+#if defined A && A > 2 || 0x10 == 010
+yes
+#elif 1
+no
+#endif
+X
+filt="sed '/^#/d; /^ *$/d; s/  */ /g; s/^ //'"
+ok 0 'ab12 "ab \\"q\\\\n\\"" 1: 2, 3 1 + f(1) + f(1 + f(1))\nno\n' c17 -E pp.c
+ok 0 'ab12 "ab \\"q\\\\n\\"" 1: 2, 3 1 + f(1) + f(1 + f(1))\nyes\n' c17 -E -D A=3 pp.c
+filt=
+
+# the language: each line is checked by the program itself
+cat >lang.c <<'X'
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdarg.h>
+#include <setjmp.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <limits.h>
+static int bad;
+#define T(e) do if (!(e)) { printf("line %d: %s\n", __LINE__, #e); bad = 1; } while (0)
+
+typedef struct { int a; double d; char s[5]; } S;
+typedef struct { unsigned a : 3; int b : 5; unsigned long long c : 40; unsigned : 0; char d; } Bits;
+typedef union { float f; unsigned u; unsigned char c[4]; } U;
+static S make(int a) { S s = { a, a * 1.5, "abcd" }; return s; }
+static int sum(int n, ...) {
+	va_list ap;
+	int s = 0;
+	va_start(ap, n);
+	while (n--) s += va_arg(ap, int);
+	va_end(ap);
+	return s;
+}
+static double mixed(const char *f, ...) {
+	va_list ap, aq;
+	double s = 0;
+	va_start(ap, f);
+	va_copy(aq, ap);
+	for (; *f; f++)
+		if (*f == 'd') s += va_arg(ap, double);
+		else if (*f == 'l') s += va_arg(ap, long long);
+		else s += va_arg(ap, S).d;
+	va_end(ap);
+	s += va_arg(aq, double);
+	va_end(aq);
+	return s;
+}
+static int pick(int x) {
+	switch (x) {
+	case 1: return 10;
+	case 2: x++;
+	case 3: return x;
+	case -5: return 55;
+	case 1000000: return 7;
+	default: x = 9; break;
+	}
+	return x;
+}
+static int duff(int n) {
+	int c = 0, k = (n + 3) / 4;
+	switch (n % 4) {
+	case 0: do { c++;
+	case 3: c++;
+	case 2: c++;
+	case 1: c++;
+		} while (--k > 0);
+	}
+	return c;
+}
+static int jumps(int n) {
+	int i = 0, s = 0;
+again:
+	if (i < n) {
+		s += i++;
+		if (s > 100) goto out;
+		goto again;
+	}
+out:
+	return s;
+}
+static jmp_buf env;
+static void thrower(int d) { if (!d) longjmp(env, 42); thrower(d - 1); }
+static int catcher(void) {
+	volatile int c = 0;
+	int r = setjmp(env);
+	if (!r) { c = 5; thrower(10); }
+	return r + c;
+}
+static int counted(void) {
+	volatile int k = 0;
+	if (setjmp(env) < 3) longjmp(env, ++k);
+	return k;
+}
+static int vla(int n) {
+	int a[n][n + 1], s = 0;
+	for (int i = 0; i < n; i++) for (int j = 0; j <= n; j++) a[i][j] = i * j;
+	for (int i = 0; i < n; i++) s += a[i][n];
+	return s + sizeof a;
+}
+static int old(a, b) int a; float b; { return a + (int)b; }
+static int list[] = { [3] = 4, [1] = 2, 9 };
+static const char *names[] = { "x", "yy", [4] = "z" };
+struct N { struct N *n; int v; } second = { 0, 2 }, first = { &second, 1 };
+static int (*fp[2])(int) = { pick, duff };
+#define KIND(x) _Generic((x), int: 1, float: 2, char *: 3, default: 4)
+_Static_assert(sizeof(long long) == 8, "sizes");
+
+int main(void) {
+	S s = make(3), t = s;
+	t.a++;
+	T(s.a == 3 && s.d == 4.5 && !strcmp(t.s, "abcd") && t.a == 4);
+	T(make(4).d == 6);
+	Bits b = { 5, -3, 1ull << 39 | 7, 'q' };
+	b.a += 4; b.b -= 1; b.c >>= 1;
+	T(b.a == 1 && b.b == -4 && b.c == (1ull << 38 | 3) && b.d == 'q');
+	U u = { .u = 0x3f800000 };
+	T(u.f == 1 && u.c[3] == 63);
+	T(sum(4, 1, 2, 3, 4) == 10 && mixed("dls", 1.5, 7ll, s) == 14.5);
+	T(pick(1) == 10 && pick(2) == 3 && pick(3) == 3 && pick(-5) == 55 && pick(1000000) == 7 && pick(77) == 9);
+	T(duff(7) == 7 && duff(8) == 8 && jumps(50) == 105 && jumps(3) == 3);
+	T(catcher() == 47 && counted() == 3);
+	T(vla(4) == 24 + 80 && old(3, 4.5f) == 7);
+	T(sizeof list / sizeof *list == 5 - 1 && list[1] == 2 && list[2] == 9 && list[3] == 4);
+	T(!names[3] && *names[4] == 'z' && first.n->v == 2 && fp[1](9) == 9);
+	unsigned char uc = 250; signed char sc = 127; unsigned short us = -1;
+	uc += 10; sc++; us >>= 4;
+	T(uc == 4 && sc == -128 && us == 4095);
+	T(-7 / 2 == -3 && -7 % 2 == -1 && -7u / 2 == 2147483644 && LLONG_MIN < 0 && ULLONG_MAX / 3 == 0x5555555555555555);
+	T((1 ? -1 : 0u) > 0 && (char)200 == -56 && (_Bool)0.5 && !(_Bool)0.0 && 3["abcd"] == 'd');
+	T(KIND(1) == 1 && KIND(1.f) == 2 && KIND("a") == 3 && KIND(1.0) == 4);
+	T(((int[]){ 1, 2, 3 })[2] == 3 && offsetof(S, d) == 8 && sizeof(S) == 24 && _Alignof(double) == 8);
+	T(0.1 + 0.2 != 0.3 && 0.1f + 0.2f == 0.3f + 0.f && (float)16777217 == 16777216 && (int)-3.99 == -3);
+	T((unsigned long long)-1 == ULLONG_MAX && (double)ULLONG_MAX == 18446744073709551616.0 && (unsigned)4e9 == 4000000000);
+	int i = 3, j = (i++, i * 2);
+	T(j == 8 && (i <<= 2) == 16 && (i & 24 | 1) == 17 && ~i == -17 && i-- == 16 && --i == 14);
+	for (i = 0; i < 10; i++) { if (i == 3) continue; if (i == 6) break; j += i; }
+	T(i == 6 && j == 20);
+	T(L"\u00e9"[0] == 233 && !strcmp("\xc3\xa9", "é") && "a" "b"[1] == 'b' && '\101' == 'A');
+	puts(bad ? "bad" : "all right");
+	return bad;
+}
+X
+ok 0 '' c17 -o lang lang.c
+ok 0 'all right\n' ./lang
+
+# c17 makes itself again
+if [ -d /etc/waxos ]; then csrc=/src/posix-c-dev/c17; else csrc=$top/layers/posix-c-dev/c17; fi
+ok 0 '' c17 -o c17b $csrc/gen.c $csrc/link.c $csrc/main.c $csrc/parse.c $csrc/pp.c
+ok 0 '' c17 -o c17c $csrc/gen.c $csrc/link.c $csrc/main.c $csrc/parse.c $csrc/pp.c
+ok 0 '' cmp c17b c17c
+ok 0 '' ./c17b -o c17d $csrc/gen.c $csrc/link.c $csrc/main.c $csrc/parse.c $csrc/pp.c
+ok 0 '' cmp c17b c17d

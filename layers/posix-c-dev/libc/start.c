@@ -1,0 +1,39 @@
+// Where a program starts & ends
+#include "wax.h"
+#include <stdlib.h>
+
+char **environ;
+int errno;
+void (*__flushall)(void), (*__atexits)(void);
+int __main(int, char **);
+
+static char **strings(int n, int bytes, int args) {
+	char **p = malloc((n + 1) * sizeof *p), *s = malloc(bytes + 1);
+	if (!p || !s) __wasi_proc_exit(127);
+	if (args) __wasi_args_get(p, s); else __wasi_environ_get(p, s);
+	p[n] = NULL;
+	return p;
+}
+
+void _start(void) {
+	int n, b, argc;
+	__wasi_args_sizes_get(&argc, &b);
+	char **argv = strings(argc, b, 1);
+	__wasi_environ_sizes_get(&n, &b);
+	environ = strings(n, b, 0);
+	exit(__main(argc, argv));
+}
+
+_Noreturn void _Exit(int c) { __wasi_proc_exit(c & 255); __builtin_trap(); }
+_Noreturn void _exit(int c) { _Exit(c); }
+_Noreturn void exit(int c) {
+	if (__atexits) __atexits();
+	if (__flushall) __flushall();
+	_Exit(c);
+}
+
+int __ret(int e) {
+	if (!e) return 0;
+	errno = e;
+	return -1;
+}

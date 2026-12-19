@@ -36,6 +36,8 @@ pub enum Dev {
 	Null,
 	// reads give zero bytes, writes are thrown away
 	Zero,
+	// reads give zero bytes, writes fail as if the disk is full
+	Full,
 	// reads give random bytes, writes are thrown away
 	Random,
 	// the console
@@ -48,13 +50,14 @@ impl Dev {
 		match self {
 			Dev::Null => 0x103,
 			Dev::Zero => 0x105,
+			Dev::Full => 0x107,
 			Dev::Random => 0x108,
 			Dev::Tty => 0x500,
 		}
 	}
 
 	pub fn from_rdev(n: u64) -> Option<Dev> {
-		[Dev::Null, Dev::Zero, Dev::Random, Dev::Tty].into_iter().find(|d| d.rdev() == n)
+		[Dev::Null, Dev::Zero, Dev::Full, Dev::Random, Dev::Tty].into_iter().find(|d| d.rdev() == n)
 	}
 }
 
@@ -414,7 +417,7 @@ impl Fs {
 	// Makes the devices in /dev that aren't there yet
 	pub fn add_devs(&mut self) {
 		let t = now();
-		for (name, d) in [("null", Dev::Null), ("zero", Dev::Zero), ("random", Dev::Random), ("urandom", Dev::Random), ("tty", Dev::Tty)] {
+		for (name, d) in [("null", Dev::Null), ("zero", Dev::Zero), ("full", Dev::Full), ("random", Dev::Random), ("urandom", Dev::Random), ("tty", Dev::Tty)] {
 			let path = alloc::format!("dev/{name}");
 			if self.lookup(0, &path).is_err() {
 				self.put(&path, Some(Node::Dev(d)), 0o666, t);

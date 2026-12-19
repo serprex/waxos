@@ -5,7 +5,7 @@
 // one that can't be done yet is tried again when what it waits for changes
 import {
 	Fs, now, newPipe, random, bytes, text, DEV, FIFO, CHR, DIR, REG, LNK,
-	EBADF, ECHILD, EEXIST, EINVAL, EIO, EISDIR, ENOENT, ENOTDIR, ENOTSUP, EPERM, EPIPE, ERANGE, ESPIPE,
+	EBADF, ECHILD, EEXIST, EINVAL, EIO, EISDIR, ENOENT, ENOSPC, ENOTDIR, ENOTSUP, EPERM, EPIPE, ERANGE, ESPIPE,
 } from './fs.js';
 
 // spawn's fds are less than this
@@ -427,7 +427,10 @@ export class Kernel {
 			}
 			return b.length;
 		}
-		if (f.i.kind === CHR) return b.length;
+		if (f.i.kind === CHR) {
+			if (f.i.val === DEV.full) throw ENOSPC;
+			return b.length;
+		}
 		const at = f.append ? f.i.size : off ?? f.pos;
 		this.fs.write(f.i, b, at);
 		if (off === null) f.pos = at + b.length;
