@@ -156,7 +156,7 @@ async function isolate() {
 const TRY = {
 	posix: "ls /bin    cal    awk 'BEGIN { print 2 ^ 10 }'    sh /test/run.sh",
 	'posix-c-dev': "echo 'int puts(const char *); int main(void) { puts(\"hi\"); }' >a.c; c17 a.c && ./a.out",
-	lua: "print(2 ^ 10)    for l in io.lines('/src/lua/layer.conf') do print(l) end",
+	lua: "print(2 ^ 10)    for l in io.lines('/src/lua/layer.sh') do print(l) end",
 	luwa: 'print(2 ^ 10)    for i = 1, 3 do print(i) end',
 };
 

@@ -1,4 +1,4 @@
-# cc0: compiles a part of C to .w0, the part of .wa that layers/base/boot's w0 reads. It's only meant to build the
+# cc0: compiles a part of C to .w0, the part of .wa that boot/'s w0 reads. It's only meant to build the
 # first c17, which then builds itself. All files are compiled as one program, & only what _start needs is written.
 #   LC_ALL=C awk -f cc0.awk INCLUDEDIR FILE.c .. >OUT.w0
 # Left out: bit-fields, variable length arrays, setjmp, _Generic, functions with no prototype, #if (but #ifdef is in),

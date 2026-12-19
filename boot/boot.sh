@@ -1,12 +1,12 @@
 # Builds wawk from hex.wasm & source, with no other compiler, assembler or awk.
-#   sh layers/base/boot/boot.sh WAXHOST OUT      from the top dir
+#   sh boot/boot.sh WAXHOST OUT      from the top dir
 # OUT/bin gets hex h1 w0 wa & wawk, OUT/lib wawk.wasm, & OUT/path an awk that runs it, to put in PATH.
 # Each step is built by those before it. Skipped when nothing has changed since the last time
 set -e
 host=$(cd "$(dirname "$1")" && pwd)/${1##*/}
 mkdir -p "$2"
 out=$(cd "$2" && pwd)
-d=layers/base/boot
+d=boot
 shim=layers/wawk/user/wawk.wa
 sum=$(cat $d/* wawk/rt/* layers/base/wasi.wa $shim "$host" | cksum)
 [ -f "$out/sum" ] && [ "$(cat "$out/sum")" = "$sum" ] && exit 0

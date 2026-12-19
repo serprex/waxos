@@ -17,8 +17,8 @@ QEMUFLAGS='-s -S' ./run.sh ...    more flags for QEMU
 
 ## Layers
 
-What you get at the prompt comes from a layer picked at build time: a dir in `layers/` with a `layer.conf` (`needs`, `build`, `init`, `ext`).
-Layers named by `build` have the tools it's built with. They get a root of their own & stay out of the image.
+What you get at the prompt comes from a layer picked at build time: a dir in `layers/` with a `layer.sh`, which `build.sh` reads & describes.
+Layers in `needs` go in the image too. Layers in `tools` are what it's built with: they get a root of their own & stay out of the image.
 Each layer's `root/` goes in as is, `user/*.wa` are built with wawk's assembler to `/bin`, scripts with `#!` go as they are, & source lands in `/src/<layer>` so waxos can rebuild the tools.
 
 - base: shared include (`wasi.wa`), `/tmp`, `/etc/waxos/`
@@ -33,7 +33,7 @@ Each layer's `root/` goes in as is, `user/*.wa` are built with wawk's assembler 
 
 ## From nothing
 
-Building uses the host's awk. With `-b` it doesn't need it: `layers/base/boot` gets to wawk from a 201 byte wasm file & source.
+Building uses the host's awk. With `-b` it doesn't need it: `boot/` gets to wawk from a 201 byte wasm file & source.
 Each step is built by the one before:
 
 - `hex.wasm` turns hex into bytes, & is built from `hex.hex` by itself
@@ -42,7 +42,7 @@ Each step is built by the one before:
 - `wa.w0` reads the part of `.wa` that wawk & the layers are written in. The wawk it builds runs `make.awk`, which builds wawk again & all the rest
 - `layers/posix-c-dev/c17/cc0.awk` compiles a part of C to `.w0`. It builds c17, which builds itself again. This is how c17 is always built, so no C compiler is needed
 
-`sh layers/base/boot/check.sh target/x86_64-unknown-linux-musl/release/waxhost target/boot` checks that the host's awk gives the same bytes, & that `wa` does for every layer's tools. It needs [wasm-tools](https://github.com/bytecodealliance/wasm-tools).
+`sh boot/check.sh target/x86_64-unknown-linux-musl/release/waxhost target/boot` checks that the host's awk gives the same bytes, & that `wa` does for every layer's tools. It needs [wasm-tools](https://github.com/bytecodealliance/wasm-tools).
 
 ## In a browser
 
@@ -62,6 +62,8 @@ Building needs awk.
 - `kernel/` kernel, `x86_64-unknown-none`, built by `run.sh`
 - `host/` waxhost: wasmtime, WASI shims, & syscall server
 - `wawk/`, `luwa/`, `lua/` submodules
-- `layers/` layers
-- `web/` the page, & a runner for node
+- `boot/` gets to wawk from nothing, for `-b`
+- `layers/` what goes in the image
+- `web/` the page, its `build.sh`, & a runner for node
+- `build.sh` builds layers' roots, in `target/waxos/LAYER/root`
 - `run.sh` build & boot in QEMU

@@ -1,8 +1,8 @@
 # Checks what boot.sh made against make.awk run by the host's awk, which must give the same bytes.
-#   sh layers/base/boot/check.sh WAXHOST OUT     from the top dir, OUT being boot.sh's
+#   sh boot/check.sh WAXHOST OUT     from the top dir, OUT being boot.sh's
 # wasm-tools takes out make.awk's name section, & checks the steps' wasm is valid
 host=$1 out=$2 bad=0
-d=layers/base/boot
+d=boot
 export LC_ALL=C WAXBIN="$out/bin" WAXLIB="$out/lib"
 same() { if cmp "$2" "$3"; then echo "ok $1"; else echo "BAD $1"; bad=1; fi; }
 # make.awk reads .w0 too, but wants names in .wa
