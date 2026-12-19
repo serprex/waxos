@@ -6,7 +6,7 @@
 // waxhost wawk args..     run one command & exit with its status
 // Each command runs on a thread of its own: see proc.rs
 //
-// Commands are WASI programs in $WAXBIN (default /bin), wasm or wat, or scripts starting
+// Commands are WASI programs in $WAXBIN (default /bin), wasm, or scripts starting
 // with #!. wawk & luwa are too: shims that load the runtimes from /lib
 use std::path::PathBuf;
 
