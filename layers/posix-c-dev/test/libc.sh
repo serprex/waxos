@@ -66,7 +66,7 @@ int main(int argc, char **argv) {
 	time_t t = 1000000000;
 	struct tm *g = gmtime(&t);
 	T(strftime(s, sizeof s, "%Y-%m-%d %H:%M:%S %a %j", g) && !strcmp(s, "2001-09-09 01:46:40 Sun 252") && mktime(gmtime(&t)) == t);
-	T(mbstowcs((wchar_t[4]){ 0 }, "é", 4) == 1 && wcslen(L"abc") == 3 && wctomb(s, 0x20ac) == 3);
+	T(setlocale(LC_ALL, "C.UTF-8") && mbstowcs((wchar_t[4]){ 0 }, "é", 4) == 1 && wcslen(L"abc") == 3 && wctomb(s, 0x20ac) == 3);
 	T(time(NULL) > 1700000000);
 
 	FILE *f = fopen("f", "w+");

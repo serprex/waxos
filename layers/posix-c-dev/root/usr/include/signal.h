@@ -4,7 +4,8 @@
 typedef int sig_atomic_t;
 typedef unsigned long long sigset_t;
 #define SIG_DFL ((void (*)(int))0)
-#define SIG_IGN ((void (*)(int))1)
+// not 1, as a function can have that address
+#define SIG_IGN ((void (*)(int))-2)
 #define SIG_ERR ((void (*)(int))-1)
 #define SIGHUP 1
 #define SIGINT 2

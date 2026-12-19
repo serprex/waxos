@@ -230,6 +230,65 @@ for e in '"f64.sqrt", 1' '"i32.add", 1' '"i32.add", 1, 2, 3' '"i32.ad", 1, 2' '"
 	bad 1 '' c17 bad.c
 done
 
+# small functions go in their callers, from other files too
+cat >inl.c <<'X'
+#include <endian.h>
+double root(double x) { return __asm__(double, "f64.sqrt", x); }
+int minus(int a, int b) { return __asm__(int, "i32.sub", b, a); }
+long long mix(int a, long long b, int c) { return __asm__(long long, "i64.add", b, (long long)(a * 10 + c)) + b; }
+int plain(int a, int b) { return b * 2 - a; }
+short low(int x) { return __asm__(short, "i32.const 1 i32.add", x); }
+void put(int *p, int v) { __asm__(void, "i32.store", p, v); }
+int first(int a, int b) { return a ? __asm__(int, "i32.clz", a) : b; }
+int trap(int x) { return __asm__(int, "unreachable"); }
+X
+cat >inluse.c <<'X'
+#include <endian.h>
+#include <stdio.h>
+#include <string.h>
+double root(double);
+int minus(int, int), plain(int, int), first(int, int), trap(int);
+long long mix(int, long long, int);
+short low(int);
+void put(int *, int);
+static int bad, n;
+static int next(void) { return ++n; }
+#define T(e) do if (!(e)) { printf("line %d: %s\n", __LINE__, #e); bad = 1; } while (0)
+int main(int argc, char **argv) {
+	int (*f)(int, int) = minus, a[2] = { 0, 5 };
+	T(root(root(81)) == 3 && minus(next(), next()) == 1 && n == 2 && f(1, 5) == 4);
+	T(minus(minus(1, 5), minus(2, minus(3, 10))) == 1);
+	T(mix(1, 100, 2) == 212 && mix(1, mix(2, 3, 4), mix(0, 1, 0)) == 72);
+	T(low(32767) == -32768 && first(1, 9) == 31 && first(0, 9) == 9);
+	put(a, 7);
+	put(a + 1, first(0, minus(2, 5)));
+	T(a[0] == 7 && a[1] == 3);
+	T(plain(1, plain(2, 3)) == 7);
+	root(next());
+	T(n == 3);
+	T(htobe16(0x1234) == 0x3412 && htobe32(0x12345678) == 0x78563412 && htobe64(0x0102030405060708) == 0x0807060504030201);
+	T(htobe16(0xfffe) == 0xfeff && htobe32(0xfffefdfc) == 0xfcfdfeff && htobe64(0xfffefdfcfbfaf9f8) == 0xf8f9fafbfcfdfeff);
+	T(htobe32(htobe16(0x1234)) == 0x12340000 && memset(a, 0, 8) == a && !a[1]);
+	if (argc > 5) trap(1);
+	puts(bad ? "bad" : "all right");
+	return bad;
+}
+X
+ok 0 '' c17 -c inl.c inluse.c
+ok 0 '' c17 -o inl inluse.o inl.o
+ok 0 'all right\n' ./inl
+# one that's only called isn't in the program, & its name neither
+echo 'int wrapped(int x) { return __asm__(int, "i32.clz", x); }' >wrapped.c
+echo 'int wrapped(int); int main(void) { return wrapped(1); }' >usewrap.c
+echo 'int wrapped(int); int main(void) { int (*volatile f)(int) = wrapped; return f(1); }' >ptrwrap.c
+ok 0 '' c17 -c wrapped.c
+ok 0 '' c17 -o usewrap usewrap.c wrapped.o
+ok 31 '' ./usewrap
+ok 1 '' grep -q wrapped usewrap
+ok 0 '' c17 -o ptrwrap ptrwrap.c wrapped.o
+ok 31 '' ./ptrwrap
+ok 0 '' grep -q wrapped ptrwrap
+
 # goto: down, which is a jump out of a block, mixed with those that need pieces
 cat >goto.c <<'X'
 #include <setjmp.h>

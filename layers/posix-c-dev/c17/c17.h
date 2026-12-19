@@ -158,7 +158,8 @@ struct Node {
 };
 
 // The output: what .o files hold
-enum { R_CALL, R_TYPE, R_FUNCPTR, R_ADDR, R_FUNCPTR32, R_ADDR32 };
+// R_LOCAL: the number of a param, add, in code that can be put in its callers
+enum { R_CALL, R_TYPE, R_FUNCPTR, R_ADDR, R_FUNCPTR32, R_ADDR32, R_LOCAL };
 // something to fill in at off. In code nothing is there yet; in data 4 bytes are
 typedef struct { int off, kind, add; char *name; char *sig; Symb *to; } Rel;
 
@@ -172,6 +173,7 @@ struct Symb {
 	Buf code;    // code with its locals, or data. Data past the end of this is 0
 	Rel *rel;
 	int nrel, crel;
+	int inl;     // where the part of code to put in callers ends, 0 if it's only called
 	int size, align;
 	// linking
 	char *from;

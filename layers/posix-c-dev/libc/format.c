@@ -134,7 +134,14 @@ static int number(const char **f) {
 	return n;
 }
 
+int __mbmax = 1;
+// c in the locale's bytes
 int __putwc(char *s, unsigned c) {
+	if (__mbmax == 1) {
+		if (c != WIDE(c & 255)) { errno = EILSEQ; return -1; }
+		s[0] = c;
+		return 1;
+	}
 	if (c < 0x80) { s[0] = c; return 1; }
 	if (c < 0x800) { s[0] = 0xc0 | c >> 6; s[1] = 0x80 | (c & 63); return 2; }
 	if (c - 0xd800 < 0x800 || c > 0x10ffff) { errno = EILSEQ; return -1; }
@@ -349,7 +356,8 @@ int __scan(In *in, const char *f, va_list ap) {
 				n++;
 				if (l == 2) {
 					// wide characters are counted, not bytes
-					if (left) { wc = wc << 6 | (c & 63); left--; }
+					if (__mbmax == 1) wc = WIDE(c);
+					else if (left) { wc = wc << 6 | (c & 63); left--; }
 					else if (c < 0xc0) wc = c;
 					else { left = c < 0xe0 ? 1 : c < 0xf0 ? 2 : 3; wc = c & (0x3f >> left); }
 					if (left) continue;

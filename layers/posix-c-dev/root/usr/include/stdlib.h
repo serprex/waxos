@@ -7,7 +7,8 @@ typedef struct { long long quot, rem; } lldiv_t;
 #define EXIT_SUCCESS 0
 #define EXIT_FAILURE 1
 #define RAND_MAX 2147483647
-#define MB_CUR_MAX 4
+extern int __mbmax;
+#define MB_CUR_MAX ((size_t)__mbmax)
 double atof(const char *);
 int atoi(const char *);
 long atol(const char *);

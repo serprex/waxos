@@ -44,12 +44,11 @@ int gettimeofday(struct timeval *restrict t, void *restrict z) {
 }
 int clock_nanosleep(clockid_t c, int fl, const struct timespec *t, struct timespec *left) {
 	if (t->tv_nsec < 0 || t->tv_nsec > 999999999 || t->tv_sec < 0) return EINVAL;
-	// a subscription to a clock, see poll in host/src/wasi.rs
-	struct { long long data; char type; int id; long long time, prec; short abs; } s = { 0, 0, c, t->tv_sec * 1000000000 + t->tv_nsec, 0, (fl & TIMER_ABSTIME) != 0 };
-	char ev[32];
+	Sub s = { .id = c, .time = t->tv_sec * 1000000000 + t->tv_nsec, .abs = (fl & TIMER_ABSTIME) != 0 };
+	Event ev;
 	int n;
 	(void)left;
-	return __wasi_poll_oneoff(&s, ev, 1, &n);
+	return __wasi_poll_oneoff(&s, &ev, 1, &n);
 }
 int nanosleep(const struct timespec *t, struct timespec *left) { return __ret(clock_nanosleep(CLOCK_MONOTONIC, 0, t, left)); }
 unsigned sleep(unsigned n) { nanosleep(&(struct timespec){ n }, NULL); return 0; }

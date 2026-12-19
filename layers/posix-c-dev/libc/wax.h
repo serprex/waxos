@@ -8,6 +8,9 @@
 #define WAX(name) _Import("waxos", #name) int __wax_##name
 
 typedef struct { const void *p; unsigned n; } Iovec;
+// What poll_oneoff waits for & what it gives, see poll in host/src/wasi.rs. Types: 0 a clock, 1 to read, 2 to write
+typedef struct { long long data; int type, pad, id, pad2; long long time, prec; int abs, pad3; } Sub;
+typedef struct { long long data; short err; char type; long long n; short gone; } Event;
 
 WASI(args_sizes_get)(int *, int *);
 WASI(args_get)(char **, char *);
@@ -52,6 +55,7 @@ WAX(fstat)(int, void *);
 WAX(chmod)(const char *, int, int);
 WAX(chown)(const char *, int, int, int, int);
 WAX(umask)(int);
+WAX(statvfs)(const char *, int, unsigned long long *);
 WAX(mkfifo)(const char *, int, int);
 
 extern void (*__flushall)(void);   // stdio's, once it's used
@@ -75,4 +79,9 @@ typedef void (*Put)(void *, const char *, size_t);
 int __format(Put put, void *p, const char *f, va_list ap);
 typedef struct { int (*get)(void *); void (*unget)(void *, int); void *p; } In;
 int __scan(In *in, const char *f, va_list ap);
-int __putwc(char *s, unsigned c);  // UTF-8 for c, or -1
+// How long a character can be: 1 in C, where each byte is one, & 4 in C.UTF-8. Bytes past ASCII are WIDE(c) in C,
+// which are numbers Unicode keeps free
+extern int __mbmax;
+#define WIDE(c) ((c) < 128 ? (c) : 0xdf00 | (c))
+int __putwc(char *s, unsigned c);  // c as the locale has it, or -1
+size_t __getutf8(wchar_t *w, const char *s, size_t n, void *st); // mbrtowc, always from UTF-8

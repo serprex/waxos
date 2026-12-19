@@ -1,4 +1,4 @@
-// Wide characters. Text outside is always UTF-8
+// Wide characters. Text outside is bytes in C & UTF-8 in C.UTF-8
 #include "wax.h"
 #include <wchar.h>
 #include <uchar.h>
@@ -8,10 +8,8 @@
 #include <inttypes.h>
 #include <time.h>
 
-size_t mbrtowc(wchar_t *restrict w, const char *restrict s, size_t n, mbstate_t *restrict st) {
-	static mbstate_t own;
-	if (!st) st = &own;
-	if (!s) { s = ""; n = 1; w = NULL; }
+size_t __getutf8(wchar_t *w, const char *s, size_t n, void *state) {
+	mbstate_t *st = state;
 	for (size_t i = 0; i < n; i++) {
 		unsigned c = (unsigned char)s[i];
 		if (!st->need) {
@@ -38,6 +36,15 @@ bad:
 	st->need = 0;
 	errno = EILSEQ;
 	return (size_t)-1;
+}
+size_t mbrtowc(wchar_t *restrict w, const char *restrict s, size_t n, mbstate_t *restrict st) {
+	static mbstate_t own;
+	if (!s) { s = ""; n = 1; w = NULL; }
+	if (__mbmax > 1) return __getutf8(w, s, n, st ? st : &own);
+	if (!n) return (size_t)-2;
+	unsigned c = (unsigned char)*s;
+	if (w) *w = WIDE(c);
+	return c != 0;
 }
 size_t wcrtomb(char *restrict s, wchar_t w, mbstate_t *restrict st) {
 	(void)st;
@@ -88,8 +95,8 @@ int mblen(const char *s, size_t n) { return mbtowc(NULL, s, n); }
 int wctomb(char *s, wchar_t w) { return s ? __putwc(s, w) : 0; }
 size_t mbstowcs(wchar_t *restrict w, const char *restrict s, size_t n) { return mbsrtowcs(w, &s, n, NULL); }
 size_t wcstombs(char *restrict d, const wchar_t *restrict s, size_t n) { return wcsrtombs(d, &s, n, NULL); }
-wint_t btowc(int c) { return c >= 0 && c < 128 ? (wint_t)c : WEOF; }
-int wctob(wint_t c) { return c < 128 ? (int)c : EOF; }
+wint_t btowc(int c) { return c >= 0 && c < (__mbmax > 1 ? 128 : 256) ? (wint_t)WIDE(c) : WEOF; }
+int wctob(wint_t c) { return c < 128 ? (int)c : __mbmax == 1 && c == WIDE(c & 255) ? (int)(c & 255) : EOF; }
 
 size_t mbrtoc32(char32_t *restrict w, const char *restrict s, size_t n, mbstate_t *restrict st) { static mbstate_t own; return mbrtowc((wchar_t *)w, s, n, st ? st : &own); }
 size_t c32rtomb(char *restrict s, char32_t w, mbstate_t *restrict st) { return wcrtomb(s, w, st); }
@@ -170,7 +177,7 @@ int fputws(const wchar_t *restrict s, FILE *restrict f) {
 }
 int fwide(FILE *f, int m) { (void)f; return m; }
 
-// s as UTF-8, from malloc
+// s as the locale's text, from malloc
 static char *narrow(const wchar_t *s) {
 	const wchar_t *p = s;
 	size_t n = wcsrtombs(NULL, &p, 0, NULL);
@@ -178,7 +185,7 @@ static char *narrow(const wchar_t *s) {
 	if (b) wcsrtombs(b, &s, n + 1, NULL);
 	return b;
 }
-// printf & scanf go through UTF-8, so widths & precisions count bytes
+// printf & scanf go through the locale's text. So widths & precisions count bytes, & what the locale lacks is an error
 int vfwprintf(FILE *restrict f, const wchar_t *restrict s, va_list ap) {
 	char *n = narrow(s);
 	int r = n ? vfprintf(f, n, ap) : -1;

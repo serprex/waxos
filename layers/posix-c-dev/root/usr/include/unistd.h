@@ -22,6 +22,8 @@
 #define _SC_PAGE_SIZE 4
 #define _SC_NPROCESSORS_ONLN 5
 #define _SC_LINE_MAX 6
+#define _SC_GETPW_R_SIZE_MAX 7
+#define _SC_GETGR_R_SIZE_MAX 8
 extern char **environ, *optarg;
 extern int optind, opterr, optopt;
 int access(const char *, int), chdir(const char *), chown(const char *, uid_t, gid_t), lchown(const char *, uid_t, gid_t), close(int);

@@ -1,5 +1,5 @@
 // Reads & writes .o & .a files, & joins them into a program.
-// Our .o: "waxobj1\n", how many symbols, then each symbol with its code or data & what to fill in there.
+// Our .o: "waxobj2\n", how many symbols, then each symbol with its code or data & what to fill in there.
 // Numbers are as wasm has them; a text has its length in front. .a files are as everywhere.
 // Only what _start needs gets in the program. Its memory: the stack, 1 MiB, then data, then what malloc takes.
 // The stack grows down, so one that's too deep goes past 0, which traps
@@ -15,7 +15,7 @@ static void puts1(Buf *b, const char *s) {
 
 void writeobj(Unit *u, const char *path) {
 	Buf b = {0};
-	putn(&b, "waxobj1\n", 8);
+	putn(&b, "waxobj2\n", 8);
 	uleb(&b, u->n);
 	for (int i = 0; i < u->n; i++) u->s[i]->idx = i;
 	for (int i = 0; i < u->n; i++) {
@@ -28,6 +28,7 @@ void writeobj(Unit *u, const char *path) {
 		puts1(&b, s->field);
 		uleb(&b, s->size);
 		uleb(&b, s->align);
+		uleb(&b, s->inl);
 		uleb(&b, s->code.n);
 		if (s->code.n) putn(&b, s->code.p, s->code.n);
 		uleb(&b, s->nrel);
@@ -77,7 +78,7 @@ static char *rstr(void) {
 	return n ? intern((const char *)p, n)->s : NULL;
 }
 
-static bool isobj(const char *d, int n) { return n >= 8 && !memcmp(d, "waxobj1\n", 8); }
+static bool isobj(const char *d, int n) { return n >= 8 && !memcmp(d, "waxobj2\n", 8); }
 
 static Unit *readobj(const char *d, int len, const char *from) {
 	rp = (const unsigned char *)d + 8;
@@ -100,8 +101,10 @@ static Unit *readobj(const char *d, int len, const char *from) {
 		s->field = rstr();
 		s->size = ru();
 		s->align = ru();
+		s->inl = ru();
 		s->code.n = ru();
 		s->code.p = (unsigned char *)rbytes(s->code.n);
+		if (s->inl < 0 || s->inl > s->code.n) fail("%s: this file is damaged", from);
 		s->nrel = ru();
 		s->rel = mk((s->nrel + 1) * sizeof *s->rel);
 		for (int j = 0; j < s->nrel; j++) {
@@ -229,9 +232,62 @@ static void section(Buf *o, int id, Buf *b) {
 
 static const char *const heap = "__heap_base";
 
+// Reads the types of s's locals. Gives where its code starts, with *runs of them & *n locals
+static int locals(Symb *s, int *runs, int *n) {
+	rp = s->code.p;
+	re = rp + s->code.n;
+	rname = s->from;
+	*runs = ru();
+	*n = 0;
+	for (int i = 0; i < *runs; i++) {
+		*n += ru();
+		rbytes(1);
+	}
+	return rp - s->code.p;
+}
+
+// Puts t's code in b in place of a call. Its args are on the stack. If it takes them in order, once each, they stay
+// there. Else they go in new locals from base on, whose types are in more. Calls in the same function share those
+static void inlined(Buf *b, Symb *t, Buf *more, int base) {
+	int runs, nl, np = strchr(t->sig, '>') - t->sig, k = 0;
+	int at = locals(t, &runs, &nl);
+	while (k < np && k < t->nrel && t->rel[k].add == k && t->rel[k].off == at + k + 1) k++;
+	if (k == np && t->nrel == np) {
+		putn(b, t->code.p + at + np, t->inl - at - np);
+		return;
+	}
+	int *to = mk((np + 1) * sizeof *to);
+	for (int i = 0; i < np; i++) {
+		// the next one of its type that an earlier param doesn't have
+		int l = 0;
+		for (int j = 0; j < i; j++)
+			if (t->sig[j] == t->sig[i]) l = to[j] + 1;
+		while (l < more->n && more->p[l] != t->sig[i]) l++;
+		if (l == more->n) put1(more, t->sig[i]);
+		to[i] = l;
+	}
+	for (int i = np - 1; i >= 0; i--) {
+		// the first is often what it starts with
+		bool tee = !i && k;
+		put1(b, tee ? 0x22 : 0x21);
+		uleb(b, base + to[i]);
+	}
+	if (k) at++;
+	for (int i = k > 0; i < t->nrel; i++) {
+		putn(b, t->code.p + at, t->rel[i].off - at);
+		at = t->rel[i].off;
+		uleb(b, base + to[t->rel[i].add]);
+	}
+	putn(b, t->code.p + at, t->inl - at);
+}
+
+static int valtype(int c) { return c == 'i' ? 0x7f : c == 'l' ? 0x7e : c == 'f' ? 0x7d : 0x7c; }
+
 static void code(Buf *o, Symb *s) {
-	Buf b = {0};
-	int at = 0;
+	Buf b = {0}, more = {0}, head = {0};
+	int runs, nl;
+	int start = locals(s, &runs, &nl), at = start;
+	nl += strchr(s->sig, '>') - s->sig;
 	for (int i = 0; i < s->nrel; i++) {
 		Rel *r = &s->rel[i];
 		if (r->off > s->code.n || r->off < at) fail("%s: this file is damaged", s->from);
@@ -239,15 +295,32 @@ static void code(Buf *o, Symb *s) {
 		at = r->off;
 		Symb *t = r->to ? def(r->to) : NULL;
 		switch (r->kind) {
-		case R_CALL: uleb(&b, t->idx); break;
+		case R_CALL:
+			if (t->inl) {
+				b.n--; // the call
+				inlined(&b, t, &more, nl);
+			} else uleb(&b, t->idx);
+			break;
+		case R_LOCAL: uleb(&b, r->add); break;
 		case R_TYPE: uleb(&b, typeidx(r->sig)); break;
 		case R_FUNCPTR: sleb(&b, t->tab); break;
 		case R_ADDR: sleb(&b, t->addr + r->add); break;
 		}
 	}
 	putn(&b, s->code.p + at, s->code.n - at);
-	uleb(o, b.n);
+	uleb(&head, runs + more.n);
+	int skip = 1;
+	while (s->code.p[skip - 1] & 128) skip++;
+	putn(&head, s->code.p + skip, start - skip);
+	for (int i = 0; i < more.n; i++) {
+		put1(&head, 1);
+		put1(&head, valtype(more.p[i]));
+	}
+	uleb(o, head.n + b.n);
+	putn(o, head.p, head.n);
 	putn(o, b.p, b.n);
+	free(head.p);
+	free(more.p);
 	free(b.p);
 }
 
@@ -275,7 +348,7 @@ void linkall(const char *path, bool strip) {
 			if (fn != (t->kind != S_DATA)) fail("%s: %s is both a function & data", s->from, t->name);
 			if (r->kind == R_CALL && strcmp(r->sig, t->sig))
 				fail("%s: %s calls %s as %s, but it's %s in %s", s->from, s->name, t->name, r->sig, t->sig, t->from);
-			use(t);
+			if (r->kind != R_CALL || !t->inl) use(t);
 		}
 	}
 	if (missing) exit(1);
@@ -324,7 +397,7 @@ void linkall(const char *path, bool strip) {
 		uleb(&b, e - s);
 		for (; *s; s++) {
 			if (*s == '>') { put1(&b, s[1] != 'v'); if (s[1] == 'v') break; }
-			else put1(&b, *s == 'i' ? 0x7f : *s == 'l' ? 0x7e : *s == 'f' ? 0x7d : 0x7c);
+			else put1(&b, valtype(*s));
 		}
 	}
 	section(&o, 1, &b);

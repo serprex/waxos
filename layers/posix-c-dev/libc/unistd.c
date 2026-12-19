@@ -283,6 +283,7 @@ long sysconf(int n) {
 	case _SC_PAGESIZE: return 65536;
 	case _SC_NPROCESSORS_ONLN: return 1;
 	case _SC_LINE_MAX: return 2048;
+	case _SC_GETPW_R_SIZE_MAX: case _SC_GETGR_R_SIZE_MAX: return 1024;
 	}
 	errno = EINVAL;
 	return -1;
