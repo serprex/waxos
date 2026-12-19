@@ -13,13 +13,13 @@ export C17ROOT="$root" LC_ALL=C
 x() { WAXBIN="$t/bin" "$host" "$@"; }
 same() { cmp "$1" "$2" || { echo "build.sh: $3" >&2; exit 1; }; }
 
-# wat, from what's in git
-cp $b/hex0.wasm "$t/bin/hex0"
-x hex0 <$b/hex1.hex >"$t/bin/hex1"
-x hex1 <$b/wat.h1 >"$t/bin/wat"
+# w0, from what's in git
+cp $b/hex.wasm "$t/bin/hex"
+x hex <$b/h1.hex >"$t/bin/h1"
+x h1 <$b/w0.h1 >"$t/bin/w0"
 
-awk -f $d/c17/cc0.awk $d/root/usr/include $d/c17/*.c $d/libc/*.c >"$t/c17.wat"
-x wat <"$t/c17.wat" >"$t/bin/c17a"
+awk -f $d/c17/cc0.awk $d/root/usr/include $d/c17/*.c $d/libc/*.c >"$t/c17.w0"
+x w0 <"$t/c17.w0" >"$t/bin/c17a"
 
 # libc. ar needs it to be made, & it needs ar
 (cd "$t/o" && x c17a -c $d/libc/*.c)

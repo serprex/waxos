@@ -1,4 +1,4 @@
-// Runs WASI preview1 programs: $WAXBIN/NAME, wasm or wat, started at _start, or scripts with #!.
+// Runs WASI preview1 programs: $WAXBIN/NAME, wasm started at _start, or scripts with #!.
 // Only the calls simple tools need. Paths are plain host paths: a relative path is
 // relative to the current dir, whichever dir fd it's opened from.
 // Each program has its own current dir, which relative paths start from.
@@ -1362,7 +1362,7 @@ fn add_obj(w: &mut Wasi, o: Obj) -> i32 {
 	if neg { -(i as i32 + 1) } else { i as i32 + 1 }
 }
 
-// Compiles wasm or wat, or gives the module compiled before from the same bytes
+// Compiles wasm, or gives the module compiled before from the same bytes
 pub fn compile(engine: &Engine, wasm: &[u8]) -> Result<Module> {
 	static CACHE: Mutex<BTreeMap<Vec<u8>, Module>> = Mutex::new(BTreeMap::new());
 	if let Some(m) = CACHE.lock().unwrap().get(wasm) {
@@ -1429,8 +1429,8 @@ fn link(mut s: impl AsContextMut<Data = Wasi>, module: &Module, rt: Option<Insta
 	Ok(i)
 }
 
-// The program file for a command name: $WAXBIN/NAME, NAME.wasm or NAME.wat.
-// A path with a / is tried as is (from dir cwd), then with those extensions
+// The program file for a command name: $WAXBIN/NAME or NAME.wasm.
+// A path with a / is tried as is (from dir cwd), then with .wasm
 // With $WAXBIN set, /bin/NAME is $WAXBIN/NAME, so #!/bin/awk scripts run on Linux too
 pub fn find(name: &str, cwd: &std::path::Path) -> Option<PathBuf> {
 	let p = match name.strip_prefix("/bin/") {
@@ -1442,7 +1442,8 @@ pub fn find(name: &str, cwd: &std::path::Path) -> Option<PathBuf> {
 		return Some(p);
 	}
 	let name = p.file_name()?.to_string_lossy().into_owned();
-	["wasm", "wat"].iter().map(|ext| p.with_file_name(format!("{name}.{ext}"))).find(|p| p.is_file())
+	let p = p.with_file_name(format!("{name}.wasm"));
+	p.is_file().then_some(p)
 }
 
 // For a script starting "#!interp arg", the command that runs it: interp [arg] file args..

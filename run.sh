@@ -17,7 +17,7 @@
 #   ext .wasm    the extension the tools get in /bin (the top layer's is used), none by default
 # Of each layer, in the initrd:
 #   root/        as is, at /
-#   user/*.wa    built with wawk's assembler to /bin, user/*.wat with wasm-tools; scripts (#!) go as they are
+#   user/*.wa    built with wawk's assembler to /bin; scripts (#!) go as they are
 #   build.sh     run with the root, the extension & the dir that has each layer's root, for other files the layer makes
 #   the source   at /src/LAYER, so waxos can rebuild the tools
 set -e
@@ -136,11 +136,6 @@ done <$wa/batches
 # stops if one failed
 for j in $jobs; do wait "$j"; done
 
-# builds .wat file $1 to $2
-wat() {
-	if [ -n "$boot" ]; then WAXBIN=$boot/bin "$host" wat <"$1" >"$2"; else wasm-tools parse "$1" -o "$2"; fi
-}
-
 # puts file f at dest, saying so when it replaces another layer's
 put() {
 	[ -e "$2" ] && echo "run.sh: $l replaces ${2#$root}" >&2
@@ -160,11 +155,6 @@ for l in $order; do
 			n=${n%.wa}
 			[ -e "$root/bin/$n$ext" ] && echo "run.sh: $l replaces /bin/$n$ext" >&2
 			mv "$wa/$l/bin/$n$ext" "$root/bin/$n$ext"
-			;;
-		*.wat)
-			n=${n%.wat}
-			[ -e "$root/bin/$n$ext" ] && echo "run.sh: $l replaces /bin/$n$ext" >&2
-			wat "$f" "$root/bin/$n$ext"
 			;;
 		# a script starts with #!
 		*) put "$f" "$root/bin/$n" ;;

@@ -1,7 +1,7 @@
 It boots by PVH, fills a file system in memory from the initrd, & runs `/waxhost` in ring 0.
 waxhost is a static Linux program with wasmtime; the kernel answers its syscalls, so the same binary runs on Linux & in waxos.
 
-POSIX layer's tools are WASI programs, written in [wawk](wawk) (awk) or wat or wawk's wasm macro assembler.
+POSIX layer's tools are WASI programs, written in [wawk](wawk) (awk) or wawk's wasm macro assembler.
 
 ```
 ./run.sh                          the posix layer, & its sh
@@ -19,7 +19,7 @@ QEMUFLAGS='-s -S' ./run.sh ...    more flags for QEMU
 
 What you get at the prompt comes from a layer picked at build time: a dir in `layers/` with a `layer.conf` (`needs`, `build`, `init`, `ext`).
 Layers named by `build` have the tools it's built with. They get a root of their own & stay out of the image.
-Each layer's `root/` goes in as is, `user/*.wa` are built with wawk's assembler to `/bin`, `user/*.wat` with wasm-tools, scripts with `#!` go as they are, & source lands in `/src/<layer>` so waxos can rebuild the tools.
+Each layer's `root/` goes in as is, `user/*.wa` are built with wawk's assembler to `/bin`, scripts with `#!` go as they are, & source lands in `/src/<layer>` so waxos can rebuild the tools.
 
 - base: shared include (`wasi.wa`), `/tmp`, `/etc/waxos/`
 - wawk: the runtime in `/lib`, & the shim that runs it as `wawk` & `awk`
@@ -33,17 +33,16 @@ Each layer's `root/` goes in as is, `user/*.wa` are built with wawk's assembler 
 
 ## From nothing
 
-Building uses the host's awk & wasm-tools. With `-b` it needs neither: `layers/base/boot` gets to wawk from a 201 byte wasm file & source.
+Building uses the host's awk. With `-b` it doesn't need it: `layers/base/boot` gets to wawk from a 201 byte wasm file & source.
 Each step is built by the one before:
 
-- `hex0.wasm` turns hex into bytes, & is built from `hex0.hex` by itself
-- `hex1.hex` adds names & lengths
-- `wat.h1` reads a small part of wat
-- `wa0.wat` reads the part of `.wa` that wawk is written in. That wawk runs `make.awk`, which builds wawk again & all the rest
-- `layers/posix-c-dev/c17/cc0.awk` compiles a part of C to that small part of wat. It builds c17, which builds itself again. This is how c17 is always built, so no C compiler is needed
+- `hex.wasm` turns hex into bytes, & is built from `hex.hex` by itself
+- `h1.hex` adds names & lengths
+- `w0.h1` reads `.w0`, the core of `.wa`, wawk's assembler language: no macros, GC types or `x.f`
+- `wa.w0` reads the part of `.wa` that wawk & the layers are written in. The wawk it builds runs `make.awk`, which builds wawk again & all the rest
+- `layers/posix-c-dev/c17/cc0.awk` compiles a part of C to `.w0`. It builds c17, which builds itself again. This is how c17 is always built, so no C compiler is needed
 
-`sh layers/base/boot/check.sh target/x86_64-unknown-linux-musl/release/waxhost target/boot` compares the result with awk's & wasm-tools'.
-`.wat` files in layers have to stick to what `wat.h1` reads.
+`sh layers/base/boot/check.sh target/x86_64-unknown-linux-musl/release/waxhost target/boot` checks that the host's awk gives the same bytes, & that `wa` does for every layer's tools. It needs [wasm-tools](https://github.com/bytecodealliance/wasm-tools).
 
 ## In a browser
 
@@ -56,7 +55,7 @@ With more than one `-l`, the page has a menu to pick a layer, & `?layer=lua` in 
 node web/node.js target/web/posix/site/posix.tar.gz sh /test/run.sh     the tests, in node
 ```
 
-Building needs awk & [wasm-tools](https://github.com/bytecodealliance/wasm-tools).
+Building needs awk.
 
 ## Layout
 

@@ -1,12 +1,17 @@
-# wat: turns a small part of wat into wasm. Written for hex1, see hex1.hex for how to read this.
+# w0: turns .w0, the core of .wa, into wasm. Written for h1, see h1.hex for how to read this.
 # Reads stdin, writes stdout. On an error it shows the text it stopped at, & traps.
-# What it reads, in (module ..), with any order but imports first:
-#   (import "m" "f" (func $x (param i32 i64) (result i32)))
-#   (func $x (export "x") (param $a i32) (result i32) (local $b i32) ..)
-#   (memory (export "x") 1)   (global $x (mut i32) (i32.const 0))   (data (i32.const 0) "ab\n\00")
-# Code is flat: no ( ) but a block's (result i32). All i32, i64 & f64 instructions, but f64.const, & i64.const only
-# takes 32 bits. For f32 there's only load, store & changes to & from others. Labels, funcs, globals & locals go by $name or number. Only ;; comments.
-# The source is read twice: the first time only to find where each func is.
+# wawk's make.awk reads all of this too & gives the same bytes, less the name section. What it reads, with imports first:
+#   import func x "m" "f" a:i32 b:i64 -> i32
+#   memory m 1      export m "memory"      export x
+#   global g mut i32      global h i32 = 5 end      const N 0x10      data d at=100 "ab\n\x00" 1 'c'
+#   func x a:i32 -> i32      local b:i32 c:i64      code.. end
+# In code: memory.copy & all i32, i64 & f64 instructions, but br_table, f64.const, & i64.const only takes 32 bits. For f32 there's only load,
+# store & changes to & from others. 5 -5 0x10 'c' are i32.consts. x gets a local or global, calls a func, or is the number
+# of a const or the place of data. =x sets, :=x tees. block $l -> i32, loop $l, if.
+#   while $l cond do .. end      for x limit do .. end, x being a local      if .. else cond then .. end
+# A func's locals come before its code,
+# params have names, & there's one result at most. Globals with no = are i32 or i64. Chars are plain, with no \.
+# The source is read twice: the first time only to find what each name is.
 
 00 "asm" 01 00 00 00
 
@@ -17,61 +22,71 @@
 =40 :void =7f :i32
 
 # memory. 0 an iovec, 8 what fd_read gives
-=100 :CNT   # how many names there are of each kind: 0 funcs, 1 globals, 2 locals, 3 labels
-=110 :LIM   # how many funcs & globals the first read found
+=100 :CNT   # how many names there are of each kind: 0 funcs, 1 globals, 2 locals, 3 labels, 4 consts & data, 5 memory
 =10c :LABELS # the count of labels, in CNT
+=120 :LIM   # what CNT was after the first read
 =140 :CUR   # where each section's output goes on
 =180 :SCNT  # how many things are in each section
 =184 :TYPES # how many types, in SCNT
+=18c :FUNCS # how many funcs, in SCNT
+=1ac :DATAS # how many data, in SCNT
+=1b0 :DCNT  # the same in the section that has only that
 =200 :PAR   # the types of a func's params
 =400 :LOC   # a func's locals: pairs of count & type
 =7d8 :ALIGNOF # ALIGN, less the first load's opcode
 =800 :ALIGN # how loads & stores are aligned
 =820 :HEAD  # how wasm files start
+=830 :ORDER # the order of the sections
 =1000 :WORDS
 =2000 :TYP  # where each func type is
-=10000 :NAMES # 64K for each kind: start & length of each name
+=10000 :NAMES # 128K for each kind: start, length & value of each name
+=6fff8 :OPEN # less 10, what the end of each open block does, in its label's record:
+            # 0 ends it, -1 ends the one it's in too, 1 goes back to the loop it's in, & more adds 1 to local OPEN - 2 before
 =100000 :TMP
 =200000 :BUF  # 256K for each section
 =200008 :BUF8
 =600000 :SRC
 
-01 { 06 # types
+01 { 07 # types
 	60 04 i32 i32 i32 i32 01 i32
 	60 00 00
 	60 01 i32 00
 	60 01 i32 01 i32
 	60 00 01 i32
 	60 02 i32 i32 00
+	60 02 i32 i32 01 i32
 }
 02 { 02 # imports
 	{ "wasi_snapshot_preview1" } { "fd_read" } 00 00
 	{ "wasi_snapshot_preview1" } { "fd_write" } 00 00
 }
 =0 :fdread :fdwrite
-=2 :byte :leb :sec :count :close :fail :find :next :push :look :num :str :strl :vtype :addloc :export
-	:sig :type :label :expr :instr :func :import :memory :global :data :start
-03 { 1b
-	02 05 02 01 02 01 04 01 02 03 04 01 01 04 02 05
-	01 04 01 01 01 01 01 01 01 01 01
+=2 :byte :leb :sec :count :close :fail :find :next :skip :isnum :num :str :strl :push :look :need :try
+	:vtype :param :addloc :sig :type :label :close1 :word :instr :code :func :import :memory :global :constd :data :export :start
+03 { 23
+	02 05 02 01 02 01 04 01 02 04 04 01 01 02 03 03 06
+	04 04 02 01 04 01 01 01 01 01 01 01 01 01 01 01 01 01
 }
 05 { 01 00 80 01 } # 128 pages
 =0 :S :O # section being written, where its next byte goes
 :P :W :N :T # place in the source, the word's start, its length, its number in WORDS
 :I # 1 on the second read
+:E # the name last found or added
 :NP :RES :NG # params, result type or 0, pairs in LOC
-06 { 0a
+06 { 0b
 	i32 01 const 00 end i32 01 const +BUF end
 	i32 01 const 00 end i32 01 const 00 end i32 01 const 00 end i32 01 const 00 end
+	i32 01 const 00 end
 	i32 01 const 00 end
 	i32 01 const 00 end i32 01 const 00 end i32 01 const 00 end
 }
 07 { 02 { "memory" } 02 00 { "_start" } 00 start }
 
 # numbers in WORDS after the instructions
-=0c0 :Kopen :Kclose :Kmodule :Kfunc :Kimport :Kexport :Kmemory :Kglobal :Kdata :Kmut :Kparam :Klocal :Kresult :Ki32
+=0c0 :Kfunc :Kimport :Kmemory :Kglobal :Kconst :Kdata :Kexport :Kmut :Klocal :Karrow :Kis :Ki32
+=0cf :Kfor :Kwhile :Kdo :Kthen :Kcopy
 
-0a { 1b
+0a { 23
 # byte: writes a
 { 00 =0 :a
 	gget O get a store8 00 00
@@ -145,8 +160,8 @@ end }
 	block void loop void
 		gget P load8 00 00 tee c
 		eqz brif 01
-		get c const '; eq
-		if void
+		get c const +23 eq
+		if void # a comment
 			loop void
 				gget P const +1 add gset P
 				gget P load8 00 00 const +0a ne brif 00
@@ -168,62 +183,39 @@ end }
 		end
 		gget P const +1 add gset P
 	else
-		get c if void
-			loop void
-				gget P const +1 add gset P
-				gget P load8 00 00 tee c const +20 gtu
-				get c const +1 or const ') ne and
-				gget W load8 00 00 const +1 or const ') ne and
-				brif 00
+		get c const +27 eq
+		if void # a char
+			gget P const +3 add gset P
+			gget W load8 00 02 const +27 ne if void call fail end
+		else
+			get c if void
+				loop void
+					gget P const +1 add gset P
+					gget P load8 00 00 const +20 gtu brif 00
+				end
 			end
 		end
 	end
 	gget P gget W sub gset N
 	call find gset T
 end }
-# push: one more name of kind k, the word if it starts with $, else it has none
-{ 01 02 i32 =0 :k :c :e
-	get k const +2 shl load 02 CNT set c
-	get k const +10 shl get c const +3 shl add const +NAMES add set e
-	get k const +2 shl get c const +1 add store 02 CNT
-	get e const 00 store 02 04
-	gget W load8 00 00 const '$ eq
-	if void
-		get e gget W store 02 00
-		get e gget N store 02 04
-		call next
-	end
+# skip: drops the word's first n chars
+{ 00 =0 :n
+	gget W get n add gset W
+	gget N get n sub gset N
 end }
-# look: the index of the name or number, of kind k. A func's can be 0 on the first read
-{ 01 03 i32 =0 :k :i :e :j
-	gget W load8 00 00 const '$ ne
-	if void call num return end
-	get k const +2 shl load 02 CNT set i
-	gget I get k const +2 ltu and
-	if void get k const +2 shl load 02 LIM set i end
-	loop void
-		get i eqz
-		if void
-			gget I if void call fail end
-			call next
-			const 00 return
-		end
-		get i const +1 sub set i
-		get k const +10 shl get i const +3 shl add const +NAMES add set e
-		get e load 02 04 gget N ne brif 00
-		const 00 set j
-		loop void
-			get e load 02 00 get j add load8 00 00
-			gget W get j add load8 00 00 ne brif 01
-			get j const +1 add tee j gget N ltu brif 00
-		end
-	end
-	call next
-	get i
+# isnum: 1 if the word is a number or char
+{ 01 01 i32 =0 :c
+	gget W load8 00 00 tee c const '0 sub const +0a ltu
+	get c const '- eq or
+	get c const +27 eq or
 end }
-# num: the word as a number, decimal or 0x hex
+# num: the word as a number, decimal, 0x hex or a char
 { 01 05 i32 =0 :a :p :m :b :c
+	call isnum eqz if void call fail end
 	gget W set p
+	get p load8 00 00 const +27 eq
+	if void get p load8 00 01 call next return end
 	const +0a set b
 	get p load8 00 00 const '- eq tee m
 	get p add set p
@@ -251,11 +243,14 @@ end }
 				get p const +1 add tee p load8 00 00 set c
 				get c const 'n eq if void const +0a set c
 				else get c const 't eq if void const +9 set c
-				else get c const '0 geu get c const '\ ne and if void # two hex digits
-					get c const +0f and get c const +6 shru const +9 mul add const +4 shl
+				else get c const 'r eq if void const +0d set c
+				else get c const '0 eq if void const 00 set c
+				else get c const 'x eq if void # two hex digits
+					get p const +1 add tee p load8 00 00 tee c const +0f and
+					get c const +6 shru const +9 mul add const +4 shl
 					get p const +1 add tee p load8 00 00 tee c const +0f and add
 					get c const +6 shru const +9 mul add set c
-				end end end
+				end end end end end
 			end
 			get c call byte
 			br 01
@@ -269,11 +264,68 @@ end }
 	call str
 	get p call close
 end }
+# push: the word is one more name of kind k
+{ 01 02 i32 =0 :k :c :e
+	get k const +2 shl load 02 CNT set c
+	get k const +11 shl get c const +4 shl add const +NAMES add tee e gset E
+	get k const +2 shl get c const +1 add store 02 CNT
+	get e gget W store 02 00
+	get e gget N store 02 04
+end }
+# look: the index of the name of kind k, or -1. Only locals & labels have to come before, so the first read finds no others
+{ 01 03 i32 =0 :k :i :e :j
+	get k const +2 shl const +CNT const +LIM get k const +2 sub const +2 ltu select add load 02 00 set i
+	loop void
+		get i eqz if void const -1 return end
+		get i const +1 sub set i
+		get k const +11 shl get i const +4 shl add const +NAMES add tee e gset E
+		get e load 02 04 gget N ne brif 00
+		const 00 set j
+		loop void
+			get e load 02 00 get j add load8 00 00
+			gget W get j add load8 00 00 ne brif 01
+			get j const +1 add tee j gget N ltu brif 00
+		end
+	end
+	get i
+end }
+# need: look, for a name there has to be. 0 on the first read when there isn't
+{ 01 01 i32 =0 :k :i
+	get k call look tee i const 00 lts
+	if void
+		gget I if void call fail end
+		const 00 set i
+	end
+	call next
+	get i
+end }
+# try: writes byte o & the index of the name if it's of kind k. Gives 1 if so
+{ 01 01 i32 =0 :k :o :i
+	get k call look tee i const 00 lts if void const 00 return end
+	get o call byte
+	get i const 00 call leb
+	const +1
+end }
 # vtype: the byte of the type i32, i64, f32 or f64
 { 01 01 i32 =0 :r
 	gget T const +Ki32 sub tee r const +3 gtu if void call fail end
 	call next
 	const +7f get r sub
+end }
+# param: if the word is name:type, adds the local name, goes on to the type & gives 1
+{ 01 02 i32 =0 :j :n
+	gget W load8 00 00 const 'A ltu if void const 00 return end
+	loop void
+		get j const +1 add tee j gget N geu if void const 00 return end
+		gget W get j add load8 00 00 const ': ne brif 00
+	end
+	gget N set n
+	get j gset N
+	const +2 call push
+	get n gset N
+	get j const +1 add call skip
+	call find gset T
+	const +1
 end }
 # addloc: one more local of type t
 { 01 01 i32 =0 :t :e
@@ -289,53 +341,20 @@ end }
 	get e get t store8 00 01
 	gget NG const +1 add gset NG
 end }
-# export: exports number i of kind k by the name in the string
-{ 01 01 i32 =0 :k :i :s
-	gget S set s
-	const +7 call sec
-	call strl
-	get k call byte
-	get i const 00 call leb
-	call count
-	get s call sec
-end }
-# sig: a func's (export ..) (param ..) (result ..) (local ..)
-{ 01 01 i32 =0 :l
+# sig: params & a result
+{ 00
 	const 00 gset NP const 00 gset RES const 00 gset NG
 	const +8 const 00 store 02 CNT
 	loop void
-		gget T const +Kopen eq
+		call param
 		if void
-			call next
-			gget T const +Kresult eq
-			if void
-				call next
-				call vtype gset RES
-			else gget T const +Kexport eq if void
-				call next
-				const 00 const 00 load 02 CNT const +1 sub call export
-			else
-				gget T const +Klocal eq tee l
-				gget T const +Kparam eq or eqz if void call fail end
-				call next
-				loop void
-					gget T const +Kclose ne
-					if void
-						const +2 call push
-						get l
-						if void call vtype call addloc
-						else
-							gget NP call vtype store8 00 PAR
-							gget NP const +1 add gset NP
-						end
-						br 01
-					end
-				end
-			end end
-			call next
+			gget NP call vtype store8 00 PAR
+			gget NP const +1 add gset NP
 			br 01
 		end
 	end
+	gget T const +Karrow eq
+	if void call next call vtype gset RES end
 end }
 # type: the number of the type sig read, a new one if it's the first
 { 01 04 i32 =0 :s :p :i :j
@@ -369,63 +388,116 @@ end }
 	get i
 end }
 # label: writes how many blocks out a label is
-{ 00
+{ 01 01 i32 =0 :l
 	gget W load8 00 00 const '$ eq
-	if i32 const 00 load 02 LABELS const +1 sub const +3 call look sub
+	if i32 const 00 load 02 LABELS const +1 sub const +3 call need sub
 	else call num end
-	const 00 call leb
+	tee l const 00 lts if void call fail end
+	get l const 00 call leb
 end }
-# expr: an instruction in ( ), & an end
-{ 00
-	gget T const +Kopen ne if void call fail end
+# close1: an end, & those that come with it
+{ 01 01 i32 =0 :v
+	loop void
+		const 00 load 02 LABELS const +4 shl load 02 OPEN tee v const 00 gts
+		if void
+			get v const +1 sub
+			if void
+				const +20 call byte get v const +2 sub const 00 call leb
+				const +41 call byte const +1 call byte const +6a call byte
+				const +21 call byte get v const +2 sub const 00 call leb
+			end
+			const +0c call byte const +1 call byte
+		end
+		const +0b call byte
+		const 00 const 00 load 02 LABELS const +1 sub store 02 LABELS
+		get v brif 00
+	end
+end }
+# word: a word that's no instruction: a number, x, =x or :=x
+{ 01 01 i32 =0 :ok
+	call isnum
+	if void
+		const +41 call byte
+		call num const +40 call leb
+		return
+	end
+	gget W load8 00 00 const '= eq
+	if void
+		const +1 call skip
+		const +2 const +21 call try tee ok eqz
+		if void const +1 const +24 call try set ok end
+	else gget W load8 00 00 const ': eq
+	if void
+		const +2 call skip
+		const +2 const +22 call try set ok
+	else
+		const +2 const +20 call try tee ok eqz
+		if void const +1 const +23 call try tee ok eqz
+		if void const 00 const +10 call try tee ok eqz
+		if void const +4 call look const 00 ges tee ok
+		if void
+			const +41 call byte
+			gget E load 02 08 const +40 call leb
+		end end end end
+	end end
+	get ok eqz gget I and if void call fail end
 	call next
-	call instr
-	call next
-	const +0b call byte
 end }
 # instr: an instruction & what follows it
-{ 01 03 i32 =0 :o :q :n
-	gget T tee o const +0c0 geu if void call fail end
-	get o call byte
+{ 01 03 i32 =0 :o :k :v
+	gget T tee o const +Kfor sub tee k const +4 ltu
+	if void # for & while start with a loop, do & then with an if
+		get k const +2 eq
+		if void
+			const 00 load 02 LABELS const +4 shl load 02 OPEN tee v
+			if void const +48 call byte end # i32.lt_s
+			const 00 load 02 LABELS const +4 shl const 00 store 02 OPEN
+			get v const +1 add set v
+		end
+		get k const +3 eq if void const -1 set v end
+		const +3 get k const +1 shru add set o
+	end
+	get o const +Kcopy eq
+	if void
+		const +0fc call byte const +0a call byte const 00 call byte const 00 call byte
+		call next
+		return
+	end
+	get o const +0c0 geu if void call word return end
 	call next
+	get o const +0b eq if void call close1 return end
+	get o call byte
 	get o const +2 sub const +3 ltu
 	if void # block, loop & if
 		const +3 call push
-		gget T const +Kopen eq
-		if void
-			call next call next
-			call vtype call byte
-			call next
+		gget W load8 00 00 const '$ eq
+		if void call next else gget E const 00 store 02 04 end
+		gget T const +Karrow eq
+		if void call next call vtype call byte
 		else const +40 call byte end
+		get k eqz
+		if void
+			const +20 call byte
+			const +2 call need tee v const 00 call leb
+			get v const +1 add set v
+		end
+		const 00 load 02 LABELS const +4 shl get v store 02 OPEN
 		return
 	end
-	get o const +0b eq
-	if void const 00 const 00 load 02 LABELS const +1 sub store 02 LABELS end
 	get o const +0c sub const +2 ltu
 	if void call label end
-	get o const +0e eq
-	if void # br_table: a count, then the labels. The last isn't counted
-		gget O set q
-		const 00 call byte
-		loop void
-			call label
-			get q get n store8 00 00
-			get n const +1 add set n
-			gget W load8 00 00 const '$ eq brif 00
-		end
-	end
 	get o const +10 eq
-	if void const 00 call look const 00 call leb end
+	if void const 00 call need const 00 call leb end
 	get o const +20 sub const +3 ltu
-	if void const +2 call look const 00 call leb end
+	if void const +2 call need const 00 call leb end
 	get o const +23 sub const +2 ltu
-	if void const +1 call look const 00 call leb end
+	if void const +1 call need const 00 call leb end
 	get o const +28 sub const +17 ltu
 	if void # loads & stores
 		get o load8 00 ALIGNOF call byte
-		gget W load8 00 00 const 'o eq
-		if void # offset=
-			gget W const +7 add gset W
+		gget W 2f 01 05 const +3d74 eq # i32.load16_u, the t= of offset=
+		if void
+			const +7 call skip
 			call num const 00 call leb
 		else const 00 call byte end
 	end
@@ -434,87 +506,144 @@ end }
 	get o const +41 sub const +2 ltu
 	if void call num const +40 call leb end
 end }
+# code: up to its end
+{ 00
+	const 00 const 00 store 02 LABELS
+	loop void
+		gget N eqz if void call fail end
+		gget T const +0b ne const 00 load 02 LABELS or
+		if void call instr br 01 end
+	end
+	const +0b call byte
+	call next
+end }
 # func
-{ 01 02 i32 =0 :q :i
+{ 01 01 i32 =0 :q
 	call next
 	const 00 call push
+	call next
 	call sig
 	const +3 call sec
 	call type const 00 call leb
 	call count
 	const +0a call sec
 	gget O set q
+	loop void
+		gget T const +Klocal eq
+		if void
+			call next
+			loop void
+				call param
+				if void call vtype call addloc br 01 end
+			end
+			br 01
+		end
+	end
 	gget NG call byte
 	gget O const +LOC gget NG const +1 shl fc 0a 00 00
 	gget O gget NG const +1 shl add gset O
-	const 00 const 00 store 02 LABELS
-	loop void
-		gget T const +Kclose ne
-		if void call instr br 01 end
-	end
-	const +0b call byte
+	call code
 	get q call close
 	call count
 end }
 # import: only funcs
 { 00
 	call next
+	gget T const +Kfunc ne const 00 load 02 FUNCS or if void call fail end
+	call next
+	const 00 call push
+	call next
 	const +2 call sec
 	call strl
 	call strl
-	call next
-	gget T const +Kfunc ne if void call fail end
-	call next
-	const 00 call push
 	call sig
 	const 00 call byte
 	call type const 00 call leb
 	call count
-	call next
 end }
 # memory
 { 00
 	call next
-	gget T const +Kopen eq
-	if void
-		call next call next
-		const +2 const 00 call export
-		call next
-	end
+	const +5 call push
+	call next
 	const +5 call sec
 	const 00 call byte
 	call num const 00 call leb
 	call count
 end }
 # global
-{ 01 01 i32 =0 :m
+{ 01 02 i32 =0 :t :m
 	call next
 	const +1 call push
+	call next
 	const +6 call sec
-	gget T const +Kopen eq tee m
-	if void call next call next end
-	call vtype call byte
+	gget T const +Kmut eq tee m
+	if void call next end
+	call vtype tee t call byte
 	get m call byte
-	get m if void call next end
-	call expr
+	gget T const +Kis eq
+	if void call next call code
+	else
+		const +0c0 get t sub call byte # the const of type t
+		const 00 call byte
+		const +0b call byte
+	end
 	call count
 end }
-# data
-{ 01 01 i32 =0 :q
+# constd: const
+{ 01 01 i32 =0 :e
 	call next
+	const +4 call push
+	gget E set e
+	call next
+	get e call num store 02 08
+end }
+# data
+{ 01 02 i32 =0 :q :e
+	call next
+	const +4 call push
+	gget E set e
+	call next
+	gget W load8 00 02 const '= ne if void call fail end # at=
+	const +3 call skip
+	get e call num store 02 08
 	const +0b call sec
 	const 00 call byte
-	call expr
+	const +41 call byte
+	get e load 02 08 const +40 call leb
+	const +0b call byte
 	gget O set q
 	loop void
-		gget T const +Kclose ne
+		gget W load8 00 00 const +22 eq
 		if void call str br 01 end
+		call isnum
+		if void call num call byte br 01 end
 	end
 	get q call close
 	call count
 end }
+# export: a func or the memory, with a name of its own or not
+{ 01 04 i32 =0 :p :n :i :q
+	call next
+	gget W set p
+	gget N set n
+	const 00 call look tee i const 00 lts
+	if void const +5 call need drop
+	else call next end
+	const +7 call sec
+	gget W load8 00 00 const +22 eq
+	if void call strl
+	else
+		get n const 00 call leb
+		gget O get p get n fc 0a 00 00
+		gget O get n add gset O
+	end
+	get i const 00 lts tee q const +1 shl call byte
+	const 00 get i get q select const 00 call leb
+	call count
+end }
 # start: reads it all, goes over it twice, & writes the sections
-{ 01 02 i32 =0 :i :q
+{ 01 03 i32 =0 :i :q :r
 	const 00 const +SRC store 02 00
 	const +4 const +200000 store 02 00
 	loop void
@@ -525,8 +654,8 @@ end }
 	end
 	loop void
 		const +SRC gset P
-		const +LIM const +CNT const +8 fc 0a 00 00
-		const +CNT const 00 const +8 fc 0b 00 # memory.fill
+		const +LIM const +CNT const +18 fc 0a 00 00
+		const +CNT const 00 const +18 fc 0b 00 # memory.fill
 		const +SCNT const 00 const +40 fc 0b 00
 		const 00 set i
 		loop void
@@ -535,16 +664,17 @@ end }
 		end
 		const 00 gset S
 		const +BUF gset O
+		call next
 		loop void
-			call next
 			gget N
 			if void
 				gget T const +Kfunc eq if void call func br 02 end
 				gget T const +Kimport eq if void call import br 02 end
 				gget T const +Kmemory eq if void call memory br 02 end
 				gget T const +Kglobal eq if void call global br 02 end
+				gget T const +Kconst eq if void call constd br 02 end
 				gget T const +Kdata eq if void call data br 02 end
-				gget T const +Kopen sub const +2 leu brif 01
+				gget T const +Kexport eq if void call export br 02 end
 				call fail
 			end
 		end
@@ -552,21 +682,25 @@ end }
 		if void const +1 gset I br 01 end
 	end
 	const 00 call sec
+	const 00 const 00 load 02 DATAS store 02 DCNT
 	const +BUF const +HEAD const +8 fc 0a 00 00
 	const +BUF8 gset O
-	const +1 set i
 	loop void
-		get i const +2 shl load 02 SCNT
+		get r load8 00 ORDER tee i const +2 shl load 02 SCNT
 		if void
 			get i call byte
 			gget O set q
+			get i const +1 eq if void const +1 call byte const +4e call byte end # one group of types
 			get i const +2 shl load 02 SCNT const 00 call leb
-			gget O get i const +12 shl const +BUF add
-			get i const +2 shl load 02 CUR get i const +12 shl const +BUF add sub fc 0a 00 00
-			gget O get i const +2 shl load 02 CUR get i const +12 shl const +BUF add sub add gset O
+			get i const +0c ne
+			if void
+				gget O get i const +12 shl const +BUF add
+				get i const +2 shl load 02 CUR get i const +12 shl const +BUF add sub fc 0a 00 00
+				gget O get i const +2 shl load 02 CUR get i const +12 shl const +BUF add sub add gset O
+			end
 			get q call close
 		end
-		get i const +1 add tee i const +0c ltu brif 00
+		get r const +1 add tee r const +9 ltu brif 00
 	end
 	const 00 const +BUF store 02 00
 	const +4 gget O const +BUF sub store 02 00
@@ -574,12 +708,13 @@ end }
 end }
 }
 
-0b { 03
+0b { 04
 	00 const +HEAD end { 00 "asm" 01 00 00 00 }
+	00 const +ORDER end { 01 02 03 05 06 07 0c 0a 0b }
 	00 const +ALIGN end { 02 03 02 03 00 00 01 01 00 00 01 01 02 02 02 03 02 03 00 01 00 01 02 }
 	# a word's place here is its opcode, - is one we don't have
 	00 const +WORDS end {
-		"unreachable nop block loop if else - - - - - end br br_if br_table return "
+		"unreachable nop block loop if else - - - - - end br br_if - return "
 		"call - - - - - - - - - drop select - - - - "
 		"local.get local.set local.tee global.get global.set - - - "
 		"i32.load i64.load f32.load f64.load i32.load8_s i32.load8_u i32.load16_s i32.load16_u "
@@ -600,6 +735,6 @@ end }
 		"- - i64.trunc_f64_s i64.trunc_f64_u - - - - f32.demote_f64 "
 		"f64.convert_i32_s f64.convert_i32_u f64.convert_i64_s f64.convert_i64_u f64.promote_f32 "
 		"i32.reinterpret_f32 i64.reinterpret_f64 f32.reinterpret_i32 f64.reinterpret_i64 "
-		"( ) module func import export memory global data mut param local result i32 i64 f32 f64 "
+		"func import memory global const data export mut local -> = i32 i64 f32 f64 for while do then memory.copy "
 	}
 }

@@ -1,6 +1,6 @@
-# cc0: compiles a part of C to flat wat, for layers/base/boot's wat. It's only meant to build the first c17, which then
-# builds itself. All files are compiled as one program, & only what _start needs is written.
-#   LC_ALL=C awk -f cc0.awk INCLUDEDIR FILE.c .. >OUT.wat
+# cc0: compiles a part of C to .w0, the part of .wa that layers/base/boot's w0 reads. It's only meant to build the
+# first c17, which then builds itself. All files are compiled as one program, & only what _start needs is written.
+#   LC_ALL=C awk -f cc0.awk INCLUDEDIR FILE.c .. >OUT.w0
 # Left out: bit-fields, variable length arrays, setjmp, _Generic, functions with no prototype, #if (but #ifdef is in),
 # & goto but to a label further down in the function's own block. There are few checks, as c17 does them all.
 #
@@ -377,14 +377,14 @@ function val(e, k, t) {
 	if (k == "c") return kcode(t, EV[e])
 	if (k == "v") return EC[e]
 	if (k == "a") return addr(e)
-	if (k == "r") return "local.get " EO[e] " "
+	if (k == "r") return "l" EO[e] " "
 	return where(e) load(t, offs(e))
 }
 function drop(e) {
 	if (e in ED) return ED[e]
 	if (EK[e] == "c" || EK[e] == "r") return ""
 	if (EK[e] == "v" && ET[e] == "v") return EC[e]
-	if (EC[e] ~ /^(local|global)\.get [^ ]+ $/) return ""
+	if (EC[e] ~ /^(l[0-9]+|at[.][^ ]+) $/) return ""
 	return EC[e] "drop "
 }
 # Code for an i32 that's 0 when e is
@@ -544,20 +544,20 @@ function assign(l, r, t, v, k, c) {
 	t = ET[l]
 	if (isagg(t)) {
 		v = tmp("i32")
-		c = addr(l) "local.tee " v " " addr(rval(r)) "i32.const " size(t) " call $.cpy "
-		k = ex("m", t, c "local.get " v " ", 0)
-		ED[k] = addr(l) addr(r) "i32.const " size(t) " call $.cpy "
+		c = addr(l) ":=l" v " " addr(rval(r)) "i32.const " size(t) " call x.cpy "
+		k = ex("m", t, c "l" v " ", 0)
+		ED[k] = addr(l) addr(r) "i32.const " size(t) " call x.cpy "
 		return k
 	}
 	r = conv(r, t)
 	if (EK[l] == "r") {
-		k = ex("v", t, val(r) "local.tee " EO[l] " ")
-		ED[k] = val(r) "local.set " EO[l] " "
+		k = ex("v", t, val(r) ":=l" EO[l] " ")
+		ED[k] = val(r) "=l" EO[l] " "
 		return k
 	}
 	if (EK[l] != "m") die("this can't be assigned to")
 	v = tmp(wt(t))
-	k = ex("v", t, where(l) val(r) "local.tee " v " " store(t, offs(l)) "local.get " v " ")
+	k = ex("v", t, where(l) val(r) ":=l" v " " store(t, offs(l)) "l" v " ")
 	ED[k] = where(l) val(r) store(t, offs(l))
 	return k
 }
@@ -566,18 +566,18 @@ function opassign(o, l, r, post, t, a, x, n, v, c, d) {
 	t = ET[l]
 	if (EK[l] == "r") {
 		n = val(conv(bin(o, ex("r", t, "", EO[l]), r), t))
-		x = ex("v", t, post ? "local.get " EO[l] " " n "local.set " EO[l] " " : n "local.tee " EO[l] " ")
-		ED[x] = n "local.set " EO[l] " "
+		x = ex("v", t, post ? "l" EO[l] " " n "=l" EO[l] " " : n ":=l" EO[l] " ")
+		ED[x] = n "=l" EO[l] " "
 		return x
 	}
 	a = tmp("i32")
 	v = tmp(wt(t))
-	n = val(conv(bin(o, ex("v", t, "local.get " a " " load(t, offs(l))), r), t))
-	d = where(l) "local.tee " a " " n store(t, offs(l))
-	c = where(l) "local.set " a " "
-	if (post) c = c "local.get " a " " load(t, offs(l)) "local.set " v " local.get " a " " n store(t, offs(l))
-	else c = c "local.get " a " " n "local.tee " v " " store(t, offs(l))
-	x = ex("v", t, c "local.get " v " ")
+	n = val(conv(bin(o, ex("v", t, "l" a " " load(t, offs(l))), r), t))
+	d = where(l) ":=l" a " " n store(t, offs(l))
+	c = where(l) "=l" a " "
+	if (post) c = c "l" a " " load(t, offs(l)) "=l" v " l" a " " n store(t, offs(l))
+	else c = c "l" a " " n ":=l" v " " store(t, offs(l))
+	x = ex("v", t, c "l" v " ")
 	ED[x] = d
 	return x
 }
@@ -598,7 +598,7 @@ function istype(i) {
 
 # A symbol's use, so it gets written
 function uses(s) { if (!((owner, s) in USE)) { USE[owner, s] = 1; DEP[owner, NDEP[owner]++] = s } }
-function symbol(s, t) { uses(s); return ex("m", t, "global.get $" s " ", 0) }
+function symbol(s, t) { uses(s); return ex("m", t, "at." s " ", 0) }
 
 # The bytes of a string token, to B from nb on. With wide 4 for each character
 function unquote(s, wide, i, n, c, v, h) {
@@ -638,7 +638,7 @@ function string(t, s, i) {
 		STRD[nstr++] = s
 		strat += nb
 		# strings with 4 bytes a character want to start at a multiple of 4
-		while (strat % 4) { strat++; STRD[nstr - 1] = STRD[nstr - 1] "\\00" }
+		while (strat % 4) { strat++; STRD[nstr - 1] = STRD[nstr - 1] HEX[0] }
 	}
 	return ex("m", t, "i32.const " STR[s] " ", 0)
 }
@@ -737,7 +737,7 @@ function call(f, t, n, c, i, a, sig, ret, at, nva, va, sym) {
 	i = nva = 0
 	if (isagg(t)) {
 		ret = frame(size(t))
-		c = "local.get " fp " i32.const " ret " i32.add "
+		c = "l" fp " i32.const " ret " i32.add "
 	}
 	while (!is(")")) {
 		if (i) need(",")
@@ -756,18 +756,18 @@ function call(f, t, n, c, i, a, sig, ret, at, nva, va, sym) {
 	if (i < FN[n]) die("too few args")
 	# those after ... go in the frame, 8 bytes each
 	if (nva) at = frame(nva * 8)
-	for (i = 0; i < nva; i++) c = c "local.get " fp " " val(va[i]) (isagg(ET[va[i]]) ? "i32.store" memarg(at + i * 8) : store(ET[va[i]], at + i * 8))
-	if (FV[n]) c = c (nva ? "local.get " fp " i32.const " at " i32.add " : "i32.const 0 ")
-	if (EK[f] == "a" && EC[f] ~ /^global\.get /) {
-		sym = substr(EC[f], 13)
-		c = c "call $" sym
+	for (i = 0; i < nva; i++) c = c "l" fp " " val(va[i]) (isagg(ET[va[i]]) ? "i32.store" memarg(at + i * 8) : store(ET[va[i]], at + i * 8))
+	if (FV[n]) c = c (nva ? "l" fp " i32.const " at " i32.add " : "i32.const 0 ")
+	if (EK[f] == "a" && EC[f] ~ /^at[.]/) {
+		sym = substr(EC[f], 4)
+		c = c "call " sym
 	} else {
 		sig = sigof(n)
 		ICALL[sig] = 1
 		uses("&" sig)
-		c = c val(f) "call $.i" sig " "
+		c = c val(f) "call x.i" sig " "
 	}
-	if (ret != "") return ex("m", t, c "local.get " fp " ", ret)
+	if (ret != "") return ex("m", t, c "l" fp " ", ret)
 	return ex("v", t, c)
 }
 # A function's wasm type: letters of its params & _ & its result
@@ -803,7 +803,7 @@ function primary(t, k, e, v) {
 	k = VK[v]
 	if (k == "e") return kon("i", VV[v])
 	if (k == "r") return ex("r", VT[v], "", VV[v])
-	if (k == "m") return ex("m", VT[v], "local.get " fp " ", VV[v])
+	if (k == "m") return ex("m", VT[v], "l" fp " ", VV[v])
 	if (k == "g") return symbol(VV[v], VT[v])
 	P--
 	die("not a value")
@@ -840,7 +840,7 @@ function compound(t, c, at, was, wasat, n) {
 	autoinit(t, at)
 	c = IC
 	IC = was
-	return ex("m", t, c "local.get " fp " ", at)
+	return ex("m", t, c "l" fp " ", at)
 }
 
 function unary(t, e, v) {
@@ -893,7 +893,7 @@ function binary(min, a, o, p, b, c) {
 		if (o == "&&" || o == "||") {
 			if (EK[a] == "c" && ((!EV[a]) == (o == "&&") || EK[b] == "c")) { a = kon("i", (!EV[a]) == (o == "&&") ? o == "||" : !!EV[b]); continue }
 			b = val(conv(b, "b"))
-			c = truth(a) "if (result i32) " (o == "&&" ? b "else i32.const 0 " : "i32.const 1 else " b) "end "
+			c = truth(a) "if -> i32 " (o == "&&" ? b "else i32.const 0 " : "i32.const 1 else " b) "end "
 			a = ex("v", "i", c)
 		} else a = bin(o, a, b)
 	}
@@ -911,10 +911,10 @@ function condexpr(a, b, c, t, e) {
 	if (isint(t) && isint(ET[c]) || isflo(t) || isflo(ET[c])) t = common(promote(t), promote(ET[c]))
 	else if (t !~ /^p/ && ET[c] ~ /^p/ || t == "pv" && ET[c] ~ /^p/ && EK[b] == "c") t = ET[c]
 	if (t == "v" || ET[c] == "v") return ex("v", "v", truth(a) "if " drop(b) "else " drop(c) "end ")
-	if (isagg(t)) return ex("m", t, truth(a) "if (result i32) " addr(b) "else " addr(c) "end ", 0)
+	if (isagg(t)) return ex("m", t, truth(a) "if -> i32 " addr(b) "else " addr(c) "end ", 0)
 	b = conv(b, t); c = conv(c, t)
 	if (EK[a] == "c") return EV[a] ? b : c
-	e = ex("v", t, truth(a) "if (result " wt(t) ") " val(b) "else " val(c) "end ")
+	e = ex("v", t, truth(a) "if -> " wt(t) " " val(b) "else " val(c) "end ")
 	ED[e] = truth(a) "if " drop(b) "else " drop(c) "end "
 	return e
 }
@@ -1112,12 +1112,12 @@ function put(t, o, e, sym, v, n, i) {
 	if (DRY) return
 	e = conv(e, t)
 	if (!STAT) {
-		IC = IC "local.get " fp " " val(e) store(t, o)
+		IC = IC "l" fp " " val(e) store(t, o)
 		return
 	}
 	if (EK[e] == "a") {
 		if (EC[e] ~ /^i32\.const/) v = substr(EC[e], 11) + EO[e]
-		else if (EC[e] ~ /^global\.get [^ ]+ $/) { REL[nrel++] = o " " substr(EC[e], 13) EO[e]; return }
+		else if (EC[e] ~ /^at[.][^ ]+ $/) { REL[nrel++] = o " " substr(EC[e], 4) EO[e]; return }
 		else die("constant expected")
 	} else if (EK[e] != "c") die("constant expected")
 	else v = EV[e]
@@ -1141,7 +1141,7 @@ function init(t, o, e, at, n, i) {
 		if (DRY) return
 		for (i = 0; i < nb; i += n) {
 			if (STAT) { DAT[o + i] = B[i]; for (e = 1; e < n; e++) DAT[o + i + e] = 0 }
-			else if (B[i]) IC = IC "local.get " fp " i32.const " B[i] (n == 1 ? " i32.store8" : " i32.store") memarg(o + i)
+			else if (B[i]) IC = IC "l" fp " i32.const " B[i] (n == 1 ? " i32.store8" : " i32.store") memarg(o + i)
 		}
 		return
 	}
@@ -1149,7 +1149,7 @@ function init(t, o, e, at, n, i) {
 		at = P
 		e = assignexpr()
 		if (isagg(ET[e])) {
-			if (!DRY) IC = IC "local.get " fp " i32.const " o " i32.add " addr(e) "i32.const " size(t) " call $.cpy "
+			if (!DRY) IC = IC "l" fp " i32.const " o " i32.add " addr(e) "i32.const " size(t) " call x.cpy "
 			return
 		}
 		P = at
@@ -1202,7 +1202,7 @@ function count(t, at, was, n) {
 function autoinit(t, o, was) {
 	was = STAT
 	STAT = 0
-	if (!isagg(t) || is("{")) IC = IC "local.get " fp " i32.const " o " i32.add i32.const 0 i32.const " size(t) " call $.set "
+	if (!isagg(t) || is("{")) IC = IC "l" fp " i32.const " o " i32.add i32.const 0 i32.const " size(t) " call x.set "
 	init(t, o)
 	STAT = was
 }
@@ -1264,7 +1264,7 @@ function local(n, t, v, l, o) {
 	v = bind(n, "r", t, l)
 	if (eat("=")) {
 		o = eat("{")
-		code(val(conv(assignexpr(), t)) "local.set " l " ")
+		code(val(conv(assignexpr(), t)) "=l" l " ")
 		if (o) need("}")
 	}
 }
@@ -1368,7 +1368,7 @@ function stmt(t, e, n, b, c, i, v, x, m, w) {
 			brk = n
 			w = ET[e]
 			v = newloc(wt(w))
-			code(val(e) "local.set " v " ")
+			code(val(e) "=l" v " ")
 			endtmp()
 			# the jumps go here once the cases are known
 			i = no
@@ -1382,7 +1382,7 @@ function stmt(t, e, n, b, c, i, v, x, m, w) {
 			code("end ")
 			m = ""
 			for (c = NCASE[n]; c; c--) m = m "block $s" n "." c " "
-			for (c = 1; c <= NCASE[n]; c++) if ((n, c) in CASE) m = m "local.get " v " " kcode(w, CASE[n, c]) wt(w) ".eq br_if $s" n "." c " "
+			for (c = 1; c <= NCASE[n]; c++) if ((n, c) in CASE) m = m "l" v " " kcode(w, CASE[n, c]) wt(w) ".eq br_if $s" n "." c " "
 			O[i] = "block $b" n " " m "br $" (DEF[n] ? "s" n "." DEF[n] : "b" n) " "
 			freeloc(v)
 			sw = x
@@ -1409,7 +1409,7 @@ function stmt(t, e, n, b, c, i, v, x, m, w) {
 			P++
 			if (!is(";")) {
 				e = expr()
-				if (isagg(rett)) code("local.get 0 " addr(conv(e, rett)) "i32.const " size(rett) " call $.cpy ")
+				if (isagg(rett)) code("l0 " addr(conv(e, rett)) "i32.const " size(rett) " call x.cpy ")
 				else if (rett == "v") code(drop(e))
 				else code(val(conv(e, rett)))
 				endtmp()
@@ -1476,33 +1476,34 @@ function fundef(s, t, n, i, d, p, w, a, pre, np) {
 		if (isagg(w)) {
 			d = frame(size(w))
 			bind(FPN[n, i], "m", w, d)
-			code("local.get " fp " i32.const " d " i32.add local.get " p + i " i32.const " size(w) " call $.cpy ")
+			code("l" fp " i32.const " d " i32.add l" p + i " i32.const " size(w) " call x.cpy ")
 		} else if (FPN[n, i] in ADDR) {
 			d = frame(8)
 			bind(FPN[n, i], "m", w, d)
-			code("local.get " fp " local.get " p + i " " store(w, d))
+			code("l" fp " l" p + i " " store(w, d))
 		} else bind(FPN[n, i], "r", w, p + i)
 	}
 	code(pre)
 	P++
 	while (!eat("}")) blockitem()
 	leave()
-	w = framemax ? "local.get " osp " global.set $.sp " : ""
+	w = framemax ? "l" osp " =x.sp " : ""
 	d = ""
 	for (i = 0; i < no; i++) d = d (O[i] == "\1" ? w "return " : O[i]) "\n"
 	d = d (rett == "v" || isagg(rett) ? w : s == "__main" ? "i32.const 0 " w : "unreachable ")
-	if (framemax) d = "global.get $.sp local.tee " osp " i32.const " floor((framemax + 15) / 16) * 16 " i32.sub local.tee " fp " global.set $.sp\n" d
+	if (framemax) d = "x.sp :=l" osp " i32.const " floor((framemax + 15) / 16) * 16 " i32.sub :=l" fp " =x.sp\n" d
 	p = ""
-	for (i = np; i < nloc; i++) p = p " " LOC[i]
-	GDEF[s] = "(func $" s sigwat(sigof(n)) " (local" p ")\n" d ")"
+	for (i = np; i < nloc; i++) p = p " l" i ":" LOC[i]
+	GDEF[s] = "func " s sigwa(sigof(n)) " local" p "\n" d "end"
 	owner = ""
 	en = 0
 }
-function sigwat(g, i, s, c) {
+# params l0 l1 .. & a result
+function sigwa(g, i, s, c) {
 	i = index(g, "_")
-	for (c = 1; c < i; c++) s = s " " WL[substr(g, c, 1)]
+	for (c = 1; c < i; c++) s = s " l" c - 1 ":" WL[substr(g, c, 1)]
 	c = substr(g, i + 1)
-	return (i > 1 ? " (param" s ")" : "") (c == "v" ? "" : " (result " WL[c] ")")
+	return s (c == "v" ? "" : " -> " WL[c])
 }
 
 # ---- the program
@@ -1543,59 +1544,53 @@ function finish(i, j, s, at, a, d, n, g, p, c, bad) {
 	}
 	if (bad) exit 1
 	AT["__heap_base"] = at
-	print "(module"
-	for (i = 0; i < nlive; i++) if ((s = LIST[i]) in IMPORT) print "(import " IMPORT[s] " (func $" s sigwat(sigof(id(GTYPE[s]))) "))"
-	print "(memory (export \"memory\") " floor(at / 65536) + 2 ")"
-	print "(global $.sp (mut i32) (i32.const " STACK "))"
-	for (i = 0; i < nlive; i++) if ((s = LIST[i]) in AT) print "(global $" s " i32 (i32.const " AT[s] "))"
-	for (i = 0; i < nlive; i++) {
-		s = LIST[i]
-		if (s in GDEF && !(s in IMPORT)) {
-			if (s == "_start") sub(/^\(func \$_start/, "& (export \"_start\")", GDEF[s])
-			print GDEF[s]
-		}
-	}
+	for (i = 0; i < nlive; i++) if ((s = LIST[i]) in IMPORT) print "import func " s " " IMPORT[s] sigwa(sigof(id(GTYPE[s])))
+	print "memory x.mem " floor(at / 65536) + 2
+	print "export x.mem \"memory\""
+	print "export _start"
+	print "global x.sp mut i32 = " STACK " end"
+	for (i = 0; i < nlive; i++) if ((s = LIST[i]) in AT) print "const at." s " " AT[s]
+	for (i = 0; i < nlive; i++) if ((s = LIST[i]) in GDEF && !(s in IMPORT)) print GDEF[s]
 	# a call through a pointer looks for the function with that number
 	for (i = 0; i < nlive; i++) if ((g = LIST[i]) ~ /^&/) {
 		g = substr(g, 2)
 		p = index(g, "_")
 		a = ""
-		for (j = 1; j < p; j++) a = a "local.get " j - 1 " "
-		print "(func $.i" g sigwat(substr(g, 1, p - 1) "i" substr(g, p))
+		for (j = 1; j < p; j++) a = a "l" j - 1 " "
+		print "func x.i" g sigwa(substr(g, 1, p - 1) "i" substr(g, p))
 		for (j = 0; j < nlive; j++) {
 			s = LIST[j]
 			if (s in GTYPE && !(s in GSIZE) && sigof(id(GTYPE[s])) == g)
-				print "local.get " p - 1 " i32.const " AT[s] " i32.eq if " a "call $" s " return end"
+				print "l" p - 1 " i32.const " AT[s] " i32.eq if " a "call " s " return end"
 		}
-		print "unreachable )"
+		print "unreachable end"
 	}
 	# copies n bytes, also where the two overlap
-	print "(func $.cpy (param $d i32) (param $s i32) (param $n i32) (local $i i32)"
-	print "local.get $d local.get $s i32.sub local.get $n i32.ge_u if"
-	print "block $b loop $l local.get $i i32.const 8 i32.add local.get $n i32.gt_u br_if $b"
-	print "local.get $d local.get $i i32.add local.get $s local.get $i i32.add i64.load i64.store"
-	print "local.get $i i32.const 8 i32.add local.set $i br $l end end"
-	print "block $b loop $l local.get $i local.get $n i32.ge_u br_if $b"
-	print "local.get $d local.get $i i32.add local.get $s local.get $i i32.add i32.load8_u i32.store8"
-	print "local.get $i i32.const 1 i32.add local.set $i br $l end end else"
-	print "block $b loop $l local.get $n i32.eqz br_if $b local.get $n i32.const 1 i32.sub local.set $n"
-	print "local.get $d local.get $n i32.add local.get $s local.get $n i32.add i32.load8_u i32.store8 br $l end end end )"
-	print "(func $.set (param $d i32) (param $c i32) (param $n i32)"
-	print "block $b loop $l local.get $n i32.eqz br_if $b local.get $n i32.const 1 i32.sub local.tee $n"
-	print "local.get $d i32.add local.get $c i32.store8 br $l end end )"
+	print "func x.cpy d:i32 s:i32 n:i32 local i:i32"
+	print "d s i32.sub n i32.ge_u if"
+	print "block $b loop $l i 8 i32.add n i32.gt_u br_if $b"
+	print "d i i32.add s i i32.add i64.load i64.store"
+	print "i 8 i32.add =i br $l end end"
+	print "block $b loop $l i n i32.ge_u br_if $b"
+	print "d i i32.add s i i32.add i32.load8_u i32.store8"
+	print "i 1 i32.add =i br $l end end else"
+	print "block $b loop $l n i32.eqz br_if $b n 1 i32.sub =n"
+	print "d n i32.add s n i32.add i32.load8_u i32.store8 br $l end end end end"
+	print "func x.set d:i32 c:i32 n:i32"
+	print "block $b loop $l n i32.eqz br_if $b n 1 i32.sub :=n"
+	print "d i32.add c i32.store8 br $l end end end"
 	for (i = 0; i < nstr; i++) d = d " \"" STRD[i] "\"\n"
-	print "(data (i32.const " STACK ")\n" d ")"
+	print "data x.str at=" STACK "\n" d
 	for (i = 0; i < nlive; i++) {
 		s = LIST[i]
 		if (!(s in GDAT) || GDAT[s] == "") continue
 		d = GDAT[s]
 		for (j = 0; j < NREL[s]; j++) {
 			split(GREL[s, j], a1, " ")
-			d = substr(d, 1, a1[1] * 3) hex4(AT[a1[2]] + a1[3]) substr(d, a1[1] * 3 + 13)
+			d = substr(d, 1, a1[1] * 4) hex4(AT[a1[2]] + a1[3]) substr(d, a1[1] * 4 + 17)
 		}
-		print "(data (i32.const " AT[s] ") \"" d "\")"
+		print "data d." s " at=" AT[s] " \"" d "\""
 	}
-	print ")"
 }
 
 BEGIN {
@@ -1614,11 +1609,11 @@ BEGIN {
 	BI["fbits"] = "f|u|f32.demote_f64 i32.reinterpret_f32"
 	BI["ffrombits"] = "u|f|f32.reinterpret_i32 f64.promote_f32"
 	BI["throw"] = "i|v|unreachable"
-	BI["memcpy"] = "iii|v|call $.cpy"
-	BI["memset"] = "iii|v|call $.set"
+	BI["memcpy"] = "iii|v|call x.cpy"
+	BI["memset"] = "iii|v|call x.set"
 	for (i = 0; i < 256; i++) {
 		ORD[sprintf("%c", i)] = i
-		HEX[i] = sprintf("\\%02x", i)
+		HEX[i] = sprintf("\\x%02x", i)
 	}
 	STACK = strat = 1048576
 	incdir = ARGV[1]
