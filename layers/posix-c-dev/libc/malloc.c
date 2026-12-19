@@ -65,7 +65,7 @@ static int grow(unsigned n) {
 		free((char *)c + HEAD);
 		if (s >= n) return 1;
 	}
-	unsigned want = n + 65535, some = have / 8;
+	unsigned want = n + 65535, some = have / 2; // growing can move all of it, so not often
 	if (some < 262144) some = 262144;
 	int pages = (want > some ? want : some) >> 16;
 	if (__asm__(int, "memory.grow", pages) < 0) {

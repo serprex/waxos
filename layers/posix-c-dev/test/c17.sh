@@ -328,10 +328,114 @@ X
 ok 0 '' c17 -o goto goto.c
 ok 0 '0 11 1113 230 1\n11101 122 1100 220 16\n1202 10 1101 5 6\n11313 120 3 5230 6\n11413 107 113 10230 6\n11514 105 1113 4230 6\n10514 105 1113 5 6\n' ./goto
 
+# typedef names that are used for other things, & declarators
+cat >names.c <<'X'
+#include <stdio.h>
+typedef int T;
+struct T { T T; unsigned x; };
+static T add(T T, int y) { return T + y; }
+static int call(int (*T)(int, int), int x) { return T(x, 1); }
+static int inner(void) { T a = 300; { typedef char T; T c = 200; a += c + sizeof(T); } T: a++; if (a < 250) goto T; return a; }
+static int loop(void) { int n = 0; for (T T = 0; T < 3; T++) n += T; T c, d = sizeof c; return n + d; }
+static int (*pick(int x))(int, int) { return x ? add : 0; }
+static int old(a, b) T a, *b; { return a + *b; }
+static int after(int x) { return sizeof (int) * x + sizeof(int) - 1; }
+// the name after an if with no else is read before the scope ends
+static int late(int x) {
+	for (int T = 0; T < 3; T++) if (x) x += T;
+	T z = x;
+	{ typedef char z; if (x) x++; }
+	z = x + z;
+	return z;
+}
+int main(void) {
+	struct T s = { 1, 2 };
+	s.T++;
+	printf("%d %d %d %d %d %d %d %d\n", late(1), s.T, call(add, 4), inner(), loop(), pick(1)(2, 3), old(1, &s.T), after(2));
+	return 0;
+}
+X
+ok 0 '' c17 -o names names.c
+ok 0 '9 2 5 250 7 5 3 11\n' ./names
+
+# mistakes are told with what was expected
+says() {
+	echo "$2" >bad.c
+	ok 1 "bad.c:1: error: $1\\n" sh -c 'c17 -c bad.c 2>&1'
+}
+says "';' expected before '}'" 'int f(void) { return 1 }'
+says "')' expected before '{'" 'int f(void) { if (1 { } }'
+says "']' expected before ';'" 'int f(void) { int a[3; }'
+says "expression expected before ';'" 'int x = ;'
+says "name expected before '='" 'typedef int T; void f(void) { T = 1; }'
+says "'foo' isn't a type" 'foo x;'
+says "foo isn't declared. A header may be missing" 'int f(void) { return foo(1); }'
+says "too many values" 'int a[2] = { 1, 2, 3 };'
+says "no closing \"" 'char *s = "abc;'
+says "comment has no end" 'int x; /* abc'
+
+# a header all in #ifndef isn't read again, unless its name is undefined
+cat >all.h <<'X'
+// all of it
+#ifndef ALL
+#define ALL
+N(1)
+#if 0
+#else
+N(2)
+#endif
+#endif
+X
+cat >part.h <<'X'
+#ifndef PART
+#define PART
+N(3)
+#else
+N(4)
+#endif
+X
+cat >more.h <<'X'
+#ifndef MORE
+#define MORE
+N(5)
+#endif
+N(6)
+X
+cat >guard.c <<'X'
+#include <stdio.h>
+#define N(x) n = n * 10 + x;
+int main(void) {
+	long long n = 0;
+#include "all.h"
+#include "all.h"
+#include "part.h"
+#include "part.h"
+#include "more.h"
+#include "more.h"
+#undef ALL
+#include "all.h"
+	printf("%lld %d\n", n, __LINE__);
+	return 0;
+}
+X
+# each file starts with nothing defined
+echo '#define N(x) +x
+int two = 0
+#include "all.h"
+;' >guard2.c
+ok 0 '' c17 -o guard guard.c guard2.c
+ok 0 '123456612 13\n' ./guard
+
 # c17 makes itself again
 if [ -d /etc/waxos ]; then csrc=/src/posix-c-dev/c17; else csrc=$top/layers/posix-c-dev/c17; fi
-ok 0 '' c17 -o c17b $csrc/asm.c $csrc/gen.c $csrc/link.c $csrc/main.c $csrc/parse.c $csrc/pp.c
-ok 0 '' c17 -o c17c $csrc/asm.c $csrc/gen.c $csrc/link.c $csrc/main.c $csrc/parse.c $csrc/pp.c
+mkdir c17src
+cp $csrc/*.[chly] c17src
+cd c17src
+ok 0 '' yacc -d c.y
+ok 0 '' lex c.l
+ok 0 '' c17 -o c17b *.c
+ok 0 '' c17 -o c17c *.c
 ok 0 '' cmp c17b c17c
-ok 0 '' ./c17b -o c17d $csrc/asm.c $csrc/gen.c $csrc/link.c $csrc/main.c $csrc/parse.c $csrc/pp.c
+ok 0 '' ./c17b -o c17d *.c
 ok 0 '' cmp c17b c17d
+cd ..

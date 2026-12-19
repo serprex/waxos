@@ -40,7 +40,7 @@ Each step is built by the one before:
 - `h1.hex` adds names & lengths
 - `w0.h1` reads `.w0`, the core of `.wa`, wawk's assembler language: no macros, GC types or `x.f`
 - `wa.w0` reads the part of `.wa` that wawk & the layers are written in. The wawk it builds runs `make.awk`, which builds wawk again & all the rest
-- `layers/posix-c-dev/c17/cc0.awk` compiles a part of C to `.w0`. It builds c17, which builds itself again. This is how c17 is always built, so no C compiler is needed
+- `layers/posix-c-dev/c17/c.awk` compiles a part of C to `.w0`. It builds yacc & lex, which write c17's parser & scanner, & then c17, which builds itself again. This is how c17 is always built, so no C compiler is needed
 
 `sh boot/check.sh target/x86_64-unknown-linux-musl/release/waxhost target/boot` checks that the host's awk gives the same bytes, & that `wa` does for every layer's tools. It needs [wasm-tools](https://github.com/bytecodealliance/wasm-tools).
 

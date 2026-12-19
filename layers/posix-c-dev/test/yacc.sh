@@ -99,3 +99,16 @@ for g in 's: t ;' 's: A { $$ = $2; } ;' 's: A' '%token A 5 B 5' "s: 'ab' ;" 's: 
 	case $g in %*) printf '%%token A\n%s\n%%%%\ns: A B;\n' "$g" ;; *) printf '%%token A\n%%%%\n%s\n' "$g" ;; esac >no.y
 	case $g in 's: A') ok 0 '' yacc no.y ;; *) bad 1 '' yacc no.y ;; esac
 done
+
+# its own message for a syntax error
+echo '%{
+#include <stdio.h>
+#define YYSYNTAX(state) printf("token %d\n", yychar)
+%}
+%%
+s: ;
+%%
+int yylex(void) { return 65; }' >own.y
+ok 0 '' yacc own.y
+ok 0 '' c17 -o own y.tab.c -l y
+ok 1 'token 65\n' ./own

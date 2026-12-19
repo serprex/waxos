@@ -210,7 +210,7 @@ int main(int argc, char **argv) {
 			continue;
 		}
 		Unit *u = mk(sizeof *u);
-		parse(lexed(t), u);
+		parse(t, u);
 		if (c) {
 			char *o = (char *)outname;
 			if (!o) {

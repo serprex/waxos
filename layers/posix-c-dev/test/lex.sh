@@ -136,3 +136,16 @@ ok 0 '' yacc -d w.y
 ok 0 '' lex w.l
 ok 0 '' c17 -o w y.tab.c lex.yy.c -l y -l l
 echo 'a = 1; b 2; cd=34;' | bad 0 'a is 1\n?\ncd is 34\n' ./w
+# text from somewhere other than yyin
+cat >mem.l <<'X'
+%{
+static const char *text = "ab 12\ncd";
+static int take(char *b, int max) { int n = 0; while (n < max && n < 2 && *text) b[n++] = *text++; return n; }
+#define YY_INPUT(b, n, max) n = take(b, max)
+%}
+%%
+^[a-z]+	printf("<%s>", yytext);
+X
+ok 0 '' lex mem.l
+ok 0 '' c17 -o mem lex.yy.c -l l
+ok 0 '<ab> 12\n<cd>' ./mem

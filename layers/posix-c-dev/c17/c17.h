@@ -1,6 +1,7 @@
 // c17: a C17 compiler & linker for waxos. Each source file goes through
-//   pp.c     tokens & the preprocessor
-//   parse.c  a tree for each function, with constants folded
+//   c.l      tokens
+//   pp.c     the preprocessor
+//   c.y      a tree for each function, with constants folded
 //   asm.c    the code of __asm__
 //   gen.c    wasm code for each tree, with the names it uses left to fill in
 //   link.c   reads & writes .o & .a files, & joins them into a program
@@ -24,19 +25,21 @@ typedef struct Var Var;
 typedef struct Mem Mem;
 typedef struct Macro Macro;
 typedef struct Symb Symb;
+typedef struct Spec Spec;
 
 // A word of the source. Each text has one Name, so they're compared by address
 struct Name {
 	char *s;
 	int len;
 	Name *next;
-	int kw;      // 1 a keyword, 2 one that can start a type
+	int op, v;   // of a word the parser knows
 	Macro *macro;
+	Name *guard; // of a file's path: the X, if it's all in #ifndef X
 	Var *var;    // what it means in the innermost scope
 	Type *tag;
 };
 
-enum { T_ID, T_KW, T_PUNCT, T_STR, T_CHAR, T_PPNUM, T_NUM, T_EOF };
+enum { T_ID, T_PUNCT, T_STR, T_CHAR, T_PPNUM, T_NUM, T_EOF };
 
 typedef struct Hide { struct Hide *next; Name *name; } Hide;
 
@@ -44,13 +47,14 @@ struct Tok {
 	int kind;
 	Tok *next;
 	char *s;     // its text
-	Name *name;  // of a T_ID or T_KW
+	int op;      // its token in the parser, for a T_PUNCT or a word it knows
+	Name *name;  // of a T_ID
 	char *file;
 	int line;
 	bool bol, space; // starts a line, has space before it
 	Hide *hide;  // macros it isn't expanded by
 	Type *ty;    // of a number or string
-	i64 v;
+	i64 v;       // of a number, or which of those with the same op it is
 	double f;
 	char *str;   // a string's bytes, with the 0 at its end
 };
@@ -62,7 +66,13 @@ enum {
 enum { Q_CONST = 1, Q_VOLATILE = 2, Q_RESTRICT = 4, Q_ATOMIC = 8 };
 
 // What a struct or union has, shared by all copies of its type
-typedef struct { Name *name; Mem *mem; int size, align; bool done, flex; } Body;
+typedef struct {
+	Name *name;
+	Mem *mem, **end;
+	int size, align;
+	i64 bits;    // where the next member may start
+	bool done, flex;
+} Body;
 
 struct Type {
 	int kind;
@@ -92,6 +102,7 @@ enum { V_LOCAL, V_GLOBAL, V_FUNC, V_TYPEDEF, V_ENUM };
 
 struct Var {
 	Name *name;
+	Tok *tok;    // where it's declared
 	char *sym;   // its name for the linker
 	Type *ty;
 	int kind;
@@ -184,6 +195,9 @@ char *readall(const char *path, int *len);
 extern char **incdirs;
 extern int nincdirs;
 
+// c.l
+Tok *tokenize(char *p, char *file);
+
 // pp.c
 Name *intern(const char *s, int n);
 Name *name(const char *s);
@@ -191,9 +205,9 @@ void ppinit(void);
 void cmdmacro(char *def, bool undef);
 Tok *preprocess(char *path);
 void printtoks(Tok *t, FILE *f);
-Tok *lexed(Tok *t);
+void lexed(Tok *t);
 
-// parse.c
+// c.y
 extern Type tvoid, tbool, tchar, tschar, tuchar, tshort, tushort, tint, tuint, tlong, tulong, tllong, tullong, tfloat, tdouble, tldouble;
 Type *arrayof(Type *t, int n);
 int size(Type *t);

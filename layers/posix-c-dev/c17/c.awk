@@ -1,8 +1,8 @@
-# cc0: compiles a part of C to .w0, the part of .wa that boot/'s w0 reads. It's only meant to build the
+# c: compiles a part of C to .w0, the part of .wa that boot/'s w0 reads. It's only meant to build the
 # first c17, which then builds itself. All files are compiled as one program, & only what _start needs is written.
-#   LC_ALL=C awk -f cc0.awk INCLUDEDIR FILE.c .. >OUT.w0
-# Left out: bit-fields, variable length arrays, setjmp, _Generic, functions with no prototype, #if (but #ifdef is in),
-# & goto but to a label further down in the function's own block. There are few checks, as c17 does them all.
+#   LC_ALL=C awk -f c.awk INCLUDEDIR FILE.c .. >OUT.w0
+# Left out: bit-fields, variable length arrays, setjmp, _Generic, functions with no prototype, #if of more than a number
+# or name, & goto but to a label further down, in a block the goto is in. There are few checks, as c17 does them all.
 #
 # A type is text: v void, b bool, c C char, s S short, i u int, l L long long, f float, d double (the capital & u
 # are unsigned), pT pointer to T, aN:T array, t5; struct or union, F5; function. Enums & long are int.
@@ -13,7 +13,7 @@
 # ED is shorter code for when the value isn't used
 
 function die(m) {
-	print "cc0: " FILE[XF[P]] ":" XL[P] ": " m " at '" X[P] "'" >"/dev/stderr"
+	print "c: " FILE[XF[P]] ":" XL[P] ": " m " at '" X[P] "'" >"/dev/stderr"
 	failed = 1
 	exit 1
 }
@@ -212,6 +212,13 @@ function readfile(path, l, l2, n, was, skip, conds, w, comment, a, r) {
 			gsub(/[ \t]/, "", l)
 			if (skip) skip++
 			else if ((l in MB) != (w == "ifdef")) skip = 1
+		} else if (w == "if") {
+			gsub(/[ \t]/, "", l)
+			if (skip) skip++
+			else {
+				while (l in MB) l = MT[l, 0]
+				if (!(l + 0)) skip = 1
+			}
 		} else if (w == "else") { if (skip < 2) skip = !skip }
 		else if (w == "endif") { if (skip) skip-- }
 		else if (!skip) {
@@ -227,7 +234,7 @@ function readfile(path, l, l2, n, was, skip, conds, w, comment, a, r) {
 					a = l2 a
 				} else a = incdir "/" a
 				readfile(a)
-			} else { P = 0; XF[0] = file; XL[0] = n; die("#" w " isn't known") }
+			} else if (w != "line") { P = 0; XF[0] = file; XL[0] = n; die("#" w " isn't known") }
 		}
 	}
 	if (r < 0) { P = 0; XF[0] = file; die("can't read this file") }
@@ -1313,6 +1320,7 @@ function stmt(t, e, n, b, c, i, v, x, m, w) {
 	if (XK[P] == "p") {
 		if (eat(";")) return
 		if (eat("{")) {
+			code(PRE[P - 1])
 			enter()
 			while (!eat("}")) blockitem()
 			leave()
@@ -1452,26 +1460,30 @@ function blockitem() {
 	else stmt()
 }
 
-function fundef(s, t, n, i, d, p, w, a, pre, np) {
+function fundef(s, t, n, i, d, p, w, a, at, np) {
 	n = id(t)
 	GTYPE[s] = t
 	owner = s
 	rett = FR[n]
 	# names whose address is taken are kept in memory. Where that isn't sure, they are too
-	split("", ADDR); split("", LABEL); split("", a)
+	# PRE has the blocks to open at each {, for the labels right in it
+	split("", ADDR); split("", LABEL); split("", a); split("", PRE)
 	d = 0
 	for (i = P;; i++) {
 		w = X[i]
-		if (w == "{" && XK[i] == "p") d++
+		if (w == "{" && XK[i] == "p") at[++d] = i
 		else if (w == "}" && XK[i] == "p") { if (!--d) break }
 		else if (w == "&" && XK[i + 1] == "i") {
 			p = XK[i - 1]
 			if ((p == "p" && X[i - 1] != "]" || X[i - 1] == "return") && X[i + 2] !~ /^(\[|->|\.)$/) ADDR[X[i + 1]] = 1
 		} else if (w == "goto") a[X[i + 1]] = 1
-		else if (d == 1 && w in a && X[i + 1] == ":" && X[i - 1] ~ /^[;}]$/) pre = "block $g" w " " pre
+		else if (w in a && X[i + 1] == ":" && X[i - 1] ~ /^[;}]$/) {
+			PRE[at[d]] = "block $g" w " " PRE[at[d]]
+			LABEL[w] = 1
+		} else if ((w == "case" || w == "default") && at[d] in PRE) { P = i; die("a label before this is too hard") }
 		if (i >= xn) die("this function has no end")
 	}
-	for (w in a) if (index(" " pre, " $g" w " ")) LABEL[w] = 1; else die("goto " w " is too hard")
+	for (w in a) if (!(w in LABEL)) die("goto " w " is too hard")
 	no = nloc = ntu = framecur = framemax = 0
 	NFR["i32"] = NFR["i64"] = NFR["f64"] = 0
 	enter()
@@ -1495,7 +1507,7 @@ function fundef(s, t, n, i, d, p, w, a, pre, np) {
 			code("l" fp " l" p + i " " store(w, d))
 		} else bind(FPN[n, i], "r", w, p + i)
 	}
-	code(pre)
+	code(PRE[P])
 	P++
 	while (!eat("}")) blockitem()
 	leave()
@@ -1552,7 +1564,7 @@ function finish(i, j, s, at, a, d, n, g, p, c, bad) {
 		if (s ~ /^&/) continue
 		if (s in GSIZE) { AT[s] = at; at = floor((at + GSIZE[s] + 15) / 16) * 16 }
 		else if (s in GDEF || s in IMPORT) AT[s] = ++n
-		else if (s != "__heap_base") { print "cc0: " s " isn't defined" >"/dev/stderr"; bad = 1 }
+		else if (s != "__heap_base") { print "c: " s " isn't defined" >"/dev/stderr"; bad = 1 }
 	}
 	if (bad) exit 1
 	AT["__heap_base"] = at

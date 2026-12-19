@@ -1,4 +1,4 @@
-// Tokens & the preprocessor
+// The preprocessor
 #include "c17.h"
 #include <ctype.h>
 #include <time.h>
@@ -14,6 +14,12 @@ struct Macro {
 static Name **names;
 static int nnames, cnames;
 
+static unsigned hash(const char *s, int n) {
+	unsigned h = 5381;
+	while (n--) h = h * 33 + (unsigned char)*s++;
+	return h;
+}
+
 Name *intern(const char *s, int n) {
 	if (nnames * 2 >= cnames) {
 		int c = cnames ? cnames * 2 : 4096;
@@ -22,18 +28,15 @@ Name *intern(const char *s, int n) {
 		for (int i = 0; i < cnames; i++)
 			for (Name *p = names[i], *q; p; p = q) {
 				q = p->next;
-				unsigned h = 5381;
-				for (int j = 0; j < p->len; j++) h = h * 33 + (unsigned char)p->s[j];
-				p->next = t[h & (c - 1)];
-				t[h & (c - 1)] = p;
+				Name **b = &t[hash(p->s, p->len) & (c - 1)];
+				p->next = *b;
+				*b = p;
 			}
 		free(names);
 		names = t;
 		cnames = c;
 	}
-	unsigned h = 5381;
-	for (int i = 0; i < n; i++) h = h * 33 + (unsigned char)s[i];
-	Name **b = &names[h & (cnames - 1)];
+	Name **b = &names[hash(s, n) & (cnames - 1)];
 	for (Name *p = *b; p; p = p->next)
 		if (p->len == n && !memcmp(p->s, s, n)) return p;
 	Name *p = mk(sizeof *p);
@@ -48,8 +51,7 @@ Name *intern(const char *s, int n) {
 
 Name *name(const char *s) { return intern(s, strlen(s)); }
 
-static bool is(Tok *t, const char *s) { return !strcmp(t->s, s) && t->kind != T_EOF; }
-static bool idstart(int c) { return isalpha(c) || c == '_' || c >= 128; }
+static bool is(Tok *t, const char *s) { return t->s[0] == s[0] && !strcmp(t->s, s) && t->kind != T_EOF; }
 static bool idchar(int c) { return isalnum(c) || c == '_' || c >= 128; }
 
 // Joins lines ending in \. The newlines go after the joined line, so later lines keep their numbers
@@ -66,82 +68,6 @@ static void splice(char *p) {
 	}
 	for (; n; n--) *q++ = '\n';
 	*q = 0;
-}
-
-static const char *const puncts[] = {
-	"%:%:", "...", "<<=", ">>=", "->", "++", "--", "<<", ">>", "<=", ">=", "==", "!=", "&&", "||", "*=", "/=", "%=",
-	"+=", "-=", "&=", "^=", "|=", "##", "<:", ":>", "<%", "%>", "%:", 0
-};
-static const char *const digraphs[] = { "%:%:", "##", "<:", "[", ":>", "]", "<%", "{", "%>", "}", "%:", "#", 0 };
-
-static Tok *tokenize(char *p, char *file) {
-	Tok head = {0}, *cur = &head;
-	int line = 1;
-	bool bol = true, space = false;
-	for (;;) {
-		if (*p == '\n') { p++; line++; bol = true; space = false; continue; }
-		if (*p == ' ' || *p == '\t' || *p == '\f' || *p == '\v' || *p == '\r') { p++; space = true; continue; }
-		if (p[0] == '/' && p[1] == '/') { while (*p && *p != '\n') p++; space = true; continue; }
-		if (p[0] == '/' && p[1] == '*') {
-			Tok at = { .file = file, .line = line };
-			for (p += 2; !(p[0] == '*' && p[1] == '/'); p++) {
-				if (!*p) die(&at, "comment has no end");
-				if (*p == '\n') line++;
-			}
-			p += 2;
-			space = true;
-			continue;
-		}
-		Tok *t = mk(sizeof *t);
-		t->file = file;
-		t->line = line;
-		t->bol = bol;
-		t->space = space;
-		bol = space = false;
-		cur = cur->next = t;
-		if (!*p) {
-			t->kind = T_EOF;
-			t->s = "";
-			t->bol = true;
-			return head.next;
-		}
-		char *s = p;
-		unsigned char c = *p;
-		int pre = c == 'u' && p[1] == '8' && p[2] == '"' ? 2 : (c == 'L' || c == 'u' || c == 'U') && (p[1] == '"' || p[1] == '\'') ? 1 : 0;
-		if (p[pre] == '"' || p[pre] == '\'') {
-			char q = p[pre];
-			for (p += pre + 1; *p != q; p++) {
-				// a lone ' is fine in text that's skipped, so it's an error only when used
-				if (!*p || *p == '\n') break;
-				if (*p == '\\' && p[1] && p[1] != '\n') p++;
-			}
-			t->kind = q == '"' ? T_STR : T_CHAR;
-			if (*p == q) p++;
-			else t->kind = T_PUNCT;
-		} else if (isdigit(c) || (c == '.' && isdigit((unsigned char)p[1]))) {
-			t->kind = T_PPNUM;
-			while (idchar((unsigned char)*p) || *p == '.')
-				if (strchr("eEpP", *p) && (p[1] == '+' || p[1] == '-')) p += 2;
-				else p++;
-		} else if (idstart(c)) {
-			t->kind = T_ID;
-			while (idchar((unsigned char)*p)) p++;
-			t->name = intern(s, p - s);
-			t->s = t->name->s;
-			continue;
-		} else {
-			t->kind = T_PUNCT;
-			p++;
-			for (int i = 0; puncts[i]; i++)
-				if (!strncmp(s, puncts[i], strlen(puncts[i]))) {
-					p = s + strlen(puncts[i]);
-					for (int j = 0; digraphs[j]; j += 2)
-						if (!strcmp(puncts[i], digraphs[j])) t->s = (char *)digraphs[j + 1];
-					break;
-				}
-		}
-		if (!t->s) t->s = intern(s, p - s)->s;
-	}
 }
 
 static Tok *copy(Tok *t) {
@@ -174,6 +100,7 @@ static Hide *hide(Hide *h, Name *n) {
 }
 
 static Hide *hideall(Hide *a, Hide *b) {
+	if (!b) return a;
 	for (; a; a = a->next) b = hide(b, a->name);
 	return b;
 }
@@ -192,13 +119,15 @@ static Tok *skipline(Tok *t) {
 	return t;
 }
 
-// The rest of the line from *t, ending in a T_EOF
+// Cuts off the rest of the line from *t, ending it in a T_EOF
 static Tok *takeline(Tok **t) {
-	Tok head = {0}, *cur = &head, *p = *t;
-	for (; !p->bol; p = p->next) cur = cur->next = copy(p);
-	cur->next = eoftok(p);
-	*t = p;
-	return head.next;
+	Tok **end = t;
+	while (!(*end)->bol) end = &(*end)->next;
+	Tok *rest = *end;
+	*end = eoftok(rest);
+	Tok *l = *t;
+	*t = rest;
+	return l;
 }
 
 static char *quoted(const char *s) {
@@ -397,6 +326,9 @@ static bool expand(Tok **tp) {
 }
 
 static Tok *expandall(Tok *t) {
+	Tok *p = t;
+	while (p->kind != T_EOF && (p->kind != T_ID || !p->name->macro)) p = p->next;
+	if (p->kind == T_EOF) return t;
 	Tok head = {0}, *cur = &head;
 	for (;;) {
 		if (expand(&t)) continue;
@@ -573,24 +505,38 @@ static void define(Tok **tp) {
 
 static int level;
 
-static Tok *include(Tok *at, char *f, bool quote, Tok *rest) {
-	char *path = NULL;
+// The X of a file that's all in #ifndef X, or NULL
+static Name *guard(Tok *t) {
+	if (!is(t, "#") || !is(t->next, "ifndef") || t->next->next->kind != T_ID) return NULL;
+	Tok *e = skipcond(t->next->next);
+	return is(e, "#") && is(e->next, "endif") && e->next->next->kind == T_EOF ? t->next->next->name : NULL;
+}
+
+// path's text, or NULL. It's empty when the file would give nothing again
+static char *load(char *path) {
+	Name *g = name(path)->guard;
 	int len;
-	char *d = NULL;
-	if (f[0] == '/') d = readall(path = f, &len);
+	return g && g->macro ? "" : readall(path, &len);
+}
+
+static Tok *include(Tok *at, char *f, bool quote, Tok *rest) {
+	char *path = NULL, *d = NULL;
+	if (f[0] == '/') d = load(path = f);
 	else {
 		if (quote) {
 			char *sl = strrchr(at->file, '/');
 			path = sl ? fmt("%.*s/%s", (int)(sl - at->file), at->file, f) : f;
-			d = readall(path, &len);
+			d = load(path);
 		}
-		for (int i = 0; !d && i < nincdirs; i++) d = readall(path = fmt("%s/%s", incdirs[i], f), &len);
+		for (int i = 0; !d && i < nincdirs; i++) d = load(path = fmt("%s/%s", incdirs[i], f));
 	}
 	if (!d) die(at, "%s: can't open it", f);
+	if (!*d) return rest;
 	if (++level > 200) die(at, "#include goes too deep");
 	splice(d);
 	Tok *t = tokenize(d, path);
 	if (t->kind == T_EOF) { level--; return rest; }
+	name(path)->guard = guard(t);
 	Tok *p = t;
 	while (p->next->kind != T_EOF) p = p->next;
 	// marks the end of the file for level
@@ -698,18 +644,10 @@ void cmdmacro(char *def, bool undef) {
 	define(&t);
 }
 
-static const char *const keywords[] = {
-	"1return", "1if", "1else", "1for", "1while", "1do", "1switch", "1case", "1default", "1break", "1continue", "1goto", "1sizeof",
-	"1_Alignof", "1_Generic", "1__asm__", "2void", "2_Bool", "2char", "2short", "2int", "2long", "2float", "2double", "2signed", "2unsigned",
-	"2struct", "2union", "2enum", "2typedef", "2static", "2extern", "2register", "2auto", "2inline", "2_Noreturn", "2const",
-	"2volatile", "2restrict", "2_Atomic", "2_Alignas", "2_Thread_local", "2_Static_assert", "2_Import", 0
-};
-
 // Called before each file
 void ppinit(void) {
 	for (int i = 0; i < cnames; i++)
 		for (Name *p = names[i]; p; p = p->next) p->macro = NULL;
-	for (int i = 0; keywords[i]; i++) name(keywords[i] + 1)->kw = keywords[i][0] - '0';
 	cmdmacro("__STDC__", false);
 	cmdmacro("__STDC_HOSTED__", false);
 	cmdmacro("__STDC_VERSION__=201710L", false);
@@ -907,14 +845,10 @@ static void joinstr(Tok *t) {
 	t->next = end;
 }
 
-// Turns the preprocessor's tokens into the parser's
-Tok *lexed(Tok *t) {
-	for (Tok *p = t; p->kind != T_EOF; p = p->next) {
-		if (p->kind == T_ID && p->name->kw) p->kind = T_KW;
-		else if (p->kind == T_PPNUM) { p->kind = T_NUM; p->v = number(p, &p->ty, &p->f); }
-		else if (p->kind == T_CHAR) { p->kind = T_NUM; p->v = charval(p, &p->ty); }
-		else if (p->kind == T_STR) joinstr(p);
-		else if (p->kind == T_PUNCT && (p->s[0] == '"' || p->s[0] == '\'')) die(p, "no closing %c", p->s[0]);
-	}
-	return t;
+// Turns one of the preprocessor's tokens into the parser's
+void lexed(Tok *t) {
+	if (t->kind == T_PPNUM) { t->kind = T_NUM; t->v = number(t, &t->ty, &t->f); }
+	else if (t->kind == T_CHAR) { t->kind = T_NUM; t->v = charval(t, &t->ty); }
+	else if (t->kind == T_STR) joinstr(t);
+	else if (t->kind == T_PUNCT && strpbrk(t->s, "\"'")) die(t, "no closing %c", *strpbrk(t->s, "\"'"));
 }

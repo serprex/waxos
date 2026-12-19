@@ -2,7 +2,7 @@
 needs=posix
 waxhost=1
 init='sh -i'
-# c17 is built with no C compiler: cc0.awk makes a first one, which makes the real one. That has to give itself again
+# c17 is built with no C compiler: c.awk makes a first one, which makes the real one. That has to give itself again
 build() {
 	d=$PWD/layers/posix-c-dev b=$PWD/boot
 	t=$out/c17
@@ -17,8 +17,19 @@ build() {
 	x hex <$b/h1.hex >"$t/bin/h1"
 	x h1 <$b/w0.h1 >"$t/bin/w0"
 
-	awk -f $d/c17/cc0.awk $d/root/usr/include $d/c17/*.c $d/libc/*.c >"$t/c17.w0"
-	x w0 <"$t/c17.w0" >"$t/bin/c17a"
+	# c makes yacc & lex, which make c17's parser & scanner. All three run at once, as does w0 on what they give
+	c() { awk -f $d/c17/c.awk $d/root/usr/include "$@" $d/libc/*.c | x w0; }
+	c $d/yacc/yacc.c >"$t/bin/yacc" & y=$!
+	c $d/lex/lex.c >"$t/bin/lex"
+	wait $y
+	# c17's source, with what yacc & lex write
+	gen() {
+		mkdir "$1"
+		cp $d/c17/*.[chly] "$1"
+		(cd "$1" && x yacc -d c.y && x lex c.l)
+	}
+	gen "$t/src"
+	c "$t"/src/*.c >"$t/bin/c17a"
 
 	# libc. ar needs it to be made, & it needs ar
 	(cd "$t/o" && x c17a -c $d/libc/*.c)
@@ -29,13 +40,16 @@ build() {
 	TZ=UTC0 touch -t 198001010000 "$t"/o/*.o
 	(cd "$t/o" && x ar -rc "$root/usr/lib/libc.a" *.o)
 
-	x c17a -o "$t/bin/c17" $d/c17/*.c
-	x c17 -o "$t/c17" $d/c17/*.c
+	(cd "$t/src" && x c17a -o "$t/bin/c17" *.c && x c17 -o "$t/c17" *.c)
 	same "$t/c17" "$t/bin/c17" "c17 doesn't make itself again"
 	cp "$t/bin/c17" "$root/bin/c17"
 	x c17 -o "$root/bin/ar" $d/ar/ar.c
 	x c17 -o "$root/bin/yacc" $d/yacc/yacc.c
 	x c17 -o "$root/bin/lex" $d/lex/lex.c
+	# they write the same when c17 makes them
+	cp "$root/bin/yacc" "$root/bin/lex" "$t/bin/"
+	gen "$t/src2"
+	for f in y.tab.c y.tab.h lex.yy.c; do same "$t/src/$f" "$t/src2/$f" "yacc or lex doesn't make $f again"; done
 	for l in y l; do
 		mkdir "$t/$l"
 		(cd "$t/$l" && x c17 -c $d/lib$l/*.c && TZ=UTC0 touch -t 198001010000 *.o && x ar -rc "$root/usr/lib/lib$l.a" *.o)
