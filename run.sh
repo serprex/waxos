@@ -12,6 +12,7 @@
 # A layer is a dir in layers/ with a layer.conf:
 #   needs a b    layers put in first; a later layer can replace their files
 #   build a b    layers with tools it's built with. They're built first, in roots of their own, & don't go in the image
+#   wa src dest  a .wa file to build, from the top dir, & where it goes in the root
 #   init cmd     what waxhost runs when it's given no command, kept in /etc/waxos/init
 #   ext .wasm    the extension the tools get in /bin (the top layer's is used), none by default
 # Of each layer, in the initrd:
@@ -80,23 +81,64 @@ if [ -n "$boot" ]; then
 	sh layers/base/boot/boot.sh "$host" "$boot"
 	PATH=$boot/path:$PATH
 fi
-# builds .wa file $1 to $2
-wa() {
-	LC_ALL=C awk -f wawk/rt/make.awk "$1" "$2"
-	# make.awk also writes a .d file for ninja
-	rm -f "$2.d"
-}
+# builds every layer's .wa files to $wa/LAYER/PATH, PATH being where it goes in the root.
+# One awk builds many, & 8 of them run at once
+wa=$out/wa
+rm -rf $wa
+mkdir -p $wa
+for l in $order; do
+	for f in layers/$l/user/*.wa; do
+		[ -f "$f" ] || continue
+		mkdir -p $wa/$l/bin
+		n=${f##*/}
+		echo "$f $wa/$l/bin/${n%.wa}$ext"
+	done
+	sed -n 's/^wa //p' layers/$l/layer.conf | while read -r f n; do
+		mkdir -p "$(dirname "$wa/$l/$n")"
+		echo "$f $wa/$l/$n"
+	done
+done | awk '
+	# the size of file f & all it includes
+	function size(f,   dir, line, a, n) {
+		if (f in sizes) return sizes[f]
+		dir = f
+		sub(/[^\/]*$/, "", dir)
+		while ((getline line < f) > 0) {
+			n += length(line) + 1
+			if (line ~ /^include "/) {
+				split(line, a, "\"")
+				n += size(dir a[2])
+			}
+		}
+		close(f)
+		return sizes[f] = n + 0
+	}
+	{ args[NR] = $0; left[NR] = size($1) }
+	# largest first, each to the batch with the least so far
+	END {
+		for (k = 1; k <= NR; k++) {
+			f = 0
+			for (i in left) if (!f || left[i] > left[f]) f = i
+			m = 1
+			for (i = 2; i <= 8; i++) if (sum[i] + 0 < sum[m] + 0) m = i
+			sum[m] += left[f]
+			batch[m] = batch[m] " " args[f]
+			delete left[f]
+		}
+		for (i = 1; i <= 8; i++) if (i in batch) print batch[i]
+	}
+' >$wa/batches
+jobs=
+while read -r args; do
+	LC_ALL=C awk -f wawk/rt/make.awk $args &
+	jobs="$jobs $!"
+done <$wa/batches
+# stops if one failed
+for j in $jobs; do wait "$j"; done
+
 # builds .wat file $1 to $2
 wat() {
 	if [ -n "$boot" ]; then WAXBIN=$boot/bin "$host" wat <"$1" >"$2"; else wasm-tools parse "$1" -o "$2"; fi
-}
-# waits for what's being built, & stops if one failed
-jobs=
-njobs=0
-finish() {
-	for j in $jobs; do wait "$j"; done
-	jobs=
-	njobs=0
 }
 
 # puts file f at dest, saying so when it replaces another layer's
@@ -117,10 +159,7 @@ for l in $order; do
 		*.wa)
 			n=${n%.wa}
 			[ -e "$root/bin/$n$ext" ] && echo "run.sh: $l replaces /bin/$n$ext" >&2
-			wa "$f" "$root/bin/$n$ext" &
-			jobs="$jobs $!"
-			njobs=$((njobs + 1))
-			[ $njobs -lt 8 ] || finish
+			mv "$wa/$l/bin/$n$ext" "$root/bin/$n$ext"
 			;;
 		*.wat)
 			n=${n%.wat}
@@ -131,7 +170,8 @@ for l in $order; do
 		*) put "$f" "$root/bin/$n" ;;
 		esac
 	done
-	finish
+	# the layer.conf's wa lines
+	sed -n 's/^wa //p' $d/layer.conf | while read -r f n; do put "$wa/$l/$n" "$root/$n"; done
 	# the source, but not the root's files, which are in the root already
 	mkdir -p $root/src/$l
 	(cd $d && find . -type f ! -path './root/*') | while read -r f; do
@@ -143,6 +183,7 @@ for l in $order; do
 	if [ -n "$init" ]; then echo "$init" >$root/etc/waxos/init; fi
 done
 chmod +x $root/bin/*
+rm -r $wa
 # only its root is wanted to build another layer
 [ -z "$WAXBUILD" ] || exit 0
 if [ -n "$web" ]; then
