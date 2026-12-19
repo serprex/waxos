@@ -33,7 +33,7 @@ Each layer's `root/` goes in as is, `user/*.wa` are built with wawk's assembler 
 
 ## From nothing
 
-Building uses the host's awk & wasm-tools. With `-b` it needs neither: `layers/base/boot` gets to wawk from a 211 byte wasm file & source.
+Building uses the host's awk & wasm-tools. With `-b` it needs neither: `layers/base/boot` gets to wawk from a 201 byte wasm file & source.
 Each step is built by the one before:
 
 - `hex0.wasm` turns hex into bytes, & is built from `hex0.hex` by itself
