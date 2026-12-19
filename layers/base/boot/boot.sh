@@ -34,8 +34,7 @@ wa0() {
 wa0 wawk/rt/main.wa >"$out/lib/wawk.wasm"
 wa0 $shim >"$out/bin/wawk"
 for n in 1 2; do
-	"$host" wawk -f wawk/rt/make.awk wawk/rt/main.wa "$out/first/wawk.wasm"
-	"$host" wawk -f wawk/rt/make.awk $shim "$out/first/wawk"
+	"$host" wawk -f wawk/rt/make.awk wawk/rt/main.wa "$out/first/wawk.wasm" $shim "$out/first/wawk"
 	[ $n = 1 ] || { cmp "$out/first/wawk.wasm" "$out/lib/wawk.wasm"; cmp "$out/first/wawk" "$out/bin/wawk"; }
 	cp "$out/first/wawk.wasm" "$out/lib/wawk.wasm"
 	cp "$out/first/wawk" "$out/bin/wawk"

@@ -10,10 +10,9 @@ for f in $d/*.wat layers/*/user/*.wat; do
 	"$host" wat <"$f" >"$out/t1"
 	same "$f" "$out/t1" "$out/t2"
 done
-awk -f wawk/rt/make.awk wawk/rt/main.wa "$out/t1"
+awk -f wawk/rt/make.awk wawk/rt/main.wa "$out/t1" layers/wawk/user/wawk.wa "$out/t2"
 same wawk.wasm "$out/t1" "$out/lib/wawk.wasm"
-awk -f wawk/rt/make.awk layers/wawk/user/wawk.wa "$out/t1"
-same "the wawk shim" "$out/t1" "$out/bin/wawk"
+same "the wawk shim" "$out/t2" "$out/bin/wawk"
 for f in hex1 wat wa0; do wasm-tools validate "$out/bin/$f" || bad=1; done
-rm -f "$out/t1" "$out/t1.d" "$out/t2"
+rm -f "$out/t1" "$out/t1.d" "$out/t2" "$out/t2.d"
 exit $bad
