@@ -2,6 +2,7 @@
 # Runs the posix layer's tests: each NAME.sh here tests one utility.
 #   layers/posix/test/run.sh [NAME ..]     on Linux, after ./run.sh -l posix -n
 #   sh /test/run.sh [NAME ..]              in waxos: ./run.sh -- sh /test/run.sh
+# On Linux, with LAYER set, those of another layer that needs posix, as LAYER=posix-c-dev
 # A test is a line like:
 #   printf 'b\na\n' | ok 0 'a\nb\n' sort
 # ok STATUS OUT CMD..: CMD's status is STATUS, its stdout is OUT (as printf takes it) & its stderr is empty.
@@ -15,7 +16,10 @@ if [ -d /etc/waxos ]; then
 	x() { "$@"; }
 else
 	top=$(cd "$dir/../../.." && pwd)
-	root=$top/target/waxos/posix/root
+	root=$top/target/waxos/${LAYER:=posix}/root
+	dir=$top/layers/$LAYER/test
+	# where c17 looks for its headers & libraries
+	export C17ROOT=$root
 	export WAXBIN=$root/bin WAXLIB=$root/lib
 	# sh finds commands in PATH, & waxhost takes /bin to be WAXBIN
 	x() { PATH=/bin "$top/target/x86_64-unknown-linux-musl/release/waxhost" "$@"; }

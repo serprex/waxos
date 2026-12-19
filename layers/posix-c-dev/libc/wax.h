@@ -1,0 +1,76 @@
+// What waxos gives programs, see host/src/wasi.rs, & what libc's files share
+#include <stdint.h>
+#include <stddef.h>
+#include <stdarg.h>
+#include <errno.h>
+
+#define WASI(name) _Import("wasi_snapshot_preview1", #name) int __wasi_##name
+#define WAX(name) _Import("waxos", #name) int __wax_##name
+
+typedef struct { const void *p; unsigned n; } Iovec;
+
+WASI(args_sizes_get)(int *, int *);
+WASI(args_get)(char **, char *);
+WASI(environ_sizes_get)(int *, int *);
+WASI(environ_get)(char **, char *);
+_Import("wasi_snapshot_preview1", "proc_exit") void __wasi_proc_exit(int);
+WASI(clock_time_get)(int, long long, unsigned long long *);
+WASI(clock_res_get)(int, unsigned long long *);
+WASI(poll_oneoff)(const void *, void *, int, int *);
+WASI(random_get)(void *, int);
+WASI(fd_write)(int, const Iovec *, int, int *);
+WASI(fd_read)(int, const Iovec *, int, int *);
+WASI(fd_pwrite)(int, const Iovec *, int, long long, int *);
+WASI(fd_pread)(int, const Iovec *, int, long long, int *);
+WASI(fd_seek)(int, long long, int, long long *);
+WASI(fd_close)(int);
+WASI(fd_fdstat_get)(int, void *);
+WASI(fd_prestat_get)(int, void *);
+WASI(fd_readdir)(int, void *, int, long long, int *);
+WASI(fd_filestat_set_size)(int, long long);
+WASI(fd_filestat_set_times)(int, long long, long long, int);
+WASI(fd_sync)(int);
+WASI(path_open)(int, int, const char *, int, int, long long, long long, int, int *);
+WASI(path_create_directory)(int, const char *, int);
+WASI(path_unlink_file)(int, const char *, int);
+WASI(path_remove_directory)(int, const char *, int);
+WASI(path_rename)(int, const char *, int, int, const char *, int);
+WASI(path_link)(int, int, const char *, int, int, const char *, int);
+WASI(path_symlink)(const char *, int, int, const char *, int);
+WASI(path_readlink)(int, const char *, int, char *, int, int *);
+WASI(path_filestat_set_times)(int, int, const char *, int, long long, long long, int);
+WAX(spawn)(const char *, int, const char *, int, const int *, int, int *);
+WAX(exec)(const char *, int, const char *, int, const int *, int);
+WAX(wait)(int, int, int *);
+WAX(times)(unsigned long long *);
+WAX(pipe)(int *);
+WAX(chdir)(const char *, int);
+WAX(getcwd)(char *, int, int *);
+WAX(getpid)(void);
+WAX(stat)(const char *, int, int, void *);
+WAX(fstat)(int, void *);
+WAX(chmod)(const char *, int, int);
+WAX(chown)(const char *, int, int, int, int);
+WAX(umask)(int);
+WAX(mkfifo)(const char *, int, int);
+
+extern void (*__flushall)(void);   // stdio's, once it's used
+extern void (*__atexits)(void);
+int __ret(int e);                  // 0, or -1 with errno set
+int __fd(int fd);                  // the host's number for fd, or -1
+int __newfd(int host, int from, int flags); // ours for a new host fd
+int __cwd(void);                   // the fd paths are from
+long long __now(int clock);
+
+// A double's decimal digits. With nd digits, or with fix that many after the point. Gives how many digits are
+// in buf & where the point is
+int __digits(double v, int nd, int fix, char *buf, int *point);
+enum { DIGITS = 1600 };
+// Reads a number from next(p), which gives -1 at the end. At most max characters. Gives how many it took that
+// make the number, 0 for none, & those read past it
+double __readnum(int (*next)(void *), void *p, int max, int flt, int *took, int *read);
+typedef void (*Put)(void *, const char *, size_t);
+int __format(Put put, void *p, const char *f, va_list ap);
+typedef struct { int (*get)(void *); void (*unget)(void *, int); void *p; } In;
+int __scan(In *in, const char *f, va_list ap);
+int __putwc(char *s, unsigned c);  // UTF-8 for c, or -1

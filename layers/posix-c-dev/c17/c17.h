@@ -1,0 +1,211 @@
+// c17: a C17 compiler & linker for waxos. Each source file goes through
+//   pp.c     tokens & the preprocessor
+//   parse.c  a tree for each function, with constants folded
+//   gen.c    wasm code for each tree, with the names it uses left to fill in
+//   link.c   reads & writes .o & .a files, & joins them into a program
+// Types: char is signed, int & long & pointers have 32 bits, long double is double.
+// Left out, as C17 allows: complex numbers, threads & atomics
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+
+typedef long long i64;
+typedef unsigned long long u64;
+
+typedef struct { unsigned char *p; int n, cap; } Buf;
+
+typedef struct Name Name;
+typedef struct Tok Tok;
+typedef struct Type Type;
+typedef struct Node Node;
+typedef struct Var Var;
+typedef struct Mem Mem;
+typedef struct Macro Macro;
+typedef struct Symb Symb;
+
+// A word of the source. Each text has one Name, so they're compared by address
+struct Name {
+	char *s;
+	int len;
+	Name *next;
+	int kw;      // 1 a keyword, 2 one that can start a type
+	Macro *macro;
+	Var *var;    // what it means in the innermost scope
+	Type *tag;
+};
+
+enum { T_ID, T_KW, T_PUNCT, T_STR, T_CHAR, T_PPNUM, T_NUM, T_EOF };
+
+typedef struct Hide { struct Hide *next; Name *name; } Hide;
+
+struct Tok {
+	int kind;
+	Tok *next;
+	char *s;     // its text
+	Name *name;  // of a T_ID or T_KW
+	char *file;
+	int line;
+	bool bol, space; // starts a line, has space before it
+	Hide *hide;  // macros it isn't expanded by
+	Type *ty;    // of a number or string
+	i64 v;
+	double f;
+	char *str;   // a string's bytes, with the 0 at its end
+};
+
+enum {
+	TY_VOID, TY_BOOL, TY_CHAR, TY_SHORT, TY_INT, TY_LONG, TY_LLONG, TY_FLOAT, TY_DOUBLE, TY_LDOUBLE,
+	TY_PTR, TY_FUNC, TY_ARRAY, TY_VLA, TY_STRUCT, TY_UNION
+};
+enum { Q_CONST = 1, Q_VOLATILE = 2, Q_RESTRICT = 4, Q_ATOMIC = 8 };
+
+// What a struct or union has, shared by all copies of its type
+typedef struct { Name *name; Mem *mem; int size, align; bool done, flex; } Body;
+
+struct Type {
+	int kind;
+	bool uns;
+	bool plain;  // char without signed or unsigned
+	int q;
+	Type *base;  // of a pointer or array, or what a function returns
+	int len;     // of an array, -1 when not known yet
+	Node *vlen;  // of a variable length array
+	Var *vsize;  // a local with its size in bytes
+	Var *params; // by pnext
+	bool va, old; // has "...", has no prototype
+	Body *body;
+	int depth;   // a tag's scope
+};
+
+struct Mem {
+	Mem *next;
+	Name *name;  // NULL for an anonymous struct or a bit-field with no name
+	Type *ty;
+	int off, align;
+	bool bit;
+	int bitoff, width;
+};
+
+enum { V_LOCAL, V_GLOBAL, V_FUNC, V_TYPEDEF, V_ENUM };
+
+struct Var {
+	Name *name;
+	char *sym;   // its name for the linker
+	Type *ty;
+	int kind;
+	i64 v;       // of an enum constant
+	int depth;   // its scope
+	Var *outer;  // what the name meant before
+	Var *snext, *pnext, *lnext; // next in the scope, the params, the locals
+	bool stat, addr, weak, defined;
+	int align;
+	// locals: their wasm local, or with inmem their place in the frame. byref: the local has its address
+	bool inmem, byref;
+	int idx, off;
+	// the linker's side
+	Symb *symb;
+	Node *body;
+};
+
+enum {
+	N_NUM, N_VAR, N_MEMBER, N_DEREF, N_ADDR, N_CAST,
+	N_ADD, N_SUB, N_MUL, N_DIV, N_MOD, N_AND, N_OR, N_XOR, N_SHL, N_SHR,
+	N_EQ, N_NE, N_LT, N_LE, N_GT, N_GE, // keep these 16 in this order
+	N_NEG, N_BITNOT, N_NOT, N_LAND, N_LOR, N_COND, N_COMMA,
+	N_ASSIGN, N_OPASSIGN, N_CALL, N_BUILTIN, N_VAPTR, N_ALLOCA, N_SETJMP,
+	N_ZERO, N_COPY, // fill a with zeros, copy b's bytes to a: v bytes
+	S_EXPR, S_BLOCK, S_IF, S_LOOP, S_SWITCH, S_CASE, S_LABEL, S_GOTO, S_BREAK, S_CONTINUE, S_RETURN
+};
+
+struct Node {
+	int k;
+	Type *ty;
+	Tok *tok;
+	Node *next;
+	Node *a, *b, *c, *d;
+	i64 v;
+	double f;
+	Var *var;
+	Mem *mem;
+	Type *opty;  // N_OPASSIGN: what it's computed as
+	int op;
+	bool post;   // N_OPASSIGN: gives the old value. S_LOOP: do while
+	// statements
+	bool lab;    // has a label inside, so it's made of pieces, see gen.c
+	bool sj;     // its expression calls setjmp
+	bool cont, vla; // a loop with continue, or a variable length array
+	Node *cases; // of a switch, by cnext
+	Node *cnext;
+};
+
+// The output: what .o files hold
+enum { R_CALL, R_TYPE, R_FUNCPTR, R_ADDR, R_FUNCPTR32, R_ADDR32 };
+// something to fill in at off. In code nothing is there yet; in data 4 bytes are
+typedef struct { int off, kind, add; char *name; char *sig; Symb *to; } Rel;
+
+enum { S_UNDEF, S_FUNC, S_DATA, S_IMPORT };
+struct Symb {
+	char *name;
+	int kind;
+	bool local, weak;
+	char *sig;   // of a function: its params > its result, of i l f d v
+	char *mod, *field; // of an import
+	Buf code;    // code with its locals, or data. Data past the end of this is 0
+	Rel *rel;
+	int nrel, crel;
+	int size, align;
+	// linking
+	char *from;
+	Symb *hnext;
+	bool live;
+	int idx, tab, addr;
+};
+typedef struct { Symb **s; int n, cap; } Unit;
+
+// main.c
+void *mk(size_t n);
+char *fmt(const char *f, ...);
+void put1(Buf *b, int c);
+void putn(Buf *b, const void *p, int n);
+void uleb(Buf *b, u64 v);
+void sleb(Buf *b, i64 v);
+_Noreturn void die(Tok *t, const char *f, ...);
+_Noreturn void fail(const char *f, ...);
+void warn(Tok *t, const char *f, ...);
+char *readall(const char *path, int *len);
+extern char **incdirs;
+extern int nincdirs;
+
+// pp.c
+Name *intern(const char *s, int n);
+Name *name(const char *s);
+void ppinit(void);
+void cmdmacro(char *def, bool undef);
+Tok *preprocess(char *path);
+void printtoks(Tok *t, FILE *f);
+Tok *lexed(Tok *t);
+
+// parse.c
+extern Type tvoid, tbool, tchar, tschar, tuchar, tshort, tushort, tint, tuint, tlong, tulong, tllong, tullong, tfloat, tdouble, tldouble;
+Type *arrayof(Type *t, int n);
+int size(Type *t);
+bool isint(Type *t);
+bool isflo(Type *t);
+bool isagg(Type *t);
+bool isscalar(Type *t);
+void parse(Tok *t, Unit *u);
+
+// gen.c
+extern Unit *unit;
+char wt(Type *t);
+char *sigof(Type *fn, Node *args);
+Symb *newsym(Var *v, int kind);
+void addrel(Symb *s, int off, int kind, Symb *to, char *sig, int add);
+void genfunc(Var *f, Var *locals, Node *labels);
+
+// link.c
+void writeobj(Unit *u, const char *path);
+void addfile(const char *path, char *data, int len);
+void addunit(Unit *u, const char *from);
+void linkall(const char *out, bool strip);

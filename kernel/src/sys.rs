@@ -324,7 +324,7 @@ impl Sys {
 		if let &mut Fd::Dev { dev, .. } = self.fd(fd)? {
 			match dev {
 				Dev::Null | Dev::Tty => return Ok(0),
-				Dev::Zero => b.fill(0),
+				Dev::Zero | Dev::Full => b.fill(0),
 				Dev::Random => self.random(b),
 			}
 			return Ok(b.len());
@@ -355,8 +355,8 @@ impl Sys {
 	}
 
 	fn write(&mut self, fd: usize, b: &[u8], at: Option<usize>) -> Result<usize, isize> {
-		if let Fd::Dev { .. } = self.fd(fd)? {
-			return Ok(b.len());
+		if let Fd::Dev { dev, .. } = self.fd(fd)? {
+			return if let Dev::Full = dev { Err(ENOSPC) } else { Ok(b.len()) };
 		}
 		let Some((ino, pos, append, _, w)) = self.filefd(fd)? else {
 			serial::write(b);

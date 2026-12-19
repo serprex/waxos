@@ -68,6 +68,87 @@ b
 A
 echo $n
 E
+# a here-doc in a loop on one line is read again each time
+ok 0 'a\nx 1\nx 2\ny 1\ny 2\nz\n' sh <<'E'
+cat <<A; for i in 1 2; do cat <<B; done; n=0; while [ $n -lt 2 ]; do n=$((n+1)); cat <<C; done; cat <<D
+a
+A
+x $i
+B
+y $n
+C
+z
+D
+E
+# & in ( ), which leaves the shell's own fds as they were
+ok 0 's 1\ns 2\nt\nend\n' sh <<'E'
+for i in 1 2; do (cat <<X); done; (cat <<Y); echo end
+s $i
+X
+t
+Y
+E
+# & in ( ) or a function that ends the line
+ok 0 'sub\nin\nf 1\ng\nred\nf 2\ng\nred\np\nend\n' sh <<'E'
+(cat <<X)
+sub
+X
+(cat; cat <<X >&2) <<Y 2>&1
+X
+in
+Y
+f() { cat <<X; cat <<Y; cat <&3; } 3<<Z
+f $1
+X
+g
+Y
+red
+Z
+f 1; f 2
+(cat <<X) | cat
+p
+X
+echo end
+E
+# a here-doc's text inside a ( ), function or { } that starts on its line isn't part of that
+ok 0 'a\nb\n6\na\np\nf 1\na\nbg\n19\n' sh <<'E'
+cat <<A; (cat <<B
+a
+A
+b
+B
+echo $LINENO)
+cat <<A; { echo p
+a
+A
+} | cat
+f() { cat <<A; (
+f $1
+A
+true); }; f 1
+cat <<A; {
+a
+A
+echo bg; } & wait
+echo $LINENO
+E
+# a here-doc's text starts after the whole line, with its $(..), quotes & comment
+ok 0 "a\nb it's 3\na\nx\ny\na\n" sh <<'E'
+cat <<A; echo $(cat <<B
+b
+B
+echo "it's") $((1+
+2)) # don't
+a
+A
+cat <<A; echo "`echo x
+echo y`"
+a
+A
+cat <<A # don't
+a
+A
+E
 # redirects
 ok 0 'a\nb\n' sh -c 'echo a >shr; echo b >>shr; cat <shr'
 bad 0 'c\n' sh -c 'set -C; echo a >shr; echo c >|shr; cat shr'

@@ -5,27 +5,31 @@
 #   ./run.sh -- wawk 'BEGIN { print 1 }'   run one command & power off, exiting with its status
 #   ./run.sh -n                    only build: the root is in target/waxos/LAYER/root
 #   ./run.sh -w                    only build the web page, in target/web/LAYER/site. Needs no cargo or QEMU
+#   ./run.sh -b ..                 build with nothing but waxhost, see layers/base/boot. Slower, & gives the same files
 #   STRACE=1 ./run.sh ..           log each syscall waxhost makes
 #   QEMUFLAGS=.. ./run.sh ..       more flags for QEMU, as -monitor or -s
 # A layer is a dir in layers/ with a layer.conf:
 #   needs a b    layers put in first; a later layer can replace their files
+#   build a b    layers with tools it's built with. They're built first, in roots of their own, & don't go in the image
 #   init cmd     what waxhost runs when it's given no command, kept in /etc/waxos/init
 #   ext .wasm    the extension the tools get in /bin (the top layer's is used), none by default
 # Of each layer, in the initrd:
 #   root/        as is, at /
 #   user/*.wa    built with wawk's assembler to /bin, user/*.wat with wasm-tools; scripts (#!) go as they are
-#   build.sh     run with the root & the extension, for other files the layer makes
+#   build.sh     run with the root, the extension & the dir that has each layer's root, for other files the layer makes
 #   the source   at /src/LAYER, so waxos can rebuild the tools
 set -e
 cd "$(dirname "$0")"
 layer=posix
 build_only=
 web=
-while getopts l:nw o; do
+boot=
+while getopts bl:nw o; do
 	case $o in
 	l) layer=$OPTARG ;;
 	n) build_only=1 ;;
 	w) web=1 ;;
+	b) boot=1 ;;
 	*) exit 2 ;;
 	esac
 done
@@ -40,6 +44,14 @@ add() {
 	order="$order $1"
 }
 add "$layer"
+
+# then the layers with the tools to build those. WAXBUILD has the ones being built now
+case " $WAXBUILD " in *" $layer "*) echo "run.sh: $layer is needed to build itself:$WAXBUILD" >&2; exit 1 ;; esac
+for l in $order; do
+	for n in $(sed -n 's/^build //p' "layers/$l/layer.conf"); do
+		WAXBUILD="$WAXBUILD $layer" sh ./run.sh ${web:+-w} ${boot:+-b} -l "$n"
+	done
+done
 ext=$(sed -n 's/^ext //p' "layers/$layer/layer.conf")
 
 if [ -n "$web" ]; then
@@ -53,6 +65,33 @@ root=$out/root
 rm -rf $root
 mkdir -p $root/tmp $root/bin $root/lib $root/src $root/etc/waxos
 [ -n "$web" ] || strip -o $root/waxhost target/x86_64-unknown-linux-musl/release/waxhost
+
+if [ -n "$boot" ]; then
+	# -w hasn't built it above
+	[ -z "$web" ] || cargo build --release -q -p waxhost --target x86_64-unknown-linux-musl
+	host=$PWD/target/x86_64-unknown-linux-musl/release/waxhost
+	boot=$PWD/target/boot
+	sh layers/base/boot/boot.sh "$host" "$boot"
+	PATH=$boot/path:$PATH
+fi
+# builds .wa file $1 to $2
+wa() {
+	LC_ALL=C awk -f wawk/rt/make.awk "$1" "$2"
+	# make.awk also writes a .d file for ninja
+	rm -f "$2.d"
+}
+# builds .wat file $1 to $2
+wat() {
+	if [ -n "$boot" ]; then WAXBIN=$boot/bin "$host" wat <"$1" >"$2"; else wasm-tools parse "$1" -o "$2"; fi
+}
+# waits for what's being built, & stops if one failed
+jobs=
+njobs=0
+finish() {
+	for j in $jobs; do wait "$j"; done
+	jobs=
+	njobs=0
+}
 
 # puts file f at dest, saying so when it replaces another layer's
 put() {
@@ -72,30 +111,34 @@ for l in $order; do
 		*.wa)
 			n=${n%.wa}
 			[ -e "$root/bin/$n$ext" ] && echo "run.sh: $l replaces /bin/$n$ext" >&2
-			LC_ALL=C awk -f wawk/rt/make.awk "$f" "$root/bin/$n$ext"
-			# make.awk also writes a .d file for ninja
-			rm -f "$root/bin/$n$ext.d"
+			wa "$f" "$root/bin/$n$ext" &
+			jobs="$jobs $!"
+			njobs=$((njobs + 1))
+			[ $njobs -lt 8 ] || finish
 			;;
 		*.wat)
 			n=${n%.wat}
 			[ -e "$root/bin/$n$ext" ] && echo "run.sh: $l replaces /bin/$n$ext" >&2
-			wasm-tools parse "$f" -o "$root/bin/$n$ext"
+			wat "$f" "$root/bin/$n$ext"
 			;;
 		# a script starts with #!
 		*) put "$f" "$root/bin/$n" ;;
 		esac
 	done
+	finish
 	# the source, but not the root's files, which are in the root already
 	mkdir -p $root/src/$l
 	(cd $d && find . -type f ! -path './root/*') | while read -r f; do
 		mkdir -p "$(dirname "$root/src/$l/$f")"
 		cp "$d/$f" "$root/src/$l/$f"
 	done
-	if [ -f $d/build.sh ]; then sh $d/build.sh "$root" "$ext"; fi
+	if [ -f $d/build.sh ]; then sh $d/build.sh "$root" "$ext" "${out%/*}"; fi
 	init=$(sed -n 's/^init //p' $d/layer.conf)
 	if [ -n "$init" ]; then echo "$init" >$root/etc/waxos/init; fi
 done
 chmod +x $root/bin/*
+# only its root is wanted to build another layer
+[ -z "$WAXBUILD" ] || exit 0
 if [ -n "$web" ]; then
 	site=$out/site
 	rm -rf $site
