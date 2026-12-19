@@ -377,8 +377,6 @@ static int run(pid_t *pid, const char *path, int find, const posix_spawn_file_ac
 			memcpy(full1 + fl, as + skip, al - skip);
 			if (pid) err = __wax_spawn(full1, fl + al - skip, es, el, list, n, pid);
 			else err = __wax_exec(full1, fl + al - skip, es, el, list, n);
-			// the host gives Linux's number for EAGAIN here
-			if (err == 11) err = EAGAIN;
 		}
 		free(as);
 		free(es);

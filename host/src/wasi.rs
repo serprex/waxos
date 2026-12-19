@@ -84,6 +84,7 @@ enum Obj {
 const SYSTEM: [&str; 3] = ["wasi_snapshot_preview1", "waxos", "math"];
 
 // WASI errno values
+const EAGAIN: i32 = 6;
 const EBADF: i32 = 8;
 const ECHILD: i32 = 12;
 const ENOENT: i32 = 44;
@@ -1031,7 +1032,7 @@ fn waxos(l: &mut Linker<Wasi>) -> Result<()> {
 			let _ = tx.send((pid, code, t));
 			crate::proc::changed();
 		}).is_err() {
-			return Ok(11); // EAGAIN
+			return Ok(EAGAIN);
 		}
 		w.kids.live.insert(pid);
 		put32(&mut c, res, pid as u32)?;
