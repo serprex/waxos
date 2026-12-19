@@ -700,7 +700,7 @@ void cmdmacro(char *def, bool undef) {
 
 static const char *const keywords[] = {
 	"1return", "1if", "1else", "1for", "1while", "1do", "1switch", "1case", "1default", "1break", "1continue", "1goto", "1sizeof",
-	"1_Alignof", "1_Generic", "2void", "2_Bool", "2char", "2short", "2int", "2long", "2float", "2double", "2signed", "2unsigned",
+	"1_Alignof", "1_Generic", "1__asm__", "2void", "2_Bool", "2char", "2short", "2int", "2long", "2float", "2double", "2signed", "2unsigned",
 	"2struct", "2union", "2enum", "2typedef", "2static", "2extern", "2register", "2auto", "2inline", "2_Noreturn", "2const",
 	"2volatile", "2restrict", "2_Atomic", "2_Alignas", "2_Thread_local", "2_Static_assert", "2_Import", 0
 };

@@ -23,7 +23,7 @@ int __fpclass(double), __fpclassf(float);
 #define isinf(x) (fpclassify(x) == FP_INFINITE)
 #define isnan(x) (fpclassify(x) == FP_NAN)
 #define isnormal(x) (fpclassify(x) == FP_NORMAL)
-#define signbit(x) ((int)(__builtin_bits(x) >> 63))
+#define signbit(x) ((int)(__asm__(unsigned long long, "i64.reinterpret_f64", (double)(x)) >> 63))
 #define isgreater(x, y) ((x) > (y))
 #define isgreaterequal(x, y) ((x) >= (y))
 #define isless(x, y) ((x) < (y))

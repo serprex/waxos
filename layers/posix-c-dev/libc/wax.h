@@ -62,6 +62,8 @@ int __newfd(int host, int from, int flags); // ours for a new host fd
 int __cwd(void);                   // the fd paths are from
 long long __now(int clock);
 
+#define bitsof(x) __asm__(unsigned long long, "i64.reinterpret_f64", x)
+
 // A double's decimal digits. With nd digits, or with fix that many after the point. Gives how many digits are
 // in buf & where the point is
 int __digits(double v, int nd, int fix, char *buf, int *point);

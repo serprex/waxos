@@ -24,7 +24,7 @@ void _start(void) {
 	exit(__main(argc, argv));
 }
 
-_Noreturn void _Exit(int c) { __wasi_proc_exit(c & 255); __builtin_trap(); }
+_Noreturn void _Exit(int c) { __wasi_proc_exit(c & 255); __asm__(void, "unreachable"); }
 _Noreturn void _exit(int c) { _Exit(c); }
 _Noreturn void exit(int c) {
 	if (__atexits) __atexits();

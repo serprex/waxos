@@ -81,7 +81,6 @@ int sigpending(sigset_t *m) { *m = pending; return 0; }
 int __sjid;
 _Noreturn void longjmp(jmp_buf e, int v) {
 	e[2] = v ? v : 1;
-	__builtin_throw((int)e);
-	__builtin_trap();
+	__asm__(void, "throw 0", e);
 }
 _Noreturn void siglongjmp(sigjmp_buf e, int v) { longjmp(e, v); }

@@ -20,7 +20,7 @@ static unsigned sizeof1(Chunk *c) { return c->size & ~1u; }
 
 static int bin(unsigned n) {
 	if (n <= 512) return n / 8;
-	int l = 31 - __builtin_clz(n);
+	int l = 31 - __asm__(int, "i32.clz", n);
 	return 64 + (l - 9) * 4 + (n >> (l - 2) & 3);
 }
 
@@ -52,7 +52,7 @@ static void *use(Chunk *c, unsigned size, unsigned n) {
 }
 
 static int grow(unsigned n) {
-	unsigned have = (unsigned)__builtin_memsize() << 16;
+	unsigned have = __asm__(unsigned, "memory.size") << 16;
 	if (!end) {
 		// what's left of the pages the program starts with
 		Chunk *c = (Chunk *)__heap_base;
@@ -68,9 +68,9 @@ static int grow(unsigned n) {
 	unsigned want = n + 65535, some = have / 8;
 	if (some < 262144) some = 262144;
 	int pages = (want > some ? want : some) >> 16;
-	if (__builtin_memgrow(pages) < 0) {
+	if (__asm__(int, "memory.grow", pages) < 0) {
 		pages = want >> 16;
-		if (__builtin_memgrow(pages) < 0) return 0;
+		if (__asm__(int, "memory.grow", pages) < 0) return 0;
 	}
 	Chunk *c = end;
 	unsigned s = (unsigned)pages << 16;

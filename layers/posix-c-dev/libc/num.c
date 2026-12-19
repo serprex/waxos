@@ -17,8 +17,8 @@ int __digits(double v, int nd, int fix, char *buf, int *point) {
 		memset(buf, '0', n);
 		return n;
 	}
-	unsigned long long b = __builtin_bits(v) & 0xfffffffffffffull;
-	int e = __builtin_bits(v) >> 52 & 2047;
+	unsigned long long b = bitsof(v) & 0xfffffffffffffull;
+	int e = bitsof(v) >> 52 & 2047;
 	if (e) b |= 1ull << 52; else e = 1;
 	e -= 1075;
 	int lo = MID, hi = MID; // what's used is lo to hi
@@ -103,7 +103,7 @@ static void mul10(Big *b, int n) {
 	for (; n >= 9; n -= 9) mul(b, 1000000000, 0);
 	for (; n; n--) mul(b, 10, 0);
 }
-static int bits(Big *b) { return b->n ? b->n * 32 - __builtin_clz(b->w[b->n - 1]) : 0; }
+static int bits(Big *b) { return b->n ? b->n * 32 - __asm__(int, "i32.clz", b->w[b->n - 1]) : 0; }
 static void shl(Big *b, int s) {
 	int w = s >> 5, r = s & 31;
 	if (!b->n) return;
@@ -141,7 +141,7 @@ static double make(unsigned long long m, int more, int e, int flt) {
 		r = cut == 64 ? 0 : m >> cut;
 		if (low > half || (low == half && (more || r & 1))) r++;
 	}
-	if (r && e + cut + (64 - (int)__builtin_clzll(r)) > max) { errno = ERANGE; return __builtin_inf(); }
+	if (r && e + cut + (64 - __asm__(int, "i64.clz i32.wrap_i64", r)) > max) { errno = ERANGE; return __builtin_inf(); }
 	if (r < 1ull << (p - 1)) errno = ERANGE;
 	return scalbn((double)r, e + cut);
 }
@@ -225,7 +225,7 @@ double __readnum(int (*next)(void *), void *p, int max, int flt, int *took, int 
 	*read = s.read;
 	if (!m) return neg ? -0.0 : 0;
 	if (hex) {
-		int z = __builtin_clzll(m);
+		int z = __asm__(int, "i64.clz i32.wrap_i64", m);
 		v = make(m << z, more, exp - z, flt);
 	} else if (n <= 15 && exp >= -22 && exp <= 22 && !flt) {
 		// both are exact, so there's one rounding

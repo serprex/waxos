@@ -544,9 +544,9 @@ function assign(l, r, t, v, k, c) {
 	t = ET[l]
 	if (isagg(t)) {
 		v = tmp("i32")
-		c = addr(l) ":=l" v " " addr(rval(r)) "i32.const " size(t) " call x.cpy "
+		c = addr(l) ":=l" v " " addr(rval(r)) "i32.const " size(t) " memory.copy "
 		k = ex("m", t, c "l" v " ", 0)
-		ED[k] = addr(l) addr(r) "i32.const " size(t) " call x.cpy "
+		ED[k] = addr(l) addr(r) "i32.const " size(t) " memory.copy "
 		return k
 	}
 	r = conv(r, t)
@@ -690,7 +690,7 @@ function member(e, n, t, s) {
 	return ex("m", MTY[s, n], EC[e], EO[e] + MO[s, n])
 }
 
-function builtin(n, a, b, t, c, w) {
+function builtin(n, a, t) {
 	need("(")
 	if (n == "va_start") {
 		a = assignexpr()
@@ -717,15 +717,26 @@ function builtin(n, a, b, t, c, w) {
 		need(")")
 		return ex("v", "d", "i64.const " (n == "inf" ? 2047 : 4095) " i64.const " (n == "inf" ? 52 : 51) " i64.shl f64.reinterpret_i64 ")
 	}
-	if (!(n in BI)) die("unknown __builtin_" n)
-	# its args' types, its type & its code
-	split(BI[n], w, "|")
-	for (b = 1; b <= length(w[1]); b++) {
-		if (b > 1) need(",")
-		c = c val(conv(assignexpr(), substr(w[1], b, 1)))
+	die("unknown __builtin_" n)
+}
+# __asm__ is pasted in, with what w0 doesn't have changed
+function asm(t, w, c, a) {
+	need("(")
+	t = typename()
+	need(",")
+	if (XK[P] != "s") die("__asm__ needs its text")
+	while (XK[P] == "s") w = w substr(X[P], 2, length(X[P++]) - 2)
+	gsub(/memory[.]fill/, "call x.set", w)
+	gsub(/throw 0/, "unreachable", w)
+	while (eat(",")) {
+		a = rval(assignexpr())
+		c = c val(a) (ET[a] == "f" ? "f32.demote_f64 " : "")
 	}
 	need(")")
-	return ex("v", w[2], c w[3] " ")
+	c = c w " "
+	if (t == "f") c = c "f64.promote_f32 "
+	# what it leaves may have more bits than a char or short
+	return index("bcCsS", substr(t, 1, 1)) ? conv(ex("v", "i", c), t) : ex("v", t, c)
 }
 
 function call(f, t, n, c, i, a, sig, ret, at, nva, va, sym) {
@@ -798,6 +809,7 @@ function primary(t, k, e, v) {
 	if (k != "i") die("expression expected")
 	P++
 	if (t ~ /^__builtin_/) return builtin(substr(t, 11))
+	if (t == "__asm__") return asm()
 	if (!(t in V)) { P--; die("not declared") }
 	v = V[t]
 	k = VK[v]
@@ -1149,7 +1161,7 @@ function init(t, o, e, at, n, i) {
 		at = P
 		e = assignexpr()
 		if (isagg(ET[e])) {
-			if (!DRY) IC = IC "l" fp " i32.const " o " i32.add " addr(e) "i32.const " size(t) " call x.cpy "
+			if (!DRY) IC = IC "l" fp " i32.const " o " i32.add " addr(e) "i32.const " size(t) " memory.copy "
 			return
 		}
 		P = at
@@ -1409,7 +1421,7 @@ function stmt(t, e, n, b, c, i, v, x, m, w) {
 			P++
 			if (!is(";")) {
 				e = expr()
-				if (isagg(rett)) code("l0 " addr(conv(e, rett)) "i32.const " size(rett) " call x.cpy ")
+				if (isagg(rett)) code("l0 " addr(conv(e, rett)) "i32.const " size(rett) " memory.copy ")
 				else if (rett == "v") code(drop(e))
 				else code(val(conv(e, rett)))
 				endtmp()
@@ -1476,7 +1488,7 @@ function fundef(s, t, n, i, d, p, w, a, pre, np) {
 		if (isagg(w)) {
 			d = frame(size(w))
 			bind(FPN[n, i], "m", w, d)
-			code("l" fp " i32.const " d " i32.add l" p + i " i32.const " size(w) " call x.cpy ")
+			code("l" fp " i32.const " d " i32.add l" p + i " i32.const " size(w) " memory.copy ")
 		} else if (FPN[n, i] in ADDR) {
 			d = frame(8)
 			bind(FPN[n, i], "m", w, d)
@@ -1565,17 +1577,6 @@ function finish(i, j, s, at, a, d, n, g, p, c, bad) {
 		}
 		print "unreachable end"
 	}
-	# copies n bytes, also where the two overlap
-	print "func x.cpy d:i32 s:i32 n:i32 local i:i32"
-	print "d s i32.sub n i32.ge_u if"
-	print "block $b loop $l i 8 i32.add n i32.gt_u br_if $b"
-	print "d i i32.add s i i32.add i64.load i64.store"
-	print "i 8 i32.add =i br $l end end"
-	print "block $b loop $l i n i32.ge_u br_if $b"
-	print "d i i32.add s i i32.add i32.load8_u i32.store8"
-	print "i 1 i32.add =i br $l end end else"
-	print "block $b loop $l n i32.eqz br_if $b n 1 i32.sub =n"
-	print "d n i32.add s n i32.add i32.load8_u i32.store8 br $l end end end end"
 	print "func x.set d:i32 c:i32 n:i32"
 	print "block $b loop $l n i32.eqz br_if $b n 1 i32.sub :=n"
 	print "d i32.add c i32.store8 br $l end end end"
@@ -1605,12 +1606,6 @@ BEGIN {
 	table(SL, "i32 i i64 l f64 d")
 	table(WL, "i i32 l i64 d f64")
 	table(ESC, "n 10 t 9 r 13 a 7 b 8 f 12 v 11")
-	table(BI, "fabs d|d|f64.abs ceil d|d|f64.ceil floor d|d|f64.floor trunc d|d|f64.trunc rint d|d|f64.nearest sqrt d|d|f64.sqrt copysign dd|d|f64.copysign clz u|i|i32.clz ctz u|i|i32.ctz popcount u|i|i32.popcnt clzll L|l|i64.clz ctzll L|l|i64.ctz bits d|L|i64.reinterpret_f64 frombits L|d|f64.reinterpret_i64 memsize |i|memory.size memgrow i|i|memory.grow trap |v|unreachable")
-	BI["fbits"] = "f|u|f32.demote_f64 i32.reinterpret_f32"
-	BI["ffrombits"] = "u|f|f32.reinterpret_i32 f64.promote_f32"
-	BI["throw"] = "i|v|unreachable"
-	BI["memcpy"] = "iii|v|call x.cpy"
-	BI["memset"] = "iii|v|call x.set"
 	for (i = 0; i < 256; i++) {
 		ORD[sprintf("%c", i)] = i
 		HEX[i] = sprintf("\\x%02x", i)

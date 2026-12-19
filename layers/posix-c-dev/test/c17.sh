@@ -191,10 +191,147 @@ X
 ok 0 '' c17 -o lang lang.c
 ok 0 'all right\n' ./lang
 
+# __asm__
+cat >asm.c <<'X'
+#include <stdio.h>
+#include <string.h>
+static int bad, n;
+#define T(e) do if (!(e)) { printf("line %d: %s\n", __LINE__, #e); bad = 1; } while (0)
+static int next(void) { return ++n; }
+static int stop(int x) { if (x) return x; __asm__(void, "unreachable"); }
+int main(void) {
+	int a[4] = { 1, 2, 3, -4 };
+	double d[2] = { 2.5, 9 };
+	T(__asm__(double, "f64.sqrt", d[1]) == 3 && __asm__(double, "f64.nearest", d[0]) == 2);
+	T(__asm__(float, "f32.min", 1.5f, 2.f) == 1.5 && __asm__(float, "f32.const -0.5") == -0.5);
+	T(__asm__(int, "i32.load offset=4", a) == 2 && __asm__(int, "i32.load offset=0x8 align=1", a) == 3);
+	T(__asm__(long long, "i64.load32_s offset=12", a) == -4 && __asm__(int *, "i32.const 4 i32.add", a) == a + 1);
+	T(__asm__(int, "i32.sub", next(), next()) == -1 && n == 2);
+	T(__asm__(int, "i64.mul " "i64.const 32 i64.shr_u i32.wrap_i64", 1ll << 20, 1ll << 14) == 4);
+	T(__asm__(int, "select", 5, 6, 0) == 6 && __asm__(int, "drop", 5, 1.5) == 5);
+	T(__asm__(char, "i32.const 200") == -56 && __asm__(_Bool, "i32.const 2") == 1);
+	T(__asm__(unsigned, "i32.const 0xffffffff") == -1u && __asm__(long long, "i64.const -0x8000000000000000") < 0);
+	T(__asm__(unsigned, "i32.trunc_sat_f64_u", -1.0) == 0 && __asm__(double, "f64.const 0x1p-3") == 0.125);
+	__asm__(void, "i32.store offset=4", a, 7);
+	__asm__(int, "i32.add", next(), 1);
+	T(a[1] == 7 && n == 3 && stop(2) == 2);
+	__asm__(void, "memory.copy", a + 2, a, 8);
+	T(a[2] == 1 && a[3] == 7);
+	__asm__(void, "memory.fill", a, 255, 4);
+	T(a[0] == -1 && sizeof __asm__(double, "f64.const 1") == 8);
+	puts(bad ? "bad" : "all right");
+	return bad;
+}
+X
+ok 0 '' c17 -o asm asm.c
+ok 0 'all right\n' ./asm
+for e in '"f64.sqrt", 1' '"i32.add", 1' '"i32.add", 1, 2, 3' '"i32.ad", 1, 2' '"i32.const x"' '"i32.const 4294967296"' '"throw 1", 1' '"f64.const 1"' '"i32.load align=8", 0' '1'; do
+	echo "int main(void) { return __asm__(int, $e); }" >bad.c
+	bad 1 '' c17 bad.c
+done
+
+# goto: down, which is a jump out of a block, mixed with those that need pieces
+cat >goto.c <<'X'
+#include <setjmp.h>
+#include <stdio.h>
+// only down, out of loops & a switch
+static int down(int n) {
+	int r = 0;
+	if (n == 0) goto end;
+	for (int i = 0;; i++) {
+		if (i == n) goto mid;
+		do {
+			if (i == 5) goto last;
+			switch (i) { case 2: r += 10; break; case 3: goto next; }
+			r++;
+		} while (0);
+next:		r += 100;
+	}
+mid:
+	r += 1000;
+	if (n == 2) goto end;
+unused:
+last:	r += 10000;
+end:
+	return r;
+}
+// labels between a switch's cases
+static int cases(int n) {
+	int r = 0;
+	switch (n) {
+		if (n) goto two;
+	case 0: r = 1; goto two;
+	case 1: r = 2; if (n) goto three;
+	two: case 2: r += 10; break;
+	case 3: three: r += 20; goto out;
+	default: r = 5; goto out;
+	case 4: r = 7;
+	out: r += 100;
+	}
+	return r;
+}
+// a label's block would go past a piece
+static int mixed(int n) {
+	int r = 0;
+	if (n == 1) goto b;
+a:
+	r++;
+	if (n == 2) goto b;
+	if (r < 3) goto a;
+	if (n == 3) goto c;
+	r += 10;
+b:	r += 100;
+	if (n == 4) goto c;
+	r += 1000;
+c:	return r;
+}
+// into a loop & an if, & a switch that's only in pieces for its label
+static int into(int n) {
+	int r = 0, i = 0;
+	if (n == 1) goto loop;
+	if (n == 2) goto yes;
+	if (n > 5) {
+yes:		r += 5;
+		goto done;
+	}
+	for (; i < 3; i++) {
+		r += 10;
+loop:		if (i == 1) goto skip;
+		r += 100;
+skip:		;
+	}
+	switch (n) {
+	case 3: r += 1000; goto same;
+	again: r += 2000; if (r > 9000) break;
+	case 4: r += 3000; goto again;
+	same: case 5: r += 4000;
+	}
+done:
+	return r;
+}
+static jmp_buf env;
+static int jump(int n) {
+	volatile int r = 0;
+	if (n == 0) goto end;
+	if (setjmp(env)) goto end;
+	r = 5;
+	if (n == 1) goto out;
+	longjmp(env, 1);
+out:	r += 10;
+end:	return r + 1;
+}
+int main(void) {
+	for (int i = 0; i < 7; i++) printf("%d %d %d %d %d\n", down(i), cases(i), mixed(i), into(i), jump(i));
+	return 0;
+}
+X
+ok 0 '' c17 -o goto goto.c
+ok 0 '0 11 1113 230 1\n11101 122 1100 220 16\n1202 10 1101 5 6\n11313 120 3 5230 6\n11413 107 113 10230 6\n11514 105 1113 4230 6\n10514 105 1113 5 6\n' ./goto
+
 # c17 makes itself again
 if [ -d /etc/waxos ]; then csrc=/src/posix-c-dev/c17; else csrc=$top/layers/posix-c-dev/c17; fi
-ok 0 '' c17 -o c17b $csrc/gen.c $csrc/link.c $csrc/main.c $csrc/parse.c $csrc/pp.c
-ok 0 '' c17 -o c17c $csrc/gen.c $csrc/link.c $csrc/main.c $csrc/parse.c $csrc/pp.c
+ok 0 '' c17 -o c17b $csrc/asm.c $csrc/gen.c $csrc/link.c $csrc/main.c $csrc/parse.c $csrc/pp.c
+ok 0 '' c17 -o c17c $csrc/asm.c $csrc/gen.c $csrc/link.c $csrc/main.c $csrc/parse.c $csrc/pp.c
 ok 0 '' cmp c17b c17c
-ok 0 '' ./c17b -o c17d $csrc/gen.c $csrc/link.c $csrc/main.c $csrc/parse.c $csrc/pp.c
+ok 0 '' ./c17b -o c17d $csrc/asm.c $csrc/gen.c $csrc/link.c $csrc/main.c $csrc/parse.c $csrc/pp.c
 ok 0 '' cmp c17b c17d
