@@ -4,7 +4,8 @@
 #   ./run.sh -l LAYER              pick a layer. See layers/ & plans/POSIX.md
 #   ./run.sh -- wawk 'BEGIN { print 1 }'   run one command & power off, exiting with its status
 #   ./run.sh -n                    only build: the root is in target/waxos/LAYER/root
-#   ./run.sh -w                    only build the web page, in target/web/LAYER/site. Needs no cargo or QEMU
+#   ./run.sh -w                    only build the web page, in target/web/LAYER/site. Needs no QEMU, & posix no cargo
+#   ./run.sh -w -l posix -l lua    a web page with a menu of layers. The first is the default, & names the dir
 #   ./run.sh -b ..                 build with nothing but waxhost, see layers/base/boot. Slower, & gives the same files
 #   STRACE=1 ./run.sh ..           log each syscall waxhost makes
 #   QEMUFLAGS=.. ./run.sh ..       more flags for QEMU, as -monitor or -s
@@ -20,13 +21,13 @@
 #   the source   at /src/LAYER, so waxos can rebuild the tools
 set -e
 cd "$(dirname "$0")"
-layer=posix
+layers=
 build_only=
 web=
 boot=
 while getopts bl:nw o; do
 	case $o in
-	l) layer=$OPTARG ;;
+	l) case " $layers " in *" $OPTARG "*) ;; *) layers="$layers $OPTARG" ;; esac ;;
 	n) build_only=1 ;;
 	w) web=1 ;;
 	b) boot=1 ;;
@@ -34,6 +35,11 @@ while getopts bl:nw o; do
 	esac
 done
 shift $((OPTIND - 1))
+layers=${layers:-posix}
+layers=${layers# }
+layer=${layers%% *}
+more=${layers#"$layer"}
+[ -z "$more" ] || [ -n "$web" ] || { echo "run.sh: only -w takes more than one layer" >&2; exit 2; }
 
 # the layers in the order they go in, each after those it needs
 order=
@@ -140,12 +146,17 @@ chmod +x $root/bin/*
 # only its root is wanted to build another layer
 [ -z "$WAXBUILD" ] || exit 0
 if [ -n "$web" ]; then
+	# the menu's other layers are built as pages too, for their archives
+	for l in $more; do sh ./run.sh -w ${boot:+-b} -l "$l"; done
 	site=$out/site
 	rm -rf $site
 	mkdir -p $site
 	# all but node.js, which is for the tests
 	cp web/index.html web/page.js web/sw.js web/boot.js web/worker.js web/kernel.js web/fs.js web/proc.js $site/
-	tar --format=ustar -C $root -czf $site/root.tar.gz .
+	tar --format=ustar -C $root -czf $site/$layer.tar.gz .
+	for l in $more; do cp target/web/$l/site/$l.tar.gz $site/; done
+	# what the menu has
+	printf '%s\n' $layer $more >$site/layers
 	echo "$site: serve it with any web server, as python3 -m http.server -d $site"
 	exit 0
 fi

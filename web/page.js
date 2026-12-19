@@ -152,10 +152,34 @@ async function isolate() {
 	return false;
 }
 
+// what to try in each layer
+const TRY = {
+	posix: "ls /bin    cal    awk 'BEGIN { print 2 ^ 10 }'    sh /test/run.sh",
+	'posix-c-dev': "echo 'int puts(const char *); int main(void) { puts(\"hi\"); }' >a.c; c17 a.c && ./a.out",
+	lua: "print(2 ^ 10)    for l in io.lines('/src/lua/layer.conf') do print(l) end",
+	luwa: 'print(2 ^ 10)    for i = 1, 3 do print(i) end',
+};
+
+// Fills the menu, & gives the layer to run: ?layer= in the page's URL, or the first.
+// Picking another loads the page again, as that stops everything the old one had
+async function pick() {
+	const r = await fetch('layers');
+	if (!r.ok) throw new Error(`layers: ${r.status}`);
+	const names = (await r.text()).split('\n').filter(Boolean);
+	const asked = new URLSearchParams(location.search).get('layer');
+	const layer = names.includes(asked) ? asked : names[0];
+	const menu = document.getElementById('layer');
+	menu.replaceChildren(...names.map((n) => new Option(n, n, n === layer, n === layer)));
+	menu.addEventListener('change', () => (location.search = '?layer=' + menu.value));
+	document.getElementById('pick').hidden = names.length < 2;
+	return layer;
+}
+
 async function main() {
 	out.data = '';
 	if (!(await isolate())) return;
-	kernel = new Worker('boot.js', { type: 'module' });
+	const layer = await pick();
+	kernel = new Worker('boot.js?' + layer, { type: 'module' });
 	kernel.onerror = (e) => show(`\nwaxos: ${e.message ?? "a script didn't load"}\n`);
 	kernel.onmessage = ({ data: m }) => {
 		if (m.out) {
@@ -164,10 +188,12 @@ async function main() {
 		} else if (m.exit !== undefined) {
 			flush();
 			running = false;
-			show(`\n[sh ended with status ${m.exit}. Enter starts it again]\n`);
+			show(`\n[ended with status ${m.exit}. Enter starts it again]\n`);
 		} else if (m.error) show(`waxos: ${m.error}\n`);
 	};
-	show("waxos's POSIX tools & shell, running in this page. Files are kept until it's closed or reloaded.\nTry: ls /bin    cal    awk 'BEGIN { print 2 ^ 10 }'    sh /test/run.sh\n\n");
+	show(`waxos's ${layer} layer, running in this page. Files are kept until it's closed or reloaded.\n`);
+	if (TRY[layer]) show(`Try: ${TRY[layer]}\n`);
+	show('\n');
 	start();
 	set('');
 }

@@ -9,6 +9,7 @@ POSIX layer's tools are WASI programs, written in [wawk](wawk) (awk) or wat or w
 ./run.sh -- wawk 'BEGIN { print 1 }'   run one command & power off
 ./run.sh -n                       only build; the root is in target/waxos/LAYER/root
 ./run.sh -w                       build the web page, in target/web/LAYER/site
+./run.sh -w -l posix -l lua       a web page with a menu of layers; the first is the default
 ./run.sh -b                       build with only waxhost & the source, see below
 STRACE=1 ./run.sh ...             log each syscall waxhost makes
 QEMUFLAGS='-s -S' ./run.sh ...    more flags for QEMU
@@ -47,11 +48,12 @@ Each step is built by the one before:
 ## In a browser
 
 `web/` runs the same programs in a page, without the kernel or waxhost: `kernel.js` has the files, pipes & processes, & `proc.js` gives a program the imports `host/src/wasi.rs` does.
-Each command is a worker. Files are gone when the page is reloaded. `.github/workflows/web.yml` tests it & puts it on GitHub Pages.
+Each command is a worker. Files are gone when the page is reloaded.
+With more than one `-l`, the page has a menu to pick a layer, & `?layer=lua` in its URL does too. `.github/workflows/web.yml` tests it & puts it on GitHub Pages.
 
 ```
 ./run.sh -w && python3 -m http.server -d target/web/posix/site
-node web/node.js target/web/posix/site/root.tar.gz sh /test/run.sh     the tests, in node
+node web/node.js target/web/posix/site/posix.tar.gz sh /test/run.sh     the tests, in node
 ```
 
 Building needs awk & [wasm-tools](https://github.com/bytecodealliance/wasm-tools).
