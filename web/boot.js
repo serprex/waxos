@@ -1,4 +1,4 @@
-// The worker that runs the kernel for the page. From the page it gets
+// The worker that runs the kernel for the page, with the layer named after the ? in its URL. From the page it gets
 // { start }, { line: bytes }, { eof }, { intr } & { shown: bytes }, & gives { out: bytes } & { exit: status }
 import { Kernel } from './kernel.js';
 
@@ -24,8 +24,9 @@ const k = new Kernel({
 });
 
 const ready = (async () => {
-	const r = await fetch('root.tar.gz');
-	if (!r.ok) throw new Error(`root.tar.gz: ${r.status}`);
+	const file = location.search.slice(1) + '.tar.gz';
+	const r = await fetch(file);
+	if (!r.ok) throw new Error(`${file}: ${r.status}`);
 	let b = new Uint8Array(await r.arrayBuffer());
 	// some servers unpack it on the way
 	if (b[0] === 0x1f) b = new Uint8Array(await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
