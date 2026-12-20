@@ -13,6 +13,7 @@ enum { HEAD = 8, MIN = 16, NBIN = 160 };
 
 extern char __heap_base[];
 static Chunk *bins[NBIN];
+static unsigned int used[5];
 static Chunk *end;  // a used chunk with no size, after all others
 
 static Chunk *at(Chunk *c, unsigned n) { return (Chunk *)((char *)c + n); }
@@ -27,17 +28,21 @@ static int bin(unsigned n) {
 static void put(Chunk *c, unsigned n) {
 	c->size = n;
 	at(c, n)->prev = n;
-	Chunk **b = &bins[bin(n)];
+	int b = bin(n);
+	used[b >> 5] |= (1u << (b & 31));
+	Chunk **bin_ptr = &bins[b];
 	c->back = NULL;
-	c->next = *b;
-	if (*b) (*b)->back = c;
-	*b = c;
+	c->next = *bin_ptr;
+	if (*bin_ptr) (*bin_ptr)->back = c;
+	*bin_ptr = c;
 }
 
 static void take(Chunk *c) {
+	int b = bin(c->size);
 	if (c->back) c->back->next = c->next;
-	else bins[bin(c->size)] = c->next;
+	else bins[b] = c->next;
 	if (c->next) c->next->back = c->back;
+	if (!bins[b]) used[b >> 5] &= ~(1u << (b & 31));
 }
 
 // Uses n bytes of c, which has size bytes & isn't in a list
@@ -87,12 +92,21 @@ void *malloc(size_t n) {
 	n = (n + HEAD + 7) & ~7u;
 	if (n < MIN) n = MIN;
 	for (;;) {
-		for (int i = bin(n); i < NBIN; i++)
-			for (Chunk *c = bins[i]; c; c = c->next)
-				if (c->size >= n) {
-					take(c);
-					return use(c, c->size, n);
+		int i = bin(n);
+		for (; i < NBIN; i = (i + 32) & ~31) {
+			unsigned int word = used[i >> 5];
+			unsigned int available = word & (~0u << (i & 31));
+			if (available) {
+				int found = i + __asm__(int, "i32.ctz", available);
+				if (found < NBIN) {
+					for (Chunk *c = bins[found]; c; c = c->next)
+						if (c->size >= n) {
+							take(c);
+							return use(c, c->size, n);
+						}
 				}
+			}
+		}
 		if (!grow(n)) { errno = ENOMEM; return NULL; }
 	}
 }
