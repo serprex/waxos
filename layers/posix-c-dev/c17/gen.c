@@ -35,7 +35,6 @@ static int piece, npiece;  // pieces so far, & how many there were the last time
 static int loopdepth, pc;
 static int *where, nwhere, cwhere; // the piece of each label
 static int sjid, sjval;    // for setjmp
-static bool inl;           // this function's code can go in its callers
 static int retat;          // where its return is
 static bool hassj, sjused;  // sjused: this function calls setjmp
 
@@ -62,8 +61,7 @@ void addrel(Symb *s, int off, int kind, Symb *to, char *sig, int add) {
 static void rel(int kind, Symb *to, char *sig, int add) { addrel(cur, out->n, kind, to, sig, add); }
 static void get(int l) {
 	op(0x20);
-	if (inl && l < nparam) rel(R_LOCAL, NULL, NULL, l);
-	else uleb(out, l);
+	uleb(out, l);
 }
 
 Symb *newsym(Var *v, int kind) {
@@ -263,7 +261,6 @@ static int addr(Node *n) {
 		Var *v = n->var;
 		if (v->kind != V_LOCAL) {
 			bool fn = v->ty->kind == TY_FUNC;
-			op(0x41);
 			rel(fn ? R_FUNCPTR : R_ADDR, newsym(v, S_UNDEF), NULL, 0);
 			return 0;
 		}
@@ -1052,8 +1049,8 @@ static void body(Var *f, Buf *b, Var *locals, Node *labels) {
 	if (hassj) {
 		// a number for this call
 		Symb *id = newsym(idv, S_UNDEF);
-		op(0x41); rel(R_ADDR, id, NULL, 0);
-		op(0x41); rel(R_ADDR, id, NULL, 0);
+		rel(R_ADDR, id, NULL, 0);
+		rel(R_ADDR, id, NULL, 0);
 		load(&tint, 0);
 		iconst(1);
 		op(0x6a);
@@ -1110,57 +1107,20 @@ static void body(Var *f, Buf *b, Var *locals, Node *labels) {
 	}
 	close();
 end:
+	// a return at the end needs no instruction, & without one the linker can put a small function in its callers
+	if (!hassj && !depth && retat >= 0 && retat == out->n - 1) {
+		out->n--;
+		goto done;
+	}
 	if (rettype->kind != TY_VOID && !isagg(rettype)) {
 		if (hassj) op(0x00);
 		else if (isflo(rettype)) fconst(0, size(rettype) == 8);
 		else constant(rettype, 0);
 	}
 	if (!hassj) restoresp();
+done:
 	op(0x0b);
 	framesize = (framemax + 15) & ~15;
-}
-
-// Small functions are put in their callers by the linker, so this works for those in libc too.
-// They only have expressions of their params & numbers, with no calls or assignments
-enum { INLMAX = 64 }; // bytes of code
-
-static bool simple(Node *n) {
-	if (!n) return true;
-	switch (n->k) {
-	case N_NUM: return true;
-	case N_VAR: return n->var->kind == V_LOCAL && !n->var->addr && isscalar(n->ty);
-	case N_DEREF: if (!isscalar(n->ty)) return false; break;
-	case N_ASM:
-		for (Node *a = n->b; a; a = a->next)
-			if (!simple(a->a)) return false;
-		return true;
-	case N_CAST: case N_NEG: case N_NOT: case N_LAND: case N_LOR: case N_COND: case N_COMMA: break;
-	default: if (n->k < N_ADD || n->k > N_GE) return false;
-	}
-	return simple(n->a) && simple(n->b) && simple(n->c);
-}
-
-// Whether s is only simple expressions, with any return last. *ret: it had one
-static bool straight(Node *s, bool *ret) {
-	if (*ret) return false;
-	switch (s->k) {
-	case S_BLOCK:
-		for (Node *x = s->a; x; x = x->next)
-			if (!straight(x, ret)) return false;
-		return true;
-	case S_RETURN: *ret = true;
-	case S_EXPR: return simple(s->a) && simple(s->b);
-	}
-	return false;
-}
-
-static bool caninline(Var *f, Var *locals) {
-	Type *ty = f->ty;
-	bool ret = false;
-	if (locals || ty->va || (ty->old && ty->params) || isagg(ty->base)) return false;
-	for (Var *p = ty->params; p; p = p->pnext)
-		if (p->addr || !isscalar(p->ty)) return false;
-	return straight(f->body, &ret) && (ret || ty->base->kind == TY_VOID);
 }
 
 void genfunc(Var *f, Var *locals, Node *labels) {
@@ -1168,7 +1128,6 @@ void genfunc(Var *f, Var *locals, Node *labels) {
 	Symb *s = cur = newsym(f, S_FUNC);
 	s->sig = sigof(f->ty, NULL);
 	npiece = 0;
-	inl = caninline(f, locals);
 	wantfp = sjused = false;
 	for (int i = 0; i < cwhere; i++) where[i] = 0;
 	do {
@@ -1191,6 +1150,8 @@ void genfunc(Var *f, Var *locals, Node *labels) {
 	out = &s->code;
 	out->n = 0;
 	int runs = 0;
+	// fp & osp are the only ones, & aren't used
+	if (!hasfp && nloc == nparam + 2) nloc = nparam;
 	for (int i = nparam; i < nloc; i++)
 		if (i == nparam || ltypes[i] != ltypes[i - 1]) runs++;
 	uleb(out, runs);
@@ -1208,11 +1169,6 @@ void genfunc(Var *f, Var *locals, Node *labels) {
 		op2(0x24, 0);
 	}
 	for (int i = 0; i < s->nrel; i++) s->rel[i].off += out->n;
-	if (inl) {
-		int n = retat < 0 ? b.n - 1 : retat;
-		if (n <= INLMAX) s->inl = out->n + n;
-	}
-	inl = false;
 	putn(out, b.p, b.n);
 	free(b.p);
 	if (!strcmp(f->sym, "main") && !f->stat) {

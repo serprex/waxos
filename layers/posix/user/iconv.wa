@@ -1,0 +1,86 @@
+# iconv [-cs] [-f set] [-t set] [file ..], or iconv -l: changes text from one set of characters to another.
+# The sets are ASCII & UTF-8, which is what's meant without -f or -t. Charmap files aren't read.
+# Characters the other set lacks become a ?. It stops at what isn't a character. -c leaves both out instead, &
+# -s doesn't say what's wrong
+include "../lib/io.wa"
+include "../lib/iconv.wa"
+
+global ibuf mut i32
+global obuf2 mut i32
+global bits mut i32
+global quiet mut i32
+# what iconvrun moves along: in, its length, out & its room
+reserve IO 16
+
+func notchar name:i32
+	quiet if 1 =status else m_notchar warn 2 name puts 2 newline 1 =status end
+	done
+end
+
+func conv fd:i32 name:i32
+	local have:i32 e:i32 n:i32
+	loop $l
+		0 ibuf have i32.add i32.store
+		4 RBUFLEN have i32.sub i32.store
+		fd 0 1 8 fd_read :=e
+		if name e fail return end
+		8 i32.load =n
+		n i32.eqz if
+			# the last character isn't all there
+			have if bits IC_IGNORE i32.and i32.eqz if name notchar end end
+			return
+		end
+		IO ibuf i32.store
+		IO have n i32.add i32.store offset=4
+		IO obuf2 i32.store offset=8
+		IO RBUFLEN i32.store offset=12
+		bits IO IO 4 i32.add IO 8 i32.add IO 12 i32.add iconvrun =e
+		obuf2 IO i32.load offset=8 obuf2 i32.sub putn
+		e 0 IC_EILSEQ i32.sub i32.eq if name notchar end
+		IO i32.load offset=4 =have
+		ibuf IO i32.load have memory.copy
+		br $l
+	end
+end
+
+func main
+	local from:i32 to:i32 c:i32 o:i32 fd:i32
+	init
+	m_utf8 =from
+	m_utf8 =to
+	loop $opts
+		spec getopt :=c
+		-1 i32.ne if
+			c 'c' i32.eq if IC_IGNORE IC_DISCARD i32.or =o end
+			c 's' i32.eq if 1 =quiet end
+			c 'f' i32.eq if optarg =from end
+			c 't' i32.eq if optarg =to end
+			c 'l' i32.eq if m_list outs done end
+			br $opts
+		end
+	end
+	to from iconvopen =bits
+	bits 0 i32.lt_s if
+		m_badset warn
+		2 from puts 2 m_to puts 2 to puts 2 newline
+		1 proc_exit
+	end
+	bits o i32.or =bits
+	RBUFLEN alloc =ibuf
+	RBUFLEN alloc =obuf2
+	optind argc i32.ge_s if 0 m_dash conv done end
+	while optind argc i32.lt_s do
+		optind arg openin :=fd
+		-1 i32.ne if fd optind arg conv fd closein end
+		inc optind
+	end
+	done
+end
+export main "_start"
+
+data spec "csf:t:l\0"
+data m_utf8 "UTF-8\0"
+data m_list "ASCII\nUTF-8\n\0"
+data m_badset "can't change \0"
+data m_to " to \0"
+data m_notchar "this has what isn't a character: \0"

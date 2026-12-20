@@ -1,4 +1,4 @@
-# lib/bre.wa & lib/ere.wa, through /test/retest, which writes start,end of the match & each group
+# lib/bre.wa & base/ere.wa, through /test/retest, which writes start,end of the match & each group
 re=$root/test/retest
 # BRE
 ok 0 '1,3\n' $re 'b*c' abc
@@ -70,3 +70,34 @@ ok 0 '33,35\n' $re é ---------------------------------é-----
 alts=a
 while [ ${#alts} -lt 240 ]; do alts="z|$alts"; done
 ok 0 '20,21\n' $re -E "$alts" --------------------a---
+# characters that take more than a byte
+ok 0 '0,2\n' $re '.' é
+ok 0 '1,10 7,10\n' $re -E '(.){3}$' 'a€€€'
+ok 1 '' $re '^.$' éé
+ok 0 '1,5\n' $re 'é*$' aéé
+ok 0 '0,2\n' $re '[é-ë]' ê
+ok 1 '' $re '[é-ë]' è
+ok 0 '1,3\n' $re '[^a]' aéb
+ok 1 '' $re '[^é]' é
+ok 0 '0,2\n' $re '[[.é.]]' é
+ok 0 '1,3\n' $re '[[:alpha:]]$' '1é'
+ok 1 '' $re '[[:digit:]]' é
+ok 0 '0,6\n' $re -i 'éÀ[ж]' 'ÉàЖ'
+ok 1 '' $re -i '[^é]' É
+ok 0 '1,9 1,3 3,5\n' $re -iE '(.)(é)\1\2$' 'aàÉÀé'
+ok 0 '0,5 0,2 2,5\n' $re -E '(.)(.*)' é€
+ok 0 '0,2 0,2 2,2\n' $re -E '(.+?)(.*?)' éé
+ok 0 '2,3\n' $re -E 'b+' éb
+ok 1 '' $re -a '[^x]é' é
+# RE_NEWLINE & RE_BYTES
+ok 0 '2,3\n' $re -n '^b$' 'a
+b
+c'
+ok 0 '0,1\n' $re -nE '.*' 'a
+b'
+ok 0 '0,1\n' $re -n '[^b]*' 'a
+b'
+ok 0 '0,4\n' $re '[^b]*' 'a
+éb'
+ok 0 '0,1\n' $re -b '.' é
+ok 0 '0,2\n' $re -b 'é' é

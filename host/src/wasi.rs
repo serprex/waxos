@@ -3,12 +3,14 @@
 // relative to the current dir, whichever dir fd it's opened from.
 // Each program has its own current dir, which relative paths start from.
 // The waxos module adds what WASI lacks: spawn, wait, pipe & chdir for a shell, & making
-// modules at run time for compilers & for shims that run a language runtime, see CONSOLIDATE.md
+// modules at run time, for compilers & language runtimes
 use crate::Exit;
 use crate::proc::{Ctx, Fd, Kids};
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};
 use std::io::{IsTerminal, Read, Seek, SeekFrom};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
@@ -19,8 +21,8 @@ use wasmtime::{AsContextMut, Caller, Engine, Extern, ExternType, Func, Instance,
 const MAXFD: i32 = 1024;
 
 struct Wasi {
-	args: Vec<String>,
-	env: Vec<String>,
+	args: Vec<OsString>,
+	env: Vec<OsString>,
 	// the current dir, always a whole path
 	cwd: PathBuf,
 	// the permission bits new files leave out
@@ -245,7 +247,7 @@ fn scatter(c: &mut Caller<Wasi>, iv: i32, n: i32, res: i32, f: impl Fn(&Wasi, &m
 }
 
 fn path(c: &mut Caller<Wasi>, dir: i32, p: i32, n: i32) -> Result<std::result::Result<PathBuf, i32>> {
-	let name = String::from_utf8_lossy(&bytes(c, p, n)?).into_owned();
+	let name = OsString::from_vec(bytes(c, p, n)?);
 	Ok(match c.data().fds.get(dir as usize) {
 		Some(Some(Fd::Pre(base))) => Ok(pre(c.data(), base).join(name)),
 		Some(Some(Fd::Dir(base))) => Ok(base.join(name)),
@@ -260,7 +262,7 @@ fn pre(w: &Wasi, d: &str) -> PathBuf {
 }
 
 // p made whole from dir, with . & .. taken out by the text alone
-fn absolute(dir: &std::path::Path, p: &str) -> PathBuf {
+fn absolute(dir: &std::path::Path, p: &OsStr) -> PathBuf {
 	use std::path::Component;
 	let mut r = PathBuf::from("/");
 	for c in dir.join(p).components() {
@@ -276,7 +278,7 @@ fn absolute(dir: &std::path::Path, p: &str) -> PathBuf {
 }
 
 // A list of strings as args_get & environ_get give them: pointers, then the text
-fn strings(c: &mut Caller<Wasi>, list: &[String], ptrs: i32, buf: i32) -> Result<i32> {
+fn strings(c: &mut Caller<Wasi>, list: &[OsString], ptrs: i32, buf: i32) -> Result<i32> {
 	let mut at = buf;
 	for (i, s) in list.iter().enumerate() {
 		put32(c, ptrs + 4 * i as i32, at as u32)?;
@@ -288,7 +290,7 @@ fn strings(c: &mut Caller<Wasi>, list: &[String], ptrs: i32, buf: i32) -> Result
 	Ok(0)
 }
 
-fn sizes(c: &mut Caller<Wasi>, list: &[String], count: i32, size: i32) -> Result<i32> {
+fn sizes(c: &mut Caller<Wasi>, list: &[OsString], count: i32, size: i32) -> Result<i32> {
 	put32(c, count, list.len() as u32)?;
 	put32(c, size, list.iter().map(|s| s.len() as u32 + 1).sum())?;
 	Ok(0)
@@ -324,7 +326,6 @@ fn filetype(m: &std::fs::Metadata) -> u8 {
 }
 
 fn cpath(p: &std::path::Path) -> std::ffi::CString {
-	use std::os::unix::ffi::OsStrExt;
 	std::ffi::CString::new(p.as_os_str().as_bytes()).unwrap_or_default()
 }
 
@@ -811,13 +812,13 @@ fn linker(engine: &Engine) -> Result<Linker<Wasi>> {
 			Some(Some(_)) => return Ok(ENOTDIR),
 			_ => return Ok(EBADF),
 		};
-		let mut names: Vec<(String, u8, u64)> = match std::fs::read_dir(&dir) {
+		let mut names: Vec<(OsString, u8, u64)> = match std::fs::read_dir(&dir) {
 			Ok(rd) => rd
 				.flatten()
 				.map(|e| {
 					use std::os::unix::fs::DirEntryExt;
 					let ft = e.file_type().map_or(0, ftype);
-					(e.file_name().to_string_lossy().into_owned(), ft, e.ino())
+					(e.file_name(), ft, e.ino())
 				})
 				.collect(),
 			Err(e) => return Ok(errno(&e)),
@@ -881,7 +882,7 @@ fn linker(engine: &Engine) -> Result<Linker<Wasi>> {
 		Ok(std::fs::hard_link(a, b).map_or_else(|e| errno(&e), |_| 0))
 	})?;
 	l.func_wrap(m, "path_symlink", |mut c: Caller<Wasi>, p1: i32, n1: i32, d: i32, p2: i32, n2: i32| {
-		let target = String::from_utf8_lossy(&bytes(&mut c, p1, n1)?).into_owned();
+		let target = OsString::from_vec(bytes(&mut c, p1, n1)?);
 		let b = match path(&mut c, d, p2, n2)? {
 			Ok(p) => p,
 			Err(e) => return Ok(e),
@@ -895,7 +896,6 @@ fn linker(engine: &Engine) -> Result<Linker<Wasi>> {
 		};
 		match std::fs::read_link(a) {
 			Ok(t) => {
-				use std::os::unix::ffi::OsStrExt;
 				let t = t.as_os_str().as_bytes();
 				let k = t.len().min(len as u32 as usize);
 				put(&mut c, buf, &t[..k])?;
@@ -944,8 +944,8 @@ fn add_fd(w: &mut Wasi, fd: Fd) -> i32 {
 }
 
 // Words each ending in a 0, as spawn takes them
-fn words(b: &[u8]) -> Vec<String> {
-	let mut w: Vec<String> = b.split(|&x| x == 0).map(|w| String::from_utf8_lossy(w).into_owned()).collect();
+fn words(b: &[u8]) -> Vec<OsString> {
+	let mut w: Vec<OsString> = b.split(|&x| x == 0).map(|w| OsStr::from_bytes(w).to_os_string()).collect();
 	if b.last() == Some(&0) || b.is_empty() {
 		w.pop();
 	}
@@ -990,7 +990,7 @@ fn kid_fds(w: &Wasi, list: &[i32]) -> Option<Vec<Option<Fd>>> {
 }
 
 // What a program starts with: its args, environment & fds
-type Start = (Vec<String>, Vec<String>, Vec<Option<Fd>>);
+type Start = (Vec<OsString>, Vec<OsString>, Vec<Option<Fd>>);
 
 // Reads the args spawn & exec share. The inner error is an errno
 fn prepare(c: &mut Caller<Wasi>, argv: i32, len: i32, env: i32, envlen: i32, fds: i32, n: i32) -> Result<std::result::Result<Start, i32>> {
@@ -1006,8 +1006,8 @@ fn prepare(c: &mut Caller<Wasi>, argv: i32, len: i32, env: i32, envlen: i32, fds
 		return Ok(Err(ENOENT));
 	}
 	// a relative path is from our current dir, not waxhost's
-	if argv[0].contains('/') && !argv[0].starts_with('/') {
-		argv[0] = w.cwd.join(&argv[0]).to_string_lossy().into_owned();
+	if argv[0].as_bytes().contains(&b'/') {
+		argv[0] = w.cwd.join(&argv[0]).into_os_string();
 	}
 	Ok(Ok((argv, env, fds)))
 }
@@ -1106,7 +1106,7 @@ fn waxos(l: &mut Linker<Wasi>) -> Result<()> {
 	// chdir(path, len): changes this program's current dir. A relative path is from the one now
 	l.func_wrap(m, "chdir", |mut c: Caller<Wasi>, p: i32, n: i32| {
 		let b = bytes(&mut c, p, n)?;
-		let d = absolute(&c.data().cwd, &String::from_utf8_lossy(&b));
+		let d = absolute(&c.data().cwd, OsStr::from_bytes(&b));
 		Ok(match std::fs::metadata(&d) {
 			Ok(md) if md.is_dir() => {
 				c.data_mut().cwd = d;
@@ -1118,7 +1118,7 @@ fn waxos(l: &mut Linker<Wasi>) -> Result<()> {
 	})?;
 	// getcwd(buf, len, res): puts the current dir at buf & its length at res. ERANGE when it's longer than len
 	l.func_wrap(m, "getcwd", |mut c: Caller<Wasi>, p: i32, n: i32, res: i32| {
-		let d = c.data().cwd.to_string_lossy().into_owned().into_bytes();
+		let d = c.data().cwd.as_os_str().as_bytes().to_vec();
 		if d.len() > n as usize {
 			return Ok(68);
 		}
@@ -1218,7 +1218,7 @@ fn waxos(l: &mut Linker<Wasi>) -> Result<()> {
 
 // The path text at (p, n), as a path from the current dir
 fn wpath(c: &mut Caller<Wasi>, p: i32, n: i32) -> Result<PathBuf> {
-	let a = String::from_utf8_lossy(&bytes(c, p, n)?).into_owned();
+	let a = OsString::from_vec(bytes(c, p, n)?);
 	Ok(c.data().cwd.join(a))
 }
 
@@ -1433,33 +1433,33 @@ fn link(mut s: impl AsContextMut<Data = Wasi>, module: &Module, rt: Option<Insta
 // The program file for a command name: $WAXBIN/NAME or NAME.wasm.
 // A path with a / is tried as is (from dir cwd), then with .wasm
 // With $WAXBIN set, /bin/NAME is $WAXBIN/NAME, so #!/bin/awk scripts run on Linux too
-pub fn find(name: &str, cwd: &std::path::Path) -> Option<PathBuf> {
-	let p = match name.strip_prefix("/bin/") {
-		Some(n) if std::env::var_os("WAXBIN").is_some() => crate::bin().join(n),
-		_ if name.contains('/') => cwd.join(name),
+pub fn find(name: &OsStr, cwd: &std::path::Path) -> Option<PathBuf> {
+	let p = match name.as_bytes().strip_prefix(b"/bin/") {
+		Some(n) if std::env::var_os("WAXBIN").is_some() => crate::bin().join(OsStr::from_bytes(n)),
+		_ if name.as_bytes().contains(&b'/') => cwd.join(name),
 		_ => crate::bin().join(name),
 	};
 	if p.is_file() {
 		return Some(p);
 	}
-	let name = p.file_name()?.to_string_lossy().into_owned();
-	let p = p.with_file_name(format!("{name}.wasm"));
+	let mut name = p.file_name()?.to_os_string();
+	name.push(".wasm");
+	let p = p.with_file_name(name);
 	p.is_file().then_some(p)
 }
 
 // For a script starting "#!interp arg", the command that runs it: interp [arg] file args..
-fn script(file: &PathBuf, text: &[u8], args: &[String]) -> Option<Vec<String>> {
+fn script(file: &PathBuf, text: &[u8], args: &[OsString]) -> Option<Vec<OsString>> {
 	let line = text.strip_prefix(b"#!")?;
-	let line = String::from_utf8_lossy(&line[..line.iter().position(|&c| c == b'\n').unwrap_or(line.len())]).into_owned();
-	let line = line.trim();
+	let line = line[..line.iter().position(|&c| c == b'\n').unwrap_or(line.len())].trim_ascii();
 	// as on Linux, all after the interpreter is one arg
-	let (interp, arg) = match line.split_once([' ', '\t']) {
-		Some((i, a)) => (i, Some(a.trim())),
-		None => (line, None),
-	};
-	let mut v = vec![interp.to_string()];
-	v.extend(arg.filter(|a| !a.is_empty()).map(String::from));
-	v.push(file.to_string_lossy().into_owned());
+	let (interp, arg) = line.split_at(line.iter().position(|&c| c == b' ' || c == b'\t').unwrap_or(line.len()));
+	let arg = arg.trim_ascii();
+	let mut v = vec![OsStr::from_bytes(interp).to_os_string()];
+	if !arg.is_empty() {
+		v.push(OsStr::from_bytes(arg).to_os_string());
+	}
+	v.push(file.clone().into_os_string());
 	v.extend(args[1..].iter().cloned());
 	Some(v)
 }
@@ -1467,16 +1467,16 @@ fn script(file: &PathBuf, text: &[u8], args: &[String]) -> Option<Vec<String>> {
 // How a program ended: with this status, or by exec, with what to run in its place
 pub enum End {
 	Exit(i32),
-	Exec(Vec<String>, Ctx),
+	Exec(Vec<OsString>, Ctx),
 }
 
 // Runs a program to its end
-pub fn run(engine: &Engine, file: &PathBuf, args: &[String], cx: Ctx) -> Result<End> {
+pub fn run(engine: &Engine, file: &PathBuf, args: &[OsString], cx: Ctx) -> Result<End> {
 	let text = std::fs::read(file)?;
 	if let Some(args) = script(file, &text, args) {
 		// a script's interpreter can't be a script, so this ends
 		let Some(f) = find(&args[0], &cx.cwd).filter(|f| std::fs::read(f).is_ok_and(|t| !t.starts_with(b"#!"))) else {
-			crate::proc::say(&cx.fds, &format!("{}: bad interpreter {}", file.display(), args[0]));
+			crate::proc::say(&cx.fds, &format!("{}: bad interpreter {}", file.display(), args[0].display()));
 			return Ok(End::Exit(126));
 		};
 		return run(engine, &f, &args, cx);
@@ -1484,7 +1484,7 @@ pub fn run(engine: &Engine, file: &PathBuf, args: &[String], cx: Ctx) -> Result<
 	let module = match compile(engine, &text) {
 		Ok(m) => m,
 		Err(e) => {
-			crate::proc::say(&cx.fds, &format!("{}: {e:?}", args[0]));
+			crate::proc::say(&cx.fds, &format!("{}: {e:?}", args[0].display()));
 			return Ok(End::Exit(1));
 		}
 	};
@@ -1525,7 +1525,7 @@ pub fn run(engine: &Engine, file: &PathBuf, args: &[String], cx: Ctx) -> Result<
 		Err(e) => match e.downcast_ref::<Exit>() {
 			Some(Exit(c)) => *c,
 			None => {
-				crate::proc::say(&store.data().fds, &format!("{}: {e:?}", args[0]));
+				crate::proc::say(&store.data().fds, &format!("{}: {e:?}", args[0].display()));
 				1
 			}
 		},

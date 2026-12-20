@@ -1,5 +1,6 @@
 # c: compiles a part of C to .w0, the part of .wa that boot/'s w0 reads. It's only meant to build the
 # first c17, which then builds itself. All files are compiled as one program, & only what _start needs is written.
+# Functions that are declared but not defined are imported from "env", for ld to link with .wa code
 #   LC_ALL=C awk -f c.awk INCLUDEDIR FILE.c .. >OUT.w0
 # Left out: bit-fields, variable length arrays, setjmp, _Generic, functions with no prototype, #if of more than a number
 # or name, & goto but to a label further down, in a block the goto is in. There are few checks, as c17 does them all.
@@ -1258,7 +1259,7 @@ function global(n, t, s, v) {
 		v = bind(n, "g", t, s)
 	}
 	if (IMP != "") { IMPORT[s] = IMP; GTYPE[s] = t }
-	if (t ~ /^F/) return s
+	if (t ~ /^F/) { PROTO[s] = t; return s }
 	if (eat("=")) {
 		if (t ~ /^a:/) VT[v] = t = "a" count(t) ":" elem(t)
 		GSIZE[s] = size(t)
@@ -1564,17 +1565,21 @@ function finish(i, j, s, at, a, d, n, g, p, c, bad) {
 		if (s ~ /^&/) continue
 		if (s in GSIZE) { AT[s] = at; at = floor((at + GSIZE[s] + 15) / 16) * 16 }
 		else if (s in GDEF || s in IMPORT) AT[s] = ++n
+		else if (s in PROTO) { IMPORT[s] = "\"env\" \"" s "\""; GTYPE[s] = PROTO[s]; AT[s] = ++n }
 		else if (s != "__heap_base") { print "c: " s " isn't defined" >"/dev/stderr"; bad = 1 }
 	}
 	if (bad) exit 1
-	AT["__heap_base"] = at
 	for (i = 0; i < nlive; i++) if ((s = LIST[i]) in IMPORT) print "import func " s " " IMPORT[s] sigwa(sigof(id(GTYPE[s])))
 	print "memory x.mem " floor(at / 65536) + 2
 	print "export x.mem \"memory\""
 	print "export _start"
+	# ld knows these 2 by their order
 	print "global x.sp mut i32 = " STACK " end"
+	print "global at.__heap_base i32 = " at " end"
 	for (i = 0; i < nlive; i++) if ((s = LIST[i]) in AT) print "const at." s " " AT[s]
 	for (i = 0; i < nlive; i++) if ((s = LIST[i]) in GDEF && !(s in IMPORT)) print GDEF[s]
+	# for ld
+	for (i = 0; i < nlive; i++) if ((s = LIST[i]) in GDEF && !(s in IMPORT) && s !~ /[.]/ && s != "_start") print "export " s
 	# a call through a pointer looks for the function with that number
 	for (i = 0; i < nlive; i++) if ((g = LIST[i]) ~ /^&/) {
 		g = substr(g, 2)

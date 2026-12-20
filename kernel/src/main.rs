@@ -152,7 +152,7 @@ extern "C" fn kmain(info: u32) -> ! {
 	};
 	sys::init(fs, opts.split(' ').any(|w| w == "strace"));
 	task::init();
-	let Some(img) = sys::image("/waxhost") else {
+	let Some(img) = sys::image(b"/waxhost") else {
 		kprintln!("waxos: no /waxhost in the initrd");
 		exit(1)
 	};

@@ -129,7 +129,7 @@ static void lib(char *l, char **dirs, int n) {
 		char *path = fmt("%s/lib%s.a", dirs[i], l);
 		int len;
 		char *d = readall(path, &len);
-		if (d) { addfile(path, d, len); return; }
+		if (d) { linkadd(path, d, len); return; }
 	}
 	fail("there's no library %s", l);
 }
@@ -178,12 +178,11 @@ int main(int argc, char **argv) {
 		if (k > 1) fail("-c with -o takes one file");
 	}
 	// what libc needs is looked for even when nothing else does
-	static Symb start = { .name = "_start", .from = "c17" };
 	// libc comes last, & main can be in a library before it, as with -l y
-	static Symb mainsym = { .name = "__main", .from = "c17" };
-	static Symb *starts[] = { &start, &mainsym };
-	static Unit first = { starts, 2, 2 };
-	if (!c && !pp) addunit(&first, "c17");
+	if (!c && !pp) {
+		linkneed("_start");
+		linkneed("__main");
+	}
 	for (int i = 0; i < n; i++) {
 		char *s = a[i].s;
 		if (a[i].kind == 'l') { if (!c && !pp) lib(s, libdirs, nlib); continue; }
@@ -193,7 +192,7 @@ int main(int argc, char **argv) {
 			int len;
 			char *d = readall(s, &len);
 			if (!d) fail("%s: can't read it", s);
-			addfile(s, d, len);
+			linkadd(s, d, len);
 			continue;
 		}
 		ppinit();
@@ -211,6 +210,7 @@ int main(int argc, char **argv) {
 		}
 		Unit *u = mk(sizeof *u);
 		parse(t, u);
+		Buf b = object(u);
 		if (c) {
 			char *o = (char *)outname;
 			if (!o) {
@@ -218,13 +218,15 @@ int main(int argc, char **argv) {
 				b = b ? b + 1 : s;
 				o = fmt("%.*s.o", (int)strlen(b) - 2, b);
 			}
-			writeobj(u, o);
-		} else addunit(u, s);
+			writefile(o, b.p, b.n);
+		} else linkadd(s, b.p, b.n);
 	}
 	if (c || pp) return 0;
 	lib("c", libdirs, nlib);
 	const char *o = outname ? outname : "a.out";
-	linkall(o, strip);
+	int len;
+	void *prog = linkall(strip, &len);
+	writefile(o, prog, len);
 	mode_t m = umask(0);
 	umask(m);
 	if (chmod(o, 0777 & ~m)) fail("%s: can't make it executable", o);

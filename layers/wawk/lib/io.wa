@@ -1,0 +1,151 @@
+# Output & errors
+
+# out & outlen are the buffer of cur, the stream being written to, & outfd its fd.
+# stdout's & stderr's streams aren't in file.wa's table
+global out mut ?bytes
+global outlen mut i32
+global outfd mut i32
+global cur mut ?strm
+global sout mut ?strm
+global serr mut ?strm
+
+func mkout name:?bytes kind:i32 fd:i32 -> &strm
+	name kind fd 4096 array.new_default bytes 0 0 0 0 ref.null ints -1 0 0 struct.new strm
+end
+
+# writes go to s from now on. stderr is written out each time it's left
+func useout s:&strm
+	cur s ref.eq if return end
+	outfd 2 i32.eq if flush end
+	cur outlen struct.set strm len
+	s =cur
+	s.buf =out
+	s.len =outlen
+	s.fd =outfd
+end
+
+func flush
+	outlen i32.eqz if return end
+	out heap outlen tomem
+	outfd heap outlen write
+	0 =outlen
+end
+
+func putc c:i32
+	outlen out array.len i32.ge_s if flush end
+	out outlen c array.set bytes
+	inc outlen
+end
+
+# copies s[i..n) to out, as much as fits each time, flushing when it's full
+func putrange s:?bytes i:i32 n:i32
+	local k:i32
+	while i n i32.lt_s do
+		outlen out array.len i32.ge_s if flush end
+		out array.len outlen i32.sub =k
+		n i i32.sub k i32.lt_s if n i i32.sub =k end
+		out outlen s i k array.copy bytes bytes
+		outlen k i32.add =outlen
+		i k i32.add =i
+	end
+end
+
+func puts s:?bytes
+	s 0 s array.len putrange
+end
+
+func putint n:i32
+	n 0 i32.lt_s if
+		'-' putc
+		0 n i32.sub =n
+	end
+	n 10 i32.ge_u if n 10 i32.div_u putint end
+	n 10 i32.rem_u '0' i32.add putc
+end
+
+# s in quotes, with " \ newline & tab escaped
+func putquoted s:?bytes
+	local i:i32 c:i32
+	'"' putc
+	for i s array.len do
+		s i array.get_u bytes =c
+		oneof c { '"' '\\' } if '\\' putc end
+		c '\n' i32.eq if '\\' putc 'n' =c end
+		c '\t' i32.eq if '\\' putc 't' =c end
+		c putc
+	end
+	'"' putc
+end
+
+# where word k of a space separated table starts
+func wordat tab:?bytes k:i32 -> i32
+	local i:i32
+	while k do
+		tab i array.get_u bytes ' ' i32.eq if dec k end
+		inc i
+	end
+	i
+end
+
+func putword tab:?bytes k:i32
+	local i:i32 c:i32
+	tab k wordat =i
+	block $done
+		loop $l
+			i tab array.len i32.ge_s br_if $done
+			tab i array.get_u bytes =c
+			c ' ' i32.eq br_if $done
+			c putc
+			inc i
+			br $l
+		end
+	end
+end
+
+# Errors go to stderr, then end the program
+func errbegin
+	sout ref.as_non_null useout
+	flush
+	serr ref.as_non_null useout
+	say "wawk: "
+end
+func errend
+	'\n' putc
+	flush
+	sout ref.as_non_null useout
+	fail
+end
+
+func synerr msg:?bytes
+	errbegin
+	say "syntax error at source line "
+	tokline putint
+	say ": "
+	msg puts
+	errend
+end
+
+func unexpected
+	errbegin
+	say "syntax error at source line "
+	tokline putint
+	say ": unexpected "
+	toknames tok putword
+	oneof tok { T_NAME T_FUNC_NAME T_BUILTIN T_NUMBER } if
+		' ' putc
+		tokstr puts
+	end
+	is T_STRING if
+		' ' putc
+		tokstr putquoted
+	end
+	errend
+end
+
+macro lexfail s { strlit bytes @s synerr }
+
+func runerr msg:?bytes
+	errbegin
+	msg puts
+	errend
+end

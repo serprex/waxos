@@ -5,7 +5,6 @@
 use crate::data::Data;
 use crate::fs::{FIFO_SIZE, Fifo, MAX_INODES, ENOSPC, EEXIST, EINVAL, EISDIR, ELOOP, ENOENT, ENOTDIR, EPERM, Dev, Fs, Node, S_IFIFO, S_IFREG, now};
 use crate::{kprintln, mem, serial, task, time};
-use alloc::string::String;
 use alloc::vec::Vec;
 use core::arch::{asm, global_asm};
 
@@ -107,7 +106,7 @@ struct Sys {
 	fs: Fs,
 	fds: Vec<Option<Fd>>,
 	cwd: usize,
-	cwd_path: String,
+	cwd_path: Vec<u8>,
 	strace: bool,
 	rand: u64,
 	warned: [bool; 512],
@@ -145,7 +144,7 @@ pub fn init(fs: Fs, strace: bool) {
 			fs,
 			fds: alloc::vec![Some(Fd::Con), Some(Fd::Con), Some(Fd::Con)],
 			cwd: 0,
-			cwd_path: "/".into(),
+			cwd_path: b"/".into(),
 			strace,
 			rand: time::rdtsc() | 1,
 			warned: [false; 512],
@@ -161,7 +160,7 @@ pub fn init(fs: Fs, strace: bool) {
 }
 
 // A copy of the file at path, in pages of its own from mem::alloc
-pub fn image(path: &str) -> Option<&'static [u8]> {
+pub fn image(path: &[u8]) -> Option<&'static [u8]> {
 	let s = sys();
 	let ino = s.fs.lookup(0, path).ok()?;
 	match s.fs.node(ino) {
@@ -175,12 +174,11 @@ pub fn image(path: &str) -> Option<&'static [u8]> {
 }
 
 // A C string from the program
-unsafe fn cstr<'a>(p: usize) -> Result<&'a str, isize> {
+unsafe fn cstr<'a>(p: usize) -> Result<&'a [u8], isize> {
 	if p == 0 {
 		return Err(EFAULT);
 	}
-	let s = unsafe { core::ffi::CStr::from_ptr(p as *const core::ffi::c_char) };
-	s.to_str().map_err(|_| EINVAL)
+	Ok(unsafe { core::ffi::CStr::from_ptr(p as *const core::ffi::c_char) }.to_bytes())
 }
 
 unsafe fn buf<'a>(p: usize, n: usize) -> &'a mut [u8] {
@@ -293,8 +291,8 @@ impl Sys {
 	}
 
 	// The directory a relative path starts from
-	fn base(&mut self, dirfd: usize, path: &str) -> Result<usize, isize> {
-		if path.starts_with('/') || dirfd as isize == AT_FDCWD {
+	fn base(&mut self, dirfd: usize, path: &[u8]) -> Result<usize, isize> {
+		if path.starts_with(b"/") || dirfd as isize == AT_FDCWD {
 			return Ok(self.cwd);
 		}
 		match self.fd(dirfd)? {
@@ -389,14 +387,14 @@ impl Sys {
 		Ok(n)
 	}
 
-	fn open(&mut self, dirfd: usize, path: &str, flags: usize, mode: usize) -> Result<usize, isize> {
+	fn open(&mut self, dirfd: usize, path: &[u8], flags: usize, mode: usize) -> Result<usize, isize> {
 		const O_CREAT: usize = 0x40;
 		const O_EXCL: usize = 0x80;
 		const O_TRUNC: usize = 0x200;
 		const O_APPEND: usize = 0x400;
 		const O_DIRECTORY: usize = 0x10000;
 		const O_NOFOLLOW: usize = 0x20000;
-		if path == "/dev/stdin" || path == "/dev/stdout" || path == "/dev/stderr" {
+		if path == b"/dev/stdin" || path == b"/dev/stdout" || path == b"/dev/stderr" {
 			return Ok(self.newfd(Fd::Con, 0));
 		}
 		let base = self.base(dirfd, path)?;
@@ -502,10 +500,10 @@ impl Sys {
 		let Fd::Dir { ino, pos } = *self.fd(fd)? else { return Err(ENOTDIR) };
 		let up = self.fs.inode(ino).parent;
 		let Node::Dir(d) = self.fs.node(ino) else { return Err(ENOTDIR) };
-		let names = [(".", ino), ("..", up)].into_iter().chain(d.iter().map(|(k, v)| (k.as_str(), *v)));
+		let names = [(&b"."[..], ino), (b"..", up)].into_iter().chain(d.iter().map(|(k, v)| (&k[..], *v)));
 		let mut at = 0;
 		let mut done = 0;
-		let entries: Vec<(String, usize)> = names.skip(pos).map(|(n, i)| (n.into(), i)).collect();
+		let entries: Vec<(Vec<u8>, usize)> = names.skip(pos).map(|(n, i)| (n.into(), i)).collect();
 		for (name, i) in entries {
 			let len = (19 + name.len() + 1).div_ceil(8) * 8;
 			if at + len > out.len() {
@@ -524,7 +522,7 @@ impl Sys {
 			e[8..16].copy_from_slice(&((pos + done + 1) as u64).to_le_bytes());
 			e[16..18].copy_from_slice(&(len as u16).to_le_bytes());
 			e[18] = ty;
-			e[19..19 + name.len()].copy_from_slice(name.as_bytes());
+			e[19..19 + name.len()].copy_from_slice(&name);
 			at += len;
 			done += 1;
 		}
@@ -565,31 +563,22 @@ impl Sys {
 		Ok(at)
 	}
 
-	fn path_of(&self, path: &str) -> String {
-		let mut parts: Vec<&str> = Vec::new();
-		let joined;
-		let full = if path.starts_with('/') {
-			path
-		} else {
-			joined = alloc::format!("{}/{}", self.cwd_path, path);
-			&joined
-		};
-		for p in full.split('/') {
+	// path made whole from the current dir, with . & .. taken out
+	fn path_of(&self, path: &[u8]) -> Vec<u8> {
+		let start: &[u8] = if path.starts_with(b"/") { b"" } else { &self.cwd_path };
+		let mut s = Vec::new();
+		for p in start.split(|&c| c == b'/').chain(path.split(|&c| c == b'/')) {
 			match p {
-				"" | "." => {}
-				".." => {
-					parts.pop();
+				b"" | b"." => {}
+				b".." => s.truncate(s.iter().rposition(|&c| c == b'/').unwrap_or(0)),
+				p => {
+					s.push(b'/');
+					s.extend_from_slice(p);
 				}
-				p => parts.push(p),
 			}
 		}
-		let mut s = String::new();
-		for p in parts {
-			s.push('/');
-			s.push_str(p);
-		}
 		if s.is_empty() {
-			s.push('/');
+			s.push(b'/');
 		}
 		s
 	}
@@ -778,7 +767,7 @@ impl Sys {
 					self.truncate(ino, a[1])
 				}
 				79 => {
-					let p = self.cwd_path.as_bytes();
+					let p = &self.cwd_path;
 					if p.len() + 1 > a[1] {
 						return Err(ERANGE);
 					}
@@ -951,7 +940,7 @@ impl Sys {
 	}
 
 	// The inode path names from dirfd, following a symlink at its end if follow
-	fn at(&mut self, dirfd: usize, path: &str, follow: bool) -> Result<usize, isize> {
+	fn at(&mut self, dirfd: usize, path: &[u8], follow: bool) -> Result<usize, isize> {
 		let base = self.base(dirfd, path)?;
 		self.fs.lookup_at(base, path, follow)
 	}
@@ -1048,11 +1037,11 @@ impl Sys {
 		}
 	}
 
-	fn readlink(&mut self, dirfd: usize, path: &str, out: &mut [u8]) -> Result<usize, isize> {
+	fn readlink(&mut self, dirfd: usize, path: &[u8], out: &mut [u8]) -> Result<usize, isize> {
 		let ino = self.at(dirfd, path, false)?;
 		let Node::Link(t) = self.fs.node(ino) else { return Err(EINVAL) };
 		let n = t.len().min(out.len());
-		out[..n].copy_from_slice(&t.as_bytes()[..n]);
+		out[..n].copy_from_slice(&t[..n]);
 		Ok(n)
 	}
 
@@ -1092,7 +1081,7 @@ impl Sys {
 	}
 
 	// makes a fifo, a regular file or one of the devices we have
-	fn mknod(&mut self, dirfd: usize, path: &str, mode: usize, rdev: usize) -> Result<usize, isize> {
+	fn mknod(&mut self, dirfd: usize, path: &[u8], mode: usize, rdev: usize) -> Result<usize, isize> {
 		let base = self.base(dirfd, path)?;
 		let node = match mode as u32 & 0o170000 {
 			S_IFIFO => Node::Fifo(Fifo::default()),

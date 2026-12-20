@@ -1,0 +1,96 @@
+# the posix layer's regexes, for regex.c
+object
+include "../../posix/lib/bre.wa"
+include "../../base/ere.wa"
+
+# n bytes from malloc, & back. When there are none it doesn't return
+import func more "env" "__re_more" n:i32 -> i32
+import func free "env" "free" p:i32
+
+# Memory is in blocks from more: 0 the one before, 4 its end, then from 16 what alloc gave. heap can be set back to
+# any place alloc was at, so blocks newer than the one it's in aren't in use then.
+# A regex keeps its blocks. rexec's first stays for the next time
+global heap mut i32
+global block_ mut i32
+global execblock mut i32
+
+func alloc n:i32 -> i32
+	local p:i32 b:i32
+	n 7 i32.add -8 i32.and =n
+	loop $l
+		block_ i32.eqz if n 4096 grow end
+		block_ i32.load offset=4 =b
+		heap block_ 16 i32.add i32.lt_u heap b i32.gt_u i32.or if pop br $l end
+		n b heap i32.sub i32.gt_u if
+			# each is twice as large as the last
+			n b block_ i32.sub 1 i32.shl grow
+			br $l
+		end
+	end
+	heap =p
+	p n i32.add =heap
+	p 0 n memory.fill
+	p
+end
+func pop
+	local b:i32
+	block_ =b
+	b i32.load =block_
+	b free
+end
+func grow n:i32 size:i32
+	local b:i32
+	n 16 i32.add size re_max =size
+	size more =b
+	b block_ i32.store
+	b b size i32.add i32.store offset=4
+	b =block_
+	b 16 i32.add =heap
+end
+
+# what's wrong, as a REG_ number
+func code -> i32
+	reerr e_recoll i32.eq if 3 return end
+	reerr e_reclass i32.eq if 4 return end
+	reerr e_reslash i32.eq if 5 return end
+	reerr e_reref i32.eq if 6 return end
+	reerr e_rebrack i32.eq if 7 return end
+	reerr e_reparen i32.eq if 8 return end
+	reerr e_rebrace i32.eq if 10 return end
+	reerr e_rerange i32.eq if 11 return end
+	reerr e_rebig i32.eq if 12 return end
+	reerr e_rerep i32.eq if 13 return end
+	2
+end
+
+# Compiles p. Puts its groups, the regex & its blocks at res. Gives 0, or what's wrong
+func comp res:i32 p:i32 flags:i32 ext:i32 -> i32
+	local r:i32
+	0 =block_
+	ext if -> i32 p flags ere else p flags bre end =r
+	r i32.eqz if drop_ code return end
+	res r regroups i32.store
+	res r i32.store offset=4
+	res block_ i32.store offset=8
+	0
+end
+# frees what comp has so far, when there's no more memory
+func drop_ while block_ do pop end end
+func freeblocks b:i32 b =block_ drop_ end
+
+func run r:i32 s:i32 flags:i32 -> i32
+	local ok:i32
+	execblock =block_
+	block_ i32.eqz if 0 4096 grow block_ =execblock end
+	block_ 16 i32.add =heap
+	r s s strlen 0 flags rexec =ok
+	while block_ execblock i32.ne do pop end
+	ok
+end
+
+export comp "__re_comp"
+export drop_ "__re_drop"
+export freeblocks "__re_free"
+export run "__re_run"
+export regstart "__re_start"
+export regend "__re_end"

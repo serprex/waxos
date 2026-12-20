@@ -1,228 +1,11 @@
-// Reads & writes .o & .a files, & joins them into a program.
-// Our .o: "waxobj2\n", how many symbols, then each symbol with its code or data & what to fill in there.
-// Numbers are as wasm has them; a text has its length in front. .a files are as everywhere.
-// Only what _start needs gets in the program. Its memory: the stack, 1 MiB, then data, then what malloc takes.
-// The stack grows down, so one that's too deep goes past 0, which traps
+// Writes objects. ../ld/link.wa has what's in them, & links them
 #include "c17.h"
-
-enum { STACK = 1 << 20 };
 
 static void puts1(Buf *b, const char *s) {
 	if (!s) s = "";
 	uleb(b, strlen(s));
 	putn(b, s, strlen(s));
 }
-
-void writeobj(Unit *u, const char *path) {
-	Buf b = {0};
-	putn(&b, "waxobj2\n", 8);
-	uleb(&b, u->n);
-	for (int i = 0; i < u->n; i++) u->s[i]->idx = i;
-	for (int i = 0; i < u->n; i++) {
-		Symb *s = u->s[i];
-		put1(&b, s->kind);
-		put1(&b, s->local | s->weak << 1);
-		puts1(&b, s->name);
-		puts1(&b, s->sig);
-		puts1(&b, s->mod);
-		puts1(&b, s->field);
-		uleb(&b, s->size);
-		uleb(&b, s->align);
-		uleb(&b, s->inl);
-		uleb(&b, s->code.n);
-		if (s->code.n) putn(&b, s->code.p, s->code.n);
-		uleb(&b, s->nrel);
-		for (int j = 0; j < s->nrel; j++) {
-			Rel *r = &s->rel[j];
-			uleb(&b, r->off);
-			put1(&b, r->kind);
-			sleb(&b, r->add);
-			uleb(&b, r->to ? r->to->idx + 1 : 0);
-			puts1(&b, r->sig);
-		}
-	}
-	FILE *f = fopen(path, "wb");
-	if (!f || fwrite(b.p, 1, b.n, f) != (size_t)b.n || fclose(f)) fail("%s: can't write it", path);
-}
-
-static const unsigned char *rp, *re;
-static const char *rname;
-
-static u64 ru(void) {
-	u64 v = 0;
-	for (int s = 0;; s += 7) {
-		if (rp >= re || s > 63) fail("%s: this file is damaged", rname);
-		v |= (u64)(*rp & 127) << s;
-		if (!(*rp++ & 128)) return v;
-	}
-}
-static i64 rs(void) {
-	i64 v = 0;
-	int s = 0, c;
-	do {
-		if (rp >= re || s > 63) fail("%s: this file is damaged", rname);
-		c = *rp++;
-		v |= (u64)(c & 127) << s;
-		s += 7;
-	} while (c & 128);
-	return s < 64 && c & 64 ? (i64)(v | -1ull << s) : v;
-}
-static const unsigned char *rbytes(int n) {
-	if (n < 0 || n > re - rp) fail("%s: this file is damaged", rname);
-	rp += n;
-	return rp - n;
-}
-static char *rstr(void) {
-	int n = ru();
-	const unsigned char *p = rbytes(n);
-	return n ? intern((const char *)p, n)->s : NULL;
-}
-
-static bool isobj(const char *d, int n) { return n >= 8 && !memcmp(d, "waxobj2\n", 8); }
-
-static Unit *readobj(const char *d, int len, const char *from) {
-	rp = (const unsigned char *)d + 8;
-	re = (const unsigned char *)d + len;
-	rname = from;
-	Unit *u = mk(sizeof *u);
-	u->n = ru();
-	if (u->n < 0 || u->n > len) fail("%s: this file is damaged", from);
-	u->s = mk((u->n + 1) * sizeof *u->s);
-	for (int i = 0; i < u->n; i++) u->s[i] = mk(sizeof **u->s);
-	for (int i = 0; i < u->n; i++) {
-		Symb *s = u->s[i];
-		s->kind = *rbytes(1);
-		int f = *rbytes(1);
-		s->local = f & 1;
-		s->weak = f >> 1 & 1;
-		s->name = rstr();
-		s->sig = rstr();
-		s->mod = rstr();
-		s->field = rstr();
-		s->size = ru();
-		s->align = ru();
-		s->inl = ru();
-		s->code.n = ru();
-		s->code.p = (unsigned char *)rbytes(s->code.n);
-		if (s->inl < 0 || s->inl > s->code.n) fail("%s: this file is damaged", from);
-		s->nrel = ru();
-		s->rel = mk((s->nrel + 1) * sizeof *s->rel);
-		for (int j = 0; j < s->nrel; j++) {
-			Rel *r = &s->rel[j];
-			r->off = ru();
-			r->kind = *rbytes(1);
-			r->add = rs();
-			unsigned t = ru();
-			if (t > (unsigned)u->n) fail("%s: this file is damaged", from);
-			r->to = t ? u->s[t - 1] : NULL;
-			r->sig = rstr();
-		}
-	}
-	return u;
-}
-
-// Global symbols by name
-static Symb *table[4096];
-
-static Symb **slot(const char *n) {
-	unsigned h = 5381;
-	for (const char *p = n; *p; p++) h = h * 33 + (unsigned char)*p;
-	Symb **s = &table[h & 4095];
-	while (*s && strcmp((*s)->name, n)) s = &(*s)->hnext;
-	return s;
-}
-
-static Symb **all;
-static int nall, call;
-
-void addunit(Unit *u, const char *from) {
-	for (int i = 0; i < u->n; i++) {
-		Symb *s = u->s[i];
-		s->from = (char *)from;
-		if (s->local && s->kind != S_UNDEF) continue;
-		if (s->local) fail("%s: %s is static but isn't defined", from, s->name);
-		Symb **p = slot(s->name), *o = *p;
-		if (o) {
-			if (s->kind == S_UNDEF) continue;
-			if (o->kind != S_UNDEF) {
-				if (s->weak || s->kind == S_IMPORT) continue;
-				if (!o->weak) fail("%s is defined in both %s & %s", s->name, o->from, from);
-			}
-			s->hnext = o->hnext;
-			o->hnext = NULL;
-		}
-		*p = s;
-	}
-}
-
-static bool wanted(Unit *u) {
-	for (int i = 0; i < u->n; i++) {
-		Symb *s = u->s[i];
-		if (s->local || s->kind == S_UNDEF) continue;
-		Symb *o = *slot(s->name);
-		if (o && o->kind == S_UNDEF) return true;
-	}
-	return false;
-}
-
-// Adds a .o, or the parts of a .a that define what's missing so far
-void addfile(const char *path, char *d, int len) {
-	if (isobj(d, len)) { addunit(readobj(d, len, path), path); return; }
-	if (len < 8 || memcmp(d, "!<arch>\n", 8)) fail("%s: it isn't a .c, .o or .a file", path);
-	Unit **u = NULL;
-	int n = 0, cap = 0;
-	for (int at = 8; at + 60 <= len;) {
-		char num[11] = {0};
-		memcpy(num, d + at + 48, 10);
-		int sz = atoi(num);
-		at += 60;
-		if (sz < 0 || sz > len - at) fail("%s: this file is damaged", path);
-		if (isobj(d + at, sz)) {
-			if (n == cap) u = realloc(u, (cap = cap ? cap * 2 : 64) * sizeof *u);
-			if (!u) fail("out of memory");
-			u[n++] = readobj(d + at, sz, path);
-		}
-		at += sz + (sz & 1);
-	}
-	for (bool more = true; more;) {
-		more = false;
-		for (int i = 0; i < n; i++)
-			if (u[i] && wanted(u[i])) {
-				addunit(u[i], path);
-				u[i] = NULL;
-				more = true;
-			}
-	}
-	free(u);
-}
-
-static int missing;
-
-static Symb *def(Symb *s) {
-	if (s->local) return s;
-	return *slot(s->name);
-}
-
-static void use(Symb *s) {
-	if (s->live) return;
-	s->live = true;
-	if (nall == call) all = realloc(all, (call = call ? call * 2 : 256) * sizeof *all);
-	if (!all) fail("out of memory");
-	all[nall++] = s;
-}
-
-static char **types;
-static int ntypes, ctypes;
-
-static int typeidx(const char *sig) {
-	for (int i = 0; i < ntypes; i++)
-		if (!strcmp(types[i], sig)) return i;
-	if (ntypes == ctypes) types = realloc(types, (ctypes = ctypes ? ctypes * 2 : 64) * sizeof *types);
-	if (!types) fail("out of memory");
-	types[ntypes] = (char *)sig;
-	return ntypes++;
-}
-
 static void section(Buf *o, int id, Buf *b) {
 	put1(o, id);
 	uleb(o, b->n);
@@ -230,260 +13,279 @@ static void section(Buf *o, int id, Buf *b) {
 	b->n = 0;
 }
 
-static const char *const heap = "__heap_base";
-
-// Reads the types of s's locals. Gives where its code starts, with *runs of them & *n locals
-static int locals(Symb *s, int *runs, int *n) {
-	rp = s->code.p;
-	re = rp + s->code.n;
-	rname = s->from;
-	*runs = ru();
-	*n = 0;
-	for (int i = 0; i < *runs; i++) {
-		*n += ru();
-		rbytes(1);
+// Func types by number
+static char **types;
+static int ntypes, ctypes;
+static int typeidx(char *sig) {
+	for (int i = 0; i < ntypes; i++)
+		if (types[i] == sig || !strcmp(types[i], sig)) return i;
+	if (ntypes == ctypes) {
+		types = realloc(types, (ctypes = ctypes ? ctypes * 2 : 64) * sizeof *types);
+		if (!types) fail("out of memory");
 	}
-	return rp - s->code.p;
+	types[ntypes] = sig;
+	return ntypes++;
 }
-
-// Puts t's code in b in place of a call. Its args are on the stack. If it takes them in order, once each, they stay
-// there. Else they go in new locals from base on, whose types are in more. Calls in the same function share those
-static void inlined(Buf *b, Symb *t, Buf *more, int base) {
-	int runs, nl, np = strchr(t->sig, '>') - t->sig, k = 0;
-	int at = locals(t, &runs, &nl);
-	while (k < np && k < t->nrel && t->rel[k].add == k && t->rel[k].off == at + k + 1) k++;
-	if (k == np && t->nrel == np) {
-		putn(b, t->code.p + at + np, t->inl - at - np);
-		return;
-	}
-	int *to = mk((np + 1) * sizeof *to);
-	for (int i = 0; i < np; i++) {
-		// the next one of its type that an earlier param doesn't have
-		int l = 0;
-		for (int j = 0; j < i; j++)
-			if (t->sig[j] == t->sig[i]) l = to[j] + 1;
-		while (l < more->n && more->p[l] != t->sig[i]) l++;
-		if (l == more->n) put1(more, t->sig[i]);
-		to[i] = l;
-	}
-	for (int i = np - 1; i >= 0; i--) {
-		// the first is often what it starts with
-		bool tee = !i && k;
-		put1(b, tee ? 0x22 : 0x21);
-		uleb(b, base + to[i]);
-	}
-	if (k) at++;
-	for (int i = k > 0; i < t->nrel; i++) {
-		putn(b, t->code.p + at, t->rel[i].off - at);
-		at = t->rel[i].off;
-		uleb(b, base + to[t->rel[i].add]);
-	}
-	putn(b, t->code.p + at, t->inl - at);
-}
-
 static int valtype(int c) { return c == 'i' ? 0x7f : c == 'l' ? 0x7e : c == 'f' ? 0x7d : 0x7c; }
 
-static void code(Buf *o, Symb *s) {
-	Buf b = {0}, more = {0}, head = {0};
-	int runs, nl;
-	int start = locals(s, &runs, &nl), at = start;
-	nl += strchr(s->sig, '>') - s->sig;
-	for (int i = 0; i < s->nrel; i++) {
-		Rel *r = &s->rel[i];
-		if (r->off > s->code.n || r->off < at) fail("%s: this file is damaged", s->from);
-		putn(&b, s->code.p + at, r->off - at);
-		at = r->off;
-		Symb *t = r->to ? def(r->to) : NULL;
-		switch (r->kind) {
-		case R_CALL:
-			if (t->inl) {
-				b.n--; // the call
-				inlined(&b, t, &more, nl);
-			} else uleb(&b, t->idx);
-			break;
-		case R_LOCAL: uleb(&b, r->add); break;
-		case R_TYPE: uleb(&b, typeidx(r->sig)); break;
-		case R_FUNCPTR: sleb(&b, t->tab); break;
-		case R_ADDR: sleb(&b, t->addr + r->add); break;
-		}
-	}
-	putn(&b, s->code.p + at, s->code.n - at);
-	uleb(&head, runs + more.n);
-	int skip = 1;
-	while (s->code.p[skip - 1] & 128) skip++;
-	putn(&head, s->code.p + skip, start - skip);
-	for (int i = 0; i < more.n; i++) {
-		put1(&head, 1);
-		put1(&head, valtype(more.p[i]));
-	}
-	uleb(o, head.n + b.n);
-	putn(o, head.p, head.n);
-	putn(o, b.p, b.n);
-	free(head.p);
-	free(more.p);
-	free(b.p);
+// Funcs from elsewhere. A function with no prototype can be called with other types each time, & has one for each
+struct Imp { Imp *next, *all; Symb *s; char *sig; int idx; };
+static Imp *imps, **lastimp;
+static int nimp;
+
+// sig is NULL when any will do, for its address
+static Imp *import(Symb *s, char *sig) {
+	for (Imp *i = s->imps; i; i = i->next)
+		if (!sig || !strcmp(i->sig, sig)) return i;
+	Imp *i = mk(sizeof *i);
+	i->s = s;
+	i->sig = sig ? sig : s->sig;
+	i->next = s->imps;
+	s->imps = i;
+	i->idx = nimp++;
+	*lastimp = i;
+	lastimp = &i->all;
+	return i;
+}
+static bool calls(Symb *s, char *sig) { return s->kind == S_FUNC && (s->sig == sig || !strcmp(s->sig, sig)); }
+
+// What a rel is filled in with
+static int funcidx(Symb *s, char *sig) { return (sig ? calls(s, sig) : s->kind == S_FUNC) ? nimp + s->idx : import(s, sig)->idx; }
+
+// global.get BASE, i32.const n & i32.add
+static void place(Buf *b, int base, int n) {
+	put1(b, 0x23);
+	put1(b, base);
+	put1(b, 0x41);
+	sleb(b, n);
+	put1(b, 0x6a);
+	put1(b, 0x0b);
 }
 
-void linkall(const char *path, bool strip) {
-	Symb **h = slot(heap);
-	if (*h) { (*h)->kind = S_DATA; (*h)->align = 16; }
-	Symb *start = *slot("_start");
-	if (!start || start->kind != S_FUNC) fail("no _start: libc.a isn't here");
-	use(start);
-	for (int i = 0; i < nall; i++) {
-		Symb *s = all[i];
+enum { G_SP, G_MEMORY, G_TABLE, NGLOBAL };
+
+// Makes an object of u
+Buf object(Unit *u) {
+	Buf o = {0}, b = {0}, c = {0}, t = {0};
+	int nfn = 0, ntab = 0, nglob = NGLOBAL, ndata = 0, nptr = 0, nweak = 0, nexp = 0;
+	ntypes = nimp = 0;
+	imps = NULL;
+	lastimp = &imps;
+	for (int i = 0; i < u->n; i++)
+		if (u->s[i]->kind == S_FUNC) u->s[i]->idx = nfn++;
+	// what it needs from elsewhere, & whose addresses it has
+	Symb **datas = mk((u->n + 1) * sizeof *datas), **tab = mk((u->n + 1) * sizeof *tab);
+	for (int i = 0; i < u->n; i++) {
+		Symb *s = u->s[i];
+		// other files can use an import that isn't static
+		if (s->kind == S_IMPORT && !s->local) import(s, s->sig);
+		if (s->kind != S_FUNC && s->kind != S_DATA) continue;
 		for (int j = 0; j < s->nrel; j++) {
 			Rel *r = &s->rel[j];
-			if (!r->to) continue;
-			Symb *t = def(r->to);
-			if (t->kind == S_UNDEF) {
-				if (!t->live) {
-					t->live = true;
-					fprintf(stderr, "c17: %s: %s isn't defined, used in %s\n", s->from, strcmp(t->name, "__main") ? t->name : "main", s->name);
-					missing++;
-				}
-				continue;
+			Symb *to = r->to;
+			if (r->kind == R_TYPE) continue;
+			if (to->kind == S_UNDEF && to->local) fail("%s is static but isn't defined", to->name);
+			if (r->kind == R_CALL) { if (!calls(to, r->sig)) import(to, r->sig); }
+			else if (r->kind == R_FUNCPTR || r->kind == R_FUNCPTR32) {
+				if (to->kind != S_FUNC) import(to, NULL);
+				if (!to->glob) { to->glob = -1; tab[ntab++] = to; }
+			} else if (to->kind != S_DATA && !to->glob) {
+				to->glob = nglob++;
+				datas[ndata++] = to;
 			}
-			bool fn = r->kind == R_CALL || r->kind == R_FUNCPTR || r->kind == R_FUNCPTR32;
-			if (fn != (t->kind != S_DATA)) fail("%s: %s is both a function & data", s->from, t->name);
-			if (r->kind == R_CALL && strcmp(r->sig, t->sig))
-				fail("%s: %s calls %s as %s, but it's %s in %s", s->from, s->name, t->name, r->sig, t->sig, t->from);
-			if (r->kind != R_CALL || !t->inl) use(t);
 		}
 	}
-	if (missing) exit(1);
-
-	int nimp = 0, nfn = 0, ntab = 0;
-	for (int i = 0; i < nall; i++)
-		if (all[i]->kind == S_IMPORT) all[i]->idx = nimp++;
-	nfn = nimp;
-	for (int i = 0; i < nall; i++)
-		if (all[i]->kind == S_FUNC) all[i]->idx = nfn++;
-	for (int i = 0; i < nall; i++)
-		for (int j = 0; j < all[i]->nrel; j++) {
-			Rel *r = &all[i]->rel[j];
-			if (r->kind == R_FUNCPTR || r->kind == R_FUNCPTR32) {
-				Symb *t = def(r->to);
-				if (!t->tab) t->tab = ++ntab;
-			}
-			if (r->kind == R_TYPE) typeidx(r->sig);
-		}
-	// data with values first, then what's all 0
-	i64 at = STACK;
-	i64 full = at;
-	for (int pass = 0; pass < 2; pass++) {
-		for (int i = 0; i < nall; i++) {
-			Symb *s = all[i];
-			if (s->kind != S_DATA || (s->code.n == 0) != pass || !strcmp(s->name, heap)) continue;
+	int nundef = ndata, at = 0;
+	for (int i = 0; i < u->n; i++)
+		if (u->s[i]->kind == S_DATA) {
+			Symb *s = u->s[i];
+			s->glob = nglob++;
+			datas[ndata++] = s;
 			at = (at + s->align - 1) / s->align * s->align;
 			s->addr = at;
-			at += s->size;
-			if (at > 0x7fff0000) fail("the data is too large");
+			// each has a place of its own
+			at += s->size ? s->size : 1;
 		}
-		if (!pass) full = at;
-	}
-	at = (at + 15) & ~15ll;
-	if (*h) (*h)->addr = at;
+	for (int i = 0; i < ntab; i++) tab[i]->glob = nglob++;
 
-	Buf o = {0}, b = {0}, names = {0};
 	putn(&o, "\0asm\1\0\0\0", 8);
-	int tag = typeidx("i>v");
-	for (int i = 0; i < nall; i++)
-		if (all[i]->kind != S_DATA) typeidx(all[i]->sig);
+	// the types go before the rest, but aren't known yet
+	puts1(&b, "env");
+	puts1(&b, "memory");
+	putn(&b, "\2\0", 3);
+	puts1(&b, "env");
+	puts1(&b, "__indirect_function_table");
+	putn(&b, "\1\x70\0", 4);
+	puts1(&b, "env");
+	puts1(&b, "__longjmp");
+	putn(&b, "\4", 2);
+	uleb(&b, typeidx("i>v"));
+	puts1(&b, "env");
+	puts1(&b, "__stack_pointer");
+	putn(&b, "\3\x7f\1", 3);
+	puts1(&b, "env");
+	puts1(&b, "__memory_base");
+	putn(&b, "\3\x7f", 3);
+	puts1(&b, "env");
+	puts1(&b, "__table_base");
+	putn(&b, "\3\x7f", 3);
+	for (int i = 0; i < nundef; i++) {
+		puts1(&b, "env");
+		puts1(&b, datas[i]->name);
+		putn(&b, "\3\x7f", 3);
+	}
+	for (Imp *i = imps; i; i = i->all) {
+		bool real = i->s->kind == S_IMPORT;
+		puts1(&b, real ? i->s->mod : "env");
+		puts1(&b, real ? i->s->field : i->s->name);
+		put1(&b, 0);
+		uleb(&b, typeidx(i->sig));
+	}
+	Buf im = b;
+	b = (Buf){0};
+
+	// code, with what it refers to filled in
+	uleb(&c, nfn);
+	for (int i = 0; i < u->n; i++) {
+		Symb *s = u->s[i];
+		if (s->kind != S_FUNC) continue;
+		int from = 0;
+		b.n = 0;
+		for (int j = 0; j < s->nrel; j++) {
+			Rel *r = &s->rel[j];
+			putn(&b, s->code.p + from, r->off - from);
+			from = r->off;
+			switch (r->kind) {
+			case R_CALL: uleb(&b, funcidx(r->to, r->sig)); break;
+			case R_TYPE: uleb(&b, typeidx(r->sig)); break;
+			default: put1(&b, 0x23); uleb(&b, r->to->glob);
+			}
+		}
+		putn(&b, s->code.p + from, s->code.n - from);
+		uleb(&c, b.n);
+		putn(&c, b.p, b.n);
+	}
+	b.n = 0;
+	uleb(&b, nfn);
+	for (int i = 0; i < u->n; i++)
+		if (u->s[i]->kind == S_FUNC) uleb(&b, typeidx(u->s[i]->sig));
+	Buf fn = b;
+	b = (Buf){0};
+
 	uleb(&b, ntypes);
 	for (int i = 0; i < ntypes; i++) {
 		char *s = types[i], *e = strchr(s, '>');
 		put1(&b, 0x60);
 		uleb(&b, e - s);
-		for (; *s; s++) {
-			if (*s == '>') { put1(&b, s[1] != 'v'); if (s[1] == 'v') break; }
-			else put1(&b, valtype(*s));
-		}
+		for (; s < e; s++) put1(&b, valtype(*s));
+		put1(&b, e[1] != 'v');
+		if (e[1] != 'v') put1(&b, valtype(e[1]));
 	}
 	section(&o, 1, &b);
-	uleb(&b, nimp);
-	for (int i = 0; i < nall; i++)
-		if (all[i]->kind == S_IMPORT) {
-			puts1(&b, all[i]->mod);
-			puts1(&b, all[i]->field);
-			put1(&b, 0);
-			uleb(&b, typeidx(all[i]->sig));
-		}
+	uleb(&b, nimp + NGLOBAL + nundef + 3);
+	putn(&b, im.p, im.n);
+	free(im.p);
 	section(&o, 2, &b);
-	uleb(&b, nfn - nimp);
-	for (int i = 0; i < nall; i++)
-		if (all[i]->kind == S_FUNC) uleb(&b, typeidx(all[i]->sig));
-	section(&o, 3, &b);
-	putn(&b, "\1\x70\0", 3);
-	uleb(&b, ntab + 1);
-	section(&o, 4, &b);
-	putn(&b, "\1\0", 2);
-	uleb(&b, at / 65536 + 1);
-	section(&o, 5, &b);
-	putn(&b, "\1\0", 2);
-	uleb(&b, tag);
-	section(&o, 13, &b);
-	putn(&b, "\1\x7f\1\x41", 4);
-	sleb(&b, STACK);
-	put1(&b, 0x0b);
+	section(&o, 3, &fn);
+	free(fn.p);
+	uleb(&b, ndata - nundef + ntab);
+	for (int i = nundef; i < ndata; i++) {
+		putn(&b, "\x7f", 2);
+		place(&b, G_MEMORY, datas[i]->addr);
+	}
+	for (int i = 0; i < ntab; i++) {
+		putn(&b, "\x7f", 2);
+		place(&b, G_TABLE, i);
+	}
 	section(&o, 6, &b);
-	uleb(&b, 2);
-	puts1(&b, "memory");
-	putn(&b, "\2\0", 2);
-	puts1(&b, "_start");
-	put1(&b, 0);
-	uleb(&b, start->idx);
-	section(&o, 7, &b);
+	for (int i = 0; i < u->n; i++) {
+		Symb *s = u->s[i];
+		if (s->local || s->kind == S_UNDEF) continue;
+		bool f = s->kind != S_DATA;
+		int n = f ? funcidx(s, s->sig) : s->glob;
+		puts1(&b, s->name);
+		put1(&b, f ? 0 : 3);
+		uleb(&b, n);
+		nexp++;
+		if (s->weak) {
+			nweak++;
+			put1(&t, f ? 0 : 3);
+			uleb(&t, n);
+		}
+	}
+	Buf n = {0};
+	uleb(&n, nexp);
+	putn(&n, b.p, b.n);
+	b.n = 0;
+	section(&o, 7, &n);
 	if (ntab) {
-		int *f = mk((ntab + 1) * sizeof *f);
-		for (int i = 0; i < nall; i++)
-			if (all[i]->tab) f[all[i]->tab] = all[i]->idx;
-		putn(&b, "\1\0\x41\1\x0b", 5);
+		putn(&b, "\1\0\x23", 3);
+		put1(&b, G_TABLE);
+		put1(&b, 0x0b);
 		uleb(&b, ntab);
-		for (int i = 1; i <= ntab; i++) uleb(&b, f[i]);
+		for (int i = 0; i < ntab; i++) uleb(&b, funcidx(tab[i], NULL));
 		section(&o, 9, &b);
 	}
-	uleb(&b, nfn - nimp);
-	for (int i = 0; i < nall; i++)
-		if (all[i]->kind == S_FUNC) code(&b, all[i]);
-	section(&o, 10, &b);
-	if (full > STACK) {
-		unsigned char *d = mk(full - STACK);
-		for (int i = 0; i < nall; i++) {
-			Symb *s = all[i];
-			if (s->kind != S_DATA || !s->code.n) continue;
-			unsigned char *p = d + (s->addr - STACK);
-			memcpy(p, s->code.p, s->code.n);
-			for (int j = 0; j < s->nrel; j++) {
-				Rel *r = &s->rel[j];
-				Symb *t = def(r->to);
-				unsigned v = r->kind == R_FUNCPTR32 ? t->tab : t->addr + r->add;
-				for (int k = 0; k < 4; k++) p[r->off + k] = v >> k * 8;
-			}
+	section(&o, 10, &c);
+	free(c.p);
+	int nseg = 0;
+	for (int i = nundef; i < ndata; i++) nseg += datas[i]->code.n != 0;
+	uleb(&b, nseg);
+	for (int i = nundef; i < ndata; i++) {
+		Symb *s = datas[i];
+		nptr += s->nrel;
+		if (!s->code.n) continue;
+		put1(&b, 0);
+		place(&b, G_MEMORY, s->addr);
+		uleb(&b, s->code.n);
+		putn(&b, s->code.p, s->code.n);
+	}
+	section(&o, 11, &b);
+
+	puts1(&b, "waxlink");
+	uleb(&b, ndata - nundef);
+	for (int i = nundef; i < ndata; i++) {
+		uleb(&b, datas[i]->glob);
+		uleb(&b, datas[i]->size);
+		uleb(&b, datas[i]->align);
+	}
+	uleb(&b, nweak);
+	putn(&b, t.p, t.n);
+	uleb(&b, nptr);
+	for (int i = nundef; i < ndata; i++)
+		for (int j = 0; j < datas[i]->nrel; j++) {
+			Rel *r = &datas[i]->rel[j];
+			uleb(&b, datas[i]->glob);
+			uleb(&b, r->off);
+			uleb(&b, r->to->glob);
+			sleb(&b, r->add);
 		}
-		putn(&b, "\1\0\x41", 3);
-		sleb(&b, STACK);
-		put1(&b, 0x0b);
-		uleb(&b, full - STACK);
-		putn(&b, d, full - STACK);
-		section(&o, 11, &b);
+	section(&o, 0, &b);
+
+	// the names of imports & static functions
+	t.n = 0;
+	int nname = 0;
+	for (Imp *i = imps; i; i = i->all)
+		if (i->s->kind == S_IMPORT) { uleb(&t, i->idx); puts1(&t, i->s->name); nname++; }
+	for (int i = 0; i < u->n; i++) {
+		Symb *s = u->s[i];
+		if (s->kind == S_FUNC && s->local) { uleb(&t, nimp + s->idx); puts1(&t, s->name); nname++; }
 	}
-	if (!strip) {
-		// function names, for traces
-		uleb(&names, nfn);
-		for (int pass = S_IMPORT; pass; pass = pass == S_IMPORT ? S_FUNC : 0)
-			for (int i = 0; i < nall; i++)
-				if (all[i]->kind == pass) {
-					uleb(&names, all[i]->idx);
-					puts1(&names, all[i]->name);
-				}
-		puts1(&b, "name");
-		put1(&b, 1);
-		uleb(&b, names.n);
-		putn(&b, names.p, names.n);
-		section(&o, 0, &b);
-	}
+	uleb(&n, nname);
+	putn(&n, t.p, t.n);
+	puts1(&b, "name");
+	put1(&b, 1);
+	uleb(&b, n.n);
+	putn(&b, n.p, n.n);
+	section(&o, 0, &b);
+	free(b.p);
+	free(t.p);
+	free(n.p);
+	return o;
+}
+
+void writefile(const char *path, const void *p, int n) {
 	remove(path);
 	FILE *f = fopen(path, "wb");
-	if (!f || fwrite(o.p, 1, o.n, f) != (size_t)o.n || fclose(f)) fail("%s: can't write it", path);
+	if (!f || fwrite(p, 1, n, f) != (size_t)n || fclose(f)) fail("%s: can't write it", path);
 }

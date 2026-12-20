@@ -3,6 +3,7 @@
 // A pipe joins one command's stdout to the next one's stdin, all inside waxhost.
 // The shell is a wasm program, wash: it starts commands with waxos.spawn, see wasi.rs
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::ffi::OsString;
 use std::fs::File;
 use std::io::{IsTerminal, Read, Write};
 use std::mem::ManuallyDrop;
@@ -294,7 +295,7 @@ impl Kids {
 
 // What a command starts with, besides its args
 pub struct Ctx {
-	pub env: Vec<String>,
+	pub env: Vec<OsString>,
 	pub cwd: PathBuf,
 	pub pid: i32,
 	pub umask: u32,
@@ -307,7 +308,13 @@ impl Ctx {
 	// The first command has waxhost's own, & pid 1
 	pub fn first() -> Ctx {
 		Ctx {
-			env: std::env::vars().map(|(k, v)| format!("{k}={v}")).collect(),
+			env: std::env::vars_os()
+				.map(|(mut k, v)| {
+					k.push("=");
+					k.push(v);
+					k
+				})
+				.collect(),
 			cwd: std::env::current_dir().unwrap_or_else(|_| "/".into()),
 			pid: 1,
 			// waxhost's own is made 0, as each command has one & applies it itself
@@ -367,7 +374,7 @@ static IDLE: Mutex<Vec<Sender<Job>>> = Mutex::new(Vec::new());
 
 // Starts a command on a thread of its own. done gets its exit status
 // & times, with those of the commands it waited for
-pub fn spawn(words: Vec<String>, cx: Ctx, done: impl FnOnce(i32, Times) + Send + 'static) -> std::io::Result<()> {
+pub fn spawn(words: Vec<OsString>, cx: Ctx, done: impl FnOnce(i32, Times) + Send + 'static) -> std::io::Result<()> {
 	let mut job: Job = Box::new(move || {
 		KIDS.set([0; 2]);
 		BEFORE.set(thread_times());

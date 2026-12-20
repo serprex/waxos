@@ -295,3 +295,8 @@ ok 0 '+ echo 1\n1\n' sh -c 'set -x; (echo $LINENO) 2>&1'
 # times: ours, then those of the commands it ran
 ok 0 '0mNs 0mNs\n0mNs 0mNs\n' sh -c 'times | sed "s/[0-9]*\.[0-9][0-9]s/Ns/g"'
 ok 0 'yes\n' sh -c 'awk "BEGIN { while (i < 3000000) i++ }"; times >t.out; { read a; read u s; } <t.out; case $u in 0m0.00s) echo "no $u";; *) echo yes; esac'
+# patterns go by characters, not bytes
+ok 0 'one\nyes\nno\na\n' sh -c 'case é in ??) echo two;; ?) echo one;; esac; case ê in [é-ë]) echo yes;; esac; case é in [!é]) echo yes;; *) echo no;; esac; case É in [[:lower:]]) echo l;; [[:alpha:]]) echo a;; esac'
+ok 0 'b b €b € €\n' sh -c 'x=€b y=€€; echo ${x#?} ${x##€} ${x%%c} ${x%?} ${y%?}'
+ok 0 'ok\n' sh -c 'case "$(printf "\303")" in ?) echo ok;; esac'
+ok 0 'a-b x[y lit\n' sh -c 'for i in a-b "x[y"; do case $i in a[[.-.]]b | x[y) printf "%s " "$i";; esac; done; case "[[:" in "[[:") echo lit;; esac'

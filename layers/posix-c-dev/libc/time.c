@@ -54,34 +54,16 @@ int nanosleep(const struct timespec *t, struct timespec *left) { return __ret(cl
 unsigned sleep(unsigned n) { nanosleep(&(struct timespec){ n }, NULL); return 0; }
 double difftime(time_t a, time_t b) { return a - b; }
 
-// Days from 1970 to the 1st of March of year y, & more days
-static long long days(long long y, int m) {
-	// years start in March, so a leap day comes last
-	y += m / 12;
-	m %= 12;
-	if (m < 0) { m += 12; y--; }
-	if (m < 2) { m += 12; y--; }
-	long long era = (y >= 0 ? y : y - 399) / 400, in = y - era * 400;
-	return era * 146097 + in * 365 + in / 4 - in / 100 + ((m - 2) * 153 + 2) / 5 - 719468;
-}
+// in strftime.wa
+long long __days(long long year, long long month, long long day);
+void __settm(struct tm *t, long long time);
+int __strftime(char *s, char *end, const char *f, const struct tm *t);
+
 struct tm *gmtime_r(const time_t *restrict p, struct tm *restrict t) {
-	long long d = *p / 86400, s = *p % 86400;
-	if (s < 0) { s += 86400; d--; }
+	long long d = *p / 86400;
 	if (d > 780000000000ll || d < -780000000000ll) { errno = EOVERFLOW; return NULL; }
-	long long z = d + 719468, era = (z >= 0 ? z : z - 146096) / 146097;
-	int in = z - era * 146097;
-	int y = (in - in / 1460 + in / 36524 - in / 146096) / 365;
-	int yd = in - (365 * y + y / 4 - y / 100), m = (5 * yd + 2) / 153;
 	memset(t, 0, sizeof *t);
-	t->tm_mday = yd - (153 * m + 2) / 5 + 1;
-	t->tm_mon = m < 10 ? m + 2 : m - 10;
-	long long year = y + era * 400 + (m >= 10);
-	t->tm_year = year - 1900;
-	t->tm_yday = d - days(year, 0);
-	t->tm_wday = ((d + 4) % 7 + 7) % 7;
-	t->tm_hour = s / 3600;
-	t->tm_min = s / 60 % 60;
-	t->tm_sec = s % 60;
+	__settm(t, *p);
 	t->tm_zone = "UTC";
 	return t;
 }
@@ -90,7 +72,9 @@ struct tm *gmtime(const time_t *p) { return gmtime_r(p, &tm); }
 struct tm *localtime_r(const time_t *restrict p, struct tm *restrict t) { return gmtime_r(p, t); }
 struct tm *localtime(const time_t *p) { return gmtime_r(p, &tm); }
 time_t mktime(struct tm *t) {
-	time_t r = (days(t->tm_year + 1900ll, t->tm_mon) + t->tm_mday - 1) * 86400 + t->tm_hour * 3600ll + t->tm_min * 60ll + t->tm_sec;
+	int m = t->tm_mon % 12, y = t->tm_mon / 12;
+	if (m < 0) { m += 12; y--; }
+	time_t r = (__days(t->tm_year + 1900ll + y, m + 1, 1) + t->tm_mday - 1) * 86400 + t->tm_hour * 3600ll + t->tm_min * 60ll + t->tm_sec;
 	return gmtime_r(&r, t) ? r : -1;
 }
 time_t timegm(struct tm *t) { return mktime(t); }
@@ -107,73 +91,10 @@ char *asctime(const struct tm *t) { return asctime_r(t, ascbuf); }
 char *ctime_r(const time_t *p, char *b) { struct tm t; return gmtime_r(p, &t) ? asctime_r(&t, b) : NULL; }
 char *ctime(const time_t *p) { return ctime_r(p, ascbuf); }
 
-// The ISO 8601 week, & its year
-static int isoweek(const struct tm *t, int *year) {
-	int wd = (t->tm_wday + 6) % 7, w = (t->tm_yday - wd + 10) / 7, y = t->tm_year + 1900;
-	#define LEAP(y) (((y) % 4 == 0 && (y) % 100 != 0) || (y) % 400 == 0)
-	if (w < 1) {
-		y--;
-		w = (t->tm_yday + 365 + LEAP(y) - wd + 10) / 7;
-	} else if (w == 53 && t->tm_yday - wd + 3 >= 365 + LEAP(y)) { w = 1; y++; }
-	*year = y;
-	return w;
-}
 size_t strftime(char *restrict s, size_t max, const char *restrict f, const struct tm *restrict t) {
-	size_t n = 0;
-	for (; *f; f++) {
-		char b[100];
-		const char *p = b, *sub = NULL;
-		if (*f != '%') { b[0] = *f; b[1] = 0; }
-		else {
-			int y = t->tm_year + 1900, h = (t->tm_hour + 11) % 12 + 1, iy;
-			f++;
-			if (*f == 'E' || *f == 'O') f++;
-			*b = 0;
-			switch (*f) {
-			case 'a': sprintf(b, "%.3s", dn[t->tm_wday % 7]); break;
-			case 'A': p = dn[t->tm_wday % 7]; break;
-			case 'b': case 'h': sprintf(b, "%.3s", mn[t->tm_mon % 12]); break;
-			case 'B': p = mn[t->tm_mon % 12]; break;
-			case 'c': sub = "%a %b %e %H:%M:%S %Y"; break;
-			case 'C': sprintf(b, "%02d", y / 100); break;
-			case 'd': sprintf(b, "%02d", t->tm_mday); break;
-			case 'D': case 'x': sub = "%m/%d/%y"; break;
-			case 'e': sprintf(b, "%2d", t->tm_mday); break;
-			case 'F': sub = "%Y-%m-%d"; break;
-			case 'g': isoweek(t, &iy); sprintf(b, "%02d", iy % 100); break;
-			case 'G': isoweek(t, &iy); sprintf(b, "%d", iy); break;
-			case 'H': sprintf(b, "%02d", t->tm_hour); break;
-			case 'I': sprintf(b, "%02d", h); break;
-			case 'j': sprintf(b, "%03d", t->tm_yday + 1); break;
-			case 'm': sprintf(b, "%02d", t->tm_mon + 1); break;
-			case 'M': sprintf(b, "%02d", t->tm_min); break;
-			case 'n': p = "\n"; break;
-			case 'p': p = t->tm_hour < 12 ? "AM" : "PM"; break;
-			case 'r': sub = "%I:%M:%S %p"; break;
-			case 'R': sub = "%H:%M"; break;
-			case 's': sprintf(b, "%lld", mktime(&(struct tm){ .tm_year = t->tm_year, .tm_mon = t->tm_mon, .tm_mday = t->tm_mday, .tm_hour = t->tm_hour, .tm_min = t->tm_min, .tm_sec = t->tm_sec })); break;
-			case 'S': sprintf(b, "%02d", t->tm_sec); break;
-			case 't': p = "\t"; break;
-			case 'T': case 'X': sub = "%H:%M:%S"; break;
-			case 'u': sprintf(b, "%d", t->tm_wday ? t->tm_wday : 7); break;
-			case 'U': sprintf(b, "%02d", (t->tm_yday + 7 - t->tm_wday) / 7); break;
-			case 'V': sprintf(b, "%02d", isoweek(t, &iy)); break;
-			case 'w': sprintf(b, "%d", t->tm_wday); break;
-			case 'W': sprintf(b, "%02d", (t->tm_yday + 7 - (t->tm_wday + 6) % 7) / 7); break;
-			case 'y': sprintf(b, "%02d", y % 100); break;
-			case 'Y': sprintf(b, "%d", y); break;
-			case 'z': p = "+0000"; break;
-			case 'Z': p = "UTC"; break;
-			case '%': p = "%"; break;
-			case 0: f--; break;
-			}
-		}
-		if (sub) { strftime(b, sizeof b, sub, t); p = b; }
-		size_t k = strlen(p);
-		if (n + k >= max) return 0;
-		memcpy(s + n, p, k);
-		n += k;
-	}
-	if (max) s[n] = 0;
+	if (!max) return 0;
+	int n = __strftime(s, s + max - 1, f, t);
+	if (n < 0) return 0;
+	s[n] = 0;
 	return n;
 }

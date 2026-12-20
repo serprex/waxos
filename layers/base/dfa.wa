@@ -1,0 +1,378 @@
+# Part of re.wa: finds a match's ends much faster than re_sim, but only for regexes with no back-references.
+# re_sim works out each step from the program at every character. This keeps the steps it has worked out, in
+# a DFA: a state is all that re_sim has on its list, & has the next state for each kind of byte, once that's known.
+# States on the list that started at one place live or die alike, so they're a group, & a state is a list of groups, in
+# the order they started. Where each started isn't part of the state: re_l1 has it, at the offset of each group.
+#
+# A DFA is in DFA_SIZE bytes, so nothing is allocated while matching. Once that's full it's emptied, & re_sim
+# does that match. One that fills up after little text isn't used again
+#   0 where the next state goes, 4 how many there are, 8 columns (0 before the first use), 12 how much
+#   text was read since it was emptied, 16 how many times that was too little, 20 the states a match starts in:
+#   1 on with ^ matching, 2 on with $, 64 the column of each byte, 320 a hash table of states,
+#   1344 the last steps on characters past ASCII, 2368 states
+# A state: DF_ flags & 256 * its groups, its key's length, a step for each column, then its key: flags, & for each group
+# its size & its places in the program, in order. A $ stays in its group until the next step, as the text may end there.
+# The last 2 columns are the end of the text, & characters past ASCII, which is always -1.
+# A step is -1 when not known, or a state's offset / 4. Its top half has the offset / 4 of a list of the
+# groups that live, when those aren't the first ones
+const DFA_SIZE 32768
+const DFA_MAX 400
+# longer programs don't get one
+const DFA_PROG 1500
+
+# the last group started here; the last group has just matched; there are no groups; there's been a match, so
+# no more groups start
+const DF_FRESH 1
+const DF_HIT 2
+const DF_DONE 4
+const DF_MATCHED 8
+
+# where the key being made goes on, & whether its last group has matched
+global re_dp mut i32
+global re_dhit mut i32
+
+func re_dempty d:i32
+	d 2368 i32.store
+	d 0 i32.store offset=4
+	d 0 i32.store offset=12
+	d 20 i32.add 0 16 memory.fill
+	d 320 i32.add 0 2048 memory.fill
+end
+
+# it's full. Gives whether it's still worth using
+func re_dfull d:i32 -> i32
+	d i32.load offset=12 d i32.load offset=4 32 i32.mul i32.lt_u if d d i32.load offset=16 1 i32.add i32.store offset=16 end
+	d re_dempty
+	d i32.load offset=16 4 i32.lt_s
+end
+
+# Gives each byte its column. Those that every step of the program, n long, treats alike have the same one
+func re_dcols d:i32 n:i32
+	local cls:i32 m:i32 nc:i32 lim:i32 i:i32 in:i32 x:i32 b:i32 k:i32 p:i32 last:i32
+	d 64 i32.add =cls
+	# room for a table
+	d 2368 i32.add =m
+	cls 0 256 memory.fill
+	m 0 1024 memory.fill
+	128 =lim
+	re_bytes if 256 =lim end
+	1 =nc
+	# each char has its own. m says which do
+	for i n do
+		re_prog i 12 i32.mul i32.add =in
+		in i32.load offset=4 =x
+		x 0x110000 i32.ge_s if x 0x110000 i32.sub =x end
+		in i32.load K_CHAR i32.eq x lim i32.lt_u i32.and if
+			m x i32.add i32.load8_u i32.eqz if
+				m x i32.add 1 i32.store8
+				cls x i32.add nc i32.store8
+				inc nc
+			end
+		end
+	end
+	# a set splits each in two. m has the new column for each old one, outside & in the set
+	0 =i
+	for $sets i n do
+		re_prog i 12 i32.mul i32.add =in
+		in i32.load offset=4 =x
+		in i32.load K_SET i32.ne x last i32.eq i32.or br_if $sets
+		x =last
+		m 255 nc 4 i32.mul memory.fill
+		0 =nc
+		0 =b
+		for b lim do
+			cls b i32.add =p
+			b 128 i32.lt_u if -> i32 x b re_has else x b 0x110000 i32.add re_hasw end =k
+			m p i32.load8_u 2 i32.mul k i32.add 2 i32.mul i32.add =k
+			k i32.load16_u 65535 i32.eq if k nc i32.store16 inc nc end
+			p k i32.load16_u i32.store8
+		end
+	end
+	re_bytes i32.eqz if cls 128 i32.add nc 1 i32.add 128 memory.fill end
+	d nc 2 i32.add i32.store offset=8
+end
+
+# whether there's room for another state & a list
+func re_droom d:i32 -> i32
+	d i32.load d i32.load offset=8 4 i32.mul i32.add re_stop 6 i32.mul i32.add 32 i32.add DFA_SIZE i32.le_u
+	d i32.load offset=4 DFA_MAX i32.lt_u i32.and
+end
+
+# adds where the program goes from pc without reading a character to the key. ^ matches with bol set, $ with eol
+func re_dclose pc:i32 bol:i32 eol:i32
+	local sp:i32 in:i32 op:i32 p:i32
+	re_push pc
+	while $l sp do
+		sp 1 i32.sub =sp
+		re_stk sp 4 i32.mul i32.add i32.load =pc
+		pc re_stop i32.eq if 1 =re_dhit br $l end
+		re_mark pc 4 i32.mul i32.add =p
+		p i32.load re_gen_ i32.eq br_if $l
+		p re_gen_ i32.store
+		re_prog pc 12 i32.mul i32.add =in
+		in i32.load =op
+		op K_BOL i32.ge_u if
+			op I_SPLIT i32.ge_u if
+				op I_SPLIT i32.eq if re_push { in i32.load offset=8 } end
+				re_push { in i32.load offset=4 }
+				br $l
+			end
+			op K_BOL i32.eq if
+				bol if re_push { pc 1 i32.add } end
+				br $l
+			end
+			eol if re_push { pc 1 i32.add } br $l end
+		end
+		re_dp pc i32.store16
+		re_dp 2 i32.add =re_dp
+	end
+end
+
+# ends the group whose size goes at p. Gives whether it lives: if not it's taken off
+func re_dgroup p:i32 -> i32
+	local i:i32 j:i32 x:i32
+	p 4 i32.add =i
+	while i re_dp i32.lt_u do
+		i i32.load16_u =x
+		i =j
+		loop $l
+			j p 2 i32.add i32.gt_u if
+				j 2 i32.sub i32.load16_u x i32.gt_u if
+					j j 2 i32.sub i32.load16_u i32.store16
+					j 2 i32.sub =j
+					br $l
+				end
+			end
+		end
+		j x i32.store16
+		i 2 i32.add =i
+	end
+	p re_dp p i32.sub 2 i32.sub 1 i32.shr_u i32.store16
+	re_dhit p i32.load16_u i32.or if 1 return end
+	p =re_dp
+	0
+end
+
+# The state with the key made at the end of d, of ng groups. It's added if it's new. Gives its offset / 4
+func re_dstate d:i32 ng:i32 fl:i32 -> i32
+	local st:i32 key:i32 n:i32 p:i32 h:i32 s:i32
+	d d i32.load i32.add =st
+	d i32.load offset=8 4 i32.mul 8 i32.add =p
+	st p i32.add =key
+	key fl i32.store16
+	fl ng 8 i32.shl i32.or =fl
+	re_dp key i32.sub =n
+	st fl i32.store
+	st n i32.store offset=4
+	-2128831035 =h
+	key =s
+	while s re_dp i32.lt_u do
+		h s i32.load16_u i32.xor 16777619 i32.mul =h
+		s 2 i32.add =s
+	end
+	h h 15 i32.shr_u i32.xor =h
+	loop $l
+		h 511 i32.and =h
+		d h 2 i32.mul i32.add i32.load16_u offset=320 :=s
+		if
+			d s 4 i32.mul i32.add =s
+			s i32.load fl i32.eq s i32.load offset=4 n i32.eq i32.and if
+				s p i32.add key n memeq if s d i32.sub 2 i32.shr_u return end
+			end
+			inc h
+			br $l
+		end
+	end
+	st 8 i32.add 255 p 8 i32.sub memory.fill
+	d i32.load 2 i32.shr_u =s
+	d h 2 i32.mul i32.add s i32.store16 offset=320
+	d re_dp 3 i32.add -4 i32.and d i32.sub i32.store
+	d d i32.load offset=4 1 i32.add i32.store offset=4
+	s
+end
+
+# the state a match starts in. 0 when it's full
+func re_dinit d:i32 bol:i32 eol:i32 -> i32
+	local p:i32 k:i32 ng:i32 fl:i32
+	d 20 i32.add bol 4 i32.mul i32.add eol 8 i32.mul i32.add =p
+	p i32.load if d p i32.load i32.add return end
+	d re_droom i32.eqz if 0 return end
+	inc re_gen_
+	0 =re_dhit
+	d d i32.load i32.add d i32.load offset=8 4 i32.mul i32.add 10 i32.add =k
+	k 2 i32.add =re_dp
+	0 bol eol re_dclose
+	DF_DONE =fl
+	k re_dgroup if
+		1 =ng
+		DF_FRESH =fl
+		re_dhit if 11 =fl end
+	end
+	p d ng fl re_dstate 4 i32.mul i32.store
+	d p i32.load i32.add
+end
+
+# works out the step from the state at st on character c, or with -1 at the end of the text. -1 when it's full
+func re_dstep d:i32 st:i32 c:i32 -> i32
+	local o:i32 e:i32 ge:i32 fl:i32 at:i32 pc:i32 in:i32 op:i32 gi:i32 ns:i32 ng:i32 v:i32 j:i32 x:i32
+	d re_droom i32.eqz if -1 return end
+	d i32.load offset=8 4 i32.mul 8 i32.add =v
+	d d i32.load i32.add v i32.add 2 i32.add =re_dp
+	st v i32.add =o
+	o st i32.load offset=4 i32.add =e
+	o i32.load16_u DF_MATCHED i32.and =fl
+	o 2 i32.add =o
+	inc re_gen_
+	block $done
+		while o e i32.lt_u do
+			o 2 i32.add o i32.load16_u 2 i32.mul i32.add =ge
+			o 2 i32.add =o
+			re_dp =at
+			at 2 i32.add =re_dp
+			0 =re_dhit
+			while o ge i32.lt_u do
+				o i32.load16_u =pc
+				o 2 i32.add =o
+				re_prog pc 12 i32.mul i32.add =in
+				in i32.load =op
+				c 0 i32.lt_s if op K_EOL i32.eq =x
+				else op K_CHAR i32.eq then in i32.load offset=4 c i32.eq =x
+				else op K_SET i32.eq then in i32.load offset=4 c re_in =x
+				else op K_ANY i32.eq =x end
+				x if pc 1 i32.add 0 c 0 i32.lt_s re_dclose end
+			end
+			at re_dgroup if
+				re_l2 ns 2 i32.mul i32.add gi i32.store16
+				inc ns
+			end
+			# those after it started later
+			re_dhit if
+				DF_MATCHED DF_HIT i32.or =fl
+				br $done
+			end
+			inc gi
+		end
+	end
+	ns =ng
+	fl DF_MATCHED i32.and c 0 i32.lt_s i32.or i32.eqz if
+		re_dp =at
+		at 2 i32.add =re_dp
+		0 =re_dhit
+		0 0 0 re_dclose
+		at re_dgroup if
+			inc ng
+			DF_FRESH =fl
+			re_dhit if 11 =fl end
+		end
+	end
+	ng i32.eqz if fl DF_DONE i32.or =fl end
+	d ng fl re_dstate =v
+	while j ns i32.lt_s if -> i32 re_l2 j 2 i32.mul i32.add i32.load16_u j i32.eq else 0 end do inc j end
+	j ns i32.eq if v return end
+	d d i32.load i32.add =at
+	at ns i32.store16
+	at 2 i32.add re_l2 ns 2 i32.mul memory.copy
+	v d i32.load 14 i32.shl i32.or =v
+	d d i32.load ns 2 i32.mul i32.add 5 i32.add -4 i32.and i32.store
+	v
+end
+
+# As re_sim from start 0, looking for a match anywhere from offset from on. With test set only whether there's
+# one matters, not where. -2 when the DFA is full
+func re_dfa d:i32 from:i32 test:i32 -> i32
+	local s:i32 e:i32 pos:i32 st:i32 next:i32 v:i32 c:i32 p:i32 k:i32 m:i32 j:i32 best:i32 inf:i32 fin:i32 z:i32 cls:i32
+	d i32.load offset=8 i32.eqz if d re_dempty d re_stop re_dcols end
+	-1 =best
+	re_s =s
+	s re_n i32.add =e
+	s from i32.add =pos
+	d 64 i32.add =cls
+	# the state where only a match from here is going on, when there's a set of bytes to skip to
+	re_first if d 0 0 re_dinit =z end
+	d from i32.eqz re_fl RE_NOTBOL i32.and i32.eqz i32.and
+	pos e i32.eq re_fl RE_NOTEOL i32.and i32.eqz i32.and re_dinit :=st
+	i32.eqz if -2 return end
+	pos e i32.eq =fin
+	block $done
+		loop $l
+			st i32.load :=inf
+			7 i32.and if
+				re_l1 inf 8 i32.shr_u 4 i32.mul i32.add =p
+				inf DF_FRESH i32.and if p pos i32.store end
+				inf DF_HIT i32.and if
+					pos s i32.sub =best
+					p i32.load s i32.sub =re_st
+					test br_if $done
+				end
+				inf DF_DONE i32.and br_if $done
+			end
+			fin br_if $done
+			st z i32.eq if
+				pos s i32.sub re_n re_skip s i32.add =pos
+				pos e i32.ge_u br_if $done
+				re_l1 pos i32.store offset=4
+			end
+			pos e i32.lt_u if
+				pos i32.load8_u =c
+				st cls c i32.add i32.load8_u 4 i32.mul i32.add 8 i32.add =p
+				inc pos
+				p i32.load :=v
+				-1 i32.eq if
+					c 128 i32.lt_u re_bytes i32.or if
+						d st c 128 i32.lt_u if -> i32 c else c 0x110000 i32.add end re_dstep =v
+						p v i32.store
+					else
+						pos 1 i32.sub e re_get =c
+						re_next =pos
+						d 1344 i32.add c st 2 i32.shr_u i32.xor 63 i32.and 16 i32.mul i32.add =p
+						p i32.load st i32.eq p i32.load offset=4 c i32.eq i32.and if p i32.load offset=8 =v
+						else
+							d st c re_dstep :=v
+							-1 i32.ne if
+								p st i32.store
+								p c i32.store offset=4
+								p v i32.store offset=8
+							end
+						end
+					end
+				end
+			else
+				re_fl RE_NOTEOL i32.and br_if $done
+				1 =fin
+				st d i32.load offset=8 4 i32.mul i32.add =p
+				p i32.load :=v
+				-1 i32.eq if
+					d st -1 re_dstep =v
+					p v i32.store
+				end
+			end
+			v -1 i32.eq if -2 =best br $done end
+			v 65535 i32.gt_u if
+				test i32.eqz if
+					d v 16 i32.shr_u 4 i32.mul i32.add =p
+					p i32.load16_u =m
+					re_l1 4 i32.add =k
+					0 =j
+					for j m do
+						k j 4 i32.mul i32.add
+						k p j 2 i32.mul i32.add i32.load16_u offset=2 4 i32.mul i32.add i32.load
+						i32.store
+					end
+				end
+				v 65535 i32.and =v
+				d v 4 i32.mul i32.add =st
+				br $l
+			end
+			d v 4 i32.mul i32.add =next
+			next st i32.eq fin i32.eqz i32.and if
+				# pass all that stays in this state. What its flags say only matters where that ends
+				while pos e i32.lt_u if -> i32 st cls pos i32.load8_u i32.add i32.load8_u 4 i32.mul i32.add i32.load offset=8 v i32.eq else 0 end do inc pos end
+			end
+			next =st
+			br $l
+		end
+	end
+	pos s i32.sub =re_pos
+	d d i32.load offset=12 pos s i32.sub from i32.sub i32.add i32.store offset=12
+	best
+end

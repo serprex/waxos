@@ -1,17 +1,16 @@
 // A file system in memory, filled from a ustar archive (QEMU's -initrd) at boot.
 // Files can be made, written, renamed, linked & removed; nothing is saved.
-// Each inode has a mode, owner, link count & times, as POSIX wants
+// Names are bytes, any but / & 0. Each inode has a mode, owner, link count & times, as POSIX wants
 use crate::data::Data;
 use crate::mem;
 use alloc::collections::BTreeMap;
-use alloc::string::String;
 use alloc::vec::Vec;
 
 pub enum Node {
 	File(Data),
-	Dir(BTreeMap<String, usize>),
+	Dir(BTreeMap<Vec<u8>, usize>),
 	// a symbolic link & the path it holds
-	Link(String),
+	Link(Vec<u8>),
 	// a named pipe
 	Fifo(Fifo),
 	// a character device, as in /dev
@@ -42,6 +41,11 @@ pub enum Dev {
 	Random,
 	// the console
 	Tty,
+}
+
+// The names in path, less any "."
+fn parts(path: &[u8]) -> Vec<&[u8]> {
+	path.split(|&c| c == b'/').filter(|p| !p.is_empty() && *p != b".").collect()
 }
 
 impl Dev {
@@ -142,7 +146,7 @@ impl Fs {
 		&mut self.inode(ino).node
 	}
 
-	fn dir(&mut self, ino: usize) -> Result<&mut BTreeMap<String, usize>, isize> {
+	fn dir(&mut self, ino: usize) -> Result<&mut BTreeMap<Vec<u8>, usize>, isize> {
 		match self.node(ino) {
 			Node::Dir(d) => Ok(d),
 			_ => Err(ENOTDIR),
@@ -158,13 +162,13 @@ impl Fs {
 	}
 
 	// The parent directory & last name of a path from cwd. "/" gives (0, "")
-	pub fn parent<'p>(&mut self, cwd: usize, path: &'p str) -> Result<(usize, &'p str), isize> {
-		let path = path.trim_end_matches('/');
-		let (dir, name) = match path.rfind('/') {
+	pub fn parent<'p>(&mut self, cwd: usize, path: &'p [u8]) -> Result<(usize, &'p [u8]), isize> {
+		let path = &path[..path.iter().rposition(|&c| c != b'/').map_or(0, |i| i + 1)];
+		let (dir, name) = match path.iter().rposition(|&c| c == b'/') {
 			Some(i) => (&path[..i], &path[i + 1..]),
-			None => ("", path),
+			None => (&path[..0], path),
 		};
-		let start = if path.starts_with('/') { 0 } else { cwd };
+		let start = if path.starts_with(b"/") { 0 } else { cwd };
 		let ino = if dir.is_empty() { start } else { self.walk(start, dir, true, 0)? };
 		self.dir(ino)?;
 		// nothing can be made in a removed dir
@@ -176,14 +180,14 @@ impl Fs {
 
 	// Follows path from dir ino. Symlinks on the way are followed, & the last one too with follow
 	// or a / at the end
-	fn walk(&mut self, mut ino: usize, path: &str, follow: bool, depth: u32) -> Result<usize, isize> {
-		if path.starts_with('/') {
+	fn walk(&mut self, mut ino: usize, path: &[u8], follow: bool, depth: u32) -> Result<usize, isize> {
+		if path.starts_with(b"/") {
 			ino = 0;
 		}
-		let follow = follow || path.ends_with('/');
-		let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty() && *p != ".").collect();
+		let follow = follow || path.ends_with(b"/");
+		let parts = parts(path);
 		for (i, part) in parts.iter().enumerate() {
-			if *part == ".." {
+			if *part == b".." {
 				self.dir(ino)?;
 				ino = self.inode(ino).parent;
 				continue;
@@ -201,19 +205,19 @@ impl Fs {
 			}
 			ino = next;
 		}
-		if path.ends_with('/') {
+		if path.ends_with(b"/") {
 			self.dir(ino)?;
 		}
 		Ok(ino)
 	}
 
 	// The inode at path, following symlinks
-	pub fn lookup(&mut self, cwd: usize, path: &str) -> Result<usize, isize> {
+	pub fn lookup(&mut self, cwd: usize, path: &[u8]) -> Result<usize, isize> {
 		self.lookup_at(cwd, path, true)
 	}
 
 	// The same, but a symlink at the end is given itself when follow is false
-	pub fn lookup_at(&mut self, cwd: usize, path: &str, follow: bool) -> Result<usize, isize> {
+	pub fn lookup_at(&mut self, cwd: usize, path: &[u8], follow: bool) -> Result<usize, isize> {
 		if path.is_empty() {
 			return Err(ENOENT);
 		}
@@ -238,9 +242,9 @@ impl Fs {
 	}
 
 	// A new node at path, which must not be there, with the permission bits in mode
-	pub fn make(&mut self, cwd: usize, path: &str, node: Node, mode: u32) -> Result<usize, isize> {
+	pub fn make(&mut self, cwd: usize, path: &[u8], node: Node, mode: u32) -> Result<usize, isize> {
 		let (p, name) = self.parent(cwd, path)?;
-		if name.is_empty() || name == "." || name == ".." || self.dir(p)?.contains_key(name) {
+		if name.is_empty() || name == b"." || name == b".." || self.dir(p)?.contains_key(name) {
 			return Err(EEXIST);
 		}
 		if mem::heap_tight() || self.count() >= MAX_INODES {
@@ -254,7 +258,7 @@ impl Fs {
 		Ok(ino)
 	}
 
-	pub fn create(&mut self, cwd: usize, path: &str, dir: bool, mode: u32) -> Result<usize, isize> {
+	pub fn create(&mut self, cwd: usize, path: &[u8], dir: bool, mode: u32) -> Result<usize, isize> {
 		let n = if dir { Node::Dir(BTreeMap::new()) } else { Node::File(Data::default()) };
 		self.make(cwd, path, n, mode)
 	}
@@ -287,12 +291,12 @@ impl Fs {
 		self.gone = kept;
 	}
 
-	pub fn remove(&mut self, cwd: usize, path: &str, dir: bool) -> Result<(), isize> {
+	pub fn remove(&mut self, cwd: usize, path: &[u8], dir: bool) -> Result<(), isize> {
 		let (p, name) = self.parent(cwd, path)?;
 		if name.is_empty() {
 			return Err(EBUSY);
 		}
-		if name == "." || name == ".." {
+		if name == b"." || name == b".." {
 			return Err(EINVAL);
 		}
 		let ino = *self.dir(p)?.get(name).ok_or(ENOENT)?;
@@ -310,13 +314,13 @@ impl Fs {
 	}
 
 	// A new name to for what's at from. A symlink at from is linked itself unless follow
-	pub fn link(&mut self, cwd: usize, from: &str, to: &str, follow: bool) -> Result<(), isize> {
+	pub fn link(&mut self, cwd: usize, from: &[u8], to: &[u8], follow: bool) -> Result<(), isize> {
 		let ino = self.lookup_at(cwd, from, follow)?;
 		if let Node::Dir(_) = self.node(ino) {
 			return Err(EPERM);
 		}
 		let (p, name) = self.parent(cwd, to)?;
-		if name.is_empty() || name == "." || name == ".." || self.dir(p)?.contains_key(name) {
+		if name.is_empty() || name == b"." || name == b".." || self.dir(p)?.contains_key(name) {
 			return Err(EEXIST);
 		}
 		if mem::heap_tight() {
@@ -330,14 +334,14 @@ impl Fs {
 		Ok(())
 	}
 
-	pub fn rename(&mut self, cwd: usize, from: &str, to: &str) -> Result<(), isize> {
+	pub fn rename(&mut self, cwd: usize, from: &[u8], to: &[u8]) -> Result<(), isize> {
 		let (fp, fname) = self.parent(cwd, from)?;
-		if fname.is_empty() || fname == "." || fname == ".." {
+		if fname.is_empty() || fname == b"." || fname == b".." {
 			return Err(EINVAL);
 		}
 		let ino = *self.dir(fp)?.get(fname).ok_or(ENOENT)?;
 		let (tp, tname) = self.parent(cwd, to)?;
-		if tname.is_empty() || tname == "." || tname == ".." {
+		if tname.is_empty() || tname == b"." || tname == b".." {
 			return Err(EINVAL);
 		}
 		let isdir = matches!(self.node(ino), Node::Dir(_));
@@ -381,9 +385,9 @@ impl Fs {
 
 	// Makes path's directories, & the node at its end, with the mode & time from the archive.
 	// Gives the inode at the end
-	fn put(&mut self, path: &str, node: Option<Node>, mode: u32, mtime: u64) -> Option<usize> {
+	fn put(&mut self, path: &[u8], node: Option<Node>, mode: u32, mtime: u64) -> Option<usize> {
 		let mut ino = 0;
-		let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty() && *p != ".").collect();
+		let parts = parts(path);
 		let mut node = node;
 		for (i, part) in parts.iter().enumerate() {
 			let last = i == parts.len() - 1;
@@ -418,7 +422,7 @@ impl Fs {
 	pub fn add_devs(&mut self) {
 		let t = now();
 		for (name, d) in [("null", Dev::Null), ("zero", Dev::Zero), ("full", Dev::Full), ("random", Dev::Random), ("urandom", Dev::Random), ("tty", Dev::Tty)] {
-			let path = alloc::format!("dev/{name}");
+			let path = alloc::format!("dev/{name}").into_bytes();
 			if self.lookup(0, &path).is_err() {
 				self.put(&path, Some(Node::Dev(d)), 0o666, t);
 			}
@@ -436,25 +440,25 @@ impl Fs {
 			let field = |a: usize, n: usize| {
 				let f = &h[a..a + n];
 				let e = f.iter().position(|&c| c == 0).unwrap_or(n);
-				core::str::from_utf8(&f[..e]).unwrap_or("")
+				&f[..e]
 			};
-			let oct = |a: usize, n: usize| u64::from_str_radix(field(a, n).trim(), 8).unwrap_or(0);
+			let oct = |a: usize, n: usize| u64::from_str_radix(core::str::from_utf8(field(a, n)).unwrap_or("").trim(), 8).unwrap_or(0);
 			let size = oct(124, 12) as usize;
 			let mode = oct(100, 8) as u32;
 			let mtime = oct(136, 12) * 1_000_000_000;
-			let mut name = String::new();
+			let mut name = Vec::new();
 			if &h[257..262] == b"ustar" && !field(345, 155).is_empty() {
-				name.push_str(field(345, 155));
-				name.push('/');
+				name.extend_from_slice(field(345, 155));
+				name.push(b'/');
 			}
-			name.push_str(field(0, 100));
+			name.extend_from_slice(field(0, 100));
 			let data = &tar[at + 512..(at + 512 + size).min(tar.len())];
 			// owners aren't kept: waxos has one user, root
 			match h[156] {
 				b'0' | 0 => {
 					let mut d = Data::default();
 					if d.write(0, data).unwrap_or(0) < data.len() {
-						crate::kprintln!("waxos: no memory for /{name}");
+						crate::kprintln!("waxos: no memory for /{}", name.escape_ascii());
 					}
 					self.put(&name, Some(Node::File(d)), mode, mtime)
 				}

@@ -9,7 +9,7 @@ build() {
 	rm -rf "$t"
 	mkdir "$t"
 	cp "$roots"/lua/root/bin/* "$t/"
-	LC_ALL=C awk -f wawk/rt/make.awk layers/luwa/luac.wa "$t/luac"
+	LC_ALL=C awk -f layers/wawk/make.awk layers/luwa/luac.wa "$t/luac"
 	rm -f "$t/luac.d"
 	(
 		cd luwa

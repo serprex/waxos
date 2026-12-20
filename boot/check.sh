@@ -3,12 +3,12 @@
 # wasm-tools takes out make.awk's name section, & checks the steps' wasm is valid
 host=$1 out=$2 bad=0
 d=boot
-export LC_ALL=C WAXBIN="$out/bin" WAXLIB="$out/lib"
+export LC_ALL=C WAXBIN="$out/bin"
 same() { if cmp "$2" "$3"; then echo "ok $1"; else echo "BAD $1"; bad=1; fi; }
 # make.awk reads .w0 too, but wants names in .wa
 cp $d/test.w0 "$out/test.wa"
 cp $d/wa.w0 "$out/wa.wa"
-awk -f wawk/rt/make.awk "$out/test.wa" "$out/t1" "$out/wa.wa" "$out/t2" wawk/rt/main.wa "$out/t3" layers/wawk/user/wawk.wa "$out/t4"
+awk -f layers/wawk/make.awk "$out/test.wa" "$out/t1" "$out/wa.wa" "$out/t2" layers/wawk/user/wawk.wa "$out/t3"
 wasm-tools strip -a "$out/t1" -o "$out/t5"
 "$host" w0 <$d/test.w0 >"$out/t6"
 wasm-tools validate "$out/t6" || bad=1
@@ -17,13 +17,12 @@ wasm-tools strip -a "$out/t2" -o "$out/t5"
 same wa "$out/bin/wa" "$out/t5"
 "$host" wa $d/wa.w0 >"$out/t6"
 same "wa from itself" "$out/t6" "$out/bin/wa"
-same wawk.wasm "$out/t3" "$out/lib/wawk.wasm"
-same "the wawk shim" "$out/t4" "$out/bin/wawk"
+same wawk "$out/t3" "$out/bin/wawk"
 # every layer's tools, by wa & by make.awk
 mkdir -p "$out/t"
 set --
 for f in layers/*/user/*.wa; do set -- "$@" "$f" "$out/t/$(echo "$f" | tr / _).x"; done
-awk -f wawk/rt/make.awk "$@"
+awk -f layers/wawk/make.awk "$@"
 while [ $# -gt 0 ]; do
 	wasm-tools strip -a "$2" -o "$out/t5"
 	"$host" wa "$1" >"$out/t6"
@@ -32,5 +31,5 @@ while [ $# -gt 0 ]; do
 done
 rm -r "$out/t"
 for f in h1 w0 wa; do wasm-tools validate "$out/bin/$f" || bad=1; done
-rm -f "$out/test.wa" "$out/wa.wa" "$out"/t[1-6] "$out"/t[1-4].d
+rm -f "$out/test.wa" "$out/wa.wa" "$out"/t[1-6] "$out"/t[1-3].d
 exit $bad

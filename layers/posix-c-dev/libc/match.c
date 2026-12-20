@@ -5,7 +5,6 @@
 #include <wordexp.h>
 #include <stdlib.h>
 #include <string.h>
-#include <wctype.h>
 #include <dirent.h>
 #include <fcntl.h>
 #include <spawn.h>
@@ -13,107 +12,10 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 
-// The next character. A byte that isn't valid is one of its own, past all others
-static int next(const char **s) {
-	wchar_t w;
-	int n;
-	if (**s >= 0) return *(*s)++;
-	n = mbtowc(&w, *s, 4);
-	if (n < 1) return 0x110000 + (unsigned char)*(*s)++;
-	*s += n;
-	return w;
-}
-static int same(int a, int b, int fl) { return a == b || (fl & FNM_CASEFOLD && towlower(a) == towlower(b)); }
-
-// One end of a range in [], or a character alone. -1 if it isn't valid
-static int elem(const char **p, int fl) {
-	const char *q = *p;
-	if (*q == '[' && (q[1] == '.' || q[1] == '=')) {
-		int k = q[1], c;
-		q += 2;
-		c = next(&q);
-		// only one character can be a collating element here
-		if (!c || *q != k || q[1] != ']') return -1;
-		*p = q + 2;
-		return c;
-	}
-	if (*q == '\\' && !(fl & FNM_NOESCAPE) && q[1]) ++*p;
-	return next(p);
-}
-// Whether c is in the [] at *p, which goes past it. -1 if that isn't one, so its [ is just a [
-static int bracket(const char **pp, int c, int fl) {
-	const char *p = *pp + 1;
-	int not = *p == '!' || *p == '^', in = 0;
-	if (not) p++;
-	for (int first = 1; first || *p != ']'; first = 0) {
-		if (!*p || (*p == '/' && fl & FNM_PATHNAME)) return -1;
-		if (*p == '[' && p[1] == ':') {
-			char name[16];
-			size_t n = strcspn(p + 2, ":");
-			if (n < sizeof name && p[n + 3] == ']') {
-				memcpy(name, p + 2, n);
-				name[n] = 0;
-				wctype_t t = wctype(name);
-				if (iswctype(c, t) || (fl & FNM_CASEFOLD && (iswctype(towlower(c), t) || iswctype(towupper(c), t)))) in = 1;
-				p += n + 4;
-				continue;
-			}
-		}
-		int a = elem(&p, fl), b = a;
-		if (*p == '-' && p[1] && p[1] != ']') {
-			p++;
-			b = elem(&p, fl);
-		}
-		if (a < 0 || b < 0 || (fl & FNM_PATHNAME && (a == '/' || b == '/'))) return -1;
-		if (a <= c && c <= b) in = 1;
-		if (fl & FNM_CASEFOLD) {
-			int l = towlower(c), u = towupper(c);
-			if ((a <= l && l <= b) || (a <= u && u <= b)) in = 1;
-		}
-	}
-	*pp = p + 1;
-	return in != not;
-}
-int fnmatch(const char *p, const char *s, int fl) {
-	// where to go on from when the last * takes one more
-	const char *p0 = NULL, *s0 = NULL, *start = s;
-	for (;;) {
-		// a . that only a . in the pattern matches
-		int dot = fl & FNM_PERIOD && *s == '.' && (s == start || (fl & FNM_PATHNAME && s[-1] == '/'));
-		if (*p == '*') {
-			if (dot) return FNM_NOMATCH;
-			p0 = ++p;
-			s0 = s;
-			continue;
-		}
-		if (!*s) return *p ? FNM_NOMATCH : 0;
-		if (*p) {
-			const char *t = s;
-			int c = next(&t), slash = c == '/' && fl & FNM_PATHNAME, m = -1;
-			if (*p == '?') {
-				p++;
-				m = !dot && !slash;
-			} else if (*p == '[') {
-				m = bracket(&p, c, fl);
-				if (m > 0) m = !dot && !slash;
-			}
-			if (m < 0) {
-				if (*p == '\\' && !(fl & FNM_NOESCAPE)) p++;
-				m = same(next(&p), c, fl);
-			}
-			if (m) {
-				s = t;
-				// no * goes past a /
-				if (slash) p0 = NULL;
-				continue;
-			}
-		}
-		if (!p0 || (*s0 == '/' && fl & FNM_PATHNAME)) return FNM_NOMATCH;
-		next(&s0);
-		s = s0;
-		p = p0;
-	}
-}
+// in fnmatch.wa
+int __fnmatch(const char *p, const char *s, int fl);
+enum { BYTES = 16 };
+int fnmatch(const char *p, const char *s, int fl) { return __fnmatch(p, s, (fl & (BYTES - 1)) | (__mbmax == 1 ? BYTES : 0)) ? 0 : FNM_NOMATCH; }
 
 typedef struct { char **v; int n, cap; } List;
 

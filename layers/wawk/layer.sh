@@ -1,9 +1,3 @@
-# awk: /lib/wawk.wasm from the wawk submodule, & the shim that runs it as wawk & awk
+# awk, as wawk & awk, & make.awk in /src/wawk, the assembler that .wa files are built with
 needs=base
-wa='wawk/rt/main.wa lib/wawk.wasm'
-build() {
-	mkdir -p "$root/src/wawk/rt"
-	cp wawk/rt/* "$root/src/wawk/rt/"
-	# awk is another name for the shim
-	cp "$root/bin/wawk" "$root/bin/awk"
-}
+build() { cp "$root/bin/wawk" "$root/bin/awk"; }

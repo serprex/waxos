@@ -155,12 +155,13 @@ local WORDS = {
 	["memory"] = "memory NAME min [max]",
 	["export"] = 'export NAME ["as"]',
 	["start"] = "start FUNC",
+	["object"] = "object\nMakes a module for a linker: memory is imported, & data & reserves are globals",
 }
 
 local function loadops(root)
 	local here = dirof(arg[0])
 	local src
-	for _, p in ipairs { os.getenv("WAWK_MAKE") or "", root .. "/wawk/rt/make.awk", root .. "/rt/make.awk", here .. "../wawk/rt/make.awk" } do
+	for _, p in ipairs { os.getenv("WAWK_MAKE") or "", root .. "/layers/wawk/make.awk", here .. "../layers/wawk/make.awk" } do
 		src = p ~= "" and readfile(p)
 		if src then break end
 	end
@@ -187,7 +188,7 @@ local FILES = {}      -- path -> { lines, toks, byline, syms, scoped, order, dec
 local SCOPE = {}      -- cache of scope()
 
 local DECL = {}
-for w in ("macro type func import global string const enum data reserve tag include memory export header dataspan start"):gmatch("%a+") do DECL[w] = true end
+for w in ("macro type func import global string const enum data reserve tag include memory export header dataspan start object"):gmatch("%a+") do DECL[w] = true end
 local OPENER = {}
 for w in ("block loop if try_table while for switch then"):gmatch("[%a_]+") do OPENER[w] = true end
 local SHORT = {}

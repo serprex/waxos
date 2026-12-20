@@ -32,3 +32,5 @@ bad 2 '' expr a : '\('
 ok 0 '1\n' expr -3 '<' 2
 ok 1 '0\n' expr 0 '|' ''
 ok 0 '1\n' expr a = a '&' 1
+ok 0 '3\n' expr 'aé€' : '.*'
+ok 0 'é\n' expr 'aé€' : '.\(.\)'

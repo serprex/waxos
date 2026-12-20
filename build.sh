@@ -103,7 +103,7 @@ assemble() {
 	' "$1" >"$1.batches"
 	jobs=
 	while read -r args; do
-		LC_ALL=C awk -f wawk/rt/make.awk $args &
+		LC_ALL=C awk -f layers/wawk/make.awk $args &
 		jobs="$jobs $!"
 	done <"$1.batches"
 	# stops if one failed

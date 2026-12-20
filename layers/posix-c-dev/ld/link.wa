@@ -1,0 +1,1488 @@
+# The linker: joins wasm objects & .a files of them into a program. c17 has it built in, & ld is a tool of it alone,
+# which makes the first c17. What includes it defines
+#   alloc n:i32 -> i32              n zeroed bytes, kept until the end
+#   linkerr text:i32                says what's wrong & ends the program
+#
+# An object is a wasm module:
+#   exports                    the names others can use, which can be of imports. Other funcs & data are static
+#   imports from "env"         names from elsewhere, & memory, __stack_pointer, __memory_base, __table_base & the
+#                              longjmp tag. Imports from other modules stay imports
+#   data                       a const global has its address, __memory_base & a place from there. Each name's data is
+#                              a segment of its own, & zeroed data has none
+#   a func's address           a const global, __table_base & a place in the elem segment
+#   "waxlink", a custom section, with what wasm has no place for:
+#      count, & for each data: its global, size & alignment
+#      count, & for each weak name: 0 for a func or 3 for data, & its index
+#      count, & for each pointer in data: the data's global, where in it, the global it points to & what to add.
+#      Those in the same data are next to each other
+# An object made by c.awk is a whole program instead, where all but its funcs has its place already. It has memory of
+# its own, & its first 2 globals are its stack pointer & __heap_base, where its data ends.
+#
+# Only what _start needs gets in the program, & only that code is read. Its memory: the stack, 1 MiB, then data, then
+# what malloc takes. The stack grows down, so one that's too deep goes past 0, which traps.
+#
+# A name or symbol, SYM bytes:
+#   0 name, 4 its length
+#   8 kind: UNDEF FUNC DATA IMPORT GLOBAL
+#   12 flags: LIVE SCANNED WEAK FOLLOWED
+#   16 its func type, or a global's type byte & << 8 whether it can be set
+#   20 entry in the table of names, 0 when static
+#   24 unit
+#   28 code with its locals, data, a global's first value or an import's names, 32 its length
+#   36 rels, 40 how many
+#   44 data: size. A func: how many rels are LOCAL
+#   48 alignment
+#   52 where the part of code to put in callers ends, 0 when it's only called
+#   56 where code starts past the types of its locals
+#   60 how many params & locals
+#   64 index in the program   68 place in its table   72 address, or the import this names
+#   76 next in the unit
+# A rel, something in code or data to fill in, REL bytes:
+#   0 where, 4 how many bytes are there now, 8 kind, 12 what to add or a param's number, 16 symbol or type
+# A func type: 0 next with its hash, 4 index in the program or -1, 8 length, 12 its bytes, 16 next in the program
+# A name's entry: 0 next with its hash, 4 text, 8 length, 12 symbol
+# A unit, an object that's read:
+#   0 the file's name, 4 funcs, 8 globals as pairs of what & symbol, 12 how many, 16 types, 20 how many, 24 first symbol,
+#   28 how many funcs
+include "../../base/str.wa"
+
+const SYM 80
+const REL 20
+enum { UNDEF FUNC DATA IMPORT GLOBAL }
+const LIVE 1
+const SCANNED 2
+const WEAK 4
+const FOLLOWED 8
+enum { R_CALL R_TAIL R_TYPE R_BLOCK R_FUNC R_ADDR R_GLOBAL R_LOCAL }
+# what a global of an object is
+enum { G_DATA G_FUNC G_REAL G_SP G_MEMBASE G_TABBASE }
+const STACK 0x100000
+# the largest func put in its callers, less the numbers of its params
+const INLMAX 64
+
+data t_damaged ": this file is damaged\0"
+data t_arch "!<arch>\n"
+data t_wasm "\0asm\x01\0\0\0"
+data t_notobj ": it isn't a .c, .o or .a file\0"
+data t_old ": it has wasm that programs can't link\0"
+data t_twice " is defined in both \0"
+data t_and " & \0"
+data t_undef " isn't defined, used in \0"
+data t_both " is both a function & data\0"
+data t_calls " calls \0"
+data t_as " with other types than it has in \0"
+data t_colon ": \0"
+data t_nl "\n\0"
+data t_nostart "no _start: libc.a isn't here\0"
+data t_large "the data is too large\0"
+data t_main "__main"
+data t_start "_start"
+data t_heap "__heap_base"
+data t_sp "__stack_pointer"
+data t_membase "__memory_base"
+data t_tabbase "__table_base"
+data t_memory "memory"
+data t_waxlink "waxlink"
+data t_name "name"
+# the type of the longjmp tag
+data t_tag "\x01\x7f\0"
+
+# tables, from alloc: entries & types by hash, the error, __stack_pointer's symbol, the types of the new locals of the
+# func being written, & for each param of one put in it which of those it's in
+global NAMES mut i32
+global TYPES mut i32
+global MSG mut i32
+global SPSYM mut i32
+global MORE mut i32
+global MAP mut i32
+func linkinit
+	NAMES if return end
+	16384 alloc =NAMES
+	1024 alloc =TYPES
+	4096 alloc =MSG
+	SYM alloc =SPSYM
+	1024 alloc =MORE
+	1024 alloc =MAP
+end
+
+# reading
+global rp mut i32
+global rend mut i32
+global rfrom mut i32
+global unit mut i32
+global lastsym mut i32
+# where the next rel goes, where the room for them ends & where those of this symbol start
+global relp mut i32
+global relend mut i32
+global rels mut i32
+# the program
+global all mut i32
+global nall mut i32
+global callall mut i32
+global types1 mut i32
+global typesn mut i32
+global ntypes mut i32
+global ntab mut i32
+global missing mut i32
+global nmore mut i32
+# of c.awk's program: where its data ends, & its segments: next, address, data, length
+global absend mut i32
+global abssegs mut i32
+# output: where it starts, goes on & has to end. out2 is another, for a func while its length isn't known
+global ob mut i32
+global op mut i32
+global oe mut i32
+global ob2 mut i32
+global op2 mut i32
+global oe2 mut i32
+global sect mut i32
+
+# Errors
+
+global msgn mut i32
+func sayn p:i32 n:i32
+	n 4000 msgn i32.sub i32.gt_s if 4000 msgn i32.sub =n end
+	MSG msgn i32.add p n memory.copy
+	msgn n i32.add =msgn
+	MSG msgn i32.add 0 i32.store8
+end
+func say p:i32 p p strlen sayn end
+func stop MSG linkerr unreachable end
+func badfile why:i32 rfrom say why say stop end
+func damaged t_damaged badfile end
+func sayname s:i32
+	s i32.load s i32.load offset=4 sayn
+end
+
+# Reading
+
+func rb -> i32
+	rp rend i32.ge_u if damaged end
+	rp i32.load8_u
+	inc rp
+end
+func ru -> i32
+	local c:i32 v:i32 s:i32
+	rp rend i32.lt_u if
+		rp i32.load8_u :=c
+		128 i32.lt_u if inc rp c return end
+	end
+	loop $l
+		s 28 i32.gt_u if damaged end
+		rb =c
+		v c 127 i32.and s i32.shl i32.or =v
+		s 7 i32.add =s
+		c 128 i32.and br_if $l
+	end
+	v
+end
+func rs -> i32
+	local c:i32 v:i32 s:i32
+	loop $l
+		s 28 i32.gt_u if damaged end
+		rb =c
+		v c 127 i32.and s i32.shl i32.or =v
+		s 7 i32.add =s
+		c 128 i32.and br_if $l
+	end
+	c 64 i32.and s 32 i32.lt_u i32.and if v -1 s i32.shl i32.or =v end
+	v
+end
+# steps over n bytes, & gives where they are
+func skip n:i32 -> i32
+	n rend rp i32.sub i32.gt_u if damaged end
+	rp n i32.add =rp
+	rp n i32.sub
+end
+func skipleb
+	while rb 128 i32.and do end
+end
+# a count of things that take a byte or more each
+func rcount -> i32
+	local n:i32
+	ru =n
+	n rend rp i32.sub i32.gt_u if damaged end
+	n
+end
+func want c:i32 rb c i32.ne if damaged end end
+func limits
+	rb
+	ru drop
+	1 i32.and if ru drop end
+end
+
+# Tables
+
+func hash p:i32 n:i32 -> i32
+	local h:i32 e:i32
+	5381 =h
+	p n i32.add =e
+	while p e i32.lt_u do h 33 i32.mul p i32.load8_u i32.add =h inc p end
+	h
+end
+
+# the entry of a name, made when it's new. imp is 1 for the names of an import, which are apart from others
+func entry p:i32 n:i32 imp:i32 -> i32
+	local e:i32 at:i32 len:i32
+	n imp 30 i32.shl i32.or =len
+	NAMES p n hash 4095 i32.and 2 i32.shl i32.add =at
+	while at i32.load :=e do
+		e i32.load offset=8 len i32.eq if e i32.load offset=4 p n memeq if e return end end
+		e =at
+	end
+	16 alloc =e
+	at e i32.store
+	e p i32.store offset=4
+	e len i32.store offset=8
+	e
+end
+
+func functype p:i32 n:i32 -> i32
+	local t:i32 at:i32
+	TYPES p n hash 255 i32.and 2 i32.shl i32.add =at
+	while at i32.load :=t do
+		t i32.load offset=8 n i32.eq if t i32.load offset=12 p n memeq if t return end end
+		t =at
+	end
+	20 alloc =t
+	at t i32.store
+	t -1 i32.store offset=4
+	t n i32.store offset=8
+	t p i32.store offset=12
+	t
+end
+# gives t an index in the program
+func usetype t:i32
+	t i32.load offset=4 -1 i32.ne if return end
+	t ntypes i32.store offset=4
+	inc ntypes
+	typesn if typesn t i32.store offset=16 else t =types1 end
+	t =typesn
+end
+
+func newsym kind:i32 -> i32
+	local s:i32
+	SYM alloc =s
+	s kind i32.store offset=8
+	s unit i32.store offset=24
+	lastsym if lastsym s i32.store offset=76 else unit s i32.store offset=24 end
+	s =lastsym
+	s
+end
+func setname s:i32 p:i32 n:i32
+	s p i32.store
+	s n i32.store offset=4
+end
+
+func addrel at:i32 len:i32 kind:i32 add:i32 to:i32
+	local n:i32 new:i32
+	relp relend i32.ge_u if
+		relp rels i32.sub =n
+		n 1 i32.shl 65520 i32.add REL i32.div_u REL i32.mul =relend
+		relend alloc =new
+		new rels n memory.copy
+		new =rels
+		new n i32.add =relp
+		new relend i32.add =relend
+	end
+	relp at i32.store
+	relp len i32.store offset=4
+	relp kind i32.store offset=8
+	relp add i32.store offset=12
+	relp to i32.store offset=16
+	relp REL i32.add =relp
+end
+func relsdone s:i32
+	s rels i32.store offset=36
+	s relp rels i32.sub REL i32.div_u i32.store offset=40
+end
+
+# Objects
+
+func getfunc i:i32 -> i32
+	i unit i32.load offset=28 i32.ge_u if damaged end
+	unit i32.load offset=4 i 2 i32.shl i32.add i32.load
+end
+func gettype i:i32 -> i32
+	i unit i32.load offset=20 i32.ge_u if damaged end
+	unit i32.load offset=16 i 2 i32.shl i32.add i32.load
+end
+func getglobal i:i32 -> i32
+	i unit i32.load offset=12 i32.ge_u if damaged end
+	unit i32.load offset=8 i 3 i32.shl i32.add
+end
+func addfunc s:i32
+	local n:i32
+	unit i32.load offset=28 =n
+	unit i32.load offset=4 n 2 i32.shl i32.add s i32.store
+	unit n 1 i32.add i32.store offset=28
+end
+func addglobal what:i32 s:i32
+	local n:i32
+	unit i32.load offset=12 =n
+	unit i32.load offset=8 n 3 i32.shl i32.add what i32.store
+	unit i32.load offset=8 n 3 i32.shl i32.add s i32.store offset=4
+	unit n 1 i32.add i32.store offset=12
+end
+# makes room for n more of what's in unit's array at off, which has size << shift bytes
+func more off:i32 have:i32 n:i32 shift:i32
+	local new:i32
+	have n i32.add 1 i32.add shift i32.shl alloc =new
+	new unit off i32.add i32.load have shift i32.shl memory.copy
+	unit off i32.add new i32.store
+end
+
+# a type of one byte, which is all C has
+func valtype -> i32
+	local c:i32
+	rb =c
+	c 0x7b i32.lt_u c 0x7f i32.gt_u i32.or if t_old badfile end
+	c
+end
+
+func sectypes
+	local n:i32 c:i32 at:i32 i:i32 k:i32
+	rcount =n
+	16 0 rend rp i32.sub 2 more
+	while $next n do
+		n 1 i32.sub =n
+		rb =c
+		c 0x4e i32.eq if
+			n rcount i32.add =n
+			br $next
+		end
+		c 0x60 i32.ne if t_old badfile end
+		rp =at
+		0 =k
+		for k 2 do
+			rcount =i
+			while i do valtype drop i 1 i32.sub =i end
+		end
+		unit i32.load offset=20 =i
+		unit i32.load offset=16 i 2 i32.shl i32.add at rp at i32.sub functype i32.store
+		unit i 1 i32.add i32.store offset=20
+	end
+end
+
+func is p:i32 n:i32 text:i32 len:i32 -> i32
+	n len i32.eq if p text n memeq return end
+	0
+end
+
+func secimports
+	local n:i32 at:i32 m:i32 f:i32 fn:i32 env:i32 kind:i32 s:i32 t:i32
+	rcount =n
+	4 0 n 2 more
+	8 0 n 3 more
+	while $next n do
+		n 1 i32.sub =n
+		rp =at
+		ru =m
+		m skip =f
+		m 3 i32.eq if -> i32 f i32.load8_u 'e' i32.eq f i32.load16_u offset=1 'nv' i32.eq i32.and else 0 end =env
+		ru =fn
+		fn skip =f
+		rb =kind
+		kind i32.eqz if
+			ru gettype =t
+			env if
+				UNDEF newsym =s
+				s f fn 0 entry i32.store offset=20
+			else
+				IMPORT newsym =s
+				s at i32.store offset=28
+				s rp at i32.sub i32.store offset=32
+				# less the kind & type, to find those that are the same
+				f fn i32.add at i32.sub =m
+				s m i32.store offset=32
+				s at m 1 entry i32.store offset=20
+			end
+			s f fn setname
+			s t i32.store offset=16
+			s addfunc
+			br $next
+		end
+		env i32.eqz if t_old badfile end
+		kind 1 i32.eq if rb drop limits br $next end
+		kind 2 i32.eq if limits br $next end
+		kind 4 i32.eq if rb drop ru drop br $next end
+		kind 3 i32.ne if damaged end
+		valtype =t
+		rb =m
+		f fn t_sp 15 is if G_SP SPSYM addglobal br $next end
+		f fn t_membase 13 is if G_MEMBASE 0 addglobal br $next end
+		f fn t_tabbase 12 is if G_TABBASE 0 addglobal br $next end
+		t 0x7f i32.ne m i32.or if t_old badfile end
+		UNDEF newsym =s
+		s f fn setname
+		s f fn 0 entry i32.store offset=20
+		G_DATA s addglobal
+	end
+end
+
+func secfuncs
+	local n:i32 s:i32
+	rcount =n
+	4 unit i32.load offset=28 n 2 more
+	while n do
+		n 1 i32.sub =n
+		FUNC newsym =s
+		s ru gettype i32.store offset=16
+		s addfunc
+	end
+end
+
+# steps over a constant expression
+func skipexpr
+	local c:i32
+	loop $l
+		rb =c
+		c 0x0b i32.eq if return end
+		c 0x41 i32.eq c 0x42 i32.eq i32.or if skipleb br $l end
+		c 0x43 i32.eq if 4 skip drop br $l end
+		c 0x44 i32.eq if 8 skip drop br $l end
+		c 0x23 i32.eq if skipleb br $l end
+		c 0x6a i32.sub 3 i32.lt_u c 0x7c i32.sub 3 i32.lt_u i32.or br_if $l
+		c 0xfd i32.eq if ru 12 i32.eq if 16 skip drop br $l end end
+		t_old badfile
+	end
+end
+
+# reads global.get BASE, i32.const N, i32.add & end. Gives N, or -1 & reads nothing if it isn't that
+func based base:i32 -> i32
+	local at:i32 n:i32
+	rp =at
+	rb 0x23 i32.eq if
+		ru getglobal i32.load base i32.eq if
+			rb 0x41 i32.eq if
+				rs =n
+				0x6a want
+				0x0b want
+				n 0 i32.lt_s if damaged end
+				n return
+			end
+		end
+	end
+	at =rp
+	-1
+end
+
+func secglobals
+	local n:i32 t:i32 at:i32 s:i32
+	rcount =n
+	8 unit i32.load offset=12 n 3 more
+	while $next n do
+		n 1 i32.sub =n
+		valtype =t
+		t rb 8 i32.shl i32.or =t
+		t 0x7f i32.eq if
+			G_MEMBASE based :=at
+			-1 i32.ne if
+				DATA newsym =s
+				s at i32.store offset=72
+				s 1 i32.store offset=48
+				G_DATA s addglobal
+				br $next
+			end
+			# the func isn't known until the elem segment is read
+			G_TABBASE based :=at
+			-1 i32.ne if G_FUNC at addglobal br $next end
+		end
+		rp =at
+		skipexpr
+		GLOBAL newsym =s
+		s t i32.store offset=16
+		s at i32.store offset=28
+		s rp at i32.sub i32.store offset=32
+		G_REAL s addglobal
+	end
+end
+
+func secexports
+	local n:i32 p:i32 len:i32 kind:i32 i:i32 g:i32 s:i32
+	rcount =n
+	while $next n do
+		n 1 i32.sub =n
+		ru =len
+		len skip =p
+		rb =kind
+		ru =i
+		kind i32.eqz if
+			i getfunc =s
+			s i32.load offset=8 IMPORT i32.eq if
+				# it's the name here of an import
+				IMPORT newsym =g
+				g s i32.load offset=16 i32.store offset=16
+				g s i32.store offset=72
+				g =s
+			else s i32.load offset=8 FUNC i32.ne s i32.load offset=20 0 i32.ne i32.or then t_old badfile end
+		else
+			kind 3 i32.ne br_if $next
+			i getglobal =g
+			g i32.load offset=4 =s
+			g i32.load G_DATA i32.ne br_if $next
+			s i32.load offset=8 DATA i32.ne s i32.load offset=20 0 i32.ne i32.or if t_old badfile end
+		end
+		s p len setname
+		s p len 0 entry i32.store offset=20
+	end
+end
+
+# a whole program's first globals are its stack pointer & where its data ends
+func wholeglobals
+	local g:i32 s:i32 was:i32
+	0 getglobal =g
+	g G_SP i32.store
+	g SPSYM i32.store offset=4
+	1 getglobal =g
+	rp =was
+	g i32.load offset=4 i32.load offset=28 1 i32.add =rp
+	rs =absend
+	was =rp
+	UNDEF newsym =s
+	g G_DATA i32.store
+	g s i32.store offset=4
+	s t_heap 11 setname
+	s t_heap 11 0 entry i32.store offset=20
+end
+
+# the funcs whose address is taken, for the globals that have those
+func secelems
+	local n:i32 k:i32 i:i32 c:i32 funcs:i32 nf:i32 g:i32
+	rcount =n
+	while $next n do
+		n 1 i32.sub =n
+		ru =c
+		# only for ref.func
+		c 3 i32.eq if
+			rb drop
+			rcount =k
+			while k do skipleb k 1 i32.sub =k end
+			br $next
+		end
+		c nf i32.or if t_old badfile end
+		skipexpr
+		rcount =nf
+		nf 2 i32.shl alloc =funcs
+		0 =i
+		for i nf do funcs i 2 i32.shl i32.add ru getfunc i32.store end
+	end
+	0 =i
+	for i unit i32.load offset=12 do
+		i getglobal =g
+		g i32.load G_FUNC i32.eq if
+			g i32.load offset=4 =k
+			k nf i32.ge_u if damaged end
+			g funcs k 2 i32.shl i32.add i32.load i32.store offset=4
+		end
+	end
+end
+
+func seccode
+	local n:i32 i:i32 s:i32 len:i32
+	rcount =n
+	while n do
+		# past the imports
+		loop $l
+			i getfunc =s
+			inc i
+			s i32.load offset=8 FUNC i32.ne br_if $l
+		end
+		ru =len
+		s len skip i32.store offset=28
+		s len i32.store offset=32
+		n 1 i32.sub =n
+	end
+end
+
+func secdata
+	local n:i32 c:i32 at:i32 s:i32 len:i32
+	rcount =n
+	unit i32.load offset=24 =s
+	while $next n do
+		n 1 i32.sub =n
+		ru =c
+		c 1 i32.eq if ru skip drop br $next end
+		c if t_old badfile end
+		G_MEMBASE based :=at
+		-1 i32.eq if
+			absend i32.eqz if t_old badfile end
+			0x41 want
+			16 alloc =c
+			c abssegs i32.store
+			c =abssegs
+			c rs i32.store offset=4
+			0x0b want
+			ru =len
+			c len i32.store offset=12
+			c len skip i32.store offset=8
+			c i32.load offset=4 c i32.load offset=12 i32.add absend i32.gt_u c i32.load offset=4 STACK i32.lt_u i32.or if damaged end
+			br $next
+		end
+		# symbols & segments are in the same order
+		loop $l
+			s i32.eqz if damaged end
+			s i32.load offset=8 DATA i32.ne s i32.load offset=72 at i32.ne i32.or if
+				s i32.load offset=76 =s
+				br $l
+			end
+		end
+		ru =len
+		s len i32.store offset=32
+		s len skip i32.store offset=28
+		s len i32.store offset=44
+	end
+end
+
+func secwaxlink
+	local n:i32 s:i32 g:i32 c:i32 last:i32 at:i32 to:i32
+	rcount =n
+	while n do
+		n 1 i32.sub =n
+		ru getglobal =g
+		g i32.load offset=4 =s
+		g i32.load if damaged end
+		s ru i32.store offset=44
+		s ru i32.store offset=48
+		s i32.load offset=48 i32.eqz s i32.load offset=32 s i32.load offset=44 i32.gt_u i32.or if damaged end
+	end
+	rcount =n
+	while n do
+		n 1 i32.sub =n
+		rb if
+			ru getglobal =g
+			g i32.load if damaged end
+			g i32.load offset=4 =s
+		else ru getfunc =s end
+		s s i32.load offset=12 WEAK i32.or i32.store offset=12
+	end
+	rcount =n
+	relp =rels
+	while n do
+		n 1 i32.sub =n
+		ru getglobal =g
+		g i32.load if damaged end
+		g i32.load offset=4 =s
+		s last i32.ne if
+			last if last relsdone end
+			relp =rels
+			s =last
+		end
+		ru =at
+		at 4 i32.add s i32.load offset=32 i32.gt_u at -5 i32.gt_u i32.or if damaged end
+		ru getglobal =g
+		g i32.load G_FUNC i32.gt_u if damaged end
+		at 4 g i32.load if -> i32 R_FUNC else R_ADDR end rs g i32.load offset=4 addrel
+	end
+	last if last relsdone end
+end
+
+# the names of static funcs & of imports
+func secnames
+	local id:i32 to:i32 n:i32 s:i32 p:i32 len:i32
+	while $next rp rend i32.lt_u do
+		rb =id
+		ru =len
+		len skip len i32.add =to
+		id 1 i32.ne if to =rp br $next end
+		to len i32.sub =rp
+		rcount =n
+		while n do
+			n 1 i32.sub =n
+			ru getfunc =s
+			ru =len
+			len skip =p
+			s i32.load offset=8 IMPORT i32.eq s i32.load i32.eqz i32.or if s p len setname end
+		end
+		to =rp
+	end
+end
+
+func isobj p:i32 n:i32 -> i32
+	n 8 i32.ge_u if p t_wasm 8 memeq return end
+	0
+end
+
+func readobj p:i32 n:i32 -> i32
+	local id:i32 len:i32 to:i32 wax:i32 waxend:i32 names:i32 namesend:i32 k:i32 whole:i32
+	p 8 i32.add =rp
+	p n i32.add =to
+	0 =lastsym
+	32 alloc =unit
+	unit rfrom i32.store
+	while rp to i32.lt_u do
+		to =rend
+		rb =id
+		ru =len
+		len skip len i32.add =rend
+		rend len i32.sub =rp
+		switch id
+		case 0
+			ru =k
+			k skip =p
+			p k t_waxlink 7 is if rp =wax rend =waxend end
+			p k t_name 4 is if rp =names rend =namesend end
+			rend =rp
+		case 1 sectypes
+		case 2 secimports
+		case 3 secfuncs
+		case 5
+			# it has its own memory
+			1 =whole
+			rend =rp
+		case 6
+			secglobals
+			whole if wholeglobals end
+		case 7 secexports
+		case 9 secelems
+		case 10 seccode
+		case 11 secdata
+		case 4 case 12 rend =rp
+		default t_old badfile
+		end
+		rp rend i32.ne if damaged end
+	end
+	wax if wax =rp waxend =rend secwaxlink end
+	names if names =rp namesend =rend secnames end
+	unit
+end
+
+# The program's parts
+
+func addunit u:i32
+	local s:i32 e:i32 o:i32
+	u i32.load offset=24 =s
+	while s do
+		s i32.load offset=20 :=e
+		if
+			e i32.load offset=12 =o
+			block $no
+				o if
+					s i32.load offset=8 i32.eqz br_if $no
+					o i32.load offset=8 if
+						s i32.load offset=12 WEAK i32.and s i32.load offset=8 IMPORT i32.eq i32.or br_if $no
+						o i32.load offset=12 WEAK i32.and i32.eqz if
+							s sayname
+							t_twice say
+							o i32.load offset=24 i32.load say
+							t_and say
+							u i32.load say
+							stop
+						end
+					end
+				end
+				e s i32.store offset=12
+			end
+		end
+		s i32.load offset=76 =s
+	end
+end
+
+# whether u defines a name that's missing so far
+func wanted u:i32 -> i32
+	local s:i32 e:i32
+	u i32.load offset=24 =s
+	while s do
+		s i32.load offset=20 :=e
+		if
+			s i32.load offset=8 if
+				e i32.load offset=12 :=e
+				if e i32.load offset=8 i32.eqz if 1 return end end
+			end
+		end
+		s i32.load offset=76 =s
+	end
+	0
+end
+
+# notes that name is needed, for what's in a .a
+func linkneed name:i32
+	local s:i32
+	linkinit
+	32 alloc =unit
+	unit t_colon i32.store
+	0 =lastsym
+	UNDEF newsym =s
+	s name name strlen setname
+	s name s i32.load offset=4 0 entry i32.store offset=20
+	unit addunit
+end
+
+# adds the n bytes of file name at p: an object, or the parts of a .a that define what's missing so far
+func linkadd name:i32 p:i32 n:i32
+	local at:i32 size:i32 i:i32 c:i32 units:i32 nu:i32 again:i32 u:i32
+	linkinit
+	name =rfrom
+	p n isobj if p n readobj addunit return end
+	n 8 i32.ge_u if -> i32 p t_arch 8 memeq else 0 end i32.eqz if t_notobj badfile end
+	n 60 i32.div_u 1 i32.add 2 i32.shl alloc =units
+	8 =at
+	while at 60 i32.add n i32.le_u do
+		0 =size
+		48 =i
+		for i 58 do
+			p at i32.add i i32.add i32.load8_u '0' i32.sub :=c
+			10 i32.lt_u if size 10 i32.mul c i32.add =size end
+		end
+		at 60 i32.add =at
+		size n at i32.sub i32.gt_u if damaged end
+		p at i32.add size isobj if
+			units nu 2 i32.shl i32.add p at i32.add size readobj i32.store
+			inc nu
+		end
+		at size i32.add size 1 i32.and i32.add =at
+	end
+	loop $again
+		0 =again
+		0 =i
+		for i nu do
+			units i 2 i32.shl i32.add i32.load :=u
+			if
+				u wanted if
+					u addunit
+					units i 2 i32.shl i32.add 0 i32.store
+					1 =again
+				end
+			end
+		end
+		again br_if $again
+	end
+end
+
+# Reads the code of s, a func or a global's first value: notes what to fill in, & if a func can go in its callers.
+# It can if it's short, has no locals, & calls & sets nothing. A return or a jump out of it would need more
+func scan s:i32
+	local n:i32 nl:i32 ok:i32 depth:i32 at:i32 base:i32 c:i32 k:i32 g:i32 params:i32 last:i32 small:i32
+	s i32.load offset=12 =n
+	n SCANNED i32.and s i32.load offset=8 FUNC i32.ne s i32.load offset=8 GLOBAL i32.ne i32.and i32.or if return end
+	s n SCANNED i32.or i32.store offset=12
+	s i32.load offset=24 =unit
+	unit i32.load =rfrom
+	s i32.load offset=28 =base
+	base i32.eqz if damaged end
+	base =rp
+	base s i32.load offset=32 i32.add =rend
+	s i32.load offset=8 FUNC i32.eq if
+		s i32.load offset=16 i32.load offset=12 i32.load8_u =params
+		rcount =n
+		n i32.eqz s i32.load offset=32 200 i32.lt_u i32.and params 100 i32.lt_u i32.and =ok
+		while n do
+			nl ru i32.add =nl
+			valtype drop
+			n 1 i32.sub =n
+		end
+		s nl params i32.add i32.store offset=60
+		s rp base i32.sub i32.store offset=56
+	end
+	ok =small
+	0 =nl
+	relp =rels
+	loop $next
+		rp =at
+		rb =c
+		# most of what has nothing after it
+		c 0x45 i32.sub 0x80 i32.lt_u br_if $next
+		block $bad
+		switch c
+		case 0x00 case 0x01 case 0x05 case 0x1a case 0x1b
+			br $next
+		# block loop if
+		case 0x02 case 0x03 case 0x04
+			blocktype
+			inc depth
+			br $next
+		# end
+		case 0x0b
+			depth i32.eqz if
+				rp rend i32.ne if damaged end
+				at =last
+			else
+				depth 1 i32.sub =depth
+				br $next
+			end
+		# br br_if
+		case 0x0c case 0x0d
+			ru depth i32.ge_u if 0 =ok end
+			br $next
+		# br_table
+		case 0x0e
+			rcount =n
+			0 =k
+			for k n 1 i32.add do ru depth i32.ge_u if 0 =ok end end
+			br $next
+		case 0x0f
+			0 =ok
+			br $next
+		# call return_call
+		case 0x10 case 0x12
+			0 =ok
+			ru getfunc =k
+			at base i32.sub rp at i32.sub c 0x10 i32.ne 0 k addrel
+			br $next
+		# the same, of a pointer
+		case 0x11 case 0x13
+			0 =ok
+			ru gettype =k
+			at 1 i32.add base i32.sub rp at i32.sub 1 i32.sub R_TYPE 0 k addrel
+			ru if t_old badfile end
+			br $next
+		# throw
+		case 0x08
+			0 =ok
+			ru if t_old badfile end
+			br $next
+		# try_table
+		case 0x1f
+			0 =ok
+			blocktype
+			inc depth
+			rcount =n
+			while n do
+				n 1 i32.sub =n
+				rb 2 i32.lt_u if ru if t_old badfile end end
+				skipleb
+			end
+			br $next
+		case 0x1c
+			rcount =n
+			while n do valtype drop n 1 i32.sub =n end
+			br $next
+		case 0x20
+			ru =k
+			small if
+				k params i32.lt_u if
+					at 1 i32.add base i32.sub rp at i32.sub 1 i32.sub R_LOCAL k 0 addrel
+					inc nl
+				end
+			end
+			br $next
+		case 0x21 case 0x22
+			0 =ok
+			skipleb
+			br $next
+		# global.get & global.set
+		case 0x23 case 0x24
+			ru getglobal =g
+			g i32.load =k
+			g i32.load offset=4 =n
+			c 0x24 i32.eq if 0 =ok end
+			k G_SP i32.eq k G_REAL i32.eq i32.or if
+				at 1 i32.add base i32.sub rp at i32.sub 1 i32.sub R_GLOBAL 0 n addrel
+				br $next
+			end
+			k G_FUNC i32.gt_u c 0x24 i32.eq i32.or if t_old badfile end
+			k G_FUNC i32.eq if
+				at base i32.sub rp at i32.sub R_FUNC 0 n addrel
+				br $next
+			end
+			# a number added to an address is part of it
+			0 =k
+			rp =c
+			c i32.load8_u 0x41 i32.eq if
+				inc rp
+				rs =k
+				rb 0x6a i32.ne if c =rp 0 =k end
+			end
+			at base i32.sub rp at i32.sub R_ADDR k n addrel
+			br $next
+		# loads & stores
+		case 0x28 case 0x29 case 0x2a case 0x2b case 0x2c case 0x2d case 0x2e case 0x2f
+		case 0x30 case 0x31 case 0x32 case 0x33 case 0x34 case 0x35 case 0x36 case 0x37
+		case 0x38 case 0x39 case 0x3a case 0x3b case 0x3c case 0x3d case 0x3e
+			memarg
+			br $next
+		case 0x3f case 0x40
+			rb drop
+			br $next
+		case 0x41 case 0x42
+			skipleb
+			br $next
+		case 0x43
+			4 skip drop
+			br $next
+		case 0x44
+			8 skip drop
+			br $next
+		default
+			c 0xc5 i32.lt_u c 0x7f i32.gt_u i32.and br_if $next
+			c 0xfc i32.eq if
+				ru =k
+				k 8 i32.lt_u br_if $next
+				k 10 i32.sub 2 i32.lt_u i32.eqz br_if $bad
+				12 k i32.sub skip drop
+				br $next
+			end
+			c 0xfd i32.ne br_if $bad
+			ru =k
+			k 12 i32.lt_u k 92 i32.eq i32.or k 93 i32.eq i32.or if memarg br $next end
+			k 14 i32.lt_u if 16 skip drop br $next end
+			k 21 i32.sub 14 i32.lt_u if rb drop br $next end
+			k 84 i32.sub 8 i32.lt_u if memarg rb drop end
+			br $next
+		end
+		s relsdone
+		s nl i32.store offset=44
+		ok last base i32.sub s i32.load offset=56 i32.sub nl i32.sub INLMAX i32.le_s i32.and if
+			s last base i32.sub i32.store offset=52
+		end
+		return
+		end
+		t_old badfile
+	end
+end
+func memarg
+	ru 64 i32.and if t_old badfile end
+	skipleb
+end
+# the type of a block: none, one value, or a func type
+func blocktype
+	local at:i32
+	rp =at
+	rb =at2
+	at2 0x40 i32.eq if return end
+	at2 0x7b i32.ge_u at2 0x7f i32.le_u i32.and if return end
+	at =rp
+	rs =at2
+	at2 0 i32.lt_s if t_old badfile end
+	at unitcode i32.sub rp at i32.sub R_BLOCK 0 at2 gettype addrel
+end
+global at2 mut i32
+global unitcode mut i32
+
+func use s:i32
+	local new:i32
+	s i32.load offset=12 LIVE i32.and if return end
+	s s i32.load offset=12 LIVE i32.or i32.store offset=12
+	nall callall i32.eq if
+		callall 1 i32.shl 1024 i32.add =callall
+		callall 2 i32.shl alloc =new
+		new all nall 2 i32.shl memory.copy
+		new =all
+	end
+	all nall 2 i32.shl i32.add s i32.store
+	inc nall
+end
+
+# finds what s refers to, & has that in the program too
+func follow s:i32
+	local r:i32 n:i32 kind:i32 to:i32 t:i32
+	s i32.load offset=12 FOLLOWED i32.and if return end
+	s s i32.load offset=12 FOLLOWED i32.or i32.store offset=12
+	s i32.load offset=36 =r
+	s i32.load offset=40 =n
+	while $next n do
+		block $done
+		r i32.load offset=8 =kind
+		r i32.load offset=16 =to
+		kind R_LOCAL i32.eq br_if $done
+		kind R_TYPE i32.eq kind R_BLOCK i32.eq i32.or if to usetype br $done end
+		to =t
+		t i32.load offset=20 if t i32.load offset=20 i32.load offset=12 =t end
+		t i32.load offset=8 IMPORT i32.eq if
+			t i32.load offset=72 if t i32.load offset=72 =t end
+			t i32.load offset=20 i32.load offset=12 =t
+		end
+		r t i32.store offset=16
+		t i32.load offset=8 i32.eqz if
+			t i32.load offset=12 LIVE i32.and br_if $done
+			t t i32.load offset=12 LIVE i32.or i32.store offset=12
+			missing if t_nl say end
+			1 =missing
+			s i32.load offset=24 i32.load say
+			t_colon say
+			t i32.load t i32.load offset=4 t_main 6 is if t_main 2 i32.add 4 sayn else t sayname end
+			t_undef say
+			s sayname
+			br $done
+		end
+		kind R_GLOBAL i32.eq if t use br $done end
+		kind R_ADDR i32.ne t i32.load offset=8 DATA i32.eq i32.eq if
+			s i32.load offset=24 i32.load say t_colon say
+			t sayname t_both say stop
+		end
+		kind R_TAIL i32.le_u if
+			to i32.load offset=16 t i32.load offset=16 i32.ne if
+				s i32.load offset=24 i32.load say t_colon say
+				s sayname t_calls say t sayname
+				t_as say t i32.load offset=24 i32.load say stop
+			end
+			kind R_CALL i32.eq if
+				t scan
+				t i32.load offset=52 if t follow br $done end
+			end
+		end
+		kind R_FUNC i32.eq if
+			t i32.load offset=68 i32.eqz if inc ntab t ntab i32.store offset=68 end
+		end
+		t use
+		end
+		r REL i32.add =r
+		n 1 i32.sub =n
+	end
+end
+
+# Writing
+
+func room n:i32
+	local new:i32 size:i32
+	op n i32.add oe i32.le_u if return end
+	op ob i32.sub =size
+	size n i32.add 1 i32.shl 65536 i32.add =n
+	n alloc =new
+	new ob size memory.copy
+	new =ob
+	new size i32.add =op
+	new n i32.add =oe
+end
+func o1 c:i32
+	op oe i32.eq if 1 room end
+	op c i32.store8
+	inc op
+end
+func ou v:i32
+	while v 127 i32.gt_u do v 127 i32.and 128 i32.or o1 v 7 i32.shr_u =v end
+	v o1
+end
+func os v:i32
+	while v 64 i32.add 127 i32.gt_u do v 127 i32.and 128 i32.or o1 v 7 i32.shr_s =v end
+	v 127 i32.and o1
+end
+func on p:i32 n:i32
+	n room
+	op p n memory.copy
+	op n i32.add =op
+end
+func ostr p:i32 n:i32 n ou p n on end
+func oswap
+	local a:i32 b:i32 c:i32
+	ob =a op =b oe =c
+	ob2 =ob op2 =op oe2 =oe
+	a =ob2 b =op2 c =oe2
+end
+# how many bytes ou writes for v
+func lebsize v:i32 -> i32
+	38 v 1 i32.or i32.clz i32.sub 7 i32.div_u
+end
+func secstart id:i32
+	id o1
+	op ob i32.sub =sect
+end
+func secend
+	local n:i32 k:i32 at:i32
+	op ob i32.sub sect i32.sub =n
+	n lebsize =k
+	k room
+	ob sect i32.add =at
+	at k i32.add at n memory.copy
+	at =op
+	n ou
+	op n i32.add =op
+end
+
+# Puts t's code in place of a call. Its args are on the stack. If it takes them in order, once each, they stay there.
+# Else they go in new locals from base on, whose types are in MORE. Calls in the same func share those
+func inlined t:i32 base:i32
+	local np:i32 types:i32 r:i32 k:i32 at:i32 i:i32 j:i32 l:i32
+	t i32.load offset=16 i32.load offset=12 =types
+	types i32.load8_u =np
+	types 1 i32.add =types
+	t i32.load offset=36 =r
+	t i32.load offset=56 =at
+	block $b loop $l
+		k np i32.ge_u k t i32.load offset=40 i32.ge_u i32.or br_if $b
+		r k REL i32.mul i32.add =i
+		i i32.load offset=8 R_LOCAL i32.ne i i32.load offset=12 k i32.ne i32.or br_if $b
+		i i32.load at k 1 i32.shl i32.add 1 i32.add i32.ne br_if $b
+		inc k
+		br $l
+	end end
+	k np i32.eq t i32.load offset=44 np i32.eq i32.and if
+		t at np 1 i32.shl i32.add t i32.load offset=52 np 0 0 range
+		return
+	end
+	0 =i
+	for i np do
+		# the next one of its type that an earlier param doesn't have
+		0 =l
+		0 =j
+		for j i do
+			types j i32.add i32.load8_u types i i32.add i32.load8_u i32.eq if MAP j 2 i32.shl i32.add i32.load 1 i32.add =l end
+		end
+		while l nmore i32.lt_u if -> i32 MORE l i32.add i32.load8_u types i i32.add i32.load8_u i32.ne else 0 end do inc l end
+		l nmore i32.eq if
+			MORE l i32.add types i i32.add i32.load8_u i32.store8
+			inc nmore
+		end
+		MAP i 2 i32.shl i32.add l i32.store
+	end
+	np =i
+	while i do
+		i 1 i32.sub =i
+		# the first is often what it starts with
+		i i32.eqz k 0 i32.ne i32.and if -> i32 0x22 else 0x21 end o1
+		base MAP i 2 i32.shl i32.add i32.load i32.add ou
+	end
+	k if at 2 i32.add =at end
+	t at t i32.load offset=52 k 0 i32.ne 1 base range
+end
+
+# Writes s's code from at to to, with all from rel number i on filled in. With mapped, params are the locals MAP says,
+# from base on
+func range s:i32 at:i32 to:i32 i:i32 mapped:i32 base:i32
+	local r:i32 rend:i32 code:i32 kind:i32 t:i32
+	s i32.load offset=28 =code
+	s i32.load offset=36 =r
+	r s i32.load offset=40 REL i32.mul i32.add =rend
+	r i REL i32.mul i32.add =r
+	while $l r rend i32.lt_u do
+		block $next
+		r i32.load offset=8 =kind
+		kind R_LOCAL i32.eq mapped i32.eqz i32.and br_if $next
+		code at i32.add r i32.load at i32.sub on
+		r i32.load r i32.load offset=4 i32.add =at
+		r i32.load offset=16 =t
+		switch kind
+		case R_CALL
+			t i32.load offset=52 if t s i32.load offset=60 inlined
+			else 0x10 o1 t i32.load offset=64 ou end
+		case R_TAIL 0x12 o1 t i32.load offset=64 ou
+		case R_TYPE t i32.load offset=4 ou
+		case R_BLOCK t i32.load offset=4 os
+		case R_FUNC 0x41 o1 t i32.load offset=68 os
+		case R_ADDR 0x41 o1 t i32.load offset=72 r i32.load offset=12 i32.add os
+		case R_GLOBAL t i32.load offset=64 ou
+		case R_LOCAL base MAP r i32.load offset=12 2 i32.shl i32.add i32.load i32.add ou
+		end
+		end
+		r REL i32.add =r
+	end
+	code at i32.add to at i32.sub on
+end
+
+func ofunc s:i32
+	local code:i32 runs:i32 skip1:i32 i:i32 start:i32
+	s i32.load offset=56 =start
+	s i32.load offset=28 =code
+	code rsat2 =runs
+	runs lebsize =skip1
+	0 =nmore
+	oswap
+	ob =op
+	s start s i32.load offset=32 0 0 0 range
+	oswap
+	runs nmore i32.add lebsize start skip1 i32.sub i32.add nmore 1 i32.shl i32.add op2 ob2 i32.sub i32.add ou
+	runs nmore i32.add ou
+	code skip1 i32.add start skip1 i32.sub on
+	for i nmore do 1 o1 MORE i i32.add i32.load8_u o1 end
+	ob2 op2 ob2 i32.sub on
+end
+# the unsigned number at p
+func rsat2 p:i32 -> i32
+	p =rp
+	p 5 i32.add =rend
+	ru
+end
+
+func eachidx kind:i32 n:i32 -> i32
+	local i:i32 s:i32
+	for i nall do
+		all i 2 i32.shl i32.add i32.load =s
+		s i32.load offset=8 kind i32.eq if
+			s n i32.store offset=64
+			inc n
+		end
+	end
+	n
+end
+
+# Makes the program of what was added. Gives where it is, & puts its length at len. With strip it has no names
+func linkall strip:i32 len:i32 -> i32
+	local e:i32 heap:i32 start:i32 i:i32 j:i32 s:i32 nimp:i32 nfn:i32 nglob:i32 at:i64 full:i32 pass:i32 p:i32 tag:i32 r:i32 v:i32
+	t_heap 11 0 entry =e
+	e i32.load offset=12 :=heap
+	if heap DATA i32.store offset=8 heap 16 i32.store offset=48 end
+	t_start 6 0 entry i32.load offset=12 =start
+	start if -> i32 start i32.load offset=8 FUNC i32.ne else 1 end if t_nostart say stop end
+	SPSYM LIVE SCANNED i32.or i32.store offset=12
+	SPSYM GLOBAL i32.store offset=8
+	start use
+	while i nall i32.lt_u do
+		all i 2 i32.shl i32.add i32.load =s
+		s scan
+		s follow
+		inc i
+	end
+	missing if stop end
+
+	IMPORT 0 eachidx =nimp
+	FUNC nimp eachidx =nfn
+	GLOBAL 1 eachidx =nglob
+	# data with values first, then what's all 0
+	STACK =full
+	absend if absend =full end
+	full i64.extend_i32_u =at
+	for pass 2 do
+		0 =i
+		for $no i nall do
+			all i 2 i32.shl i32.add i32.load =s
+			s i32.load offset=8 DATA i32.ne s heap i32.eq i32.or s i32.load offset=32 i32.eqz pass i32.ne i32.or br_if $no
+			s i32.load offset=48 =j
+			at j 1 i32.sub i64.extend_i32_u i64.add j i64.extend_i32_u i64.div_u j i64.extend_i32_u i64.mul =at
+			s at i32.wrap_i64 i32.store offset=72
+			at s i32.load offset=44 i64.extend_i32_u i64.add =at
+			at i64.const 0x7fff0000 i64.gt_u if t_large say stop end
+		end
+		pass i32.eqz if at i32.wrap_i64 =full end
+	end
+	at i64.const 15 i64.add i64.const -16 i64.and =at
+	heap if heap at i32.wrap_i64 i32.store offset=72 end
+
+	t_tag 3 functype =tag
+	tag usetype
+	0 =i
+	for i nall do
+		all i 2 i32.shl i32.add i32.load =s
+		s i32.load offset=8 =j
+		j FUNC i32.eq j IMPORT i32.eq i32.or if s i32.load offset=16 usetype end
+	end
+
+	t_wasm 8 on
+	1 secstart
+	ntypes ou
+	types1 =p
+	while p do
+		0x60 o1
+		p i32.load offset=12 p i32.load offset=8 on
+		p i32.load offset=16 =p
+	end
+	secend
+	2 secstart
+	nimp ou
+	0 =i
+	for i nall do
+		all i 2 i32.shl i32.add i32.load =s
+		s i32.load offset=8 IMPORT i32.eq if
+			s i32.load offset=28 s i32.load offset=32 on
+			0 o1
+			s i32.load offset=16 i32.load offset=4 ou
+		end
+	end
+	secend
+	3 secstart
+	nfn nimp i32.sub ou
+	0 =i
+	for i nall do
+		all i 2 i32.shl i32.add i32.load =s
+		s i32.load offset=8 FUNC i32.eq if s i32.load offset=16 i32.load offset=4 ou end
+	end
+	secend
+	4 secstart
+	1 o1 0x70 o1 0 o1
+	ntab 1 i32.add ou
+	secend
+	5 secstart
+	1 o1 0 o1
+	at i32.wrap_i64 16 i32.shr_u 1 i32.add ou
+	secend
+	13 secstart
+	1 o1 0 o1
+	tag i32.load offset=4 ou
+	secend
+	6 secstart
+	nglob ou
+	0x7f o1 1 o1 0x41 o1 STACK os 0x0b o1
+	0 =i
+	for i nall do
+		all i 2 i32.shl i32.add i32.load =s
+		s i32.load offset=8 GLOBAL i32.eq if
+			s i32.load offset=16 255 i32.and o1
+			s i32.load offset=16 8 i32.shr_u o1
+			s 0 s i32.load offset=32 0 0 0 range
+		end
+	end
+	secend
+	7 secstart
+	2 o1
+	t_memory 6 ostr
+	2 o1 0 o1
+	t_start 6 ostr
+	0 o1
+	start i32.load offset=64 ou
+	secend
+	ntab if
+		ntab 1 i32.add 2 i32.shl alloc =p
+		0 =i
+		for i nall do
+			all i 2 i32.shl i32.add i32.load =s
+			s i32.load offset=68 if p s i32.load offset=68 2 i32.shl i32.add s i32.load offset=64 i32.store end
+		end
+		9 secstart
+		1 o1 0 o1 0x41 o1 1 o1 0x0b o1
+		ntab ou
+		1 =i
+		for i ntab 1 i32.add do p i 2 i32.shl i32.add i32.load ou end
+		secend
+	end
+	10 secstart
+	nfn nimp i32.sub ou
+	0 =i
+	for i nall do
+		all i 2 i32.shl i32.add i32.load =s
+		s i32.load offset=8 FUNC i32.eq if s ofunc end
+	end
+	secend
+	full STACK i32.gt_u if
+		full STACK i32.sub alloc =p
+		abssegs =s
+		while s do
+			p s i32.load offset=4 i32.add STACK i32.sub s i32.load offset=8 s i32.load offset=12 memory.copy
+			s i32.load =s
+		end
+		0 =i
+		for $no i nall do
+			all i 2 i32.shl i32.add i32.load =s
+			s i32.load offset=8 DATA i32.ne s i32.load offset=32 i32.eqz i32.or br_if $no
+			p s i32.load offset=72 i32.add STACK i32.sub =j
+			j s i32.load offset=28 s i32.load offset=32 memory.copy
+			s i32.load offset=36 =r
+			s i32.load offset=40 =v
+			while v do
+				j r i32.load i32.add
+				r i32.load offset=8 R_FUNC i32.eq if -> i32 r i32.load offset=16 i32.load offset=68
+				else r i32.load offset=16 i32.load offset=72 r i32.load offset=12 i32.add end
+				i32.store align=1
+				r REL i32.add =r
+				v 1 i32.sub =v
+			end
+		end
+		11 secstart
+		1 o1 0 o1 0x41 o1 STACK os 0x0b o1
+		p full STACK i32.sub ostr
+		secend
+	end
+	strip i32.eqz if
+		# func names, for traces
+		0 secstart
+		t_name 4 ostr
+		1 o1
+		oswap
+		ob =op
+		nfn ou
+		0 =pass
+		for pass 2 do
+			0 =i
+			for i nall do
+				all i 2 i32.shl i32.add i32.load =s
+				s i32.load offset=8 pass if -> i32 FUNC else IMPORT end i32.eq if
+					s i32.load offset=64 ou
+					s i32.load s i32.load offset=4 ostr
+				end
+			end
+		end
+		oswap
+		ob2 op2 ob2 i32.sub ostr
+		secend
+	end
+	len op ob i32.sub i32.store
+	ob
+end

@@ -1,0 +1,174 @@
+# Times as text, for date.wa & libc's time.c. The time zone is always UTC.
+#   tm t settm                   sets tm to the time t, in seconds since 1970
+#   p end fmt tm strftimep       writes tm at p as fmt says, as C's strftime. Gives its length, or -1 when it would go
+#                                past end. No 0 is put after it
+# tm is as C has it, i32s: seconds, minutes, hours, day, month from 0, year from 1900, day of the week, day of the year.
+# Uses no fixed addresses, so libc can include it
+include "../../base/str.wa"
+include "days.wa"
+
+data tf_months "January\0February\0March\0April\0May\0June\0July\0August\0September\0October\0November\0December\0"
+data tf_days "Sunday\0Monday\0Tuesday\0Wednesday\0Thursday\0Friday\0Saturday\0"
+data tf_c "%a %b %e %H:%M:%S %Y\0"
+data tf_D "%m/%d/%y\0"
+data tf_F "%Y-%m-%d\0"
+data tf_r "%I:%M:%S %p\0"
+data tf_R "%H:%M\0"
+data tf_T "%H:%M:%S\0"
+data tf_utc "UTC"
+data tf_z "+0000"
+data tf_digits "0123456789"
+
+# where the next byte goes, & the end
+global tf_p mut i32
+global tf_e mut i32
+
+func settm tm:i32 t:i64
+	local d:i64 s:i32
+	t i64.const 86400 i64.div_s =d
+	t i64.const 86400 i64.rem_s i32.wrap_i64 =s
+	s 0 i32.lt_s if s 86400 i32.add =s d i64.const 1 i64.sub =d end
+	d civil
+	tm s 60 i32.rem_u i32.store
+	tm s 60 i32.div_u 60 i32.rem_u i32.store offset=4
+	tm s 3600 i32.div_u i32.store offset=8
+	tm cd i32.wrap_i64 i32.store offset=12
+	tm cm i32.wrap_i64 1 i32.sub i32.store offset=16
+	tm cy i64.const 1900 i64.sub i32.wrap_i64 i32.store offset=20
+	# 1970-01-01 was a Thursday
+	tm d i64.const 4 i64.add i64.const 7 i64.rem_s i64.const 7 i64.add i64.const 7 i64.rem_s i32.wrap_i64 i32.store offset=24
+	tm d cy i64.const 1 i64.const 1 days i64.sub i32.wrap_i64 i32.store offset=28
+end
+
+# adds the n bytes at p. Past the end it only moves on
+func tf_put p:i32 n:i32
+	n tf_e tf_p i32.sub i32.le_s if tf_p p n memory.copy end
+	tf_p n i32.add =tf_p
+end
+func tf_digit d:i32 tf_digits d i32.add 1 tf_put end
+
+# v in at least w digits, with zeros before it, or spaces with blank
+func tf_num v:i64 w:i32 blank:i32
+	local ten:i64 n:i32
+	v i64.const 0 i64.lt_s if
+		tf_minus 1 tf_put
+		i64.const 0 v i64.sub =v
+		w 1 i32.sub =w
+	end
+	i64.const 1 =ten
+	1 =n
+	while v ten i64.div_u i64.const 10 i64.ge_u do ten i64.const 10 i64.mul =ten n 1 i32.add =n end
+	while n w i32.lt_s do
+		blank if tf_space 1 tf_put else 0 tf_digit end
+		n 1 i32.add =n
+	end
+	while ten i64.eqz i32.eqz do
+		v ten i64.div_u i64.const 10 i64.rem_u i32.wrap_i64 tf_digit
+		ten i64.const 10 i64.div_u =ten
+	end
+end
+data tf_minus "-"
+data tf_space " "
+data tf_percent "%"
+data tf_ampm "AMPM"
+data tf_nl "\n\t"
+
+func tf_two v:i32 v i64.extend_i32_s 2 0 tf_num end
+
+# name i of the n in the list at l, or only its first 3 letters
+func tf_name l:i32 i:i32 n:i32 short:i32
+	i n i32.rem_u =i
+	while i do l l strlen i32.add 1 i32.add =l i 1 i32.sub =i end
+	l short if -> i32 3 else l strlen end tf_put
+end
+
+func tf_leap y:i64 -> i32
+	y i64.const 4 i64.rem_s i64.eqz y i64.const 100 i64.rem_s i64.const 0 i64.ne i32.and
+	y i64.const 400 i64.rem_s i64.eqz i32.or
+end
+
+# the time of tm
+func tmtime tm:i32 -> i64
+	tm i64.load32_s offset=20 i64.const 1900 i64.add tm i64.load32_s offset=16 i64.const 1 i64.add tm i64.load32_s offset=12 days
+	i64.const 24 i64.mul tm i64.load32_s offset=8 i64.add
+	i64.const 60 i64.mul tm i64.load32_s offset=4 i64.add
+	i64.const 60 i64.mul tm i64.load32_s i64.add
+end
+
+func tf_all fmt:i32 tm:i32
+	local c:i32 y:i64 hour:i32 wd:i32 yd:i32 mon:i32 wk:i32 iy:i64
+	tm i64.load32_s offset=20 i64.const 1900 i64.add =y
+	tm i32.load offset=8 =hour
+	tm i32.load offset=24 =wd
+	tm i32.load offset=28 =yd
+	# days since Monday
+	wd 6 i32.add 7 i32.rem_s =mon
+	while $l fmt i32.load8_u =c c do
+		fmt 1 i32.add =fmt
+		c '%' i32.ne fmt i32.load8_u i32.eqz i32.or if fmt 1 i32.sub 1 tf_put br $l end
+		fmt i32.load8_u =c
+		fmt 1 i32.add =fmt
+		oneof c { 'E' 'O' } fmt i32.load8_u 0 i32.ne i32.and if fmt i32.load8_u =c fmt 1 i32.add =fmt end
+		switch c
+		case 'a' tf_days wd 7 1 tf_name br $l
+		case 'A' tf_days wd 7 0 tf_name br $l
+		case 'b' case 'h' tf_months tm i32.load offset=16 12 1 tf_name br $l
+		case 'B' tf_months tm i32.load offset=16 12 0 tf_name br $l
+		case 'c' tf_c tm tf_all br $l
+		case 'C' y i64.const 100 i64.div_s 2 0 tf_num br $l
+		case 'd' tm i32.load offset=12 tf_two br $l
+		case 'D' case 'x' tf_D tm tf_all br $l
+		case 'e' tm i64.load32_s offset=12 2 1 tf_num br $l
+		case 'F' tf_F tm tf_all br $l
+		case 'H' hour tf_two br $l
+		case 'I' hour 11 i32.add 12 i32.rem_s 1 i32.add tf_two br $l
+		case 'j' yd 1 i32.add i64.extend_i32_s 3 0 tf_num br $l
+		case 'm' tm i32.load offset=16 1 i32.add tf_two br $l
+		case 'M' tm i32.load offset=4 tf_two br $l
+		case 'n' tf_nl 1 tf_put br $l
+		case 'p' tf_ampm hour 12 i32.ge_s 1 i32.shl i32.add 2 tf_put br $l
+		case 'r' tf_r tm tf_all br $l
+		case 'R' tf_R tm tf_all br $l
+		case 's' tm tmtime 1 0 tf_num br $l
+		case 'S' tm i32.load tf_two br $l
+		case 't' tf_nl 1 i32.add 1 tf_put br $l
+		case 'T' case 'X' tf_T tm tf_all br $l
+		case 'u' mon 1 i32.add tf_digit br $l
+		case 'U' yd 7 i32.add wd i32.sub 7 i32.div_s tf_two br $l
+		case 'W' yd 7 i32.add mon i32.sub 7 i32.div_s tf_two br $l
+		case 'V' case 'G' case 'g'
+			# ISO 8601: weeks start on Monday, week 1 has the year's first Thursday
+			y =iy
+			yd mon i32.sub 10 i32.add 7 i32.div_s =wk
+			wk 1 i32.lt_s if
+				y i64.const 1 i64.sub =iy
+				yd 375 i32.add iy tf_leap i32.add mon i32.sub 7 i32.div_s =wk
+			else
+				wk 53 i32.eq yd mon i32.sub 3 i32.add 365 y tf_leap i32.add i32.ge_s i32.and if
+					1 =wk
+					y i64.const 1 i64.add =iy
+				end
+			end
+			c 'V' i32.eq if wk tf_two
+			else c 'G' i32.eq then iy 1 0 tf_num
+			else iy i64.const 100 i64.rem_s 2 0 tf_num end
+			br $l
+		case 'w' wd tf_digit br $l
+		case 'y' y i64.const 100 i64.rem_s 2 0 tf_num br $l
+		case 'Y' y 1 0 tf_num br $l
+		case 'z' tf_z 5 tf_put br $l
+		case 'Z' tf_utc 3 tf_put br $l
+		end
+		# one that isn't known stays
+		tf_percent 1 tf_put
+		c '%' i32.ne if fmt 1 i32.sub 1 tf_put end
+	end
+end
+
+func strftimep p:i32 e:i32 fmt:i32 tm:i32 -> i32
+	p =tf_p
+	e =tf_e
+	fmt tm tf_all
+	tf_p e i32.gt_u if -1 return end
+	tf_p p i32.sub
+end

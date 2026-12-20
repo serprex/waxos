@@ -77,3 +77,11 @@ bad 1 '' sed 's/\(a/b/' s.txt
 bad 1 '' sed '//p' s.txt
 bad 1 '' sed 'pp' s.txt
 bad 1 '' sed '1p}' s.txt
+# characters, not bytes
+printf 'aé€b\n' | ok 0 '[a][é][€][b]\n' sed 's/./[&]/g'
+printf 'aé€b\n' | ok 0 '-a-é-€-b-\n' sed 's/x*/-/g'
+printf 'ÉTÉ\n' | ok 0 'xTx\n' sed 's/é/x/Ig'
+# a byte that's no character is one by itself
+printf 's/./[&]/g\n' >dot.sed
+printf 'a\351b\n' | ok 0 '[a][\351][b]\n' sed -f dot.sed
+printf 'a\251\303\251\n' | ok 0 'ax\303\251\n' sed "$(printf 's/\251/x/g')"

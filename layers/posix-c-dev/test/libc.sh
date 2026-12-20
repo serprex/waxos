@@ -66,6 +66,13 @@ int main(int argc, char **argv) {
 	time_t t = 1000000000;
 	struct tm *g = gmtime(&t);
 	T(strftime(s, sizeof s, "%Y-%m-%d %H:%M:%S %a %j", g) && !strcmp(s, "2001-09-09 01:46:40 Sun 252") && mktime(gmtime(&t)) == t);
+	T(strftime(s, 25, "%c", g) == 24 && !strcmp(s, "Sun Sep  9 01:46:40 2001") && !strftime(s, 24, "%c", g) && !strftime(s, 0, "", g));
+	char wide[200];
+	T(strftime(wide, sizeof wide, "%A %B %C %D %e %g %G %I %p %r %R %s %u %U %V %w %W %y %Ez %Z%%%n%t", g) && !strcmp(wide, "Sunday September 20 09/09/01  9 01 2001 01 AM 01:46:40 AM 01:46 1000000000 7 36 36 0 36 01 +0000 UTC%\n\t"));
+	struct tm day = { .tm_year = 121, .tm_mon = 0, .tm_mday = 3 };
+	T(mktime(&day) == 1609632000 && strftime(s, sizeof s, "%G-W%V-%u %j", &day) && !strcmp(s, "2020-W53-7 003"));
+	day = (struct tm){ .tm_year = 69, .tm_mon = -13, .tm_mday = 0 };
+	T(mktime(&day) == -65923200 && day.tm_year == 67 && day.tm_mon == 10 && day.tm_mday == 30 && day.tm_wday == 4);
 	T(setlocale(LC_ALL, "C.UTF-8") && mbstowcs((wchar_t[4]){ 0 }, "é", 4) == 1 && wcslen(L"abc") == 3 && wctomb(s, 0x20ac) == 3);
 	T(time(NULL) > 1700000000);
 

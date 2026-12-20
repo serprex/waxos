@@ -1,7 +1,7 @@
 It boots by PVH, fills a file system in memory from the initrd, & runs `/waxhost` in ring 0.
 waxhost is a static Linux program with wasmtime; the kernel answers its syscalls, so the same binary runs on Linux & in waxos.
 
-POSIX layer's tools are WASI programs, written in [wawk](wawk) (awk) or wawk's wasm macro assembler.
+POSIX layer's tools are WASI programs, written in [wawk](layers/wawk) (awk) or wawk's wasm macro assembler.
 
 ```
 ./run.sh                          the posix layer, & its sh
@@ -21,8 +21,8 @@ What you get at the prompt comes from a layer picked at build time: a dir in `la
 Layers in `needs` go in the image too. Layers in `tools` are what it's built with: they get a root of their own & stay out of the image.
 Each layer's `root/` goes in as is, `user/*.wa` are built with wawk's assembler to `/bin`, scripts with `#!` go as they are, & source lands in `/src/<layer>` so waxos can rebuild the tools.
 
-- base: shared include (`wasi.wa`), `/tmp`, `/etc/waxos/`
-- wawk: the runtime in `/lib`, & the shim that runs it as `wawk` & `awk`
+- base: shared includes (`wasi.wa`, regexes in `re.wa`, ..), `/tmp`, `/etc/waxos/`
+- wawk: needs base. [awk](layers/wawk/readme.md), as `wawk` & `awk`, & `make.awk`, the assembler for `.wa`
 - wash: the shell, `/bin/wash` & `/bin/sh`
 - posix: needs base wash wawk. POSIX.1-2024 minus the optional groups
 - posix-c-dev: needs posix. `c17`, a C compiler & linker that builds itself, `yacc`, `lex`, `ar` & a C library
@@ -40,7 +40,7 @@ Each step is built by the one before:
 - `h1.hex` adds names & lengths
 - `w0.h1` reads `.w0`, the core of `.wa`, wawk's assembler language: no macros, GC types or `x.f`
 - `wa.w0` reads the part of `.wa` that wawk & the layers are written in. The wawk it builds runs `make.awk`, which builds wawk again & all the rest
-- `layers/posix-c-dev/c17/c.awk` compiles a part of C to `.w0`. It builds yacc & lex, which write c17's parser & scanner, & then c17, which builds itself again. This is how c17 is always built, so no C compiler is needed
+- `layers/posix-c-dev/c17/c.awk` compiles a part of C to `.w0`. It builds yacc & lex, which write c17's parser & scanner, & then c17, which builds itself again. `layers/posix-c-dev/ld/link.wa` is the linker, in `.wa`: c17 has it in it, & the tool `ld` links the first c17. This is how c17 is always built, so no C compiler is needed
 
 `sh boot/check.sh target/x86_64-unknown-linux-musl/release/waxhost target/boot` checks that the host's awk gives the same bytes, & that `wa` does for every layer's tools. It needs [wasm-tools](https://github.com/bytecodealliance/wasm-tools).
 
@@ -61,7 +61,7 @@ Building needs awk.
 
 - `kernel/` kernel, `x86_64-unknown-none`, built by `run.sh`
 - `host/` waxhost: wasmtime, WASI shims, & syscall server
-- `wawk/`, `luwa/`, `lua/` submodules
+- `luwa/`, `lua/` submodules
 - `boot/` gets to wawk from nothing, for `-b`
 - `layers/` what goes in the image
 - `web/` the page, its `build.sh`, & a runner for node

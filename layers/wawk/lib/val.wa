@@ -1,0 +1,198 @@
+# Values & what generated code does with them
+
+import func mfmod "math" "fmod" a:f64 b:f64 -> f64
+import func mpow "math" "pow" a:f64 b:f64 -> f64
+import func msin "math" "sin" a:f64 -> f64
+import func mcos "math" "cos" a:f64 -> f64
+import func matan2 "math" "atan2" a:f64 b:f64 -> f64
+import func mexp "math" "exp" a:f64 -> f64
+import func mlog "math" "log" a:f64 -> f64
+# seconds since 1970
+
+global empty &bytes = 0 array.new_default bytes end
+
+# an integer that fits in 31 bits is kept as an i31, which needs no allocation.
+# -0 is boxed so it still prints as -0
+func mknum x:f64 -> ?eq
+	local i:i32
+	x i32.trunc_sat_f64_s =i
+	i 1 i32.shl 1 i32.shr_s i i32.eq
+	i f64.convert_i32_s i64.reinterpret_f64 x i64.reinterpret_f64 i64.eq i32.and if
+		i ref.i31 return
+	end
+	x struct.new num
+end
+
+# Text from outside (fields, -v, operands): a strnum when it looks like a number
+func mkinput s:&bytes -> ?eq
+	s looknum if s numv struct.new strnum return end
+	s struct.new str
+end
+
+func tonum v:?eq -> f64
+	v ref.is_null if 0.0 return end
+	v ref.test &i31 if v ref.cast &i31 i31.get_s f64.convert_i32_s return end
+	v ref.test &num if v ref.cast &num struct.get num n return end
+	v ref.test &strnum if v ref.cast &strnum struct.get strnum n return end
+	v ref.cast &str struct.get str s numprefix drop
+	numv
+end
+
+# numbers by CONVFMT, see numfmt
+func tostr v:?eq -> &bytes
+	v ref.is_null if empty return end
+	v ref.test &str if v ref.cast &str struct.get str s return end
+	v tonum numtostr
+end
+
+func tobool v:?eq -> i32
+	v ref.is_null if 0 return end
+	v ref.test &i31 if v ref.cast &i31 i31.get_s 0 i32.ne return end
+	v ref.test &num if v ref.cast &num struct.get num n 0.0 f64.ne return end
+	v ref.test &strnum if v ref.cast &strnum struct.get strnum n 0.0 f64.ne return end
+	v ref.cast &str struct.get str s array.len 0 i32.ne
+end
+
+# compares as numbers when both are: numbers, strnums or uninitialized
+func isnumv v:?eq -> i32
+	v ref.is_null if 1 return end
+	v ref.test &i31 v ref.test &num i32.or v ref.test &strnum i32.or
+end
+
+# -1, 0 or 1 as a is less than, equal to or more than b
+func cmp a:?eq b:?eq -> i32
+	local x:f64 y:f64
+	a isnumv b isnumv i32.and if
+		a tonum =x
+		b tonum =y
+		x y f64.gt x y f64.lt i32.sub return
+	end
+	a tostr b tostr bytescmp
+end
+# cmp of v & number x, without boxing x
+func cmpn v:?eq x:f64 -> i32
+	local y:f64
+	v isnumv if
+		v tonum =y
+		y x f64.gt y x f64.lt i32.sub return
+	end
+	v tostr x numtostr bytescmp
+end
+# cmp of v & a string constant k, which always compare as strings
+func cmps v:?eq k:?eq -> i32 v tostr k tostr bytescmp end
+
+func bytescmp a:&bytes b:&bytes -> i32
+	local i:i32 n:i32 c:i32 d:i32
+	a array.len =n
+	b array.len n i32.lt_s if b array.len =n end
+	for i n do
+		a i array.get_u bytes =c
+		b i array.get_u bytes =d
+		c d i32.ne if c d i32.gt_u c d i32.lt_u i32.sub return end
+	end
+	a array.len b array.len i32.gt_s a array.len b array.len i32.lt_s i32.sub
+end
+
+func concat a:?eq b:?eq -> ?eq
+	local x:&bytes y:&bytes r:&bytes
+	a tostr =x
+	b tostr =y
+	x array.len y array.len i32.add array.new_default bytes =r
+	r 0 x 0 x array.len array.copy bytes bytes
+	r x array.len y 0 y array.len array.copy bytes bytes
+	r struct.new str
+end
+# a b c..: all the parts joined at once. Each part's text is put back in a, which is made for this call
+func concatn a:?vals -> ?eq
+	local i:i32 n:i32 s:&bytes r:&bytes
+	for i a array.len do
+		a i array.get vals tostr =s
+		a i s array.set vals
+		n s array.len i32.add =n
+	end
+	n array.new_default bytes =r
+	0 =n
+	0 =i
+	for i a array.len do
+		a i array.get vals ref.cast &bytes =s
+		r n s 0 s array.len array.copy bytes bytes
+		n s array.len i32.add =n
+	end
+	r struct.new str
+end
+
+# constants of the program, strings & numbers, comp fills these in
+global kv mut ?vals
+global nk mut i32
+func konst k:i32 -> ?eq kv k array.get vals end
+func addkonst v:?eq -> i32
+	local nb:?vals
+	nk kv array.len i32.ge_s if
+		nk 2 i32.mul array.new_default vals =nb
+		nb 0 kv 0 nk array.copy vals vals
+		nb =kv
+	end
+	kv nk v array.set vals
+	inc nk
+	nk 1 i32.sub
+end
+
+func fdiv a:f64 b:f64 -> f64
+	b 0.0 f64.eq if rterr "division by zero" end
+	a b f64.div
+end
+func fmod a:f64 b:f64 -> f64
+	b 0.0 f64.eq if rterr "division by zero in %" end
+	a b mfmod
+end
+func fpow a:f64 b:f64 -> f64 a b mpow end
+
+# math builtins
+func fsin a:f64 -> f64 a msin end
+func fcos a:f64 -> f64 a mcos end
+func fexp a:f64 -> f64 a mexp end
+func flog a:f64 -> f64 a mlog end
+func fatan2 a:f64 b:f64 -> f64 a b matan2 end
+
+# rand is PCG32 (XSH RR), see pcg-random.org: a 64-bit state moved on by a multiply & add,
+# with output bits picked from it by shifts & a rotate.
+# The multiplier & increment are over 2^53, which the assembler can't hold exactly, so they're built from halves
+macro hilo hi lo { i64.const @hi i64.const 32 i64.shl i64.const @lo i64.or }
+global pcg mut i64
+func pcgstep
+	pcg hilo 0x5851f42d 0x4c957f2d i64.mul hilo 0x14057b7e 0xf767814f i64.add =pcg
+end
+# next 32 random bits
+func pcgnext -> i32
+	local old:i64
+	pcg =old
+	pcgstep
+	old old i64.const 18 i64.shr_u i64.xor i64.const 27 i64.shr_u i32.wrap_i64
+	old i64.const 59 i64.shr_u i32.wrap_i64
+	i32.rotr
+end
+# starts again from x's bits, so the same seed gives the same numbers
+func pcgseed x:f64
+	i64.const 0 =pcg
+	pcgstep
+	pcg x i64.reinterpret_f64 i64.add =pcg
+	pcgstep
+end
+# 53 random bits, in [0, 1)
+func brand -> f64
+	pcgnext 5 i32.shr_u i64.extend_i32_u i64.const 26 i64.shl
+	pcgnext 6 i32.shr_u i64.extend_i32_u i64.or
+	f64.convert_i64_u 9007199254740992.0 f64.div
+end
+
+# srand(x) or srand() when has is 0, which seeds from the time. Gives the seed before
+# starts at 1, as in onetrue awk & gawk
+global seed mut f64 = 1.0 end
+func bsrand x:f64 has:i32 -> f64
+	local old:f64
+	seed =old
+	has i32.eqz if systime =x end
+	x =seed
+	x pcgseed
+	old
+end

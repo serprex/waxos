@@ -4,8 +4,9 @@
 #include <stdarg.h>
 #include <errno.h>
 
-#define WASI(name) _Import("wasi_snapshot_preview1", #name) int __wasi_##name
-#define WAX(name) _Import("waxos", #name) int __wax_##name
+// static, as each file that uses one imports it
+#define WASI(name) static _Import("wasi_snapshot_preview1", #name) int __wasi_##name
+#define WAX(name) static _Import("waxos", #name) int __wax_##name
 
 typedef struct { const void *p; unsigned n; } Iovec;
 // What poll_oneoff waits for & what it gives, see poll in host/src/wasi.rs. Types: 0 a clock, 1 to read, 2 to write
@@ -16,7 +17,7 @@ WASI(args_sizes_get)(int *, int *);
 WASI(args_get)(char **, char *);
 WASI(environ_sizes_get)(int *, int *);
 WASI(environ_get)(char **, char *);
-_Import("wasi_snapshot_preview1", "proc_exit") void __wasi_proc_exit(int);
+static _Import("wasi_snapshot_preview1", "proc_exit") void __wasi_proc_exit(int);
 WASI(clock_time_get)(int, long long, unsigned long long *);
 WASI(clock_res_get)(int, unsigned long long *);
 WASI(poll_oneoff)(const void *, void *, int, int *);

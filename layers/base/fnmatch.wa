@@ -1,119 +1,175 @@
-# Shell patterns, as find -name & pax take them: * any text, ? any byte, [..] a set, \c the byte c.
-# A set: [abc], ranges [a-z], [!..] or [^..] for not, [:class:] for alpha digit alnum upper lower
-# space blank punct print graph cntrl xdigit. A [ with no ] is itself. Needs memcmp.
-# Memory: none of its own, only the data at fnm_classes. Shared by find, pax & wash
+# Shell patterns: * any text, ? any character, [..] a set, \c the character c. sh, find, pax & libc's fnmatch use this.
+#   pattern text fnmatch           whether the pattern matches all of the text. Both end in 0
+#   pattern text flags fnmatchf    the same, with FNM_ flags
+# A set: [abc], ranges [a-z], [!..] or [^..] for not, [:class:] for those in wctype.wa, [.c.] & [=c=] for c.
+# A [ with no ] is itself. Text is UTF-8. A byte that isn't part of a character is one by itself, past all others.
+# Uses no fixed addresses, so libc can include it too
+include "str.wa"
+include "utf8.wa"
+include "wctype.wa"
 
-data fnm_classes "alpha\0digit\0alnum\0upper\0lower\0space\0blank\0punct\0print\0graph\0cntrl\0xdigit\0\0"
+# as in fnmatch.h: \ is itself; only a / matches a /; only a . matches one at the start, & after a / with
+# PATHNAME; any case will do. The last is for libc: text is bytes
+const FNM_NOESCAPE 1
+const FNM_PATHNAME 2
+const FNM_PERIOD 4
+const FNM_CASEFOLD 8
+const FNM_BYTES 16
 
-# whether byte c is in class i, counted in the order of fnm_classes
-func fnm_inclass i:i32 c:i32 -> i32
-	local al:i32 dg:i32
-	c 32 i32.or 'a' i32.sub 26 i32.lt_u =al
-	c '0' i32.sub 10 i32.lt_u =dg
-	switch i
-	case 0 al return
-	case 1 dg return
-	case 2 al dg i32.or return
-	case 3 c 'A' i32.sub 26 i32.lt_u return
-	case 4 c 'a' i32.sub 26 i32.lt_u return
-	case 5 c 32 i32.eq c 9 i32.sub 5 i32.lt_u i32.or return
-	case 6 c 32 i32.eq c 9 i32.eq i32.or return
-	case 7 c 33 i32.sub 94 i32.lt_u al dg i32.or i32.eqz i32.and return
-	case 8 c 32 i32.sub 95 i32.lt_u return
-	case 9 c 33 i32.sub 94 i32.lt_u return
-	case 10 c 32 i32.lt_u c 127 i32.eq i32.or return
-	case 11 dg c 32 i32.or 'a' i32.sub 6 i32.lt_u i32.or return
+global fnm_fl mut i32
+# where fnm_next, fnm_elem & fnm_set got to
+global fnm_p mut i32
+
+# the character at p
+func fnm_next p:i32 -> i32
+	local c:i32 n:i32
+	p 1 i32.add =fnm_p
+	p i32.load8_u :=c
+	0x80 i32.lt_u if c return end
+	fnm_fl FNM_BYTES i32.and i32.eqz if
+		p -1 u8len :=n
+		1 i32.gt_s if p n i32.add =fnm_p p n u8char return end
 	end
-	0
+	0x110000 c i32.add
 end
 
-# The class named at p, up to its ":]": its number, or -1. fnm_end is set past the ":]"
+# The class named at p, up to its ":]": its place, or -1. fnm_end is set past the ":]"
 global fnm_end mut i32
 func fnm_class p:i32 -> i32
-	local q:i32 n:i32 i:i32 k:i32
+	local q:i32
 	p =q
 	while q i32.load8_u if -> i32 q i32.load16_u ':]' i32.ne else 0 end do inc q end
 	q i32.load8_u i32.eqz if -1 return end
 	q 2 i32.add =fnm_end
-	q p i32.sub =n
-	fnm_classes =k
-	0 =i
-	while k i32.load8_u do
-		k strlen n i32.eq if
-			k p n memcmp i32.eqz if i return end
-		end
-		k k strlen i32.add 1 i32.add =k
-		inc i
-	end
-	-1
+	p q p i32.sub wc_class
 end
 
-# The [..] at p against byte c: the pattern after the ] when c is in the set, 0 when not,
-# -1 when there's no ] & the [ is just a [
+# one end of a range at p, or a character alone. -1 if it isn't valid
+func fnm_elem p:i32 -> i32
+	local k:i32 c:i32
+	p i32.load8_u '[' i32.eq if
+		p i32.load8_u offset=1 =k
+		k '.' i32.eq k '=' i32.eq i32.or if
+			p 2 i32.add fnm_next =c
+			# only one character can be a collating element here
+			c i32.eqz if -1 return end
+			fnm_p i32.load8_u k i32.ne if -1 return end
+			fnm_p i32.load8_u offset=1 ']' i32.ne if -1 return end
+			fnm_p 2 i32.add =fnm_p
+			c return
+		end
+	end
+	p i32.load8_u '\\' i32.eq fnm_fl FNM_NOESCAPE i32.and i32.eqz i32.and if
+		p i32.load8_u offset=1 if inc p end
+	end
+	p fnm_next
+end
+
+# Whether c is in the [..] at p, which fnm_p is then past. -1 if it isn't one, so its [ is just a [
 func fnm_set p:i32 c:i32 -> i32
-	local q:i32 neg:i32 ok:i32 first:i32 lo:i32 hi:i32 k:i32
-	p 1 i32.add =q
-	q i32.load8_u '!' i32.eq q i32.load8_u '^' i32.eq i32.or if 1 =neg inc q end
-	q =first
+	local neg:i32 in:i32 first:i32 a:i32 z:i32 k:i32 lo:i32 up:i32
+	c =lo
+	c =up
+	fnm_fl FNM_CASEFOLD i32.and if c towlower =lo c towupper =up end
+	inc p
+	p i32.load8_u '!' i32.eq p i32.load8_u '^' i32.eq i32.or if 1 =neg inc p end
+	p =first
 	block $end
-		loop $l
-			q i32.load8_u =lo
-			lo i32.eqz if -1 return end
-			lo ']' i32.eq q first i32.gt_u i32.and br_if $end
-			lo '[' i32.eq q 1 i32.add i32.load8_u ':' i32.eq i32.and if
-				q 2 i32.add fnm_class :=k
-				0 i32.ge_s if
-					k c fnm_inclass if 1 =ok end
-					fnm_end =q
-					br $l
-				end
-			end
-			lo '\\' i32.eq q 1 i32.add i32.load8_u 0 i32.ne i32.and if inc q q i32.load8_u =lo end
-			q 1 i32.add i32.load8_u '-' i32.eq q 2 i32.add i32.load8_u ']' i32.ne i32.and q 2 i32.add i32.load8_u 0 i32.ne i32.and if
-				q 2 i32.add i32.load8_u =hi
-				c lo i32.ge_u c hi i32.le_u i32.and if 1 =ok end
-				q 3 i32.add =q
+	loop $l
+		p i32.load8_u =a
+		a i32.eqz a '/' i32.eq fnm_fl FNM_PATHNAME i32.and 0 i32.ne i32.and i32.or if -1 return end
+		a ']' i32.eq p first i32.ne i32.and br_if $end
+		p i32.load16_u '[:' i32.eq if
+			0 =fnm_end
+			p 2 i32.add fnm_class =k
+			fnm_end if
+				# one that isn't known has nothing in it
+				k c wc_is k lo wc_is i32.or k up wc_is i32.or if 1 =in end
+				fnm_end =p
 				br $l
 			end
-			c lo i32.eq if 1 =ok end
-			inc q
-			br $l
 		end
-	end
-	ok neg i32.xor if -> i32 q 1 i32.add else 0 end
-end
-
-# whether text s matches pattern p, all of it
-func fnmatch p:i32 s:i32 -> i32
-	local c:i32 sp:i32 ss:i32 q:i32
-	loop $l
-		p i32.load8_u =c
-		c '*' i32.eq if
-			inc p
-			p =sp
-			s =ss
-			br $l
-		end
-		block $miss
-			s i32.load8_u i32.eqz if
-				while p i32.load8_u '*' i32.eq do inc p end
-				p i32.load8_u i32.eqz return
+		p fnm_elem :=a =z
+		fnm_p =p
+		p i32.load8_u '-' i32.eq if
+			p i32.load8_u offset=1 =k
+			k 0 i32.ne k ']' i32.ne i32.and if
+				p 1 i32.add fnm_elem =z
+				fnm_p =p
 			end
-			c '?' i32.eq if inc p inc s br $l end
-			c '[' i32.eq if
-				p s i32.load8_u fnm_set :=q
-				i32.eqz br_if $miss
-				q 0 i32.gt_s if q =p inc s br $l end
-			end
-			c '\\' i32.eq p 1 i32.add i32.load8_u 0 i32.ne i32.and if inc p p i32.load8_u =c end
-			c s i32.load8_u i32.eq if inc p inc s br $l end
 		end
-		# no match here: the last * takes one more byte
-		sp i32.eqz if 0 return end
-		inc ss
-		ss =s
-		sp =p
+		a 0 i32.lt_s z 0 i32.lt_s i32.or if -1 return end
+		fnm_fl FNM_PATHNAME i32.and if a '/' i32.eq z '/' i32.eq i32.or if -1 return end end
+		c a i32.ge_u c z i32.le_u i32.and
+		lo a i32.ge_u lo z i32.le_u i32.and i32.or
+		up a i32.ge_u up z i32.le_u i32.and i32.or if 1 =in end
 		br $l
 	end
-	0
+	end
+	p 1 i32.add =fnm_p
+	in neg i32.ne
 end
+
+func fnmatchf p:i32 s:i32 fl:i32 -> i32
+	local start:i32 p0:i32 s0:i32 c:i32 d:i32 m:i32 dot:i32 slash:i32 t:i32 path:i32
+	fl =fnm_fl
+	fl FNM_PATHNAME i32.and =path
+	s =start
+	loop $l
+		p i32.load8_u =c
+		# a . that only a . in the pattern matches
+		0 =dot
+		fl FNM_PERIOD i32.and if
+			s i32.load8_u '.' i32.eq if
+				s start i32.eq if 1 =dot else path if s 1 i32.sub i32.load8_u '/' i32.eq =dot end end
+			end
+		end
+		c '*' i32.eq if
+			dot if 0 return end
+			inc p
+			# where to go on from when this * takes one more
+			p =p0
+			s =s0
+			br $l
+		end
+		s i32.load8_u i32.eqz if c i32.eqz return end
+		c if
+			s fnm_next =d
+			fnm_p =t
+			d '/' i32.eq path 0 i32.ne i32.and =slash
+			-1 =m
+			c '?' i32.eq if
+				inc p
+				dot slash i32.or i32.eqz =m
+			else c '[' i32.eq then
+				p d fnm_set =m
+				m 0 i32.ge_s if
+					fnm_p =p
+					dot slash i32.or if 0 =m end
+				end
+			end
+			m 0 i32.lt_s if
+				c '\\' i32.eq fl FNM_NOESCAPE i32.and i32.eqz i32.and if p i32.load8_u offset=1 if inc p end end
+				p fnm_next =c
+				fnm_p =p
+				c d i32.eq =m
+				fl FNM_CASEFOLD i32.and if c towlower d towlower i32.eq =m end
+			end
+			m if
+				t =s
+				# no * goes past a /
+				slash if 0 =p0 end
+				br $l
+			end
+		end
+		p0 i32.eqz if 0 return end
+		path if s0 i32.load8_u '/' i32.eq if 0 return end end
+		s0 fnm_next drop
+		fnm_p :=s0 =s
+		p0 =p
+		br $l
+	end
+	unreachable
+end
+
+func fnmatch p:i32 s:i32 -> i32 p s 0 fnmatchf end

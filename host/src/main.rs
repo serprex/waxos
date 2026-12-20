@@ -7,7 +7,8 @@
 // Each command runs on a thread of its own: see proc.rs
 //
 // Commands are WASI programs in $WAXBIN (default /bin), wasm, or scripts starting
-// with #!. wawk & luwa are too: shims that load the runtimes from /lib
+// with #!
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 mod proc;
@@ -52,7 +53,7 @@ fn new_engine() -> Result<Engine> {
 static ENGINE: OnceLock<Engine> = OnceLock::new();
 
 fn main() {
-	let args: Vec<String> = std::env::args().skip(1).collect();
+	let args: Vec<OsString> = std::env::args_os().skip(1).collect();
 	let engine = match new_engine() {
 		Ok(e) => e,
 		Err(e) => {
@@ -64,7 +65,7 @@ fn main() {
 	let code = if args.is_empty() {
 		match std::fs::read_to_string("/etc/waxos/init") {
 			Ok(s) if s.split_whitespace().next().is_some() => {
-				command(s.split_whitespace().map(String::from).collect(), proc::Ctx::first())
+				command(s.split_whitespace().map(OsString::from).collect(), proc::Ctx::first())
 			}
 			_ => {
 				eprintln!("waxhost: no command in /etc/waxos/init");
@@ -78,17 +79,17 @@ fn main() {
 }
 
 // Runs one command on this thread, & those that take its place with exec. Its fds are closed once it ends
-pub fn command(mut args: Vec<String>, mut cx: proc::Ctx) -> i32 {
+pub fn command(mut args: Vec<OsString>, mut cx: proc::Ctx) -> i32 {
 	loop {
 		let Some(file) = wasi::find(&args[0], &cx.cwd) else {
-			proc::say(&cx.fds, &format!("{}: not found", args[0]));
+			proc::say(&cx.fds, &format!("{}: not found", args[0].display()));
 			return 127;
 		};
 		match wasi::run(ENGINE.get().unwrap(), &file, &args, cx) {
 			Ok(wasi::End::Exit(code)) => return code,
 			Ok(wasi::End::Exec(a, c)) => (args, cx) = (a, c),
 			Err(e) => {
-				eprintln!("{}: {e:?}", args[0]);
+				eprintln!("{}: {e:?}", args[0].display());
 				return 1;
 			}
 		}

@@ -8,15 +8,12 @@ import func fd_read "wasi_snapshot_preview1" "fd_read" fd:i32 iov:i32 n:i32 res:
 import func fd_close "wasi_snapshot_preview1" "fd_close" fd:i32 -> i32
 import func fd_readdir "wasi_snapshot_preview1" "fd_readdir" fd:i32 buf:i32 len:i32 cookie:i64 res:i32 -> i32
 import func path_open "wasi_snapshot_preview1" "path_open" dir:i32 dirflags:i32 path:i32 len:i32 oflags:i32 rights:i64 inherit:i64 fdflags:i32 res:i32 -> i32
-import func fd_prestat_get "wasi_snapshot_preview1" "fd_prestat_get" fd:i32 res:i32 -> i32
 import func args_sizes_get "wasi_snapshot_preview1" "args_sizes_get" argc:i32 size:i32 -> i32
 import func args_get "wasi_snapshot_preview1" "args_get" argv:i32 buf:i32 -> i32
 import func proc_exit "wasi_snapshot_preview1" "proc_exit" code:i32
 
 memory memory 2
 export memory
-
-macro inc v { @v 1 i32.add =@v }
 
 const ARGV 4096
 const ARGS 8192
@@ -35,18 +32,7 @@ data eother "error \0"
 
 global argc mut i32
 
-# the dir fd given to every program, opening paths from the current dir. It's 3 unless our parent
-# gave us an fd with that number. 0 until it's looked for, which uses 8 to 16
-global cwdfd mut i32
-func CWD -> i32
-	cwdfd if cwdfd return end
-	3 =cwdfd
-	while cwdfd 1100 i32.lt_s do
-		cwdfd 8 fd_prestat_get i32.eqz 8 i32.load8_u i32.eqz i32.and if cwdfd return end
-		inc cwdfd
-	end
-	cwdfd
-end
+include "cwd.wa"
 
 # writes all n bytes at p to fd. Gives 0 or an errno
 func write fd:i32 p:i32 n:i32 -> i32
@@ -62,100 +48,7 @@ func write fd:i32 p:i32 n:i32 -> i32
 	0
 end
 
-# Texts, 16 bytes at a time. Only strlen & strcmp look past the end they're given or find, & never past
-# the end of memory
-
-# aligned loads can't go past the end of memory. The first may start before p, so those bytes are masked
-func strlen p:i32 -> i32
-	local n:i32 m:i32
-	p -16 i32.and =n
-	n v128.load 0 i8x16.splat i8x16.eq i8x16.bitmask -1 p 15 i32.and i32.shl i32.and =m
-	while m i32.eqz do
-		n 16 i32.add =n
-		n v128.load 0 i8x16.splat i8x16.eq i8x16.bitmask =m
-	end
-	n m i32.ctz i32.add p i32.sub
-end
-
-# where the first byte c is from p to e, or e
-func memchr p:i32 e:i32 c:i32 -> i32
-	local v:v128 m:i32 last:i32
-	e p i32.sub 16 i32.ge_s if
-		c i8x16.splat =v
-		e 16 i32.sub =last
-		while p last i32.le_u do
-			p v128.load align=1 v i8x16.eq i8x16.bitmask :=m
-			if p m i32.ctz i32.add return end
-			p 16 i32.add =p
-		end
-		# the last 16 bytes: those looked at already aren't c
-		last v128.load align=1 v i8x16.eq i8x16.bitmask :=m
-		if last m i32.ctz i32.add return end
-		e return
-	end
-	while p e i32.lt_u if -> i32 p i32.load8_u c i32.ne else 0 end do inc p end
-	p
-end
-
-# how many bytes from p to e are c
-func memcount p:i32 e:i32 c:i32 -> i32
-	local v:v128 n:i32
-	c i8x16.splat =v
-	while e p i32.sub 16 i32.ge_s do
-		n p v128.load align=1 v i8x16.eq i8x16.bitmask i32.popcnt i32.add =n
-		p 16 i32.add =p
-	end
-	while p e i32.lt_u do
-		n p i32.load8_u c i32.eq i32.add =n
-		inc p
-	end
-	n
-end
-
-# how many of the n bytes at a & b are the same before the first that differs
-func memdiff a:i32 b:i32 n:i32 -> i32
-	local i:i32 m:i32
-	n 16 i32.ge_s if
-		loop $l
-			a i i32.add v128.load align=1 b i i32.add v128.load align=1 i8x16.ne i8x16.bitmask :=m
-			if i m i32.ctz i32.add return end
-			i n 16 i32.sub i32.eq if n return end
-			# the last 16 can overlap those before
-			i 16 i32.add n 16 i32.sub i32.lt_s if -> i32 i 16 i32.add else n 16 i32.sub end =i
-			br $l
-		end
-	end
-	while i n i32.lt_s if -> i32 a i i32.add i32.load8_u b i i32.add i32.load8_u i32.eq else 0 end do inc i end
-	i
-end
-
-# whether the n bytes at a & b are the same
-func memeq a:i32 b:i32 n:i32 -> i32 a b n memdiff n i32.eq end
-
-# 0 when they're the same, else 1
-func memcmp a:i32 b:i32 n:i32 -> i32 a b n memeq i32.eqz end
-
-# compares the texts at a & b, by bytes
-func strcmp a:i32 b:i32 -> i32
-	local v:v128 m:i32 last:i32
-	# the last place 16 bytes can be read from
-	memory.size 16 i32.shl 16 i32.sub =last
-	while a last i32.le_u b last i32.le_u i32.and do
-		# where they differ or end
-		a v128.load align=1 :=v
-		b v128.load align=1 i8x16.ne v 0 i8x16.splat i8x16.eq v128.or i8x16.bitmask :=m
-		if
-			a m i32.ctz i32.add i32.load8_u b m i32.ctz i32.add i32.load8_u i32.sub
-			return
-		end
-		a 16 i32.add =a
-		b 16 i32.add =b
-	end
-	while a i32.load8_u b i32.load8_u i32.eq a i32.load8_u 0 i32.ne i32.and do inc a inc b end
-	a i32.load8_u b i32.load8_u i32.sub
-end
-
-func streq a:i32 b:i32 -> i32 a b strcmp i32.eqz end
+include "str.wa"
 
 # writes the text ending in 0 at p
 func puts fd:i32 p:i32

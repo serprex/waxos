@@ -1,18 +1,10 @@
 # t b fmt strftime     adds the time t, in seconds since 1970, to b as fmt says, as date's +format does. In UTC
 # Needs sub.wa, for buf
+include "strftime.wa"
 
-data dt_months "January\0February\0March\0April\0May\0June\0July\0August\0September\0October\0November\0December\0"
-data dt_days "Sunday\0Monday\0Tuesday\0Wednesday\0Thursday\0Friday\0Saturday\0"
-data dt_c "%a %b %e %H:%M:%S %Y\0"
-data dt_D "%m/%d/%y\0"
-data dt_F "%Y-%m-%d\0"
-data dt_r "%I:%M:%S %p\0"
-data dt_R "%H:%M\0"
-data dt_T "%H:%M:%S\0"
-data dt_utc "UTC"
-data dt_z "+0000"
+reserve DT_TM 32
 
-# v in at least w digits, filled with pad
+# adds v to b in at least w digits, filled with pad
 func dt_num b:i32 v:i64 w:i32 pad:i32
 	local p:i32
 	NUMBUF 64 i32.add =p
@@ -26,82 +18,20 @@ func dt_num b:i32 v:i64 w:i32 pad:i32
 	b p NUMBUF 64 i32.add p i32.sub bput
 end
 
-# name i of the list at l, or only its first 3 letters
-func dt_name b:i32 l:i32 i:i32 short:i32
-	while i do l l strlen i32.add 1 i32.add =l dec i end
-	b l short if -> i32 3 else l strlen end bput
-end
-
-func dt_leap y:i64 -> i64
-	y i64.const 4 i64.rem_s i64.eqz y i64.const 100 i64.rem_s i64.const 0 i64.ne i32.and
-	y i64.const 400 i64.rem_s i64.eqz i32.or i64.extend_i32_u
-end
-
 func strftime t:i64 b:i32 fmt:i32
-	local c:i32 d:i64 s:i64 y:i64 wd:i64 yd:i64 mon:i64 wk:i64 iy:i64
-	t i64.const 86400 i64.div_s =d
-	t i64.const 86400 i64.rem_s :=s
-	i64.const 0 i64.lt_s if s i64.const 86400 i64.add =s d i64.const 1 i64.sub =d end
-	d civil
-	cy =y
-	d y i64.const 1 i64.const 1 days i64.sub =yd
-	# 1970-01-01 was a Thursday
-	d i64.const 4 i64.add i64.const 7 i64.rem_s i64.const 7 i64.add i64.const 7 i64.rem_s =wd
-	wd i64.const 6 i64.add i64.const 7 i64.rem_s =mon
-	while $l fmt i32.load8_u :=c do
-		inc fmt
-		c '%' i32.ne fmt i32.load8_u i32.eqz i32.or if b c bputc br $l end
-		fmt i32.load8_u =c
-		inc fmt
-		oneof c { 'E' 'O' } fmt i32.load8_u 0 i32.ne i32.and if fmt i32.load8_u =c inc fmt end
-		c 'a' i32.eq if b dt_days wd i32.wrap_i64 1 dt_name br $l end
-		c 'A' i32.eq if b dt_days wd i32.wrap_i64 0 dt_name br $l end
-		oneof c { 'b' 'h' } if b dt_months cm i32.wrap_i64 1 i32.sub 1 dt_name br $l end
-		c 'B' i32.eq if b dt_months cm i32.wrap_i64 1 i32.sub 0 dt_name br $l end
-		c 'c' i32.eq if t b dt_c strftime br $l end
-		c 'C' i32.eq if b y i64.const 100 i64.div_s 2 '0' dt_num br $l end
-		c 'd' i32.eq if b cd 2 '0' dt_num br $l end
-		oneof c { 'D' 'x' } if t b dt_D strftime br $l end
-		c 'e' i32.eq if b cd 2 ' ' dt_num br $l end
-		c 'F' i32.eq if t b dt_F strftime br $l end
-		c 'H' i32.eq if b s i64.const 3600 i64.div_u 2 '0' dt_num br $l end
-		c 'I' i32.eq if b s i64.const 3600 i64.div_u i64.const 11 i64.add i64.const 12 i64.rem_u i64.const 1 i64.add 2 '0' dt_num br $l end
-		c 'j' i32.eq if b yd i64.const 1 i64.add 3 '0' dt_num br $l end
-		c 'm' i32.eq if b cm 2 '0' dt_num br $l end
-		c 'M' i32.eq if b s i64.const 60 i64.div_u i64.const 60 i64.rem_u 2 '0' dt_num br $l end
-		c 'n' i32.eq if b 10 bputc br $l end
-		c 'p' i32.eq if b s i64.const 43200 i64.lt_s if -> i32 'A' else 'P' end bputc b 'M' bputc br $l end
-		c 'r' i32.eq if t b dt_r strftime br $l end
-		c 'R' i32.eq if t b dt_R strftime br $l end
-		c 's' i32.eq if t i64.const 0 i64.lt_s if b '-' bputc b i64.const 0 t i64.sub 1 '0' dt_num else b t 1 '0' dt_num end br $l end
-		c 'S' i32.eq if b s i64.const 60 i64.rem_u 2 '0' dt_num br $l end
-		c 't' i32.eq if b 9 bputc br $l end
-		oneof c { 'T' 'X' } if t b dt_T strftime br $l end
-		c 'u' i32.eq if b mon i64.const 1 i64.add 1 '0' dt_num br $l end
-		c 'U' i32.eq if b yd i64.const 7 i64.add wd i64.sub i64.const 7 i64.div_s 2 '0' dt_num br $l end
-		c 'W' i32.eq if b yd i64.const 7 i64.add mon i64.sub i64.const 7 i64.div_s 2 '0' dt_num br $l end
-		oneof c { 'V' 'G' 'g' } if
-			# ISO 8601: weeks start on Monday, week 1 has the year's first Thursday
-			y =iy
-			yd mon i64.sub i64.const 10 i64.add i64.const 7 i64.div_s :=wk
-			i64.const 1 i64.lt_s if
-				y i64.const 1 i64.sub =iy
-				yd i64.const 375 i64.add iy dt_leap i64.add mon i64.sub i64.const 7 i64.div_s =wk
-			else
-				wk i64.const 53 i64.eq yd mon i64.sub i64.const 3 i64.add i64.const 365 y dt_leap i64.add i64.ge_s i32.and if
-					i64.const 1 =wk
-					y i64.const 1 i64.add =iy
-				end
-			end
-			c 'V' i32.eq if b wk 2 '0' dt_num else c 'G' i32.eq then b iy 4 '0' dt_num else b iy i64.const 100 i64.rem_s 2 '0' dt_num end
+	local n:i32 k:i32 cap:i32 p:i32
+	DT_TM t settm
+	b blen =n
+	loop $l
+		b i32.load offset=8 =cap
+		b bptr n i32.add b bptr cap i32.add fmt DT_TM strftimep :=k
+		0 i32.lt_s if
+			cap 1 i32.shl alloc =p
+			p b bptr n memory.copy
+			b p i32.store
+			b cap 1 i32.shl i32.store offset=8
 			br $l
 		end
-		c 'w' i32.eq if b wd 1 '0' dt_num br $l end
-		c 'y' i32.eq if b y i64.const 100 i64.rem_s 2 '0' dt_num br $l end
-		c 'Y' i32.eq if b y 1 '0' dt_num br $l end
-		c 'z' i32.eq if b dt_z 5 bput br $l end
-		c 'Z' i32.eq if b dt_utc 3 bput br $l end
-		c '%' i32.ne if b '%' bputc end
-		b c bputc
 	end
+	b n k i32.add i32.store offset=4
 end

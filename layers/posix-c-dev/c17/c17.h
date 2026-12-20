@@ -4,7 +4,8 @@
 //   c.y      a tree for each function, with constants folded
 //   asm.c    the code of __asm__
 //   gen.c    wasm code for each tree, with the names it uses left to fill in
-//   link.c   reads & writes .o & .a files, & joins them into a program
+//   link.c   writes objects
+//   link.wa  joins them into a program. ../ld/link.wa has the code
 // Types: char is signed, int & long & pointers have 32 bits, long double is double.
 // Left out, as C17 allows: complex numbers, threads & atomics
 #include <stdio.h>
@@ -158,10 +159,11 @@ struct Node {
 };
 
 // The output: what .o files hold
-// R_LOCAL: the number of a param, add, in code that can be put in its callers
-enum { R_CALL, R_TYPE, R_FUNCPTR, R_ADDR, R_FUNCPTR32, R_ADDR32, R_LOCAL };
-// something to fill in at off. In code nothing is there yet; in data 4 bytes are
-typedef struct { int off, kind, add; char *name; char *sig; Symb *to; } Rel;
+enum { R_CALL, R_TYPE, R_FUNCPTR, R_ADDR, R_FUNCPTR32, R_ADDR32 };
+// something to fill in at off. In code nothing is there yet: a call & a type lack their number, & an address all of it.
+// In data 4 bytes are
+typedef struct { int off, kind, add; char *sig; Symb *to; } Rel;
+typedef struct Imp Imp;
 
 enum { S_UNDEF, S_FUNC, S_DATA, S_IMPORT };
 struct Symb {
@@ -173,13 +175,10 @@ struct Symb {
 	Buf code;    // code with its locals, or data. Data past the end of this is 0
 	Rel *rel;
 	int nrel, crel;
-	int inl;     // where the part of code to put in callers ends, 0 if it's only called
 	int size, align;
-	// linking
-	char *from;
-	Symb *hnext;
-	bool live;
-	int idx, tab, addr;
+	// in the object: its number among functions, the global with its address, & where its data is
+	int idx, glob, addr;
+	Imp *imps;
 };
 typedef struct { Symb **s; int n, cap; } Unit;
 
@@ -231,7 +230,10 @@ void addrel(Symb *s, int off, int kind, Symb *to, char *sig, int add);
 void genfunc(Var *f, Var *locals, Node *labels);
 
 // link.c
-void writeobj(Unit *u, const char *path);
-void addfile(const char *path, char *data, int len);
-void addunit(Unit *u, const char *from);
-void linkall(const char *out, bool strip);
+Buf object(Unit *u);
+void writefile(const char *path, const void *p, int n);
+
+// link.wa
+void linkneed(const char *name);                         // a name the program needs
+void linkadd(const char *path, const void *p, int len);  // a .o, or the parts of a .a that define what's missing
+void *linkall(int strip, int *len);                      // the program

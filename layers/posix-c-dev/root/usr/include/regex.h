@@ -1,0 +1,32 @@
+#ifndef _REGEX_H
+#define _REGEX_H
+#include <sys/types.h>
+typedef int regoff_t;
+typedef struct { size_t re_nsub; void *__re, *__mem; int __flags; } regex_t;
+typedef struct { regoff_t rm_so, rm_eo; } regmatch_t;
+// regcomp's flags
+#define REG_EXTENDED 1
+#define REG_ICASE 2
+#define REG_NOSUB 4
+#define REG_NEWLINE 8
+// regexec's
+#define REG_NOTBOL 1
+#define REG_NOTEOL 2
+#define REG_NOMATCH 1
+#define REG_BADPAT 2
+#define REG_ECOLLATE 3
+#define REG_ECTYPE 4
+#define REG_EESCAPE 5
+#define REG_ESUBREG 6
+#define REG_EBRACK 7
+#define REG_EPAREN 8
+#define REG_EBRACE 9
+#define REG_BADBR 10
+#define REG_ERANGE 11
+#define REG_ESPACE 12
+#define REG_BADRPT 13
+int regcomp(regex_t *restrict, const char *restrict, int);
+int regexec(const regex_t *restrict, const char *restrict, size_t, regmatch_t *restrict, int);
+size_t regerror(int, const regex_t *restrict, char *restrict, size_t);
+void regfree(regex_t *);
+#endif

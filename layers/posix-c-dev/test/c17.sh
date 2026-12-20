@@ -486,15 +486,95 @@ ok 0 '' c17 -o guard guard.c guard2.c
 ok 0 '123456612 13\n' ./guard
 
 # c17 makes itself again
-if [ -d /etc/waxos ]; then csrc=/src/posix-c-dev/c17; else csrc=$top/layers/posix-c-dev/c17; fi
+if [ -d /etc/waxos ]; then csrc=/src/posix-c-dev/c17 rt=/src/wawk; else csrc=$top/layers/posix-c-dev/c17 rt=$top/layers/wawk; fi
 mkdir c17src
 cp $csrc/*.[chly] c17src
 cd c17src
+# the linker, which the shell's awk can make as well as ours
+LC_ALL=C awk -f $rt/make.awk $csrc/link.wa link.o
 ok 0 '' yacc -d c.y
 ok 0 '' lex c.l
-ok 0 '' c17 -o c17b *.c
-ok 0 '' c17 -o c17c *.c
+ok 0 '' c17 -o c17b *.c link.o
+ok 0 '' c17 -o c17c *.c link.o
 ok 0 '' cmp c17b c17c
-ok 0 '' ./c17b -o c17d *.c
+ok 0 '' ./c17b -o c17d *.c link.o
 ok 0 '' cmp c17b c17d
 cd ..
+cat c17src/counts >>counts
+
+# C & .wa together: calls both ways, data, a static name that C has too, & SIMD
+cat >mix.wa <<'X'
+object
+import func twice "env" "twice" n:i32 -> i32
+import global shared "env" "shared" i32
+data text "from wa\0"
+data other "other\0"
+reserve counts 16
+global total mut i32 = 5 end
+global where i32 = other end
+func strlen p:i32 q:i32 -> i32 p q i32.sub end
+func add n:i32 -> i32
+	counts 8 i32.add counts 8 i32.add i32.load n i32.add i32.store
+	total n i32.add =total
+	total
+end
+func count -> i32 counts i32.load offset=8 end
+func name -> i32 text end
+func second -> i32 where end
+func both n:i32 x:i64 d:f64 -> f64 n twice shared i32.load i32.add f64.convert_i32_s x f64.convert_i64_s f64.add d f64.add end
+func sum p:i32 -> i32
+	local v:v128
+	p v128.load align=1 =v
+	v i32x4.extract_lane 0 v i32x4.extract_lane 3 i32.add
+end
+func pick n:i32 -> i32
+	switch n
+	case 0 10 return
+	case 1 case 2 20 return
+	end
+	block $b -> i32 30 n 5 i32.eq br_if $b drop 40 end
+end
+export add export count export name export both export sum export pick export text export second
+X
+cat >mix.c <<'X'
+#include <stdio.h>
+#include <string.h>
+int add(int), count(void), sum(const int *), pick(int);
+char *name(void), *second(void);
+double both(int, long long, double);
+extern char text[8];
+int shared = 100;
+int twice(int n) { return n * 2; }
+static char *const place = text + 5;
+static int (*const fs[])(int) = { add, pick, twice };
+int main(void) {
+	int a[] = { 1, 2, 3, 4 };
+	add(1);
+	printf("%d %d %s %s %s %zu\n", add(2), count(), name(), second(), place, strlen(name()));
+	printf("%g %d %d %d %d %d %d\n", both(4, 1000, 0.5), sum(a), pick(0), fs[1](2), pick(5), pick(6), fs[2](fs[0](1)));
+	return 0;
+}
+X
+LC_ALL=C awk -f $rt/make.awk mix.wa mix.o
+ok 0 '' c17 -o mix mix.c mix.o
+ok 0 '8 3 from wa other wa 7\n1108.5 5 10 20 30 40 18\n' ./mix
+ok 0 '' ar -rc libmix.a mix.o
+ok 0 '' c17 -o mix2 mix.c -L . -l mix
+ok 0 '' cmp mix mix2
+# a .o is the same as its .c
+ok 0 '' c17 -c -o mixc.o mix.c
+ok 0 '' c17 -o mix2 mixc.o mix.o
+ok 0 '' cmp mix mix2
+echo 'int add(int, int); int main(void) { return add(1, 2); }' >badsig.c
+LC_ALL=C awk -f $rt/make.awk mix.wa mix.o
+echo 'int twice(int n) { return n; } int shared;' >rest.c
+bad 1 '' c17 -o badsig badsig.c rest.c mix.o
+echo 'double both(int, long long, double); int main(void) { return both(1, 2, 3); }' >undef.c
+bad 1 '' c17 -o undef undef.c mix.o
+head -c 200 mix.o >cut.o
+bad 1 '' c17 -o cut undef.c cut.o
+# GC types have no place in C
+printf 'object\ntype b array mut i8\nfunc f -> i32 strlit b "x" array.len end\nexport f\n' >gc.wa
+LC_ALL=C awk -f $rt/make.awk gc.wa gc.o
+echo 'int f(void); int main(void) { return f(); }' >gc.c
+bad 1 '' c17 -o gc gc.c gc.o

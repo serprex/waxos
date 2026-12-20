@@ -17,8 +17,18 @@ build() {
 	x hex <$b/h1.hex >"$t/bin/h1"
 	x h1 <$b/w0.h1 >"$t/bin/w0"
 
+	# the linker, for c17 & as a tool to make the first c17, & libc's .wa files
+	mkdir "$t/wa"
+	set -- $d/ld/ld.wa "$t/bin/ld" $d/c17/link.wa "$t/link.o"
+	for f in $d/libc/*.wa; do n=${f##*/}; set -- "$@" "$f" "$t/wa/$n.o"; done
+	awk -f layers/wawk/make.awk "$@" & wa=$!
+
 	# c makes yacc & lex, which make c17's parser & scanner. All three run at once, as does w0 on what they give
-	c() { awk -f $d/c17/c.awk $d/root/usr/include "$@" $d/libc/*.c | x w0; }
+	# c.awk has no setjmp, for regex.c
+	c() {
+		for f in $d/libc/*.c; do case $f in */regex.c) ;; *) set -- "$@" "$f" ;; esac; done
+		awk -f $d/c17/c.awk $d/root/usr/include "$@" | x w0
+	}
 	c $d/yacc/yacc.c >"$t/bin/yacc" & y=$!
 	c $d/lex/lex.c >"$t/bin/lex"
 	wait $y
@@ -29,10 +39,14 @@ build() {
 		(cd "$1" && x yacc -d c.y && x lex c.l)
 	}
 	gen "$t/src"
-	c "$t"/src/*.c >"$t/bin/c17a"
+	c "$t"/src/*.c >"$t/c17a.o"
+	wait $wa
+	x ld "$t/c17a.o" "$t/link.o" "$t"/wa/*.o >"$t/bin/c17a"
 
 	# libc. ar needs it to be made, & it needs ar
 	(cd "$t/o" && x c17a -c $d/libc/*.c)
+	rm "$t"/wa/*.d
+	mv "$t"/wa/*.o "$t/o/"
 	for l in c m rt xnet dl; do printf '!<arch>\n' >"$root/usr/lib/lib$l.a"; done
 	x c17a -o "$t/bin/ar" $d/ar/ar.c "$t"/o/*.o
 	rm "$root/usr/lib/libc.a"
@@ -40,7 +54,7 @@ build() {
 	TZ=UTC0 touch -t 198001010000 "$t"/o/*.o
 	(cd "$t/o" && x ar -rc "$root/usr/lib/libc.a" *.o)
 
-	(cd "$t/src" && x c17a -o "$t/bin/c17" *.c && x c17 -o "$t/c17" *.c)
+	(cd "$t/src" && x c17a -o "$t/bin/c17" *.c ../link.o && x c17 -o "$t/c17" *.c ../link.o)
 	same "$t/c17" "$t/bin/c17" "c17 doesn't make itself again"
 	cp "$t/bin/c17" "$root/bin/c17"
 	x c17 -o "$root/bin/ar" $d/ar/ar.c
