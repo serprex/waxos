@@ -21,23 +21,9 @@
 # thousands of times in one line runs out of stack, which ends the tool
 # RE_BOUNDS has the least & most characters groups 1 to 9 match, 8 bytes each, while parsing
 include "fnmatch.wa"
+include "rechar.wa"
 
 reserve RE_BOUNDS 80
-
-# ignores case; . & [^..] don't match a newline, & ^ & $ match next to one; text is bytes;
-# as awk has it, for ere: \ escapes work, in [ ] too, there are no back-references, & groups aren't kept
-const RE_ICASE 1
-const RE_NEWLINE 2
-const RE_BYTES 4
-const RE_AWK 8
-
-# rexec's flags: ^ doesn't match at the start, $ doesn't at the end; the match must start at from;
-# it must also end at the end; only whether there's a match is wanted, not where
-const RE_NOTBOL 1
-const RE_NOTEOL 2
-const RE_AT 4
-const RE_ALL 8
-const RE_TEST 16
 
 # Kinds of token & node. A token is 4 i32s: kind x y z. K_GROUP starts a group, with its number in x
 enum { K_CHAR K_ANY K_SET K_BOL K_EOL K_REF K_EMPTY K_GROUP K_CAT K_ALT K_REP K_CLOSE K_END }
@@ -67,7 +53,6 @@ global reerr mut i32
 
 global re_icase mut i32
 global re_nl mut i32
-global re_bytes mut i32
 global re_awk mut i32
 global re_toks mut i32
 # where the next token goes, later the next one to parse
@@ -105,23 +90,6 @@ end
 
 # whether there's something before to repeat
 func re_atom -> i32 oneof re_prev { K_ALT K_GROUP K_BOL } i32.eqz end
-
-func isdigit c:i32 -> i32 c '0' i32.sub 10 i32.lt_u end
-func isletter c:i32 -> i32 c 32 i32.or 'a' i32.sub 26 i32.lt_u end
-
-# the character at p, in text that goes up to e. re_next is set past it
-global re_next mut i32
-func re_get p:i32 e:i32 -> i32
-	local c:i32 n:i32
-	p 1 i32.add =re_next
-	p i32.load8_u :=c
-	0x80 i32.lt_u if c return end
-	re_bytes i32.eqz if
-		p e u8len :=n
-		1 i32.gt_s if p n i32.add =re_next p n u8char return end
-	end
-	0x110000 c i32.add
-end
 
 # A set, 40 bytes: a bit for each character below 128, then from 32 a list of others in it & whether those not on
 # the list are in it. Each on the list has 16 bytes: the next, a range, & a class or -1

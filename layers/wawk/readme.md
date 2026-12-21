@@ -72,6 +72,7 @@ reserve NAME size
 export NAME ["as"]
 start NAME
 object
+apart
 header NAME { f1 f2 .. }
 ```
 
@@ -84,6 +85,10 @@ addresses in consts aren't checked.
 globals: `__memory_base`, imported too, + a place in the module's own data. So they can't be used in a `const`, & `data at=`,
 `dataspan`, `memory`, `start`, `tag` & `header` can't be used. Custom section `waxlink` has the size & alignment of each. Only what has an
 `export` can be seen from outside.
+
+A module's types are all in one group, so they can name each other. But a type is only the same as another module's
+when their whole groups are. With `apart` each is by itself, so funcs can be shared between modules that both have it, with no
+wrapper around them. It's for modules that have only func types.
 
 `header` makes data for a module built at run time: `NAME_types` holds this module's types & `NAME_imports`
 an import section of f1 f2 .. from module "rt", so it can share our types & call those funcs.

@@ -1,0 +1,48 @@
+# Loads plugins, for tools with io.wa
+#   name load -> i32     loads /lib/NAME & gives its handle, for plugfunc. If it can't, the tool says so & ends with status 2
+# On Linux it's looked for in $WAXLIB, else $WAXBIN/../lib
+include "../../base/plug.wa"
+
+data ld_err "can't load \0"
+data ld_waxlib "WAXLIB=\0"
+data ld_waxbin "WAXBIN=\0"
+data ld_up "/..\0"
+data ld_lib "/lib\0"
+
+# adds text p to the one at to, & gives where it ends
+func ld_add to:i32 p:i32 -> i32
+	to p p strlen 1 i32.add memory.copy
+	to p strlen i32.add
+end
+
+func load name:i32 -> i32
+	local dir:i32 path:i32 e:i32 fd:i32 n:i32 keep:i32 room:i32 h:i32
+	heap =keep
+	ld_waxlib getenv =dir
+	dir if
+		dir strlen name strlen i32.add 2 i32.add alloc :=path
+		dir ld_add =e
+	else
+		ld_waxbin getenv =dir
+		dir i32.eqz if m_none =dir end
+		dir strlen name strlen i32.add 9 i32.add alloc :=path
+		dir ld_add =e
+		dir i32.load8_u if e ld_up ld_add =e end
+		e ld_lib ld_add =e
+	end
+	e slash 1 memory.copy
+	e 1 i32.add name ld_add drop
+	path 0 open :=fd
+	-1 i32.eq if ld_err path 2 die end
+	fd slurp =n
+	fd fd_close drop
+	n 0 i32.le_s if ld_err path 2 die end
+	slurped n plugroom =room
+	slurped n module_new =h
+	h 0 i32.lt_s if ld_err path 2 die end
+	# its data goes where the file was read to
+	keep =heap
+	h room alloc pluginst =h
+	h 0 i32.lt_s if ld_err name 2 die end
+	h
+end

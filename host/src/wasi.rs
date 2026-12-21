@@ -1144,7 +1144,8 @@ fn waxos(l: &mut Linker<Wasi>) -> Result<()> {
 	})?;
 	// instantiate(h, rt): makes an instance of module h. Imports from the system's modules are the system's,
 	// rt.* are instance rt's exports, & the rest are the caller's exports, by name. With rt 0, rt.* are
-	// the caller's too. Gives its handle, or less than 0 on an error
+	// the caller's too. __memory_base & __table_base are rt's if it has them, for a plugin's data.
+	// Gives its handle, or less than 0 on an error
 	l.func_wrap(m, "instantiate", |mut c: Caller<Wasi>, h: i32, rt: i32| -> Result<i32> {
 		let Some(Obj::Mod(module)) = obj(c.data(), h) else { return Ok(add_obj(c.data_mut(), Obj::Err("not a module".into()))) };
 		let module = module.clone();
@@ -1166,7 +1167,7 @@ fn waxos(l: &mut Linker<Wasi>) -> Result<()> {
 		}
 	})?;
 	// export_func(inst, ptr, len, like): the func inst exports by that name, null if none.
-	// With like not null, it's a func of like's type that calls the export, so the caller can cast it
+	// With like not null & of another type, it's a func of like's type that calls the export, so the caller can cast it
 	// to a type of its own when the export's type is in a rec group the caller can't name
 	l.func_wrap(m, "export_func", |mut c: Caller<Wasi>, h: i32, p: i32, n: i32, like: Option<Func>| -> Result<Option<Func>> {
 		let Some(Obj::Inst(i, _)) = obj(c.data(), h) else { return Ok(None) };
@@ -1175,6 +1176,7 @@ fn waxos(l: &mut Linker<Wasi>) -> Result<()> {
 		let Some(f) = i.get_func(&mut c, &name) else { return Ok(None) };
 		Ok(Some(match like {
 			None => f,
+			Some(l) if f.ty(&c).matches(&l.ty(&c)) => f,
 			Some(l) => {
 				let ty = l.ty(&c);
 				Func::new(&mut c, ty, move |mut c, a, r| f.call(&mut c, a, r))
@@ -1363,20 +1365,34 @@ fn add_obj(w: &mut Wasi, o: Obj) -> i32 {
 	if neg { -(i as i32 + 1) } else { i as i32 + 1 }
 }
 
-// Compiles wasm, or gives the module compiled before from the same bytes
+// Compiles wasm, or gives the module compiled before from the same bytes. While one thread compiles
+// it, others asking for it wait for that one
 pub fn compile(engine: &Engine, wasm: &[u8]) -> Result<Module> {
-	static CACHE: Mutex<BTreeMap<Vec<u8>, Module>> = Mutex::new(BTreeMap::new());
-	if let Some(m) = CACHE.lock().unwrap().get(wasm) {
+	type Slot = Arc<Mutex<Option<Module>>>;
+	static CACHE: Mutex<BTreeMap<Vec<u8>, Slot>> = Mutex::new(BTreeMap::new());
+	let slot = {
+		let mut c = CACHE.lock().unwrap();
+		match c.get(wasm) {
+			Some(s) => s.clone(),
+			None => {
+				// programs wawk compiles go in too, so it's kept small
+				if c.len() >= 64 {
+					c.clear();
+				}
+				let s = Slot::default();
+				c.insert(wasm.to_vec(), s.clone());
+				s
+			}
+		}
+	};
+	let mut m = slot.lock().unwrap();
+	if let Some(m) = &*m {
 		return Ok(m.clone());
 	}
-	let m = Module::new(engine, wasm)?;
-	let mut c = CACHE.lock().unwrap();
-	// programs wawk compiles go in too, so it's kept small
-	if c.len() >= 64 {
-		c.clear();
-	}
-	c.insert(wasm.to_vec(), m.clone());
-	Ok(m)
+	// on an error the slot stays empty, so the next to ask tries again
+	let new = Module::new(engine, wasm)?;
+	*m = Some(new.clone());
+	Ok(new)
 }
 
 // Gives e as an extern of type ty. A func whose type differs, as when wawk's assembler puts all
@@ -1391,7 +1407,7 @@ fn fit(mut s: impl AsContextMut<Data = Wasi>, e: Extern, ty: &ExternType) -> Ext
 }
 
 // Makes an instance of module. Imports from the system's modules are the system's, rt.* are rt's exports,
-// & the rest are from's. With no rt, rt.* are from's too
+// & the rest are from's. With no rt, rt.* are from's too. __memory_base & __table_base are rt's if it has them
 fn link(mut s: impl AsContextMut<Data = Wasi>, module: &Module, rt: Option<Instance>, from: Option<Instance>) -> Result<Instance> {
 	let sys = system(s.as_context_mut().engine());
 	// set once the instance is made, so system calls know who called
@@ -1414,7 +1430,9 @@ fn link(mut s: impl AsContextMut<Data = Wasi>, module: &Module, rt: Option<Insta
 				e => e,
 			}
 		} else {
-			let i = if m == "rt" { rt.or(from) } else { from };
+			// where a plugin's data & table entries go differs for each, so rt can say
+			let base = matches!(n, "__memory_base" | "__table_base") && rt.is_some_and(|i| i.get_export(&mut s, n).is_some());
+			let i = if m == "rt" || base { rt.or(from) } else { from };
 			match i.and_then(|i| i.get_export(&mut s, n)) {
 				Some(e) => Some(fit(&mut s, e, &ty)),
 				None => None,

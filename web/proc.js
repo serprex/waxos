@@ -5,6 +5,8 @@ import { views } from './kernel.js';
 import { ns, random, bytes, text, EBADF, EFAULT, EINVAL } from './fs.js';
 
 const SYSTEM = ['wasi_snapshot_preview1', 'waxos', 'math'];
+// where a plugin's data & table entries go differs for each, so rt can say
+const BASES = ['__memory_base', '__table_base'];
 
 // the most bytes one write takes; the count it gives says how far it got
 const MAXIO = 1 << 28;
@@ -78,6 +80,22 @@ function typeOf(b, n) {
 	return r.u();
 }
 
+// the bytes of module b's type t when b's types are func types with no group, as "apart" gives, else null
+function apart(b, t) {
+	const s = sections(b)[1];
+	const r = reader(b, s[1]);
+	const val = () => [0x63, 0x64].includes(r.u8()) && r.u();
+	for (let i = 0, n = r.u(); i < n; i++) {
+		const at = r.at();
+		if (r.u8() !== 0x60) return null;
+		for (let k = r.u(); k > 0; k--) val();
+		for (let k = r.u(); k > 0; k--) val();
+		// a named type's number means nothing in another module
+		if (i === t) return b.subarray(at, r.at()).some((c) => c === 0x63 || c === 0x64) ? null : String(b.subarray(at, r.at()));
+	}
+	return null;
+}
+
 // A func of module b's type t that calls f. It's made by a module with the same types
 // that imports f & exports it
 function typed(b, t, f) {
@@ -115,6 +133,8 @@ function run({ module, wasm, args, env, pid, exec }) {
 	const before = exec ? spent : [0, 0];
 	// modules, errors & instances made with waxos calls. Handle h is objs[h - 1]
 	const objs = [];
+	// the bytes modules & instances were made from
+	const code = new WeakMap();
 	const t0 = performance.now();
 	// ms spent in calls, & in those that waited, which isn't CPU time
 	let sys = 0;
@@ -408,7 +428,9 @@ function run({ module, wasm, args, env, pid, exec }) {
 		module_new: (p, n) => {
 			const b = get(p, n);
 			try {
-				return keep(new WebAssembly.Module(b));
+				const m = new WebAssembly.Module(b);
+				code.set(m, b);
+				return keep(m);
 			} catch (e) {
 				return keep(String(e.message), true);
 			}
@@ -420,12 +442,17 @@ function run({ module, wasm, args, env, pid, exec }) {
 			put(p, b.subarray(0, Math.max(0, n)));
 			return b.length;
 		},
-		// with like not null, it's a func of like's type that calls the export
+		// with like not null & of another type, it's a func of like's type that calls the export
 		export_func: (h, p, n, like) => {
 			const f = instance(h)?.exports[str(p, n)];
 			if (typeof f !== 'function') return null;
 			// an exported func's name is its number in its module
-			return like ? typed(wasm, typeOf(wasm, +like.name), (...a) => f(...a)) : f;
+			if (!like) return f;
+			const t = typeOf(wasm, +like.name);
+			const b = code.get(objs[h - 1]);
+			const same = apart(wasm, t);
+			if (b && same && same === apart(b, typeOf(b, +f.name))) return f;
+			return typed(wasm, t, (...a) => f(...a));
 		},
 		mem_read: (h, from, to, n) => {
 			const m = memory(h);
@@ -469,7 +496,7 @@ function run({ module, wasm, args, env, pid, exec }) {
 	for (const f of ['sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'atan2', 'exp', 'log', 'pow']) math[f] = Math[f];
 
 	// Makes an instance of m. Imports from the system's modules are the system's, rt.* are rt's exports,
-	// & the rest are from's. With no rt, rt.* are from's too
+	// & the rest are from's. With no rt, rt.* are from's too. __memory_base & __table_base are rt's if it has them
 	const link = (m, rt, from) => {
 		let me;
 		const system = {
@@ -482,7 +509,9 @@ function run({ module, wasm, args, env, pid, exec }) {
 					if (!(mod instanceof WebAssembly.Module)) return keep('not a module', true);
 					if (r && !instance(r)) return keep('rt is not an instance', true);
 					try {
-						return keep(link(mod, instance(r), me));
+						const i = link(mod, instance(r), me);
+						code.set(i, code.get(mod));
+						return keep(i);
 					} catch (e) {
 						if (status !== null) throw e;
 						return keep(String(e.message), true);
@@ -494,7 +523,7 @@ function run({ module, wasm, args, env, pid, exec }) {
 			const imports = {};
 			for (const { module: a, name, kind } of WebAssembly.Module.imports(m)) {
 				const own = SYSTEM.includes(a);
-				let e = own ? system[a][name] : ((a === 'rt' && rt) || from)?.exports[name];
+				let e = own ? system[a][name] : ((rt && (a === 'rt' || (BASES.includes(name) && name in rt.exports))) ? rt : from)?.exports[name];
 				if (e === undefined) throw new Error(`no import ${a}.${name}`);
 				if (wrap && !own && kind === 'function') {
 					const f = e;

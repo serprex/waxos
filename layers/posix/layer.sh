@@ -1,8 +1,9 @@
 # the utilities of POSIX.1-2024, see plans/POSIX.md
 needs='base wash wawk'
 init='sh -i'
-# retest tries lib/bre.wa & base/ere.wa for test/re.sh, wasitest tries WASI calls for test/wasi.sh, badcall wrong ones
+# re.wasm has the regexes, a plugin for the tools. retest tries it for test/re.sh, wasitest tries WASI calls for test/wasi.sh, badcall wrong ones
 wa='
+layers/posix/plug/re.wa lib/re.wasm
 layers/posix/test/retest.wa test/retest
 layers/posix/test/wasitest.wa test/wasitest
 layers/posix/test/badcall.wa test/badcall
