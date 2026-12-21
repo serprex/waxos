@@ -32,10 +32,10 @@ case $layer in *" "*) echo "run.sh: only -w takes more than one layer" >&2; exit
 
 cargo build --release -q -p waxhost --target x86_64-unknown-linux-musl
 cargo build --release -q -p waxkernel --target x86_64-unknown-none
-sh ./build.sh $boot "$layer"
+./build.sh $boot "$layer"
 # the initrd is the root & /waxhost
 out=$PWD/target/waxos/$layer
-strip -o "$out/waxhost" target/x86_64-unknown-linux-musl/release/waxhost
+./host/flat.sh "$out/waxhost"
 tar --format=ustar -cf "$out/initrd.tar" -C "$out/root" . -C "$out" ./waxhost
 [ -z "$build_only" ] || exit 0
 

@@ -11,9 +11,9 @@ extern crate alloc;
 mod boot;
 mod cpu;
 mod data;
-mod elf;
 mod fs;
 mod idt;
+mod image;
 mod mem;
 mod serial;
 mod sys;
@@ -159,7 +159,7 @@ extern "C" fn kmain(info: u32) -> ! {
 	let mut argv = alloc::vec!["waxhost"];
 	argv.extend(args.iter().map(|s| s.as_str()));
 	let envp = ["HOME=/", "PATH=/bin", "TERM=vt100", "TMPDIR=/tmp", "LC_ALL=C"];
-	let Err(e) = elf::run(img, &argv, &envp);
+	let Err(e) = image::run(img, &argv, &envp);
 	kprintln!("waxos: can't run /waxhost: {e}");
 	exit(1)
 }
