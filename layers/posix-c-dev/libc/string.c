@@ -190,7 +190,7 @@ char *strsignal(int s) {
 	static const char *const names[] = {
 		"Unknown signal", "Hangup", "Interrupt", "Quit", "Illegal instruction", "Trace trap", "Aborted", "Bus error", "Arithmetic exception",
 		"Killed", "User signal 1", "Segmentation fault", "User signal 2", "Broken pipe", "Alarm clock", "Terminated", "Unknown signal",
-		"Child ended", "Continued", "Stopped", "Stopped from terminal", "Stopped on terminal input", "Stopped on terminal output", "Urgent data"
+		"Child ended", "Continued", "Stopped", "Stopped from terminal", "Stopped on terminal input", "Stopped on terminal output", "Urgent data", "", "", "", "", "Window changed"
 	};
-	return (char *)names[s > 0 && s < 24 ? s : 0];
+	return (char *)names[s > 0 && s < 29 && *names[s] ? s : 0];
 }

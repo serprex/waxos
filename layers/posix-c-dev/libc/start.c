@@ -5,6 +5,7 @@
 char **environ;
 int errno;
 void (*__flushall)(void), (*__atexits)(void);
+int (*__came)(int, int);
 int __main(int, char **);
 
 static char **strings(int n, int bytes, int args) {

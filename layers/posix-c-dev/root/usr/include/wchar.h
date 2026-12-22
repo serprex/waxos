@@ -4,6 +4,7 @@
 #include <stdint.h>
 typedef unsigned wint_t;
 typedef struct { unsigned need, got; } mbstate_t;
+typedef struct __locale *locale_t;
 struct tm;
 #define WEOF 0xffffffffU
 wint_t btowc(int);
@@ -39,5 +40,16 @@ long long wcstoll(const wchar_t *restrict, wchar_t **restrict, int);
 unsigned long wcstoul(const wchar_t *restrict, wchar_t **restrict, int);
 unsigned long long wcstoull(const wchar_t *restrict, wchar_t **restrict, int);
 size_t wcsftime(wchar_t *restrict, size_t, const wchar_t *restrict, const struct tm *restrict);
-int wcwidth(wchar_t);
+int wcscasecmp(const wchar_t *, const wchar_t *), wcsncasecmp(const wchar_t *, const wchar_t *, size_t);
+int wcscasecmp_l(const wchar_t *, const wchar_t *, locale_t), wcsncasecmp_l(const wchar_t *, const wchar_t *, size_t, locale_t);
+int wcscoll_l(const wchar_t *, const wchar_t *, locale_t);
+size_t wcsxfrm_l(wchar_t *restrict, const wchar_t *restrict, size_t, locale_t);
+wchar_t *wcpcpy(wchar_t *restrict, const wchar_t *restrict), *wcpncpy(wchar_t *restrict, const wchar_t *restrict, size_t);
+size_t wcslcpy(wchar_t *restrict, const wchar_t *restrict, size_t), wcslcat(wchar_t *restrict, const wchar_t *restrict, size_t);
+size_t mbsnrtowcs(wchar_t *restrict, const char **restrict, size_t, size_t, mbstate_t *restrict);
+size_t wcsnrtombs(char *restrict, const wchar_t **restrict, size_t, size_t, mbstate_t *restrict);
+FILE *open_wmemstream(wchar_t **, size_t *);
+#ifdef _XOPEN_SOURCE
+int wcwidth(wchar_t), wcswidth(const wchar_t *, size_t);
+#endif
 #endif

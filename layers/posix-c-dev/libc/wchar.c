@@ -1,4 +1,5 @@
 // Wide characters. Text outside is bytes in C & UTF-8 in C.UTF-8
+#define _XOPEN_SOURCE 800 // for wcwidth
 #include "wax.h"
 #include <wchar.h>
 #include <uchar.h>
@@ -52,6 +53,30 @@ size_t wcrtomb(char *restrict s, wchar_t w, mbstate_t *restrict st) {
 }
 int mbsinit(const mbstate_t *s) { return !s || !s->need; }
 size_t mbrlen(const char *restrict s, size_t n, mbstate_t *restrict st) { static mbstate_t own; return mbrtowc(NULL, s, n, st ? st : &own); }
+// Reads at most len bytes of *s. One cut off there is kept in st, & gives no error
+size_t mbsnrtowcs(wchar_t *restrict w, const char **restrict s, size_t len, size_t n, mbstate_t *restrict st) {
+	static mbstate_t own;
+	const char *p = *s;
+	size_t max = strnlen(p, len);
+	// with its 0, if that's in there
+	const char *end = p + max + (max < len);
+	mbstate_t t = st ? *st : own;
+	size_t i = 0;
+	for (; (!w || i < n) && p < end; i++) {
+		wchar_t c;
+		size_t k = mbrtowc(&c, p, end - p, &t);
+		if (k == (size_t)-1) { if (w) *s = p; return -1; }
+		if (k == (size_t)-2) { p = end; break; }
+		if (w) w[i] = c;
+		if (!c) { p = NULL; break; }
+		p += k;
+	}
+	if (w) {
+		*s = p;
+		if (st) *st = t; else own = t;
+	}
+	return i;
+}
 size_t mbsrtowcs(wchar_t *restrict w, const char **restrict s, size_t n, mbstate_t *restrict st) {
 	const char *p = *s;
 	mbstate_t t = {0};
@@ -68,11 +93,11 @@ size_t mbsrtowcs(wchar_t *restrict w, const char **restrict s, size_t n, mbstate
 	if (w) *s = p;
 	return i;
 }
-size_t wcsrtombs(char *restrict d, const wchar_t **restrict s, size_t n, mbstate_t *restrict st) {
+size_t wcsnrtombs(char *restrict d, const wchar_t **restrict s, size_t len, size_t n, mbstate_t *restrict st) {
 	const wchar_t *p = *s;
 	size_t i = 0;
 	(void)st;
-	for (;; p++) {
+	for (; len; p++, len--) {
 		char b[4];
 		int k = __putwc(b, *p);
 		if (k < 0) { if (d) *s = p; return -1; }
@@ -84,6 +109,7 @@ size_t wcsrtombs(char *restrict d, const wchar_t **restrict s, size_t n, mbstate
 	if (d) *s = p;
 	return i;
 }
+size_t wcsrtombs(char *restrict d, const wchar_t **restrict s, size_t n, mbstate_t *restrict st) { return wcsnrtombs(d, s, -1, n, st); }
 int mbtowc(wchar_t *restrict w, const char *restrict s, size_t n) {
 	mbstate_t t = {0};
 	if (!s) return 0;
@@ -235,10 +261,21 @@ wchar_t *wmemmove(wchar_t *a, const wchar_t *b, size_t n) { return memmove(a, b,
 wchar_t *wmemset(wchar_t *a, wchar_t c, size_t n) { for (size_t i = 0; i < n; i++) a[i] = c; return a; }
 wchar_t *wmemchr(const wchar_t *s, wchar_t c, size_t n) { for (; n; n--, s++) if (*s == c) return (wchar_t *)s; return NULL; }
 int wmemcmp(const wchar_t *a, const wchar_t *b, size_t n) { for (; n && *a == *b; n--, a++, b++) ; return n ? *a < *b ? -1 : 1 : 0; }
+wchar_t *wcpcpy(wchar_t *restrict a, const wchar_t *restrict b) { size_t n = wcslen(b); wmemcpy(a, b, n + 1); return a + n; }
+wchar_t *wcpncpy(wchar_t *restrict a, const wchar_t *restrict b, size_t n) { size_t k = wcsnlen(b, n); wmemcpy(a, b, k); wmemset(a + k, 0, n - k); return a + k; }
 wchar_t *wcscpy(wchar_t *restrict a, const wchar_t *restrict b) { return wmemcpy(a, b, wcslen(b) + 1); }
-wchar_t *wcsncpy(wchar_t *restrict a, const wchar_t *restrict b, size_t n) { size_t k = wcsnlen(b, n); wmemcpy(a, b, k); wmemset(a + k, 0, n - k); return a; }
+wchar_t *wcsncpy(wchar_t *restrict a, const wchar_t *restrict b, size_t n) { wcpncpy(a, b, n); return a; }
 wchar_t *wcscat(wchar_t *restrict a, const wchar_t *restrict b) { wcscpy(a + wcslen(a), b); return a; }
 wchar_t *wcsncat(wchar_t *restrict a, const wchar_t *restrict b, size_t n) { size_t k = wcsnlen(b, n); wchar_t *e = a + wcslen(a); wmemcpy(e, b, k); e[k] = 0; return a; }
+size_t wcslcpy(wchar_t *restrict a, const wchar_t *restrict b, size_t n) {
+	size_t m = wcslen(b), k = m < n ? m : n - 1;
+	if (n) { wmemcpy(a, b, k); a[k] = 0; }
+	return m;
+}
+size_t wcslcat(wchar_t *restrict a, const wchar_t *restrict b, size_t n) {
+	size_t m = wcsnlen(a, n);
+	return m == n ? n + wcslen(b) : m + wcslcpy(a + m, b, n - m);
+}
 wchar_t *wcschr(const wchar_t *s, wchar_t c) { for (;; s++) { if (*s == c) return (wchar_t *)s; if (!*s) return NULL; } }
 wchar_t *wcsrchr(const wchar_t *s, wchar_t c) { const wchar_t *r = NULL; for (;; s++) { if (*s == c) r = s; if (!*s) return (wchar_t *)r; } }
 size_t wcsspn(const wchar_t *s, const wchar_t *t) { size_t i = 0; while (s[i] && wcschr(t, s[i])) i++; return i; }
@@ -246,6 +283,15 @@ size_t wcscspn(const wchar_t *s, const wchar_t *t) { size_t i = 0; while (s[i] &
 wchar_t *wcspbrk(const wchar_t *s, const wchar_t *t) { s += wcscspn(s, t); return *s ? (wchar_t *)s : NULL; }
 int wcsncmp(const wchar_t *a, const wchar_t *b, size_t n) { for (; n && *a && *a == *b; n--, a++, b++) ; return n ? (*a > *b) - (*a < *b) : 0; }
 int wcscmp(const wchar_t *a, const wchar_t *b) { return wcsncmp(a, b, (size_t)-1); }
+int wcsncasecmp(const wchar_t *a, const wchar_t *b, size_t n) {
+	for (; n; n--, a++, b++) {
+		wint_t x = towlower(*a), y = towlower(*b);
+		if (x != y) return x < y ? -1 : 1;
+		if (!x) break;
+	}
+	return 0;
+}
+int wcscasecmp(const wchar_t *a, const wchar_t *b) { return wcsncasecmp(a, b, (size_t)-1); }
 int wcscoll(const wchar_t *a, const wchar_t *b) { return wcscmp(a, b); }
 size_t wcsxfrm(wchar_t *restrict a, const wchar_t *restrict b, size_t n) {
 	size_t k = wcslen(b);
@@ -273,6 +319,16 @@ int wcwidth(wchar_t c) {
 	if ((c >= 0x300 && c < 0x370) || (c >= 0x200b && c < 0x2010) || (c >= 0xfe00 && c < 0xfe10)) return 0;
 	return (c >= 0x1100 && c < 0x1160) || (c >= 0x2e80 && c < 0xa4d0) || (c >= 0xac00 && c < 0xd7a4) || (c >= 0xf900 && c < 0xfb00)
 		|| (c >= 0xff00 && c < 0xff61) || (c >= 0x1f300 && c < 0x1f650) || (c >= 0x1f900 && c < 0x1fa00) || (c >= 0x20000 && c < 0x40000) ? 2 : 1;
+}
+
+int wcswidth(const wchar_t *s, size_t n) {
+	int all = 0;
+	for (; n && *s; n--, s++) {
+		int w = wcwidth(*s);
+		if (w < 0) return -1;
+		all += w;
+	}
+	return all;
 }
 
 // Numbers have only ASCII in them, so their text is cut at the first other character

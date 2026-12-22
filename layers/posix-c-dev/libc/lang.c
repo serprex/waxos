@@ -2,6 +2,7 @@
 #include "wax.h"
 #include <langinfo.h>
 #include <libintl.h>
+#include <locale.h>
 #include <math.h>
 #include <monetary.h>
 #include <stdio.h>
@@ -75,10 +76,8 @@ static int num(const char **f) {
 	return n;
 }
 // C has no currency & no groups, so that's an amount with 2 digits after the point
-ssize_t strfmon(char *restrict s, size_t max, const char *restrict f, ...) {
-	va_list ap;
+static ssize_t money(char *s, size_t max, const char *f, va_list ap) {
 	size_t n = 0;
-	va_start(ap, f);
 	#define PUT(c) do { if (n >= max) goto full; s[n++] = (c); } while (0)
 	while (*f) {
 		if (*f != '%') { PUT(*f++); continue; }
@@ -93,7 +92,7 @@ ssize_t strfmon(char *restrict s, size_t max, const char *restrict f, ...) {
 		if (*f == '#') { f++; digits = num(&f); }
 		if (*f == '.') { f++; prec = num(&f); }
 		if (*f == '%') { f++; PUT('%'); continue; }
-		if (*f != 'n' && *f != 'i') { va_end(ap); errno = EINVAL; return -1; }
+		if (*f != 'n' && *f != 'i') { errno = EINVAL; return -1; }
 		f++;
 		double v = va_arg(ap, double);
 		int neg = signbit(v) != 0, len = snprintf(NULL, 0, "%.*f", prec, fabs(v)), whole = prec ? len - prec - 1 : len;
@@ -101,7 +100,7 @@ ssize_t strfmon(char *restrict s, size_t max, const char *restrict f, ...) {
 		// with #, amounts of both signs line up
 		int side = neg || digits >= 0, total = side + pad + len + (side && paren);
 		char *b = malloc(len + 1);
-		if (!b) { va_end(ap); return -1; }
+		if (!b) return -1;
 		snprintf(b, len + 1, "%.*f", prec, fabs(v));
 		if (n + total >= max || (width > total && n + width >= max)) { free(b); goto full; }
 		if (!left) for (int i = total; i < width; i++) s[n++] = ' ';
@@ -114,10 +113,10 @@ ssize_t strfmon(char *restrict s, size_t max, const char *restrict f, ...) {
 		if (left) for (int i = total; i < width; i++) s[n++] = ' ';
 	}
 	PUT(0);
-	va_end(ap);
 	return n - 1;
 full:
-	va_end(ap);
 	errno = E2BIG;
 	return -1;
 }
+ssize_t strfmon(char *restrict s, size_t max, const char *restrict f, ...) { va_list ap; va_start(ap, f); return money(s, max, f, ap); }
+ssize_t strfmon_l(char *restrict s, size_t max, locale_t l, const char *restrict f, ...) { va_list ap; (void)l; va_start(ap, f); return money(s, max, f, ap); }

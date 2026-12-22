@@ -40,6 +40,9 @@ _Noreturn void quick_exit(int c) {
 	_Exit(c);
 }
 _Noreturn void abort(void) {
+	// held or not, its handler runs
+	sigset_t m = 1ull << SIGABRT;
+	sigprocmask(SIG_UNBLOCK, &m, NULL);
 	raise(SIGABRT);
 	_Exit(134);
 }
@@ -56,6 +59,8 @@ char *getenv(const char *n) {
 	int i = find(n, l);
 	return i < 0 ? NULL : environ[i] + l + 1;
 }
+// no program has more rights than who runs it
+char *secure_getenv(const char *n) { return getenv(n); }
 static int setstr(char *s, size_t l) {
 	int i = find(s, l);
 	if (i >= 0) { environ[i] = s; return 0; }
@@ -162,15 +167,16 @@ static void letters(char *t) {
 	__wasi_random_get(r, 6);
 	for (int i = 0; i < 6; i++) t[strlen(t) - 6 + i] = "abcdefghijklmnopqrstuvwxyzABCDEF"[r[i] & 31];
 }
-int mkstemp(char *t) {
+int mkostemp(char *t, int fl) {
 	if (fill(t)) return -1;
 	for (int i = 0; i < 100; i++) {
 		letters(t);
-		int fd = open(t, O_RDWR | O_CREAT | O_EXCL, 0600);
+		int fd = open(t, (fl & ~O_ACCMODE) | O_RDWR | O_CREAT | O_EXCL, 0600);
 		if (fd >= 0 || errno != EEXIST) return fd;
 	}
 	return -1;
 }
+int mkstemp(char *t) { return mkostemp(t, 0); }
 char *mkdtemp(char *t) {
 	if (fill(t)) return NULL;
 	for (int i = 0; i < 100; i++) {

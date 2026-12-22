@@ -45,18 +45,15 @@ static int bad(const struct iovec *v, int n) {
 		for (int i = 0; i < n; i++) if ((all += v[i].iov_len) > SSIZE_MAX || v[i].iov_len > SSIZE_MAX) n = 0;
 		if (n) return 0;
 	}
-	errno = EINVAL;
 	return 1;
 }
 ssize_t readv(int fd, const struct iovec *v, int n) {
-	int h = __fd(fd), r;
-	if (h < 0) { errno = EBADF; return -1; }
-	return bad(v, n) || __ret(__wasi_fd_read(h, (const Iovec *)v, n, &r)) ? -1 : r;
+	int r;
+	return __ret(bad(v, n) ? EINVAL : __rw(fd, (const Iovec *)v, n, &r, 0)) ? -1 : r;
 }
 ssize_t writev(int fd, const struct iovec *v, int n) {
-	int h = __fd(fd), r;
-	if (h < 0) { errno = EBADF; return -1; }
-	return bad(v, n) || __ret(__wasi_fd_write(h, (const Iovec *)v, n, &r)) ? -1 : r;
+	int r;
+	return __ret(bad(v, n) ? EINVAL : __rw(fd, (const Iovec *)v, n, &r, 1)) ? -1 : r;
 }
 // files are in memory, so there's nothing to write
 void sync(void) {}

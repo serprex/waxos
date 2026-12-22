@@ -1,6 +1,7 @@
 #ifndef _STRING_H
 #define _STRING_H
 #include <stddef.h>
+typedef struct __locale *locale_t;
 void *memchr(const void *, int, size_t);
 int memcmp(const void *, const void *, size_t);
 void *memcpy(void *restrict, const void *restrict, size_t);
@@ -35,4 +36,7 @@ char *strstr(const char *, const char *);
 char *strtok(char *restrict, const char *restrict);
 char *strtok_r(char *restrict, const char *restrict, char **restrict);
 size_t strxfrm(char *restrict, const char *restrict, size_t);
+int strcoll_l(const char *, const char *, locale_t);
+char *strerror_l(int, locale_t);
+size_t strxfrm_l(char *restrict, const char *restrict, size_t, locale_t);
 #endif

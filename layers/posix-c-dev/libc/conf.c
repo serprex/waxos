@@ -1,0 +1,92 @@
+// What a program can ask about the system. The values are getconf's too, in layers/posix/user
+#include "wax.h"
+#include <limits.h>
+#include <pwd.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+long sysconf(int n) {
+	switch (n) {
+	case _SC_ARG_MAX: return ARG_MAX;
+	case _SC_ATEXIT_MAX: return ATEXIT_MAX;
+	case _SC_BC_BASE_MAX: return BC_BASE_MAX;
+	case _SC_BC_DIM_MAX: return BC_DIM_MAX;
+	case _SC_BC_SCALE_MAX: return BC_SCALE_MAX;
+	case _SC_BC_STRING_MAX: return BC_STRING_MAX;
+	case _SC_CHILD_MAX: return CHILD_MAX;
+	case _SC_CLK_TCK: return 100;
+	case _SC_COLL_WEIGHTS_MAX: return COLL_WEIGHTS_MAX;
+	case _SC_EXPR_NEST_MAX: return EXPR_NEST_MAX;
+	case _SC_GETGR_R_SIZE_MAX: case _SC_GETPW_R_SIZE_MAX: return 1024;
+	case _SC_HOST_NAME_MAX: return HOST_NAME_MAX;
+	case _SC_IOV_MAX: return IOV_MAX;
+	case _SC_LINE_MAX: return LINE_MAX;
+	case _SC_LOGIN_NAME_MAX: return LOGIN_NAME_MAX;
+	case _SC_NGROUPS_MAX: return NGROUPS_MAX;
+	case _SC_NPROCESSORS_CONF: case _SC_NPROCESSORS_ONLN: return 1;
+	case _SC_NSIG: return NSIG_MAX;
+	case _SC_OPEN_MAX: return OPEN_MAX;
+	case _SC_PAGESIZE: return PAGESIZE;
+	case _SC_RE_DUP_MAX: return RE_DUP_MAX;
+	case _SC_STREAM_MAX: return STREAM_MAX;
+	case _SC_SYMLOOP_MAX: return SYMLOOP_MAX;
+	case _SC_TTY_NAME_MAX: return TTY_NAME_MAX;
+	case _SC_TZNAME_MAX: return TZNAME_MAX;
+	case _SC_CPUTIME: return _POSIX_CPUTIME;
+	case _SC_FSYNC: return _POSIX_FSYNC;
+	case _SC_MONOTONIC_CLOCK: return _POSIX_MONOTONIC_CLOCK;
+	case _SC_REGEXP: return _POSIX_REGEXP;
+	case _SC_SAVED_IDS: return _POSIX_SAVED_IDS;
+	case _SC_SHELL: return _POSIX_SHELL;
+	case _SC_VERSION: return _POSIX_VERSION;
+	case _SC_V8_ILP32_OFFBIG: case _SC_V7_ILP32_OFFBIG: return 1;
+	case _SC_2_C_BIND: return _POSIX2_C_BIND;
+	case _SC_2_C_DEV: return _POSIX2_C_DEV;
+	case _SC_2_SW_DEV: return _POSIX2_SW_DEV;
+	case _SC_2_VERSION: return _POSIX2_VERSION;
+	}
+	// the others that have a name are options we lack or have no limit
+	if (n <= 0 || n > _SC_XOPEN_VERSION) errno = EINVAL;
+	return -1;
+}
+
+// The same for every file
+static long path1(int n) {
+	switch (n) {
+	case _PC_2_SYMLINKS: case _PC_CHOWN_RESTRICTED: case _PC_NO_TRUNC: case _PC_TIMESTAMP_RESOLUTION: return 1;
+	case _PC_ALLOC_SIZE_MIN: case _PC_REC_INCR_XFER_SIZE: case _PC_REC_MAX_XFER_SIZE: case _PC_REC_MIN_XFER_SIZE: case _PC_REC_XFER_ALIGN: return 4096;
+	case _PC_FILESIZEBITS: return FILESIZEBITS;
+	case _PC_LINK_MAX: return LINK_MAX;
+	case _PC_MAX_CANON: return MAX_CANON;
+	case _PC_MAX_INPUT: return MAX_INPUT;
+	case _PC_NAME_MAX: return NAME_MAX;
+	case _PC_PATH_MAX: return PATH_MAX;
+	case _PC_PIPE_BUF: return PIPE_BUF;
+	case _PC_SYMLINK_MAX: return SYMLINK_MAX;
+	case _PC_TEXTDOMAIN_MAX: return TEXTDOMAIN_MAX;
+	case _PC_VDISABLE: return _POSIX_VDISABLE;
+	}
+	if (n <= 0 || n > _PC_VDISABLE) errno = EINVAL;
+	return -1;
+}
+long pathconf(const char *p, int n) { struct stat s; return stat(p, &s) ? -1 : path1(n); }
+long fpathconf(int fd, int n) { struct stat s; return fstat(fd, &s) ? -1 : path1(n); }
+
+// Gives the size s needs. A name with no value of its own is ""
+size_t confstr(int n, char *b, size_t size) {
+	if (n <= 0 || n > _CS_V8_ENV) { errno = EINVAL; return 0; }
+	return strlcpy(b, n == _CS_PATH ? "/bin" : n == _CS_POSIX_V8_WIDTH_RESTRICTED_ENVS ? "POSIX_V8_ILP32_OFFBIG" : "", size) + 1;
+}
+
+// Copies s to b if it fits
+static int give(const char *s, char *b, size_t n) { return strlcpy(b, s, n) >= n ? ERANGE : 0; }
+int gethostname(char *b, size_t n) { return __ret(give("waxos", b, n) ? ENAMETOOLONG : 0); }
+char *getlogin(void) { return "root"; }
+int getlogin_r(char *b, size_t n) { return give("root", b, n); }
+// There's one terminal
+#define TTY "/dev/tty"
+char *ttyname(int fd) { return isatty(fd) ? TTY : NULL; }
+int ttyname_r(int fd, char *b, size_t n) { return isatty(fd) ? give(TTY, b, n) : errno; }
+char *ctermid(char *b) { return b ? strcpy(b, TTY) : TTY; }

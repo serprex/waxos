@@ -1,6 +1,7 @@
 #ifndef _LANGINFO_H
 #define _LANGINFO_H
 #include <nl_types.h>
+typedef struct __locale *locale_t;
 #define CODESET 0
 #define RADIXCHAR 1
 #define THOUSEP 2
@@ -80,5 +81,5 @@
 #define ABALTMON_10 ABMON_10
 #define ABALTMON_11 ABMON_11
 #define ABALTMON_12 ABMON_12
-char *nl_langinfo(nl_item);
+char *nl_langinfo(nl_item), *nl_langinfo_l(nl_item, locale_t);
 #endif

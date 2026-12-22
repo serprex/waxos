@@ -41,10 +41,8 @@ struct stat {
 #define S_ISSOCK(m) (((m) & S_IFMT) == S_IFSOCK)
 #define UTIME_NOW (-1L)
 #define UTIME_OMIT (-2L)
-#define AT_FDCWD (-100)
-#define AT_SYMLINK_NOFOLLOW 0x100
 int stat(const char *restrict, struct stat *restrict), lstat(const char *restrict, struct stat *restrict), fstat(int, struct stat *);
-int chmod(const char *, mode_t), mkdir(const char *, mode_t), mkfifo(const char *, mode_t);
+int chmod(const char *, mode_t), mkdir(const char *, mode_t), mkdirat(int, const char *, mode_t), mkfifo(const char *, mode_t);
 int futimens(int, const struct timespec *), utimensat(int, const char *, const struct timespec *, int);
 mode_t umask(mode_t);
 #ifdef _XOPEN_SOURCE

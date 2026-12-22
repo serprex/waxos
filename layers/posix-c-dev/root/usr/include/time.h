@@ -10,6 +10,7 @@
 #define TIME_UTC 1
 struct tm { int tm_sec, tm_min, tm_hour, tm_mday, tm_mon, tm_year, tm_wday, tm_yday, tm_isdst; long tm_gmtoff; const char *tm_zone; };
 struct timespec { time_t tv_sec; long tv_nsec; };
+typedef struct __locale *locale_t;
 extern char *tzname[2];
 extern long timezone;
 extern int daylight;
@@ -29,8 +30,10 @@ struct tm *localtime(const time_t *);
 struct tm *gmtime_r(const time_t *restrict, struct tm *restrict);
 struct tm *localtime_r(const time_t *restrict, struct tm *restrict);
 size_t strftime(char *restrict, size_t, const char *restrict, const struct tm *restrict);
+size_t strftime_l(char *restrict, size_t, const char *restrict, const struct tm *restrict, locale_t);
 int clock_gettime(clockid_t, struct timespec *);
 int clock_getres(clockid_t, struct timespec *);
+int clock_settime(clockid_t, const struct timespec *), clock_getcpuclockid(pid_t, clockid_t *);
 int clock_nanosleep(clockid_t, int, const struct timespec *, struct timespec *);
 int nanosleep(const struct timespec *, struct timespec *);
 #ifdef _XOPEN_SOURCE

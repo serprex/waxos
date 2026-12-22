@@ -1,34 +1,10 @@
 #include "wax.h"
-#include <locale.h>
 #include <fenv.h>
 #include <libgen.h>
 #include <endian.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-// How long l's characters can be, or 0 if there's no such locale. "" is what the environment has for category c
-static int mbmax(int c, const char *l) {
-	static const char vars[][12] = { "LC_ALL", "LC_COLLATE", "LC_CTYPE", "LC_MESSAGES", "LC_MONETARY", "LC_NUMERIC", "LC_TIME", "LANG" };
-	if (!*l && (!(l = getenv(vars[0])) || !*l) && (!(l = getenv(vars[c])) || !*l) && (!(l = getenv(vars[7])) || !*l)) l = "C";
-	return !strcmp(l, "C") || !strcmp(l, "POSIX") ? 1 : !strcmp(l, "C.UTF-8") ? 4 : 0;
-}
-// C & C.UTF-8 differ only in LC_CTYPE, so it's the only one kept. The others are always C
-char *setlocale(int c, const char *l) {
-	if (c < 0 || c > LC_TIME) return NULL;
-	if (l) {
-		// all or none are set
-		for (int i = c ? c : 1; i <= (c ? c : LC_TIME); i++) if (!mbmax(i, l)) return NULL;
-		if (!c || c == LC_CTYPE) __mbmax = mbmax(LC_CTYPE, l);
-	}
-	return (!c || c == LC_CTYPE) && __mbmax > 1 ? "C.UTF-8" : "C";
-}
-struct lconv *localeconv(void) {
-	static struct lconv l = {
-		".", "", "", "", "", "", "", "", "", "", 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127
-	};
-	return &l;
-}
 
 // wasm only rounds to nearest & keeps no flags
 int feclearexcept(int e) { (void)e; return 0; }

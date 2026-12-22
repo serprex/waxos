@@ -1,6 +1,6 @@
 #ifndef _SIGNAL_H
 #define _SIGNAL_H
-#include <sys/types.h>
+#include <time.h>
 typedef int sig_atomic_t;
 typedef unsigned long long sigset_t;
 #define SIG_DFL ((void (*)(int))0)
@@ -29,6 +29,8 @@ typedef unsigned long long sigset_t;
 #define SIGTTIN 21
 #define SIGTTOU 22
 #define SIGURG 23
+#define SIGWINCH 28
+#define SIG2STR_MAX 8
 #define SIG_BLOCK 0
 #define SIG_UNBLOCK 1
 #define SIG_SETMASK 2
@@ -38,7 +40,33 @@ typedef unsigned long long sigset_t;
 #define SA_RESTART 0x10000000
 #define SA_NODEFER 0x40000000
 #define SA_RESETHAND 0x80000000
-// si_code for SIGCHLD
+// si_code: who sent it, & why for those the system sends
+#define SI_USER 0
+#define SI_QUEUE (-1)
+#define SI_TIMER (-2)
+#define SI_MESGQ (-3)
+#define SI_ASYNCIO (-4)
+#define ILL_ILLOPC 1
+#define ILL_ILLOPN 2
+#define ILL_ILLADR 3
+#define ILL_ILLTRP 4
+#define ILL_PRVOPC 5
+#define ILL_PRVREG 6
+#define ILL_COPROC 7
+#define ILL_BADSTK 8
+#define FPE_INTDIV 1
+#define FPE_INTOVF 2
+#define FPE_FLTDIV 3
+#define FPE_FLTOVF 4
+#define FPE_FLTUND 5
+#define FPE_FLTRES 6
+#define FPE_FLTINV 7
+#define FPE_FLTSUB 8
+#define SEGV_MAPERR 1
+#define SEGV_ACCERR 2
+#define BUS_ADRALN 1
+#define BUS_ADRERR 2
+#define BUS_OBJERR 3
 #define CLD_EXITED 1
 #define CLD_KILLED 2
 #define CLD_DUMPED 3
@@ -52,7 +80,7 @@ struct sigaction {
 	sigset_t sa_mask;
 	int sa_flags;
 };
-// Handlers only run for signals a program sends itself
+// Handlers run when a call that can wait ends, not in the middle of other code
 void (*signal(int, void (*)(int)))(int);
 int raise(int);
 int kill(pid_t, int);
@@ -60,6 +88,10 @@ int sigaction(int, const struct sigaction *restrict, struct sigaction *restrict)
 int sigemptyset(sigset_t *), sigfillset(sigset_t *), sigaddset(sigset_t *, int), sigdelset(sigset_t *, int), sigismember(const sigset_t *, int);
 int sigprocmask(int, const sigset_t *restrict, sigset_t *restrict);
 int sigpending(sigset_t *);
+int sigsuspend(const sigset_t *), sigwait(const sigset_t *restrict, int *restrict), sigwaitinfo(const sigset_t *restrict, siginfo_t *restrict);
+int sigtimedwait(const sigset_t *restrict, siginfo_t *restrict, const struct timespec *restrict);
+int sig2str(int, char *), str2sig(const char *restrict, int *restrict);
+void psignal(int, const char *), psiginfo(const siginfo_t *, const char *);
 #ifdef _XOPEN_SOURCE
 int killpg(pid_t, int);
 #endif

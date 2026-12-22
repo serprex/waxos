@@ -44,6 +44,12 @@ WASI(path_symlink)(const char *, int, int, const char *, int);
 WASI(path_readlink)(int, const char *, int, char *, int, int *);
 WASI(path_filestat_set_times)(int, int, const char *, int, long long, long long, int);
 WAX(kill)(int, int);
+WAX(signal)(int, int);
+WAX(sigtake)(void);
+WAX(group)(int);
+static _Import("waxos", "front") void __wax_front(int);
+WAX(ttyget)(int, int *);
+WAX(ttyset)(int, int, int, int);
 WAX(getppid)(void);
 WAX(spawn)(const char *, int, const char *, int, const int *, int, int *);
 WAX(exec)(const char *, int, const char *, int, const int *, int);
@@ -63,11 +69,29 @@ WAX(mkfifo)(const char *, int, int);
 
 extern void (*__flushall)(void);   // stdio's, once it's used
 extern void (*__atexits)(void);
+// Runs the handlers of signals that came, once there are any. e is what a call that can wait gave. Gives whether to make
+// it again. again: SA_RESTART counts for this call
+extern int (*__came)(int e, int again);
+#define WAIT(e, again, call) do e = call; while (__came && __came(e, again))
+// ppoll's & pselect's mask. Gives whether a handler ran, so there's no wait
+int __sigmasked(const unsigned long long *m, unsigned long long *old);
 int __ret(int e);                  // 0, or -1 with errno set
 int __fd(int fd);                  // the host's number for fd, or -1
 int __newfd(int host, int from, int flags); // ours for a new host fd
 int __cwd(void);                   // the fd paths are from
 long long __now(int clock);
+int __rw(int fd, const Iovec *v, int n, int *got, int out); // read & write. Gives an errno
+extern int __dirat[];              // where posix_getdents is, by the host's number for a dir
+int __isdir(int host);
+// A stream that isn't on an fd. Each of these gets x. read & write give how many bytes, or -1 with errno set
+typedef struct {
+	int (*read)(void *x, char *b, int n), (*write)(void *x, const char *b, int n);
+	long long (*seek)(void *x, long long off, int wh);
+	void (*close)(void *x);
+} Io;
+struct __file *__stream(const Io *io, void *x, int can); // can: 1 read, 2 write
+// A locale_t. Its LC_CTYPE is all that can differ, by __mbmax
+struct __locale { int mbmax; };
 
 #define bitsof(x) __asm__(unsigned long long, "i64.reinterpret_f64", x)
 

@@ -42,16 +42,37 @@ int gettimeofday(struct timeval *restrict t, void *restrict z) {
 	*t = (struct timeval){ n / 1000000000, n % 1000000000 / 1000 };
 	return 0;
 }
+int clock_settime(clockid_t c, const struct timespec *t) {
+	(void)t;
+	return __ret(c == CLOCK_REALTIME ? EPERM : EINVAL);
+}
+// The CPU time of other programs can't be asked for
+int clock_getcpuclockid(pid_t p, clockid_t *c) {
+	if (p && p != __wax_getpid()) return __wax_kill(p, 0) ? ESRCH : EPERM;
+	*c = CLOCK_PROCESS_CPUTIME_ID;
+	return 0;
+}
 int clock_nanosleep(clockid_t c, int fl, const struct timespec *t, struct timespec *left) {
-	if (t->tv_nsec < 0 || t->tv_nsec > 999999999 || t->tv_sec < 0) return EINVAL;
-	Sub s = { .id = c, .time = t->tv_sec * 1000000000 + t->tv_nsec, .abs = (fl & TIMER_ABSTIME) != 0 };
+	if (t->tv_nsec < 0 || t->tv_nsec > 999999999 || t->tv_sec < 0 || c == CLOCK_THREAD_CPUTIME_ID) return EINVAL;
+	if (c != CLOCK_REALTIME && c != CLOCK_MONOTONIC) return ENOTSUP;
+	long long at = t->tv_sec > 8000000000 ? 8000000000000000000 : t->tv_sec * 1000000000 + t->tv_nsec;
+	if (!(fl & TIMER_ABSTIME)) at += __now(c = CLOCK_MONOTONIC);
+	Sub s = { .id = c, .time = at, .abs = 1 };
 	Event ev;
-	int n;
-	(void)left;
-	return __wasi_poll_oneoff(&s, &ev, 1, &n);
+	int n, e;
+	WAIT(e, 0, __wasi_poll_oneoff(&s, &ev, 1, &n));
+	if (e == EINTR && left && !(fl & TIMER_ABSTIME)) {
+		at -= __now(CLOCK_MONOTONIC);
+		if (at < 0) at = 0;
+		*left = (struct timespec){ at / 1000000000, at % 1000000000 };
+	}
+	return e;
 }
 int nanosleep(const struct timespec *t, struct timespec *left) { return __ret(clock_nanosleep(CLOCK_MONOTONIC, 0, t, left)); }
-unsigned sleep(unsigned n) { nanosleep(&(struct timespec){ n }, NULL); return 0; }
+unsigned sleep(unsigned n) {
+	struct timespec t = { n };
+	return nanosleep(&t, &t) ? t.tv_sec : 0;
+}
 double difftime(time_t a, time_t b) { return a - b; }
 
 // in strftime.wa

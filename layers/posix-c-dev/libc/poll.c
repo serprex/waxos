@@ -30,7 +30,7 @@ static int wait1(struct pollfd *p, nfds_t n, long long ns) {
 		else if (ns >= 0) s[k++] = (Sub){ .id = CLOCK_MONOTONIC, .time = until, .abs = 1 };
 		// it can't wait for nothing, so wait long, again & again
 		else if (!k) s[k++] = (Sub){ .id = CLOCK_MONOTONIC, .time = 1ll << 50 };
-		err = __wasi_poll_oneoff(s, e, k, &ready);
+		WAIT(err, 0, __wasi_poll_oneoff(s, e, k, &ready));
 		for (int j = 0; !err && j < ready; j++) {
 			struct pollfd *f = p + e[j].data;
 			if (!e[j].type) { late = ns >= 0; continue; }
@@ -55,19 +55,12 @@ static long long span(const struct timespec *t) {
 	if (t->tv_sec < 0 || t->tv_nsec < 0 || t->tv_nsec > 999999999) return -2;
 	return t->tv_sec > 9000000000 ? 9000000000000000000 : t->tv_sec * 1000000000 + t->tv_nsec;
 }
-// Sets the signal mask. Those that were held until now are delivered, & then there's no wait
-static int masked(const sigset_t *m, sigset_t *old) {
-	sigset_t held;
-	sigpending(&held);
-	sigprocmask(SIG_SETMASK, m, old);
-	return m && held & ~*m;
-}
 int ppoll(struct pollfd *p, nfds_t n, const struct timespec *restrict t, const sigset_t *restrict m) {
 	long long ns = span(t);
 	sigset_t old;
 	if (ns == -2) { errno = EINVAL; return -1; }
-	int r = masked(m, &old) ? __ret(EINTR) : wait1(p, n, ns);
-	sigprocmask(SIG_SETMASK, &old, NULL);
+	int r = (m && __sigmasked(m, &old)) ? __ret(EINTR) : wait1(p, n, ns);
+	if (m) sigprocmask(SIG_SETMASK, &old, NULL);
 	return r;
 }
 
@@ -108,7 +101,7 @@ int select(int n, fd_set *restrict r, fd_set *restrict w, fd_set *restrict x, st
 }
 int pselect(int n, fd_set *restrict r, fd_set *restrict w, fd_set *restrict x, const struct timespec *restrict t, const sigset_t *restrict m) {
 	sigset_t old;
-	int k = masked(m, &old) ? __ret(EINTR) : select1(n, r, w, x, span(t));
-	sigprocmask(SIG_SETMASK, &old, NULL);
+	int k = (m && __sigmasked(m, &old)) ? __ret(EINTR) : select1(n, r, w, x, span(t));
+	if (m) sigprocmask(SIG_SETMASK, &old, NULL);
 	return k;
 }

@@ -5,6 +5,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <spawn.h>
+#include <signal.h>
 #include <sys/wait.h>
 
 enum { R = 1, W = 2, APP = 4, EOFF = 8, ERR = 16, OWN = 32, MINE = 64 };
@@ -17,6 +18,8 @@ struct __file {
 	char *p, *end;  // reading: what's left. Writing: p is where the next byte goes
 	int writing;
 	pid_t pid;      // of popen's command
+	const Io *io;   // what it is when it has no fd, & what that gets
+	void *x;
 	FILE *next;
 };
 
@@ -25,12 +28,22 @@ static FILE in = { 0, R, _IOFBF, ib, BUFSIZ }, o = { 1, W, -1, ob, BUFSIZ }, e =
 FILE *const stdin = &in, *const stdout = &o, *const stderr = &e;
 static FILE *files;
 
+static ssize_t get(FILE *f, char *b, size_t n) { return f->io ? f->io->read(f->x, b, n) : read(f->fd, b, n); }
+static ssize_t put(FILE *f, const char *b, size_t n) { return f->io ? f->io->write(f->x, b, n) : write(f->fd, b, n); }
+static off_t seek(FILE *f, off_t off, int wh) { return f->io ? f->io->seek(f->x, off, wh) : lseek(f->fd, off, wh); }
+static int shut(FILE *f) {
+	if (!f->io) return close(f->fd);
+	f->io->close(f->x);
+	f->io = NULL;
+	return 0;
+}
+
 static int flush1(FILE *f) {
 	if (!f->writing) return 0;
 	char *p = f->buf + BACK;
 	int r = 0;
 	while (p < f->p) {
-		ssize_t n = write(f->fd, p, f->p - p);
+		ssize_t n = put(f, p, f->p - p);
 		if (n < 0) { f->flags |= ERR; r = EOF; break; }
 		p += n;
 	}
@@ -46,7 +59,7 @@ static void flushall(void) {
 // Drops what was read ahead, so the fd is where the program thinks it is
 static int sync1(FILE *f) {
 	if (f->writing) return flush1(f);
-	if (f->p && f->p < f->end) lseek(f->fd, f->p - f->end, SEEK_CUR);
+	if (f->p && f->p < f->end) seek(f, f->p - f->end, SEEK_CUR);
 	f->p = f->end = NULL;
 	return 0;
 }
@@ -84,7 +97,7 @@ static int refill(FILE *f) {
 	if (ready(f)) return EOF;
 	// a prompt should be seen before we wait
 	if (f == stdin && o.writing && o.mode == _IOLBF) flush1(stdout);
-	ssize_t n = read(f->fd, f->buf + BACK, f->mode == _IONBF ? 1 : f->size);
+	ssize_t n = get(f, f->buf + BACK, f->mode == _IONBF ? 1 : f->size);
 	f->p = f->buf + BACK;
 	f->end = f->p + (n > 0 ? n : 0);
 	if (n > 0) return 0;
@@ -116,7 +129,7 @@ size_t fwrite(const void *restrict p, size_t w, size_t n, FILE *restrict f) {
 	while (left) {
 		// much at once skips the buffer
 		if (f->p == f->buf + BACK && left >= (size_t)f->size) {
-			ssize_t r = write(f->fd, s, left);
+			ssize_t r = put(f, s, left);
 			if (r < 0) { f->flags |= ERR; return (all - left) / w; }
 			s += r;
 			left -= r;
@@ -152,7 +165,7 @@ size_t fread(void *restrict p, size_t w, size_t n, FILE *restrict f) {
 		if (f->writing || f->p == f->end) {
 			if (!f->writing && left >= BUFSIZ && f->flags & R && !(f->flags & EOFF)) {
 				__flushall = flushall;
-				ssize_t r = read(f->fd, s, left);
+				ssize_t r = get(f, s, left);
 				if (r <= 0) { f->flags |= r ? ERR : EOFF; break; }
 				s += r;
 				left -= r;
@@ -220,6 +233,7 @@ int getchar_unlocked(void) { return fgetc(stdin); }
 int putc_unlocked(int c, FILE *f) { return fputc(c, f); }
 int putchar_unlocked(int c) { return fputc(c, stdout); }
 void flockfile(FILE *f) { (void)f; }
+int ftrylockfile(FILE *f) { (void)f; return 0; }
 void funlockfile(FILE *f) { (void)f; }
 
 static int modeof(const char *m, int *fl) {
@@ -244,6 +258,14 @@ static FILE *newfile(int fd, int fl) {
 	files = f;
 	return f;
 }
+FILE *__stream(const Io *io, void *x, int can) {
+	FILE *f = newfile(-1, can);
+	if (!f) return NULL;
+	f->io = io;
+	f->x = x;
+	f->mode = _IOFBF;
+	return f;
+}
 FILE *fopen(const char *restrict name, const char *restrict m) {
 	int fl, of = modeof(m, &fl);
 	if (of < 0) return NULL;
@@ -260,7 +282,7 @@ FILE *fdopen(int fd, const char *m) {
 }
 int fclose(FILE *f) {
 	int r = sync1(f);
-	if (close(f->fd)) r = EOF;
+	if (shut(f)) r = EOF;
 	if (f->flags & MINE) free(f->buf);
 	f->fd = -1;
 	if (f->flags & OWN) {
@@ -278,7 +300,8 @@ FILE *freopen(const char *restrict name, const char *restrict m, FILE *restrict 
 	if (!name) { errno = EBADF; goto bad; }
 	int fd = open(name, of, 0666);
 	if (fd < 0) goto bad;
-	if (fd != f->fd) { dup2(fd, f->fd); close(fd); }
+	if (f->io) { shut(f); f->fd = fd; }
+	else if (fd != f->fd) { dup2(fd, f->fd); close(fd); }
 	f->flags = fl | (f->flags & (OWN | MINE));
 	f->p = f->end = NULL;
 	f->writing = 0;
@@ -288,7 +311,10 @@ bad:
 	fclose(f);
 	return NULL;
 }
-int fileno(FILE *f) { return f->fd; }
+int fileno(FILE *f) {
+	if (f->fd < 0) errno = EBADF;
+	return f->fd;
+}
 int setvbuf(FILE *restrict f, char *restrict b, int mode, size_t n) {
 	if (mode < 0 || mode > 2) return -1;
 	sync1(f);
@@ -301,14 +327,16 @@ void setbuf(FILE *restrict f, char *restrict b) { setvbuf(f, b, b ? _IOFBF : _IO
 
 int fseeko(FILE *f, off_t off, int wh) {
 	if (sync1(f)) return -1;
-	if (lseek(f->fd, off, wh) < 0) return -1;
+	if (seek(f, off, wh) < 0) return -1;
 	f->writing = 0;
 	f->p = f->end = NULL;
 	f->flags &= ~EOFF;
 	return 0;
 }
 off_t ftello(FILE *f) {
-	off_t at = lseek(f->fd, 0, f->writing && f->flags & APP ? SEEK_END : SEEK_CUR);
+	// one of characters isn't as long as its text
+	if (f->io) flush1(f);
+	off_t at = seek(f, 0, f->writing && f->flags & APP ? SEEK_END : SEEK_CUR);
 	if (at < 0) return -1;
 	return f->writing ? at + (f->p - f->buf - BACK) : at - (f->end - f->p);
 }
@@ -457,14 +485,26 @@ int pclose(FILE *f) {
 	int st;
 	pid_t pid = f->pid;
 	fclose(f);
-	return waitpid(pid, &st, 0) < 0 ? -1 : st;
+	while (waitpid(pid, &st, 0) < 0) if (errno != EINTR) return -1;
+	return st;
 }
+// While it runs, keys that signal are for the command, & the end of it isn't told to SIGCHLD's handler
 int system(const char *cmd) {
 	if (!cmd) return 1;
-	int st;
+	int st = -1, err = 0;
 	pid_t pid;
+	struct sigaction no = { .sa_handler = SIG_IGN }, in, quit;
+	sigset_t chld = 1ull << SIGCHLD, mask;
 	sh[2] = (char *)cmd;
 	int e = posix_spawnp(&pid, "sh", NULL, NULL, sh, environ);
 	if (e) return 127 << 8;
-	return waitpid(pid, &st, 0) < 0 ? -1 : st;
+	sigaction(SIGINT, &no, &in);
+	sigaction(SIGQUIT, &no, &quit);
+	sigprocmask(SIG_BLOCK, &chld, &mask);
+	while (waitpid(pid, &st, 0) < 0) if (errno != EINTR) { err = errno; break; }
+	sigaction(SIGINT, &in, NULL);
+	sigaction(SIGQUIT, &quit, NULL);
+	sigprocmask(SIG_SETMASK, &mask, NULL);
+	if (err) errno = err;
+	return err ? -1 : st;
 }
