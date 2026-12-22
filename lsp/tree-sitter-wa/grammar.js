@@ -1,4 +1,4 @@
-// .wa & .w0, wawk's assembly. Code is a flat list of words, as in lsp.lua: what an op takes isn't checked.
+// .wa & .w0, the layers' assembly. Code is a flat list of words, as in lsp.lua: what an op takes isn't checked.
 // A declaration starts with a keyword in column 1, & goes on to the next one. src/scanner.c finds those
 
 const NAME = /[A-Za-z_][A-Za-z0-9_]*/;

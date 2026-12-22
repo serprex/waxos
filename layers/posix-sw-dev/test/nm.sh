@@ -1,4 +1,3 @@
-if [ -d /etc/waxos ]; then asm=/src/wawk/make.awk; else asm=$top/layers/wawk/make.awk; fi
 cat >o.wa <<'X'
 object
 import func far "env" "far" a:i32 -> i32
@@ -10,7 +9,7 @@ func loud a:i32 a quiet proc_exit end
 export loud
 export text
 X
-ok 0 '' env LC_ALL=C awk -f "$asm" o.wa o.o
+ok 0 '' wa o.wa o.o
 ok 0 'far U 0 0\nloud T 3 8\nproc_exit U 0 0\nquiet t 2 6\nroom b 8 28\ntext D 0 5\n' nm -P o.o
 ok 0 'far U 0 0\nloud T 3 10\nproc_exit U 0 0\nquiet t 2 6\nroom b 10 50\ntext D 0 5\n' nm -P -t o o.o
 ok 0 'far U 0 0\nloud T 3 8\nproc_exit U 0 0\ntext D 0 5\n' nm -gPtd o.o

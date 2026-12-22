@@ -21,7 +21,7 @@ build() {
 	mkdir "$t/wa"
 	set -- $d/ld/ld.wa "$t/bin/ld" $d/c17/link.wa "$t/link.o"
 	for f in $d/libc/*.wa; do n=${f##*/}; set -- "$@" "$f" "$t/wa/$n.o"; done
-	awk -f layers/wawk/make.awk "$@" & wa=$!
+	while [ $# -gt 0 ]; do wa "$1" "$2"; shift 2; done & wa=$!
 
 	# c makes yacc & lex, which make c17's parser & scanner. All three run at once, as does w0 on what they give
 	# c.awk has no setjmp, for regex.c
@@ -45,7 +45,6 @@ build() {
 
 	# libc
 	(cd "$t/o" && x c17a -c $d/libc/*.c)
-	rm "$t"/wa/*.d
 	mv "$t"/wa/*.o "$t/o/"
 	# it has these too, but -l m & the like want a file
 	for l in m rt xnet dl; do printf '!<arch>\n' >"$root/usr/lib/lib$l.a"; done

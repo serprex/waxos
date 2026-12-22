@@ -1,7 +1,7 @@
 It boots by PVH, fills a file system in memory from the initrd, & runs `/waxhost` in ring 0.
 waxhost is a static Linux program with wasmtime; the kernel answers its syscalls, so the same binary runs on Linux & in waxos.
 
-POSIX layer's tools are WASI programs, written in [wawk](layers/wawk) (awk) or wawk's wasm macro assembler.
+POSIX layer's tools are WASI programs, written in [wawk](layers/wawk) (awk) or [`.wa`](boot/readme.md), a macro assembly language for wasm.
 
 ```
 ./run.sh                          the posix layer, & its sh
@@ -21,10 +21,10 @@ QEMUFLAGS='-s -S' ./run.sh ...    more flags for QEMU
 
 What you get at the prompt comes from a layer picked at build time: a dir in `layers/` with a `layer.sh`, which `build.sh` reads & describes.
 Layers in `needs` go in the image too. Layers in `tools` are what it's built with: they get a root of their own & stay out of the image.
-Each layer's `root/` goes in as is, `user/*.wa` are built with wawk's assembler to `/bin`, scripts with `#!` go as they are, & source lands in `/src/<layer>` so waxos can rebuild the tools.
+Each layer's `root/` goes in as is, `user/*.wa` are built with `wa` to `/bin`, scripts with `#!` go as they are, & source lands in `/src/<layer>` so waxos can rebuild the tools.
 
 - base: shared includes (`wasi.wa`, regexes in `re.wa`, ..), `/tmp`, `/etc/waxos/`
-- wawk: needs base. [awk](layers/wawk/readme.md), as `wawk` & `awk`, & `make.awk`, the assembler for `.wa`
+- wawk: needs base. [awk](layers/wawk/readme.md), as `wawk` & `awk`, & `wa`, the assembler for `.wa`
 - wash: the shell, `/bin/wash` & `/bin/sh`
 - posix: needs base wash wawk. POSIX.1-2024 minus the optional groups. Regexes are in a plugin, `/lib/re.wasm`, which `grep`, `sed` & others load when they need one
 - posix-upe: needs posix. `vi` & `ex`, `mailx`, `crontab`, `man`, `more` & `talk`. A plugin for sh, `/lib/sh/upe.wasm`, has `fc`, `jobs`, `fg` & `bg`, history, `set -o vi` & word of new mail.
@@ -40,16 +40,16 @@ Each layer's `root/` goes in as is, `user/*.wa` are built with wawk's assembler 
 
 ## From nothing
 
-Building needs no awk or C compiler for the layers: `boot/` gets to wawk from a 201 byte wasm file & source, & wawk builds the rest.
+Building needs no assembler, awk or C compiler for the layers: `boot/` gets to `wa` & wawk from a 201 byte wasm file & source, & `wa` builds the rest.
 Each step is built by the one before:
 
 - `hex.wasm` turns hex into bytes, & is built from `hex.hex` by itself
 - `h1.hex` adds names & lengths
-- `w0.h1` reads `.w0`, the core of `.wa`, wawk's assembler language: no macros, GC types or `x.f`
-- `wa.w0` reads the part of `.wa` that wawk & the layers are written in. The wawk it builds runs `make.awk`, which builds wawk again & all the rest
+- `w0.h1` reads `.w0`, the core of `.wa`, the layers' assembly language: no macros, GC types or `x.f`
+- `wa.w0` is `wa`, which reads [all of `.wa`](boot/readme.md). It builds wawk & the layers
 - `layers/posix-c-dev/c17/c.awk` compiles a part of C to `.w0`. It builds yacc & lex, which write c17's parser & scanner, & then c17, which builds itself again. `layers/posix-c-dev/ld/link.wa` is the linker, in `.wa`: c17 has it in it, & the tool `ld` links the first c17. This is how c17 is always built, so no C compiler is needed
 
-`sh boot/check.sh target/x86_64-unknown-linux-musl/release/waxhost target/boot` checks that the host's awk gives the same bytes, & that `wa` does for every layer's tools. It needs [wasm-tools](https://github.com/bytecodealliance/wasm-tools).
+`sh boot/check.sh target/x86_64-unknown-linux-musl/release/waxhost target/boot` runs `wa`'s tests, has it build itself, & checks that every layer's tools are valid. It needs [wasm-tools](https://github.com/bytecodealliance/wasm-tools).
 
 ## In a browser
 
@@ -67,7 +67,7 @@ node web/node.js target/web/posix/site/posix.tar.gz sh /test/run.sh     the test
 - `kernel/` kernel, `x86_64-unknown-none`, built by `run.sh`
 - `host/` waxhost: wasmtime, WASI shims, & syscall server
 - `luwa/`, `lua/` submodules
-- `boot/` gets to wawk from nothing
+- `boot/` gets to `wa` & wawk from nothing
 - `layers/` what goes in the image
 - `web/` the page, its `build.sh`, & a runner for node
 - `build.sh` builds layers' roots, in `target/waxos/LAYER/root`

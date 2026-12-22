@@ -1,35 +1,32 @@
-# Checks what boot.sh made against make.awk run by the host's awk, which must give the same bytes.
+# Checks what boot.sh made, & runs wa's tests.
 #   sh boot/check.sh WAXHOST OUT     from the top dir, OUT being boot.sh's
-# wasm-tools takes out make.awk's name section, & checks the steps' wasm is valid
-host=$1 out=$2 bad=0
+# Wants wasm-tools, which checks that all wasm is valid
+host=$(cd "$(dirname "$1")" && pwd)/${1##*/}
+out=$(cd "$2" && pwd) bad=0
 d=boot
 export LC_ALL=C WAXBIN="$out/bin"
 same() { if cmp "$2" "$3"; then echo "ok $1"; else echo "BAD $1"; bad=1; fi; }
-# make.awk reads .w0 too, but wants names in .wa
-cp $d/test.w0 "$out/test.wa"
-cp $d/wa.w0 "$out/wa.wa"
-awk -f layers/wawk/make.awk "$out/test.wa" "$out/t1" "$out/wa.wa" "$out/t2" layers/wawk/user/wawk.wa "$out/t3"
-wasm-tools strip -a "$out/t1" -o "$out/t5"
-"$host" w0 <$d/test.w0 >"$out/t6"
-wasm-tools validate "$out/t6" || bad=1
-same test.w0 "$out/t6" "$out/t5"
-wasm-tools strip -a "$out/t2" -o "$out/t5"
-same wa "$out/bin/wa" "$out/t5"
-"$host" wa $d/wa.w0 >"$out/t6"
-same "wa from itself" "$out/t6" "$out/bin/wa"
-same wawk "$out/t3" "$out/bin/wawk"
-# every layer's tools, by wa & by make.awk
-mkdir -p "$out/t"
-set --
-for f in layers/*/user/*.wa; do set -- "$@" "$f" "$out/t/$(echo "$f" | tr / _).x"; done
-awk -f layers/wawk/make.awk "$@"
-while [ $# -gt 0 ]; do
-	wasm-tools strip -a "$2" -o "$out/t5"
-	"$host" wa "$1" >"$out/t6"
-	same "$1" "$out/t6" "$out/t5"
-	shift 2
+valid() { if wasm-tools validate --features all "$2"; then echo "ok $1"; else echo "BAD $1"; bad=1; fi; }
+t=$out/check
+rm -rf "$t"
+mkdir "$t"
+for f in h1 w0 wa wawk; do valid $f "$out/bin/$f"; done
+# w0 & wa have to give the same bytes for .w0, less the names, which only wa writes
+for f in test wa; do
+	"$host" w0 <$d/$f.w0 >"$t/w0"
+	"$host" wa $d/$f.w0 "$t/wa"
+	wasm-tools strip -a "$t/wa" -o "$t/strip"
+	valid $f.w0 "$t/w0"
+	same "$f.w0 by wa" "$t/w0" "$t/strip"
 done
-rm -r "$out/t"
-for f in h1 w0 wa; do wasm-tools validate "$out/bin/$f" || bad=1; done
-rm -f "$out/test.wa" "$out/wa.wa" "$out"/t[1-6] "$out"/t[1-3].d
+# wa as built by itself has to run the same too
+mkdir "$t/bin"
+mv "$t/wa" "$t/bin/wa"
+WAXBIN=$t/bin "$host" wa $d/wa.w0 "$t/wa"
+same "wa by itself" "$t/wa" "$t/bin/wa"
+sh $d/test/run.sh "$host" wa || bad=1
+for f in $d/test/*.wa layers/*/user/*.wa; do
+	"$host" wa "$f" "$t/x" && valid "$f" "$t/x" || bad=1
+done
+rm -r "$t"
 exit $bad

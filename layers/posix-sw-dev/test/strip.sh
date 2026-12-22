@@ -1,4 +1,3 @@
-if [ -d /etc/waxos ]; then asm=/src/wawk/make.awk; else asm=$top/layers/wawk/make.awk; fi
 bin=${WAXBIN:-/bin}
 cp "$bin/true" t; chmod 751 t
 size() { wc -c <"$1" | tr -d ' '; }
@@ -19,7 +18,7 @@ ok 0 'u\n' readlink s
 ok 0 '' cmp u t
 # an object keeps what the linker needs
 printf 'object\nfunc quiet end\nfunc loud quiet end\nexport loud\n' >o.wa
-ok 0 '' env LC_ALL=C awk -f "$asm" o.wa o.o
+ok 0 '' wa o.wa o.o
 printf 'text\n' >x.o
 ok 0 '' ar -rc s.a o.o x.o
 ok 0 'loud T 1 4\nquiet t 0 2\n' nm -P o.o

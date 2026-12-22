@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds layers: each one's root dir, with all the files it has in waxos, in target/waxos/LAYER/root
 #   ./build.sh LAYER ..
-# awk is wawk, which boot/ builds from nothing with waxhost.
+# wa, the assembler, & wawk, which is the awk used here, are built from nothing by boot/ with waxhost.
 # run.sh makes an initrd of a root, & web/build.sh a web page.
 #
 # A layer is a dir in layers/ with a layer.sh, which sets any of:
@@ -13,7 +13,7 @@
 #                  $root the root being made, $out the dir it's in, $roots/LAYER/root another layer's, $host waxhost
 # Of each layer, in the root:
 #   root/        as is, at /
-#   user/*.wa    built with wawk's assembler to /bin; scripts (#!) go as they are
+#   user/*.wa    built with wa to /bin; scripts (#!) go as they are
 #   the source   at /src/LAYER, so waxos can rebuild the tools
 set -e
 cd "$(dirname "$0")"
@@ -55,47 +55,8 @@ cargo build --release -q -p waxhost --target x86_64-unknown-linux-musl
 sh boot/boot.sh "$host" target/boot
 PATH=$PWD/target/boot/path:$PATH
 
-# Builds the .wa files in a list of "src dest" lines. One awk builds many, & 8 of them run at once
-assemble() {
-	awk '
-		# the size of file f & all it includes
-		function size(f,   dir, line, a, n) {
-			if (f in sizes) return sizes[f]
-			dir = f
-			sub(/[^\/]*$/, "", dir)
-			while ((getline line < f) > 0) {
-				n += length(line) + 1
-				if (line ~ /^include "/) {
-					split(line, a, "\"")
-					n += size(dir a[2])
-				}
-			}
-			close(f)
-			return sizes[f] = n + 0
-		}
-		{ args[NR] = $0; left[NR] = size($1) }
-		# largest first, each to the batch with the least so far
-		END {
-			for (k = 1; k <= NR; k++) {
-				f = 0
-				for (i in left) if (!f || left[i] > left[f]) f = i
-				m = 1
-				for (i = 2; i <= 8; i++) if (sum[i] + 0 < sum[m] + 0) m = i
-				sum[m] += left[f]
-				batch[m] = batch[m] " " args[f]
-				delete left[f]
-			}
-			for (i = 1; i <= 8; i++) if (i in batch) print batch[i]
-		}
-	' "$1" >"$1.batches"
-	jobs=
-	while read -r args; do
-		LC_ALL=C awk -f layers/wawk/make.awk $args &
-		jobs="$jobs $!"
-	done <"$1.batches"
-	# stops if one failed
-	for j in $jobs; do wait "$j"; done
-}
+# Builds the .wa files in a list of "src dest" lines, 8 at a time
+assemble() { xargs -n 2 -P 8 wa <"$1"; }
 
 # puts file $1 at $2 in the root, saying so when it replaces another layer's
 put() {
@@ -105,7 +66,7 @@ put() {
 }
 
 # the .wa files of every layer that's in a root, built once. They wait here, in a dir for each layer.
-# Relative, as awk is given these paths split on spaces
+# Relative, as xargs splits the paths on spaces
 tmp=target/waxos/wa
 rm -rf "$tmp"
 mkdir -p "$tmp"

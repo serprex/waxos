@@ -486,12 +486,12 @@ ok 0 '' c17 -o guard guard.c guard2.c
 ok 0 '123456612 13\n' ./guard
 
 # c17 makes itself again
-if [ -d /etc/waxos ]; then csrc=/src/posix-c-dev/c17 rt=/src/wawk; else csrc=$top/layers/posix-c-dev/c17 rt=$top/layers/wawk; fi
+if [ -d /etc/waxos ]; then csrc=/src/posix-c-dev/c17; else csrc=$top/layers/posix-c-dev/c17; fi
 mkdir c17src
 cp $csrc/*.[chly] c17src
 cd c17src
-# the linker, which the shell's awk can make as well as ours
-LC_ALL=C awk -f $rt/make.awk $csrc/link.wa link.o
+# the linker
+ok 0 '' wa $csrc/link.wa link.o
 ok 0 '' yacc -d c.y
 ok 0 '' lex c.l
 ok 0 '' c17 -o c17b *.c link.o
@@ -555,7 +555,7 @@ int main(void) {
 	return 0;
 }
 X
-LC_ALL=C awk -f $rt/make.awk mix.wa mix.o
+ok 0 '' wa mix.wa mix.o
 ok 0 '' c17 -o mix mix.c mix.o
 ok 0 '8 3 from wa other wa 7\n1108.5 5 10 20 30 40 18\n' ./mix
 ok 0 '' ar -rc libmix.a mix.o
@@ -566,7 +566,7 @@ ok 0 '' c17 -c -o mixc.o mix.c
 ok 0 '' c17 -o mix2 mixc.o mix.o
 ok 0 '' cmp mix mix2
 echo 'int add(int, int); int main(void) { return add(1, 2); }' >badsig.c
-LC_ALL=C awk -f $rt/make.awk mix.wa mix.o
+ok 0 '' wa mix.wa mix.o
 echo 'int twice(int n) { return n; } int shared;' >rest.c
 bad 1 '' c17 -o badsig badsig.c rest.c mix.o
 echo 'double both(int, long long, double); int main(void) { return both(1, 2, 3); }' >undef.c
@@ -575,7 +575,7 @@ head -c 200 mix.o >cut.o
 bad 1 '' c17 -o cut undef.c cut.o
 # GC types have no place in C
 printf 'object\ntype b array mut i8\nfunc f -> i32 strlit b "x" array.len end\nexport f\n' >gc.wa
-LC_ALL=C awk -f $rt/make.awk gc.wa gc.o
+ok 0 '' wa gc.wa gc.o
 echo 'int f(void); int main(void) { return f(); }' >gc.c
 bad 1 '' c17 -o gc gc.c gc.o
 

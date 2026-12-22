@@ -1,9 +1,9 @@
 #!/usr/bin/env lua
--- Language server for wawk's .wa & .w0 assembly. Wants Lua 5.3 or later, & find & awk.
+-- Language server for .wa & .w0 assembly. Wants Lua 5.3 or later, & find.
 --   lua lsp.lua               speaks LSP over stdio
 --   lua lsp.lua index FILE..  writes the files' symbols as JSON
 -- Has hover, go to definition, completion & document symbols.
--- Ops come from running make.awk's setup(). WAWK_MAKE says where make.awk is, if it isn't found.
+-- Ops come from the table in boot/wa.w0. WA_W0 says where that is, if it isn't found.
 -- Source is read as written, so names made by expanding a macro aren't known.
 
 -- JSON. null is read as nil. Tables made with list() are written as arrays
@@ -117,7 +117,7 @@ local function readfile(path)
 	return s
 end
 
--- Ops. OPS[name] is the kind of operands it takes, as in make.awk's OPK
+-- Ops. OPS[name] is the kind of operands it takes
 
 local OPS = {}
 local OPERANDS = {
@@ -158,25 +158,29 @@ local WORDS = {
 	["object"] = "object\nMakes a module for a linker: memory is imported, & data & reserves are globals",
 }
 
+-- The kinds in wa.w0's table of ops, as OPERANDS has them
+local KINDS = {
+	["-"] = "", B = "BT", l = "", G = "TG", L = "L", b = "BRT", F = "F", T = "T", Y = "TRY", V = "VT", X = "X", g = "G", M = "M", Z = "Z", z = "ZZ",
+	I = "I32", J = "I64", Q = "F32", D = "F64", W = "V128", H = "H", P = "TF", A = "TT", N = "TN", d = "TD", C = "R", q = "BC", j = "LN", m = "ML",
+	U = "SHUF", i = "TI", n = "DL", S = "TS",
+}
 local function loadops(root)
 	local here = dirof(arg[0])
 	local src
-	for _, p in ipairs { os.getenv("WAWK_MAKE") or "", root .. "/layers/wawk/make.awk", here .. "../layers/wawk/make.awk" } do
+	for _, p in ipairs { os.getenv("WA_W0") or "", root .. "/boot/wa.w0", root .. "/src/wawk/wa.w0", here .. "../boot/wa.w0" } do
 		src = p ~= "" and readfile(p)
 		if src then break end
 	end
-	if not src then io.stderr:write("lsp.lua: no make.awk, so no ops. Set WAWK_MAKE\n"); return end
-	local prog = {}
-	for _, name in ipairs { "setup", "simd", "lanes", "op", "pre" } do
-		prog[#prog + 1] = ("\n" .. src):match("\n(function " .. name .. "%(.-\n}\n)") or ""
+	local ops = src and ("\n" .. src):match("\ndata d_ops [^\n]*\n(.-\\0\")")
+	if not ops then io.stderr:write("lsp.lua: no wa.w0, so no ops. Set WA_W0\n"); return end
+	local kind
+	for text in ops:gmatch('"([^"]*)"') do
+		for w in text:gsub("\\0", ""):gmatch("%S+") do
+			local k = w:match("^=%x%x+(.)$")
+			if k then kind = KINDS[k]
+			elseif kind then OPS[w] = kind end
+		end
 	end
-	prog[#prog + 1] = 'BEGIN { setup(); for (k in OPK) print k, OPK[k] }'
-	local p = io.popen("LC_ALL=C awk " .. shq(table.concat(prog)) .. " </dev/null")
-	for line in p:lines() do
-		local name, kind = line:match("^(%S+) (.*)$")
-		if name then OPS[name] = kind end
-	end
-	p:close()
 end
 
 -- Reading a file. A symbol has kind, name, path, l & c (from 1), detail, doc, & maybe:
@@ -195,7 +199,7 @@ local SHORT = {}
 for w in ("i32 i64 f32 f64 v128 exnref arrayref structref i31ref eqref anyref externref funcref nullref nullexternref nullfuncref nullexnref"):gmatch("%w+") do SHORT[w] = true end
 local function isvt(t) return t and (SHORT[t] or t:find("^[&?][%a_][%w_.]*$")) end
 
--- Same tokens as make.awk's scanline. Returns where a comment starts, if there's one
+-- Same tokens as wa's scan. Returns where a comment starts, if there's one
 local function scan(s, l, toks)
 	local i = 1
 	while true do
