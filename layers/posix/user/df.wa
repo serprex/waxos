@@ -1,13 +1,15 @@
-# df [-k] [-P] [file ..]: for the file system each file is on (with none, /), its size, what's
+# df [-k] [-P|-t] [file ..]: for the file system each file is on (with none, /), its size, what's
 # used & free, in blocks of 512 bytes or of 1024 with -k, & where it's mounted.
-# The output is -P's either way. Left out: -t, which is XSI
+# The output is -P's either way. -t adds how many files there is room for
 include "../lib/fs.wa"
 
-data spec "kP\0"
+data spec "kPt\0"
 data m_head "Filesystem \0"
 # what statvfs gives
 reserve VFS 48
-data m_head2 "-blocks Used Available Capacity Mounted on\n\0"
+data m_head2 "-blocks Used Available Capacity \0"
+data m_head3 "Mounted on\n\0"
+data m_files "Ifree \0"
 data m_fs "waxfs \0"
 
 # the dir the file system that path p is on is mounted at, in new memory: up p's dirs while
@@ -41,14 +43,14 @@ func mountpoint p:i32 -> i32
 end
 
 func main
-	local c:i32 kilo:i32 p:i32 e:i32 unit:i64 bs:i64 tot:i64 free:i64 avail:i64 used:i64 cap:i64 last:i32
+	local c:i32 kilo:i32 files:i32 p:i32 e:i32 unit:i64 bs:i64 tot:i64 free:i64 avail:i64 used:i64 cap:i64 last:i32
 	init
 	loop $o
 		spec getopt :=c
-		-1 i32.ne if c 'k' i32.eq if 1 =kilo end br $o end
+		-1 i32.ne if c 'k' i32.eq if 1 =kilo end c 't' i32.eq if 1 =files end br $o end
 	end
 	kilo if -> i64 i64.const 1024 else i64.const 512 end =unit
-	m_head outs unit outnum m_head2 outs
+	m_head outs unit outnum m_head2 outs files if m_files outs end m_head3 outs
 	argc =last
 	optind argc i32.ge_s if optind 1 i32.add =last end
 	while optind last i32.lt_s do
@@ -65,6 +67,7 @@ func main
 			i64.eqz if i64.const 0 =cap
 			else used i64.const 100 i64.mul used avail i64.add i64.const 1 i64.sub i64.add used avail i64.add i64.div_u =cap end
 			m_fs outs tot outnum ' ' putc used outnum ' ' putc avail outnum ' ' putc cap outnum '%' putc ' ' putc
+			files if VFS i64.load offset=40 outnum ' ' putc end
 			p mountpoint outs 10 putc
 		end
 		inc optind

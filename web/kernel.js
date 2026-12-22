@@ -1069,6 +1069,23 @@ export class Kernel {
 		return b.subarray(0, DATA);
 	}
 
+	// as files in wasi.rs
+	sys_files(p, pid) {
+		const o = this.procs.get(pid);
+		if (!o) throw ESRCH;
+		const all = [];
+		const add = (i, how, fd) => i && all.push(...u64s(1, i.ino, pair(how.charCodeAt(0), fd)));
+		add(this.fs.find(o.cwd), 'c', 0);
+		add(this.fs.find('/'), 'r', 0);
+		o.fds.forEach((e, n) => {
+			const f = e?.f;
+			if (f?.t === 'file') add(f.i, 'f', n);
+			else if (f?.t === 'dir' && !f.pre) add(this.fs.find(f.path), 'f', n);
+			else if (f?.t === 'con') add(this.fs.find('/dev/console'), 'f', n);
+		});
+		return new Uint8Array(all).subarray(0, DATA);
+	}
+
 	// the CPU times of the commands p waited for
 	sys_kids(p) {
 		return new Uint8Array(new Float64Array(p.kids).buffer);

@@ -5,7 +5,7 @@
 // The waxos module adds what WASI lacks: spawn, wait, pipe & chdir for a shell, & making
 // modules at run time, for compilers & language runtimes
 use crate::Exit;
-use crate::proc::{Ctx, Fd, Kids};
+use crate::proc::{Ctx, Fd, Kids, Open, Seen};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};
@@ -437,7 +437,7 @@ fn clock(id: i32) -> u64 {
 }
 
 // The file at fd, or why it can't be read or written at an offset
-fn file(w: &Wasi, fd: i32) -> std::result::Result<Arc<Mutex<File>>, i32> {
+fn file(w: &Wasi, fd: i32) -> std::result::Result<Arc<Open>, i32> {
 	match w.fds.get(fd as usize) {
 		Some(Some(Fd::File(f))) => Ok(f.clone()),
 		Some(Some(_)) => Err(ESPIPE),
@@ -463,7 +463,7 @@ enum Src {
 	Pipe(crate::proc::End),
 	// waxhost's own stdin, stdout or stderr, & poll's events
 	Std(i32, i16),
-	File(Arc<Mutex<File>>, i16),
+	File(Arc<Open>, i16),
 	// a command we started, or any with -1
 	Child(i32),
 }
@@ -750,6 +750,8 @@ fn linker(engine: &Engine) -> Result<Linker<Wasi>> {
 			if w.given.remove(&from) {
 				w.given.insert(to);
 			}
+			show(w, from);
+			show(w, to);
 		}
 		0
 	})?;
@@ -759,6 +761,7 @@ fn linker(engine: &Engine) -> Result<Linker<Wasi>> {
 			Some(f @ Some(_)) => {
 				*f = None;
 				w.given.remove(&(fd as usize));
+				show(w, fd as usize);
 				0
 			}
 			_ => EBADF,
@@ -874,7 +877,7 @@ fn linker(engine: &Engine) -> Result<Linker<Wasi>> {
 							Err(e) => return Ok(errno(&e)),
 						}
 					};
-					let i = add_fd(c.data_mut(), Fd::File(Arc::new(Mutex::new(f))));
+					let i = add_fd(c.data_mut(), Fd::File(Open::new(f)));
 					put32(&mut c, res, i as u32)?;
 					return Ok(0);
 				}
@@ -888,7 +891,7 @@ fn linker(engine: &Engine) -> Result<Linker<Wasi>> {
 					.mode(0o666 & !c.data().umask)
 					.open(&path);
 				match r {
-					Ok(f) => Fd::File(Arc::new(Mutex::new(f))),
+					Ok(f) => Fd::File(Open::new(f)),
 					Err(e) => return Ok(errno(&e)),
 				}
 			};
@@ -1025,6 +1028,15 @@ fn linker(engine: &Engine) -> Result<Linker<Wasi>> {
 	Ok(l)
 }
 
+// Tells other commands what fd i is now, after it changed
+fn show(w: &Wasi, i: usize) {
+	let mut seen = w.entry.0.seen.lock().unwrap();
+	match w.fds.get(i).and_then(|f| f.as_ref()).and_then(Seen::of) {
+		Some(s) => seen.insert(i, s),
+		None => seen.remove(&i),
+	};
+}
+
 // Puts fd in the lowest free slot, giving its number
 fn add_fd(w: &mut Wasi, fd: Fd) -> i32 {
 	let i = w.fds.iter().position(Option::is_none).unwrap_or(w.fds.len());
@@ -1032,6 +1044,7 @@ fn add_fd(w: &mut Wasi, fd: Fd) -> i32 {
 		w.fds.push(None);
 	}
 	w.fds[i] = Some(fd);
+	show(w, i);
 	i as i32
 }
 
@@ -1215,6 +1228,7 @@ fn waxos(l: &mut Linker<Wasi>) -> Result<()> {
 		let d = absolute(&c.data().cwd, OsStr::from_bytes(&b));
 		Ok(match std::fs::metadata(&d) {
 			Ok(md) if md.is_dir() => {
+				*c.data().entry.0.cwd.lock().unwrap() = d.clone();
 				c.data_mut().cwd = d;
 				0
 			}
@@ -1343,6 +1357,34 @@ fn waxos(l: &mut Linker<Wasi>) -> Result<()> {
 			b.extend(v.to_le_bytes());
 		}
 		b.extend(args);
+		put(&mut c, buf, &b[..b.len().min(len as u32 as usize)])?;
+		put32(&mut c, res, b.len() as u32)?;
+		Ok(0)
+	})?;
+	// files(pid, buf, len, res): what the running program with this pid uses, or ESRCH. At buf, 24 bytes for each:
+	// dev u64, ino u64, how u32 (c its current dir, r its root dir, f an open fd) & the fd u32. Puts at res how long that is;
+	// what's past len is left out
+	l.func_wrap(m, "files", |mut c: Caller<Wasi>, pid: i32, buf: i32, len: i32, res: i32| {
+		use std::os::unix::fs::MetadataExt;
+		let Some(p) = crate::proc::after(pid).filter(|p| p.pid == pid) else { return Ok(ESRCH) };
+		let mut b = Vec::new();
+		let mut add = |m: std::fs::Metadata, how: u8, fd: usize| {
+			b.extend(m.dev().to_le_bytes());
+			b.extend(m.ino().to_le_bytes());
+			b.extend((how as u32).to_le_bytes());
+			b.extend((fd as u32).to_le_bytes());
+		};
+		let cwd = p.cwd.lock().unwrap().clone();
+		for (d, how) in [(cwd.as_path(), b'c'), (std::path::Path::new("/"), b'r')] {
+			if let Ok(m) = std::fs::metadata(d) {
+				add(m, how, 0);
+			}
+		}
+		for (&i, s) in p.seen.lock().unwrap().iter() {
+			if let Some(m) = s.meta() {
+				add(m, b'f', i);
+			}
+		}
 		put(&mut c, buf, &b[..b.len().min(len as u32 as usize)])?;
 		put32(&mut c, res, b.len() as u32)?;
 		Ok(0)
@@ -1740,6 +1782,11 @@ pub fn run(engine: &Engine, file: &PathBuf, args: &[OsString], cx: Ctx) -> Resul
 		cur: None,
 		limit,
 	};
+	*wasi.entry.0.cwd.lock().unwrap() = wasi.cwd.clone();
+	wasi.entry.0.seen.lock().unwrap().clear();
+	for i in 0..wasi.fds.len() {
+		show(&wasi, i);
+	}
 	// 3 & 4, unless it was given those
 	add_fd(&mut wasi, Fd::Pre("."));
 	add_fd(&mut wasi, Fd::Pre("/"));

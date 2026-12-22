@@ -437,6 +437,13 @@ function run({ module, wasm, args, env, pid, exec }) {
 			put32(res, ctl[2]);
 			return 0;
 		},
+		files: (id, p, n, res) => {
+			const e = call('files', id);
+			if (e) return e;
+			put(p, result().subarray(0, n >>> 0));
+			put32(res, ctl[2]);
+			return 0;
+		},
 		module_new: (p, n) => {
 			const b = get(p, n);
 			try {

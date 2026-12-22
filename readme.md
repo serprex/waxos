@@ -31,6 +31,8 @@ Each layer's `root/` goes in as is, `user/*.wa` are built with wawk's assembler 
   A file in `/lib/sh` is a builtin sh finds in the plugin it names. `sh layers/posix-upe/test/term` tests what needs a terminal
 - posix-sw-dev: needs posix. `ar`, `make`, `nm` & `strip`, POSIX's Software Development option
 - posix-c-dev: needs posix-sw-dev. `c17`, a C compiler & linker that builds itself, `yacc`, `lex`, `ctags` & a C library
+- posix-xsi: needs posix-upe posix-c-dev. What XSI adds: `cal`, `compress`, `fuser`, `ipcs` & `ipcrm`, `link` & `unlink`, `nl`, its C functions, & an `echo` that knows `\n` & replaces posix's
+- posix-xsi-dev: needs posix-xsi. SCCS (`admin`, `get`, `delta`, `sccs` & the rest), `cflow` & `cxref`
 - lua: needs base wash, built with posix-c-dev. Lua 5.5 from [its C source](https://github.com/lua/lua). The `lua/` submodule is [a SHA-256 copy](https://github.com/serprex/lua256), as git won't put a SHA-1 submodule in a SHA-256 repo.
   `layers/lua/test/run.sh` runs Lua's own tests
 - luwa: needs base, built with lua. Lua with a JIT: the runtime in `/lib`, & the shim that runs it as `luwa` & `lua`.

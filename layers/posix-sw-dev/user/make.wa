@@ -1,5 +1,6 @@
+# In the buffer fs.wa reads dirs with, as dataspan has no room. So main reads these before it calls getcwd
 # make [-einpqrst] [-f makefile].. [-j maxjobs] [-k|-S] [macro=value ..] [target ..]: makes targets that are older than
-# what they're made from, as makefile or Makefile says. All of POSIX's make, without SCCS.
+# what they're made from, as makefile or Makefile says. All of POSIX's make.
 #   -e  env vars go before the makefile's macros    -p  write the macros & rules
 #   -f  read this makefile, - being stdin           -q  only give a status: 1 when something is out of date
 #   -i  go on after errors                          -r  without the built-in rules
@@ -8,6 +9,8 @@
 #   -n  write the commands, don't run them          -t  touch the targets, don't run the commands
 # What isn't in POSIX isn't here: % rules, := & functions like $(shell ..).
 # A target is up to date when it's as old as what it's made from.
+# With SCCS, from posix-xsi-dev: what isn't there & has no rule comes from SCCS/s.file by .SCCS_GET's commands, as does
+# what's older than that, unless it can be written. A suffix like .c~ is s.file.c, & s.makefile will do for makefile
 # Status: 0, 1 as -q says, 2 for an error. HUP, INT, QUIT & TERM end it, with the command that's running. The target
 # that was being made goes, if its time has changed, unless it's a directory or .PRECIOUS or .PHONY says no
 include "../lib/ar.wa"
@@ -56,9 +59,19 @@ data m_run ": can't run \0"
 data m_touch "touch \0"
 data m_removed "removed \0"
 data m_jobs "bad number of jobs: \0"
+data w_get ".SCCS_GET\0"
+data d_sccs "SCCS/s.\0"
+data d_s "s.\0"
+data w_project "PROJECTDIR=\0"
+# PROJECTDIR may name a user, whose src or source it is then
+data c_project "h=$(sed -n \"s/^$PROJECTDIR:\\([^:]*:\\)\\{4\\}\\([^:]*\\):.*/\\2/p\" /etc/passwd); for d in \"${h:+$h/src}\" \"${h:+$h/source}\" \"$PROJECTDIR\"; do [ -d \"$d\" ] && echo \"$d\" && break; done\0"
+# tried in this order when there's no makefile, each with how to get it
+data c_mk "s.makefile\0get -s s.makefile\0makefile\0SCCS/s.makefile\0sccs get -s makefile\0makefile\0"
+	"s.Makefile\0get -s s.Makefile\0Makefile\0SCCS/s.Makefile\0sccs get -s Makefile\0Makefile\0\0"
 
-data d_macros "AR=ar\nARFLAGS=-rv\nYACC=yacc\nYFLAGS=\nLEX=lex\nLFLAGS=\nLDFLAGS=\nCC=c17\nCFLAGS=-O 1\n\0"
-data d_rules ".SUFFIXES: .o .c .y .l .a .sh\n"
+data d_macros "AR=ar\nARFLAGS=-rv\nYACC=yacc\nYFLAGS=\nLEX=lex\nLFLAGS=\nLDFLAGS=\nCC=c17\nCFLAGS=-O 1\nGET=get\nGFLAGS=\nSCCSFLAGS=\nSCCSGETFLAGS=-s\n\0"
+data d_rules at=65536 ".SUFFIXES: .o .c .y .l .a .sh .c~ .y~ .l~ .sh~\n"
+	".SCCS_GET:\n\tsccs $(SCCSFLAGS) get $(SCCSGETFLAGS) $@\n"
 	".c:\n\t$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $<\n"
 	".sh:\n\tcp $< $@\n\tchmod a+x $@\n"
 	".c.o:\n\t$(CC) $(CFLAGS) -c $<\n"
@@ -66,11 +79,18 @@ data d_rules ".SUFFIXES: .o .c .y .l .a .sh\n"
 	".l.o:\n\t$(LEX) $(LFLAGS) $<\n\t$(CC) $(CFLAGS) -c lex.yy.c\n\trm -f lex.yy.c\n\tmv lex.yy.o $@\n"
 	".y.c:\n\t$(YACC) $(YFLAGS) $<\n\tmv y.tab.c $@\n"
 	".l.c:\n\t$(LEX) $(LFLAGS) $<\n\tmv lex.yy.c $@\n"
-	".c.a:\n\t$(CC) -c $(CFLAGS) $<\n\t$(AR) $(ARFLAGS) $@ $*.o\n\trm -f $*.o\n\0"
+	".c.a:\n\t$(CC) -c $(CFLAGS) $<\n\t$(AR) $(ARFLAGS) $@ $*.o\n\trm -f $*.o\n"
+	".c~:\n\t$(GET) $(GFLAGS) -p $< > $*.c\n\t$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $*.c\n"
+	".sh~:\n\t$(GET) $(GFLAGS) -p $< > $*.sh\n\tcp $*.sh $@\n\tchmod a+x $@\n"
+	".c~.o:\n\t$(GET) $(GFLAGS) -p $< > $*.c\n\t$(CC) $(CFLAGS) -c $*.c\n"
+	".y~.o:\n\t$(GET) $(GFLAGS) -p $< > $*.y\n\t$(YACC) $(YFLAGS) $*.y\n\t$(CC) $(CFLAGS) -c y.tab.c\n\trm -f y.tab.c\n\tmv y.tab.o $@\n"
+	".l~.o:\n\t$(GET) $(GFLAGS) -p $< > $*.l\n\t$(LEX) $(LFLAGS) $*.l\n\t$(CC) $(CFLAGS) -c lex.yy.c\n\trm -f lex.yy.c\n\tmv lex.yy.o $@\n"
+	".y~.c:\n\t$(GET) $(GFLAGS) -p $< > $*.y\n\t$(YACC) $(YFLAGS) $*.y\n\tmv y.tab.c $@\n"
+	".l~.c:\n\t$(GET) $(GFLAGS) -p $< > $*.l\n\t$(LEX) $(LFLAGS) $*.l\n\tmv lex.yy.c $@\n\0"
 
 # Special targets, by number
-enum 1 { S_DEFAULT S_IGNORE S_NOTPARALLEL S_PHONY S_POSIX S_PRECIOUS S_SILENT S_SUFFIXES S_WAIT }
-data specials ".DEFAULT\0.IGNORE\0.NOTPARALLEL\0.PHONY\0.POSIX\0.PRECIOUS\0.SILENT\0.SUFFIXES\0.WAIT\0\0"
+enum 1 { S_DEFAULT S_IGNORE S_NOTPARALLEL S_PHONY S_POSIX S_PRECIOUS S_SILENT S_SUFFIXES S_WAIT S_GET }
+data specials ".DEFAULT\0.IGNORE\0.NOTPARALLEL\0.PHONY\0.POSIX\0.PRECIOUS\0.SILENT\0.SUFFIXES\0.WAIT\0.SCCS_GET\0\0"
 
 # Options
 global o_env mut i32
@@ -135,6 +155,8 @@ global o_precious mut i32
 global curtime mut i64
 # set when $(MAKE) is expanded
 global usedmake mut i32
+# the dir PROJECTDIR says, or 0
+global project mut i32
 
 # Of the target whose commands are run: its node, lib & member if it's lib(member), its stem, & $<.
 # implicit is what the inference rule found, when that isn't in its list. newer is $?
@@ -791,6 +813,39 @@ func mtime name:i32 -> i64
 	t
 end
 
+# p with dir before its name, in new memory
+func under p:i32 dir:i32 -> i32
+	local q:i32 s:i32 b:i32
+	p =q
+	p =s
+	while q i32.load8_u do
+		q i32.load8_u '/' i32.eq if q 1 i32.add =s end
+		inc q
+	end
+	buf =b
+	b p s p i32.sub bput
+	b dir dir strlen bput
+	b s s strlen bput
+	b btext
+end
+# the s-file that sccs has for p
+func sfile p:i32 -> i32
+	project if p i32.load8_u '/' i32.ne if project p join =p end end
+	p d_sccs under
+end
+# whether name, changed at t, should come from its s-file
+func fromsccs name:i32 t:i64 -> i32
+	local r:i32
+	nodes w_get 9 find :=r
+	i32.eqz if 0 return end
+	r CMDS has i32.eqz if 0 return end
+	name sfile 1 stat if 0 return end
+	t OLD i64.eq if 1 return end
+	ST i64.load offset=48 t i64.le_s if 0 return end
+	name 1 stat if 0 return end
+	ST i32.load offset=16 0x92 i32.and i32.eqz
+end
+
 # Inference rules
 
 # what findrule found: the rule, the file it makes the target from, & the target's stem
@@ -807,11 +862,15 @@ func try a:i32 b:i32 made:i32 -> i32
 	i32.eqz if 0 return end
 	r CMDS has i32.eqz if 0 return end
 	f_stem a cat2 =p
+	a a strlen i32.add 1 i32.sub i32.load8_u '~' i32.eq if
+		p p strlen i32.add 1 i32.sub 0 i32.store8
+		p d_s under =p
+	end
 	made if
 		nodes p p strlen find :=n
 		i32.eqz if 0 return end
 		n CMDS has i32.eqz if 0 return end
-	else p 1 stat if 0 return end end
+	else p 1 stat if p sfile 1 stat if 0 return end end end
 	r =f_rule
 	p =f_from
 	1
@@ -888,7 +947,7 @@ end
 
 # Makes n, once all it's made from is. Gives SAME, MADE or FAILED
 func update n:i32 -> i32
-	local name:i32 t:i64 rule:i32 src:i32 l:i32 p:i32 r:i32 failed:i32 stem_:i32 new:i32 newe:i32 old:i32 lib:i32 mem:i32 dflt:i32 have:i32 c:i32
+	local name:i32 t:i64 rule:i32 src:i32 l:i32 p:i32 r:i32 failed:i32 stem_:i32 new:i32 newe:i32 old:i32 lib:i32 mem:i32 dflt:i32 have:i32 c:i32 fetch:i32
 	n i32.load offset=4 =name
 	n i32.load offset=40 pass i32.eq if
 		n i32.load offset=44 =r
@@ -904,6 +963,9 @@ func update n:i32 -> i32
 			f_rule =rule
 			f_stem =stem_
 			nodes f_from f_from strlen NODE enter =src
+		else name t fromsccs then
+			nodes w_get 9 find =rule
+			1 =fetch
 		else n RULE has t OLD i64.ne i32.or i32.eqz then
 			nodes specials 8 find =rule
 			rule if rule CMDS has i32.eqz if 0 =rule end end
@@ -946,7 +1008,7 @@ func update n:i32 -> i32
 	end
 	failed if name m_because say n fails return end
 
-	t OLD i64.eq if 1 =old end
+	t OLD i64.eq fetch i32.or if 1 =old end
 	old if
 		rule if
 			lib =curlib
@@ -1094,7 +1156,7 @@ func rule p:i32 pe:i32 q:i32 qe:i32
 			p w p i32.sub node =n
 			w =p
 			n i32.load offset=4 special =s
-			s if s S_DEFAULT i32.eq if n l addrule =l end else
+			s if s S_DEFAULT i32.eq s S_GET i32.eq i32.or if n l addrule =l end else
 				from BY_FILE i32.eq if lists 16 i32.add n i32.load offset=4 append end
 				n RULE flag
 				n l addrule =l
@@ -1470,6 +1532,25 @@ func environs
 	end
 end
 
+# gets a makefile from its s-file & reads it. Gives 0 if there's none
+func fetchmk -> i32
+	local s:i32 cmd:i32 mk:i32 p:i32
+	c_mk =s
+	while s i32.load8_u do
+		s s strlen i32.add 1 i32.add =cmd
+		cmd cmd strlen i32.add 1 i32.add =mk
+		s =p
+		p i32.load8_u 'S' i32.eq if mk sfile =p end
+		p 1 stat i32.eqz if
+			cmd 1 0 shell
+			finish if 2 proc_exit end
+			mk readfile return
+		end
+		mk mk strlen i32.add 1 i32.add =s
+	end
+	0
+end
+
 func main
 	local c:i32 p:i32 e:i32 files:i64 goals:i64 l:i32 was:i32 any:i32 rest:i32
 	init
@@ -1499,6 +1580,12 @@ func main
 		end
 	end
 	writeflags
+	BY_BUILTIN =from
+	# the first line has the suffixes. With -r they're still known, but not used
+	d_rules d_rules strlen i32.add =e
+	o_norules if d_rules e 10 memchr =e end
+	f_builtin d_rules e makefile
+	o_norules if 0 =suffixes end
 	o_dry o_ask i32.or o_print i32.or i32.eqz if SIGHUP catch SIGINT catch SIGQUIT catch SIGTERM catch end
 	environs
 	0 arg =p
@@ -1507,13 +1594,18 @@ func main
 	w_shell w_sh BY_BUILTIN setz
 	getcwd :=p
 	if w_curdir p BY_BUILTIN setz end
-	BY_BUILTIN =from
+	w_project getenv :=p
+	if p i32.load8_u if
+		p i32.load8_u '/' i32.ne if
+			buf =c
+			buf =e
+			e c_project c_project strlen bput
+			c e capture
+			c blen if c btext =p end
+		end
+		p =project
+	end end
 	f_builtin d_macros d_macros d_macros strlen i32.add makefile
-	# the first line has the suffixes. With -r they're still known, but not used
-	d_rules d_rules strlen i32.add =e
-	o_norules if d_rules e 10 memchr =e end
-	f_builtin d_rules e makefile
-	o_norules if 0 =suffixes end
 	BY_FILE =from
 	lists i32.load =l
 	l if
@@ -1523,6 +1615,7 @@ func main
 		end
 	else
 		f_lower readfile if -> i32 1 else f_upper readfile end =any
+		any i32.eqz if fetchmk =any end
 		any lists i32.load offset=8 i32.or i32.eqz if m_nomk 0 2 die end
 	end
 	0 =file

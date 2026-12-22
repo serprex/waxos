@@ -578,3 +578,10 @@ printf 'object\ntype b array mut i8\nfunc f -> i32 strlit b "x" array.len end\ne
 LC_ALL=C awk -f $rt/make.awk gc.wa gc.o
 echo 'int f(void); int main(void) { return f(); }' >gc.c
 bad 1 '' c17 -o gc gc.c gc.o
+
+# -E's #line, & that #line counts from the next line, though it's blank
+printf '#line 7 "x.y"\n\nint a = __LINE__;\n' >ln.c
+ok 0 '#line 8 "x.y"\nint a = 8;\n' c17 -E ln.c
+printf '#include "ln.h"\n\nint b;\n\n\n\n\n\n\n\n\n\nint c;\n' >ln.c
+echo 'int h;' >ln.h
+ok 0 '#line 1 "ln.h"\nint h;\n#line 3 "ln.c"\nint b;\n#line 13 "ln.c"\nint c;\n' c17 -E ln.c

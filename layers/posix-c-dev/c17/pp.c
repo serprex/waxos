@@ -618,7 +618,8 @@ static Tok *directives(Tok *t) {
 			if (is(t, "line")) t = t->next;
 			Tok *l = expandall(takeline(&t));
 			if (l->kind != T_PPNUM) die(at, "#line needs a number");
-			int d = atoi(l->s) - t->line;
+			// the number is that of the next line, which may be blank
+			int d = atoi(l->s) - (at->line + 1);
 			char *f = NULL;
 			if (l->next->kind == T_STR) f = fmt("%.*s", (int)strlen(l->next->s) - 2, l->next->s + 1);
 			// the rest of this file has new numbers
@@ -687,15 +688,20 @@ static bool apart(Tok *a, Tok *b) {
 		|| (a->kind == T_PPNUM && strchr(".+-", y)) || (x == '.' && isdigit(y));
 }
 
-// For -E
+// For -E. A #line comes where a file starts or goes on, & where many lines had nothing to print
 void printtoks(Tok *t, FILE *f) {
-	bool first = true;
+	char *file = NULL;
+	int line = 0;
 	for (Tok *last = NULL; t->kind != T_EOF; last = t, t = t->next) {
-		if (!first && t->bol) putc('\n', f);
-		else if (t->space) putc(' ', f);
-		else if (!first && apart(last, t)) putc(' ', f);
+		if (!last || t->bol) {
+			int skip = t->line - line;
+			if (file && !strcmp(file, t->file) && skip > 0 && skip < 8) while (skip--) putc('\n', f);
+			else fprintf(f, "%s#line %d \"%s\"\n", last ? "\n" : "", t->line, t->file);
+			file = t->file;
+			line = t->line;
+			if (t->space) putc(' ', f);
+		} else if (t->space || apart(last, t)) putc(' ', f);
 		fputs(t->s, f);
-		first = false;
 	}
 	putc('\n', f);
 }

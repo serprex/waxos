@@ -33,7 +33,7 @@ int execve(const char *, char *const *, char *const *), execvp(const char *, cha
 _Noreturn void _exit(int);
 int ftruncate(int, off_t), truncate(const char *, off_t), fsync(int), fdatasync(int), isatty(int), link(const char *, const char *);
 int pipe(int *), rmdir(const char *), symlink(const char *, const char *), unlink(const char *), getopt(int, char *const *, const char *);
-pid_t fork(void), getpid(void), getppid(void), getpgrp(void);
+pid_t fork(void), getpid(void), getppid(void), getpgrp(void), getsid(pid_t);
 uid_t getuid(void), geteuid(void);
 gid_t getgid(void), getegid(void);
 char *getcwd(char *, size_t);
@@ -43,4 +43,9 @@ ssize_t readlink(const char *restrict, char *restrict, size_t);
 unsigned sleep(unsigned);
 long sysconf(int);
 int getentropy(void *, size_t);
+#ifdef _XOPEN_SOURCE
+long gethostid(void);
+int getresuid(uid_t *restrict, uid_t *restrict, uid_t *restrict), getresgid(gid_t *restrict, gid_t *restrict, gid_t *restrict);
+void swab(const void *restrict, void *restrict, ssize_t), sync(void);
+#endif
 #endif

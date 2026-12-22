@@ -69,7 +69,7 @@ ok 0 '    1 shift/reduce conflicts\n' grep shift/reduce.conflicts y.output
 
 # -t
 printf '%%%%\ns: "a" ;' >no.y; bad 1 '' yacc no.y
-echo '%{
+printf '%s\n' '%{
 #include <stdio.h>
 %}
 %%
@@ -83,12 +83,12 @@ ok 0 '' c17 -o t y.tab.c -l y
 bad 0 '' ./t
 
 # a long right recursion makes the stacks grow
-echo '%{
+printf '%s\n' '%{
 #include <stdio.h>
 %}
 %%
 s: r { printf("%d\n", $1); } ; r: { $$ = 0; } | 1x r { $$ = $2 + 1; } ;' | sed "s/1x/'x'/" >deep.y
-echo '%%
+printf '%s\n' '%%
 int yylex(void) { static int n; return n++ < 5000 ? 120 : 0; }' >>deep.y
 ok 0 '' yacc deep.y
 ok 0 '' c17 -o deep y.tab.c -l y
@@ -101,7 +101,7 @@ for g in 's: t ;' 's: A { $$ = $2; } ;' 's: A' '%token A 5 B 5' "s: 'ab' ;" 's: 
 done
 
 # its own message for a syntax error
-echo '%{
+printf '%s\n' '%{
 #include <stdio.h>
 #define YYSYNTAX(state) printf("token %d\n", yychar)
 %}

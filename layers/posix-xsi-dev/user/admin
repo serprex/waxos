@@ -1,0 +1,130 @@
+#!/bin/awk -f
+# admin -n|-i[file] [-r SID] [options] s.file ..: makes SCCS files. -i: with file's text, or stdin's, as the first delta
+# admin [options] s.file ..: changes them
+#   -r SID   the first delta's, 1.1 if not given. A release alone is its .1
+#   -t[file] describes it with file's text, or removes that
+#   -f flag  sets a flag: b, cMAX, fMIN, dSID, i[text], j, l(SIDs or a), n, qTEXT, mNAME, tTYPE, v[program]
+#   -d flag  removes one. -d lSIDs only those SIDs
+#   -a user  adds a user, or a group's number, to those who may make deltas. !user may not. -e user takes one off
+#   -y[text] the first delta's comment. -m MRs its MRs, which need -f v
+# admin -h s.file ..: checks them. admin -z s.file ..: gives them a new sum
+# The format is in lib/sccs.awk
+@include "../lib/sccs.awk"
+# whether flag f, a letter & its value, makes sense
+function checkflag(f,   k, v) {
+	k = substr(f, 1, 1); v = substr(f, 2)
+	if (k !~ /^[bcfdijlnqmtv]$/) usage("unknown flag: " f)
+	if (k ~ /[cf]/ && (v !~ /^[0-9]+$/ || v + 0 < 1 || v + 0 > 9999)) usage("a release from 1 to 9999 is wanted: " f)
+	if (k == "d" && !goodsid(v)) usage("bad SID: " v)
+	if (k ~ /[bjn]/ && v != "") usage("this flag takes no value: " f)
+	if (k == "l" && v !~ /^(a|[0-9.]+([, ]+[0-9.]+)*)$/) usage("bad list: " v)
+	if (k == "i" && v != "" && !haskey(v)) usage("there's no keyword in " v)
+	return f
+}
+function unlockrel(v,   a, b, n, m, i, j, r) {
+	if (v == "" || v == "a") { delete flag["l"]; return }
+	n = split(fl("l"), a, /[ ,]+/)
+	m = split(v, b, /[ ,]+/)
+	r = ""
+	for (i = 1; i <= n; i++) {
+		for (j = 1; j <= m && a[i] != b[j]; j++);
+		if (j > m) r = r "," a[i]
+	}
+	if (r == "") delete flag["l"]
+	else flag["l"] = substr(r, 2)
+}
+function getlines(f, to,   n, l, e) {
+	while ((e = getline l < f) > 0) {
+		if (substr(l, 1, 1) == "\001") { close(f); return err(f, "a line starts with byte 1, which SCCS files can't have") * 0 - 1 }
+		to[++n] = l
+	}
+	close(f)
+	return e < 0 ? err(f, "can't read it") - 1 : n + 0
+}
+function one(f,   i, j, n, k, l, found) {
+	if (!names(f)) return
+	if (check) {
+		if (!readfile(f)) return
+		if (SUM != GOT) return err(f, "its sum is wrong")
+		return
+	}
+	if (new) {
+		if (run("test -e " q(f))) return err(f, "it's there already")
+		if (many && textfile != "") return err(f, "-i makes only one file")
+		split("", type); split("", flag); split("", user); split("", desc); split("", body); split("", seq)
+		split("", inc); split("", exc); split("", ign); split("", mr); split("", com)
+		nuser = ndesc = nbody = n = 0
+		nd = 1
+		body[++nbody] = "\001I 1"
+		if (textfile != "") {
+			split("", LN)
+			if ((n = getlines(textfile, LN)) < 0) return
+			for (i = 1; i <= n; i++) { body[++nbody] = LN[i]; if (!found && haskey(LN[i])) found = 1 }
+		}
+		body[++nbody] = "\001E 1"
+		clock()
+		whoami()
+		type[1] = "D"; sid[1] = first; day[1] = TODAY; time[1] = TIME; by[1] = ME; pred[1] = 0
+		li[1] = n; ld[1] = lu[1] = 0
+		com[1] = (hasy ? comment : "date and time created " TODAY " " TIME " by " ME) "\n"
+	} else if (!readfile(f)) return
+	else if (SUM != GOT && !fixsum) return err(f, "its sum is wrong, so it's damaged. -z makes a new one")
+	for (i = 1; i <= nset; i++) flag[substr(set[i], 1, 1)] = substr(set[i], 2)
+	for (i = 1; i <= nunset; i++) {
+		k = substr(unset[i], 1, 1)
+		if (k == "l") unlockrel(substr(unset[i], 2))
+		else delete flag[k]
+	}
+	for (i = 1; i <= nerase; i++) {
+		for (j = n = 0; ++j <= nuser;) if (user[j] != erase[i]) user[++n] = user[j]
+		nuser = n
+	}
+	for (i = 1; i <= nadd; i++) {
+		for (j = 1; j <= nuser && user[j] != more[i]; j++);
+		if (j > nuser) user[++nuser] = more[i]
+	}
+	if (hast) {
+		split("", desc)
+		ndesc = 0
+		if (tfile != "" && (ndesc = getlines(tfile, desc)) < 0) return
+	}
+	if (new && textfile != "" && !wantkeys(f, fl("i") == "" ? found : hastext(fl("i")))) return
+	if (hasm) {
+		if (!("v" in flag)) return err(f, "MRs need the v flag")
+		if (!validmrs(f, mrs)) return
+		if (new) mr[1] = mrs
+	} else if (new && ("v" in flag)) return err(f, "with the v flag -m is wanted")
+	if (!lock()) return
+	save(f)
+	unlock()
+}
+function hastext(s,   i) { for (i = 1; i <= nbody; i++) if (index(body[i], s)) return 1; return 0 }
+BEGIN {
+	TOOL = "admin"; optind = 1
+	first = "1.1"
+	while ((c = opt("a:d:e:f:hi::m:nr:t::y::z")) != "") {
+		if (c == "a") more[++nadd] = optarg
+		else if (c == "e") erase[++nerase] = optarg
+		else if (c == "d") { unset[++nunset] = optarg; if (optarg !~ /^[bcfdijlnqmtv]/) usage("unknown flag: " optarg) }
+		else if (c == "f") set[++nset] = checkflag(optarg)
+		else if (c == "h") check = 1
+		else if (c == "z") fixsum = 1
+		else if (c == "n") new = 1
+		else if (c == "i") { new = 1; textfile = optarg == "" ? "/dev/stdin" : optarg }
+		else if (c == "m") { hasm = 1; mrs = wordlines(optarg) }
+		else if (c == "r") {
+			hasr = 1
+			first = optarg ~ /^[0-9]+$/ ? optarg ".1" : optarg
+			sub(/(\.0)+$/, "", first)
+			if (!goodsid(first) || parts(first) != 2) usage("bad SID: " optarg)
+		}
+		else if (c == "t") { hast = 1; tfile = optarg }
+		else { hasy = 1; comment = optarg }
+	}
+	if (new && hast && tfile == "") usage("a file is wanted after -t")
+	if (hasr && !new) usage("-r is only for new files")
+	# a new file isn't there, so a dir can't stand for some
+	operands()
+	for (fi = 1; fi <= nfiles; fi++) one(files[fi])
+	exit st
+}

@@ -33,4 +33,9 @@ int clock_gettime(clockid_t, struct timespec *);
 int clock_getres(clockid_t, struct timespec *);
 int clock_nanosleep(clockid_t, int, const struct timespec *, struct timespec *);
 int nanosleep(const struct timespec *, struct timespec *);
+#ifdef _XOPEN_SOURCE
+char *strptime(const char *restrict, const char *restrict, struct tm *restrict);
+extern int getdate_err;
+struct tm *getdate(const char *);
+#endif
 #endif

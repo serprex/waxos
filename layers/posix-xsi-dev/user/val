@@ -1,0 +1,67 @@
+#!/bin/awk -f
+# val [-s] [-m name] [-r SID] [-y type] s.file ..: checks SCCS files: that they're whole, & have this module name, delta or type.
+# val -: the same for each line of stdin, which has options & files with blanks between
+# Its status adds up what's wrong with any: 128 no file named, 64 a bad option, 32 damaged, 16 can't be read or not SCCS,
+# 8 a bad SID or one that could be many, 4 no such delta, 2 another type, 1 another name. -s says nothing
+@include "../lib/sccs.awk"
+function bit(b, f, m) {
+	if (int(code / b) % 2 == 0) code += b
+	if (quiet) return
+	if (input != "" && !said) { print input "\n"; said = 1 }
+	print (input != "" ? " " : "") f ": " m
+}
+function one(f,   a, n) {
+	if (!isname(f)) return bit(16, f, "not an SCCS file")
+	names(f)
+	# what's wrong is said on stdout here
+	n = readfile2(f)
+	if (n == 1) return bit(16, f, "can't read it, or not an SCCS file")
+	if (n == 2) return bit(32, f, "it's damaged")
+	if (hasr) {
+		if (!goodsid(want) || ((n = parts(want)) != 2 && n != 4)) bit(8, f, "bad SID, or one that could be many: " want)
+		else if (!(want in seq)) bit(4, f, "there's no delta " want)
+	}
+	if (hasy && fl("t") != ytype) bit(2, f, "its type isn't " ytype)
+	if (hasm && modname() != mname) bit(1, f, "its name isn't " mname)
+}
+function readfile2(f,   l, e) {
+	e = getline l < f
+	close(f)
+	if (e < 0 || l !~ /^\001h/) return 1
+	QUIET = 1
+	e = readfile(f)
+	QUIET = 0
+	return e && SUM == GOT ? 0 : 2
+}
+# one command line, in ARGV
+function check(   c, i, k, twice) {
+	quiet = hasm = hasr = hasy = said = 0
+	optind = 1
+	optpos = 0
+	while (optind < ARGC && ARGV[optind] ~ /^-./) {
+		if (ARGV[optind] == "--") { optind++; break }
+		if (ARGV[optind] !~ /^-(s+$|s*[mry])/) { bit(64, ARGV[optind], "unknown option"); return }
+		k = opt("m:r:sy:")
+		if (k != "s" && (k in twice)) { bit(64, "-" k, "given twice"); return }
+		twice[k] = 1
+		if (k == "s") quiet = 1
+		else if (k == "m") { hasm = 1; mname = optarg }
+		else if (k == "r") { hasr = 1; want = optarg }
+		else { hasy = 1; ytype = optarg }
+	}
+	if (optind >= ARGC) return bit(128, "val", "a file is wanted")
+	for (i = optind; i < ARGC; i++) one(ARGV[i])
+}
+BEGIN {
+	TOOL = "val"
+	if (ARGC == 2 && ARGV[1] == "-") {
+		while ((getline input < "/dev/stdin") > 0) {
+			n = split(input, w, /[ \t]+/)
+			split("", ARGV)
+			ARGC = 1
+			for (i = 1; i <= n; i++) if (w[i] != "") ARGV[ARGC++] = w[i]
+			check()
+		}
+	} else check()
+	exit code
+}

@@ -7,7 +7,7 @@ use std::ffi::OsString;
 use std::fs::File;
 use std::io::{IsTerminal, Read, Write};
 use std::mem::ManuallyDrop;
-use std::os::fd::FromRawFd;
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -231,6 +231,55 @@ pub fn all(b: &[u8], mut f: impl FnMut(&[u8], usize) -> std::io::Result<usize>) 
 	Ok(done)
 }
 
+// An open file. raw is its fd, to ask what it is while another thread holds the lock & waits in a read
+pub struct Open {
+	raw: i32,
+	file: Mutex<File>,
+}
+
+impl Open {
+	pub fn new(f: File) -> Arc<Open> {
+		Arc::new(Open { raw: f.as_raw_fd(), file: Mutex::new(f) })
+	}
+	fn meta(&self) -> std::io::Result<std::fs::Metadata> {
+		// SAFETY: self has the file, so it's open, & ManuallyDrop keeps this from closing it
+		ManuallyDrop::new(unsafe { File::from_raw_fd(self.raw) }).metadata()
+	}
+}
+
+impl std::ops::Deref for Open {
+	type Target = Mutex<File>;
+	fn deref(&self) -> &Mutex<File> {
+		&self.file
+	}
+}
+
+// What other commands can see of an fd. It doesn't keep the file open
+pub enum Seen {
+	Std(i32),
+	Dir(PathBuf),
+	File(std::sync::Weak<Open>),
+}
+
+impl Seen {
+	pub fn of(f: &Fd) -> Option<Seen> {
+		match f {
+			Fd::Std(n) => Some(Seen::Std(*n)),
+			Fd::Dir(d) => Some(Seen::Dir(d.clone())),
+			Fd::File(f) => Some(Seen::File(Arc::downgrade(f))),
+			// every command has the preopened dirs, & a pipe has no name
+			Fd::Pre(_) | Fd::PipeR(_) | Fd::PipeW(_) => None,
+		}
+	}
+	pub fn meta(&self) -> Option<std::fs::Metadata> {
+		match self {
+			Seen::Std(n) => std_meta(*n).ok(),
+			Seen::Dir(d) => std::fs::metadata(d).ok(),
+			Seen::File(f) => f.upgrade()?.meta().ok(),
+		}
+	}
+}
+
 // What a command has open at one of its fds. Copies share the file & its position
 #[derive(Clone)]
 pub enum Fd {
@@ -239,7 +288,7 @@ pub enum Fd {
 	// a preopened dir, given to the program by name
 	Pre(&'static str),
 	Dir(PathBuf),
-	File(Arc<Mutex<File>>),
+	File(Arc<Open>),
 	PipeR(End),
 	PipeW(End),
 }
@@ -429,6 +478,9 @@ pub struct Proc {
 	cpu: AtomicU64,
 	// bytes its memories hold
 	pub size: AtomicUsize,
+	// its current dir & what it has at each fd, for the files call
+	pub cwd: Mutex<PathBuf>,
+	pub seen: Mutex<BTreeMap<usize, Seen>>,
 	on: Mutex<On>,
 }
 
@@ -481,6 +533,8 @@ impl Entry {
 			looks: AtomicU64::new(0),
 			cpu: AtomicU64::new(0),
 			size: AtomicUsize::new(0),
+			cwd: Mutex::default(),
+			seen: Mutex::default(),
 			on: Mutex::default(),
 		});
 		PROCS.lock().unwrap().insert(p.pid, p.clone());

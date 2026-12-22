@@ -99,8 +99,6 @@ int rand(void) {
 	return seed >> 33;
 }
 void srand(unsigned s) { seed = s; }
-long random(void) { return rand(); }
-void srandom(unsigned s) { srand(s); }
 
 int abs(int v) { return v < 0 ? -v : v; }
 long labs(long v) { return v < 0 ? -v : v; }

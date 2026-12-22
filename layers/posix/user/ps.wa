@@ -1,22 +1,31 @@
-# ps [-aAdef] [-o format].. [-p pids] [-t terms] [-u users] [-U users] [-G groups]: the running programs.
-#   -a, -A, -d, -e  all, as without them: there's one user & one terminal
+# ps [-aAdeflw] [-g pids] [-n file] [-o format].. [-p pids] [-t terms] [-u users] [-U users] [-G groups]: the running programs.
+#   -a, -A, -e      all, as without them: there is one user & one terminal
+#   -d              all but the first, which leads the session
 #   -f              more about each: UID PID PPID C STIME TTY TIME CMD
+#   -l              F S UID PID PPID C PRI NI ADDR SZ WCHAN TTY TIME CMD, where SZ is in pages of 64 KiB. - is for what waxos has none of
+#   -g pids         all, if the first is one of these
 #   -o format       these columns: ruser user rgroup group pid ppid pgid pcpu vsz nice etime time tty comm args.
 #                   name=text sets a column's title, up to the end of the format
 #   -p pids         only those pids. Lists have commas or blanks between
 # -t, -u, -U & -G list all when root (or 0), or the terminal (console), is in the list, & else none. A pid's group is its own,
-# as waxos has none. TIME is CPU time, vsz is the memory it has in KiB
+# as waxos has none. -n & -w do nothing. TIME is CPU time, vsz is the memory it has in KiB
 include "../lib/io.wa"
 include "../lib/strftime.wa"
 
 import func proc "waxos" "proc" pid:i32 buf:i32 len:i32 res:i32 -> i32
 
-data spec "aAdefo:p:t:u:U:G:\0"
-data names "ruser\0user\0rgroup\0group\0pid\0ppid\0pgid\0pcpu\0vsz\0nice\0etime\0time\0tty\0comm\0args\0uid\0stime\0\0"
-data titles "RUSER\0USER\0RGROUP\0GROUP\0PID\0PPID\0PGID\0%CPU\0VSZ\0NI\0ELAPSED\0TIME\0TT\0COMMAND\0COMMAND\0UID\0STIME\0\0"
-enum { C_RUSER C_USER C_RGROUP C_GROUP C_PID C_PPID C_PGID C_PCPU C_VSZ C_NICE C_ETIME C_TIME C_TTY C_COMM C_ARGS C_UID C_STIME }
+data spec "aAdeflwo:p:t:u:U:G:g:n:\0"
+data names "ruser\0user\0rgroup\0group\0pid\0ppid\0pgid\0pcpu\0vsz\0nice\0etime\0time\0tty\0comm\0args\0uid\0stime\0flags\0state\0pri\0addr\0sz\0wchan\0\0"
+data titles "RUSER\0USER\0RGROUP\0GROUP\0PID\0PPID\0PGID\0%CPU\0VSZ\0NI\0ELAPSED\0TIME\0TT\0COMMAND\0COMMAND\0UID\0STIME\0F\0S\0PRI\0ADDR\0SZ\0WCHAN\0\0"
+enum { C_RUSER C_USER C_RGROUP C_GROUP C_PID C_PPID C_PGID C_PCPU C_VSZ C_NICE C_ETIME C_TIME C_TTY C_COMM C_ARGS C_UID C_STIME C_FLAGS C_STATE C_PRI C_ADDR C_SZ C_WCHAN }
 data f_plain "pid,tty,time,comm=CMD\0"
-data f_full "uid,pid,ppid,pcpu=C\0"
+data f_full "user=UID\0"
+data f_full1 "pid,ppid,pcpu=C\0"
+data f_long "flags,state,uid,pid,ppid,pcpu=C\0"
+data f_long1 "pri,nice,addr,sz,wchan\0"
+data f_long2 "tty,time,comm=CMD\0"
+data nothing "-\0"
+data one "1\0"
 data f_full2 "stime,tty,time,args=CMD\0"
 data m_badcol "unknown column: \0"
 data m_root "root\0"
@@ -160,6 +169,9 @@ func cell k:i32 -> i32
 	k C_PID i32.eq k C_PGID i32.eq i32.or if INFO i64.load32_u 1 digits cellp return end
 	k C_PPID i32.eq if INFO i64.load32_u offset=4 1 digits cellp return end
 	k C_VSZ i32.eq if INFO i64.load offset=32 i64.const 1024 i64.div_u 1 digits cellp return end
+	k C_FLAGS i32.eq k C_PRI i32.eq i32.or k C_ADDR i32.eq i32.or k C_WCHAN i32.eq i32.or if nothing return end
+	k C_STATE i32.eq if INFO i32.load8_u offset=8 before cellp return end
+	k C_SZ i32.eq if INFO i64.load offset=32 i64.const 65536 i64.div_u 1 digits cellp return end
 	k C_ETIME i32.eq if up i64.const 1000000000 i64.div_u 0 clock cellp return end
 	k C_TIME i32.eq if INFO i64.load offset=24 i64.const 1000000000 i64.div_u 1 clock cellp return end
 	k C_PCPU i32.eq if
@@ -184,7 +196,7 @@ end
 
 # columns whose text goes to the right
 func right k:i32 -> i32
-	k C_PID i32.ge_s k C_TIME i32.le_s i32.and k C_UID i32.eq i32.or
+	k C_PID i32.ge_s k C_TIME i32.le_s i32.and k C_UID i32.eq i32.or k C_PRI i32.ge_s i32.or
 end
 
 func pad n:i32
@@ -221,12 +233,16 @@ func line head:i32
 end
 
 func main
-	local c:i32 full:i32 pids:i32 none:i32 any:i32 pid:i32 i:i32 e:i32
+	local c:i32 full:i32 long:i32 most:i32 pids:i32 none:i32 any:i32 pid:i32 i:i32 e:i32
 	init
 	loop $o
 		spec getopt :=c
 		-1 i32.ne if
 			c 'f' i32.eq if 1 =full
+			else c 'l' i32.eq then 1 =long
+			else c 'd' i32.eq then 1 =most
+			else c 'w' i32.eq c 'n' i32.eq i32.or then
+			else c 'g' i32.eq then optarg one one listed if 1 =any else 1 =none end
 			else c 'o' i32.eq then optarg format
 			else c 'p' i32.eq then optarg =pids
 			else c 't' i32.eq then optarg m_console m_console listed if 1 =any else 1 =none end
@@ -237,7 +253,8 @@ func main
 	end
 	optind argc i32.lt_s if m_extra 0 2 die end
 	ncol i32.eqz if
-		full if f_full format f_full2 format else f_plain format end
+		long if f_long format f_long1 format else full if f_full format f_full1 format end end
+		full if f_full2 format else long if f_long2 format else f_plain format end end
 	end
 	# with -o a= b= there are no titles
 	for i ncol do
@@ -252,7 +269,8 @@ func main
 			CELL 63 i32.add =cellp
 			cellp 0 i32.store8
 			pid i64.extend_i32_u 1 digits
-			pids if -> i32 pids cellp cellp listed any i32.or else none i32.eqz any i32.or end if
+			pids if -> i32 pids cellp cellp listed else 0 end any i32.or most pid 1 i32.ne i32.and i32.or
+			pids most i32.or none i32.or i32.eqz i32.or if
 				0 line
 				0 =status
 			end

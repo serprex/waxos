@@ -3,7 +3,8 @@
 # & hex numbers of size 1 2 4 8 or C S I L (default 4). -b -c -d -o -s -x are o1 c u2 o2 d2 x2.
 # Default -t o2 -A o. A line like the one before is a * line, unless -v. skip & count can be 0x hex
 # or 0 octal, & end in b k m for 512 1024 1048576.
-# Left out: f floats, & the old +offset operand (XSI)
+# With at most two files, & no -A, -j, -N or -t, the last may say where to start instead: [+]offset[.][b], octal, or
+# decimal with the dot, in blocks of 512 with b. It needs the + when it is the only one. Left out: f floats
 include "../lib/io.wa"
 
 data spec "vA:j:N:t:bcdosx\0"
@@ -14,6 +15,23 @@ data skipped "can't skip past the end\0"
 data names "nul\0soh\0stx\0etx\0eot\0enq\0ack\0bel\0bs\0\0ht\0\0nl\0\0vt\0\0ff\0\0cr\0\0so\0\0si\0\0dle\0dc1\0dc2\0dc3\0dc4\0nak\0syn\0etb\0can\0em\0\0sub\0esc\0fs\0\0gs\0\0rs\0\0us\0\0del\0"
 # -t c: the escapes of 0, 7 to 13
 data escs "\\0\\a\\b\\t\\n\\v\\f\\r"
+
+# the operand p as an offset, or -1 if it is not one
+func offset p:i32 -> i64
+	local v:i64 dec:i64 bad:i32 d:i32
+	p i32.load8_u '+' i32.eq if inc p end
+	p i32.load8_u '0' i32.sub 10 i32.ge_u if i64.const -1 return end
+	while p i32.load8_u '0' i32.sub :=d 10 i32.lt_u do
+		d 7 i32.gt_u if 1 =bad end
+		v i64.const 8 i64.mul d i64.extend_i32_u i64.add =v
+		dec i64.const 10 i64.mul d i64.extend_i32_u i64.add =dec
+		inc p
+	end
+	p i32.load8_u '.' i32.eq if inc p dec =v 0 =bad end
+	p i32.load8_u 'b' i32.eq if inc p v i64.const 512 i64.mul =v end
+	p i32.load8_u bad i32.or if i64.const -1 return end
+	v
+end
 
 # the types, each a kind letter & a size, ntypes of them
 global types mut i32
@@ -224,7 +242,7 @@ func ndigits v:i64 -> i32
 end
 
 func main
-	local c:i32 line:i32 prev:i32 n:i32 at:i64 starred:i32 t:i32 first:i32
+	local c:i32 line:i32 prev:i32 n:i32 at:i64 starred:i32 t:i32 first:i32 plain:i32 off:i64
 	init
 	'o' =abase
 	64 alloc =types
@@ -232,6 +250,7 @@ func main
 		spec getopt :=c
 		-1 i32.ne if
 			c 'v' i32.eq if 1 =verbose end
+			c 'A' i32.eq c 'j' i32.eq i32.or c 'N' i32.eq i32.or c 't' i32.eq i32.or if 1 =plain end
 			c 'A' i32.eq if
 				optarg i32.load8_u =abase
 				optarg 1 i32.add i32.load8_u abase 'd' i32.ne abase 'o' i32.ne i32.and abase 'x' i32.ne i32.and abase 'n' i32.ne i32.and i32.or if badbase optarg 2 die end
@@ -247,6 +266,11 @@ func main
 			c 'x' i32.eq if 'x' 2 addtype end
 			ntypes 30 i32.gt_s if m_extra 0 2 die end
 			br $o
+		end
+	end
+	plain i32.eqz argc optind i32.sub :=n 1 i32.eq n 2 i32.eq i32.or i32.and if
+		n 2 i32.eq argc 1 i32.sub arg i32.load8_u '+' i32.eq i32.or if
+			argc 1 i32.sub arg offset :=off i64.const 0 i64.ge_s if off =skip argc 1 i32.sub =argc end
 		end
 	end
 	ntypes i32.eqz if 'o' 2 addtype end

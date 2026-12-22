@@ -1,0 +1,141 @@
+#!/bin/awk -f
+# get [-begkmnlLpst] [-c time] [-i SIDs] [-r SID] [-x SIDs] s.file ..: writes a version of each to file, here
+#   -r SID   which: 1 is the last of release 1, & with none it's the last of all. -t the newest that fits
+#   -c time  nothing made after YY[MM[DD[HH[MM[SS]]]]]
+#   -i -x    puts in or leaves out the changes of these: 1.2,1.4-1.6
+#   -e       to change it: file can be written, & delta takes it back. -b makes a branch, with the b flag
+#   -k       keeps %X% keywords as they are, as -e does
+#   -p       to stdout. -g writes nothing. -s says nothing
+#   -l -L    a list of the deltas, to l.file or stdout
+#   -m -n    puts each line's SID, or the module's name, & a tab before it
+# As the file's time is when it's written, -c only looks at the deltas'
+@include "../lib/sccs.awk"
+function say(s) { if (!quiet) { if (toout || listout) print s > "/dev/stderr"; else print s } }
+# replaces the keywords of line l
+function expand(l, no,   r, i, k) {
+	r = ""
+	while (i = index(l, "%")) {
+		k = substr(l, i + 1, 1)
+		if (substr(l, i + 2, 1) == "%" && (k in KEY)) {
+			r = r substr(l, 1, i - 1) (k == "C" ? no : KEY[k])
+			l = substr(l, i + 3)
+			FOUND = 1
+		} else { r = r substr(l, 1, i); l = substr(l, i + 1) }
+	}
+	return r l
+}
+function american(d) { return substr(d, 4) "/" substr(d, 1, 2) }
+function setkeys(f, s,   n, m) {
+	split("", KEY)
+	KEY["C"] = ""
+	KEY["M"] = modname()
+	KEY["I"] = s
+	n = parts(s)
+	KEY["R"] = P[1]; KEY["L"] = P[2]
+	KEY["B"] = n > 2 ? P[3] : ""; KEY["S"] = n > 2 ? P[4] : ""
+	clock()
+	KEY["D"] = TODAY; KEY["H"] = american(TODAY); KEY["T"] = TIME
+	for (m = nd; m && !(m in on); m--);
+	KEY["E"] = m ? day[m] : ""; KEY["G"] = m ? american(day[m]) : ""; KEY["U"] = m ? time[m] : ""
+	KEY["Y"] = fl("t")
+	KEY["F"] = "s." NAME
+	KEY["P"] = f ~ /^\// ? f : ask("pwd") "/" f
+	KEY["Q"] = fl("q")
+	KEY["Z"] = "@(" "#)"
+	KEY["W"] = KEY["Z"] KEY["M"] "\t" s
+	KEY["A"] = KEY["Z"] KEY["Y"] KEY["M"] s KEY["Z"]
+}
+function list(to,   n) {
+	for (n = nd; n; n--) if (type[n] == "D") {
+		printf "%s%s%s %s\t%s %s %s\n", (n in on) ? " " : "*", (n in on) || why[n] == "G" ? " " : "*", why[n] ~ /[IXC]/ ? why[n] : " ",
+			sid[n], day[n], time[n], by[n] > to
+		printf "%s\n", tabbed(mr[n]) tabbed(com[n]) > to
+	}
+	if (to != "/dev/stdout") close(to)
+}
+function tabbed(s,   r) {
+	if (s == "") return ""
+	r = "\t" substr(s, 1, length(s) - 1)
+	gsub(/\n/, "\n\t", r)
+	return r "\n"
+}
+function sids(l, w,   a, n, i) {
+	if (l == "") return
+	say(w ":")
+	n = split(l, a, " ")
+	for (i = n; i; i--) say(sid[a[i]])
+}
+function one(f,   s, t, head, new, i, x, out, l, m) {
+	if (!load(f)) return
+	if (many) say("\n" f ":")
+	s = choose(want, top)
+	if (s == "") return err(f, "there's no delta " want)
+	i = numbers(inclist)
+	if (BADLIST == "") x = numbers(exclist)
+	if (BADLIST != "") return err(f, BADLIST)
+	t = head = seq[s]
+	while (cut != "" && t && when(day[t], time[t]) > cut) t = pred[t]
+	if (!t) return err(f, "nothing was there by then")
+	s = sid[t]
+	apply(head, i, x, cut)
+	out = toout ? "/dev/stdout" : NAME
+	if (!toout && !nothing) {
+		m = modeof(NAME)
+		if (m ~ /u=[^,]*w/) return err(f, NAME " can be written, so it may have changes. Move or remove it first")
+	}
+	if (edit) {
+		if (!lock()) return
+		readp()
+		new = newsid(s, want, branch)
+		if (!allowed(f, new)) return unlock()
+		if (locked(new) || locked(s)) { err(f, "release " P[1] " is locked"); return unlock() }
+		if (!("j" in flag)) for (l in taken) if (taken[l] == s) { err(f, s " is being edited already"); return unlock() }
+	}
+	say(s)
+	sids(i, "Included")
+	sids(x, "Excluded")
+	if (edit) say("new delta " new)
+	if (!nothing) {
+		weave()
+		setkeys(f, s)
+		FOUND = 0
+		if (!toout && !run("rm -f " q(NAME) " && : >" q(NAME))) { err(NAME, "can't write it"); return unlock() }
+		for (l = 1; l <= ntext; l++) print (named ? KEY["M"] "\t" : "") (marked ? sid[from[l]] "\t" : "") (keep ? text[l] : expand(text[l], l)) > out
+		if (!toout) { close(out); run("chmod " (keep ? 644 : 444) " " q(NAME)) }
+		else fflush()
+		if (!keep && !wantkeys(f, FOUND)) { if (!toout) run("rm -f " q(NAME)); return }
+		say(ntext " lines")
+	}
+	if (listfile) { run("rm -f " q("l." NAME)); list("l." NAME); run("chmod 444 " q("l." NAME)) }
+	if (listout) list("/dev/stdout")
+	if (edit) {
+		whoami()
+		clock()
+		pline[++np] = s " " new " " ME " " TODAY " " TIME (inclist != "" ? " -i" inclist : "") (exclist != "" ? " -x" exclist : "")
+		if (!writep(0)) err(DIR "p." NAME, "can't write it")
+		unlock()
+	}
+}
+BEGIN {
+	TOOL = "get"; optind = 1
+	while ((c = opt("bc:egi:klLmnpr:stx:")) != "") {
+		if (c == "b") branch = 1
+		else if (c == "c") { if ((cut = cutoff(optarg)) == "") usage("bad time: " optarg) }
+		else if (c == "e") edit = keep = 1
+		else if (c == "g") nothing = 1
+		else if (c == "i") { inclist = optarg; gsub(/ /, "", inclist) }
+		else if (c == "k") keep = 1
+		else if (c == "l") listfile = 1
+		else if (c == "L") listout = 1
+		else if (c == "m") marked = 1
+		else if (c == "n") named = 1
+		else if (c == "p") toout = 1
+		else if (c == "r") { want = optarg; if (!goodsid(want)) usage("bad SID: " want) }
+		else if (c == "s") quiet = 1
+		else if (c == "t") top = 1
+		else { exclist = optarg; gsub(/ /, "", exclist) }
+	}
+	operands()
+	for (fi = 1; fi <= nfiles; fi++) one(files[fi])
+	exit st
+}

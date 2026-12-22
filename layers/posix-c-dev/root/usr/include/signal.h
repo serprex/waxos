@@ -38,6 +38,13 @@ typedef unsigned long long sigset_t;
 #define SA_RESTART 0x10000000
 #define SA_NODEFER 0x40000000
 #define SA_RESETHAND 0x80000000
+// si_code for SIGCHLD
+#define CLD_EXITED 1
+#define CLD_KILLED 2
+#define CLD_DUMPED 3
+#define CLD_TRAPPED 4
+#define CLD_STOPPED 5
+#define CLD_CONTINUED 6
 union sigval { int sival_int; void *sival_ptr; };
 typedef struct { int si_signo, si_code, si_errno; pid_t si_pid; uid_t si_uid; void *si_addr; int si_status; union sigval si_value; } siginfo_t;
 struct sigaction {
@@ -53,4 +60,7 @@ int sigaction(int, const struct sigaction *restrict, struct sigaction *restrict)
 int sigemptyset(sigset_t *), sigfillset(sigset_t *), sigaddset(sigset_t *, int), sigdelset(sigset_t *, int), sigismember(const sigset_t *, int);
 int sigprocmask(int, const sigset_t *restrict, sigset_t *restrict);
 int sigpending(sigset_t *);
+#ifdef _XOPEN_SOURCE
+int killpg(pid_t, int);
+#endif
 #endif

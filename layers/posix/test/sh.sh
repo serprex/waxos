@@ -230,7 +230,7 @@ read y <<'A'
 a\b \
 c
 A
-echo "$x|$y"
+printf '%s\n' "$x|$y"
 E
 ok 1 '' sh -c 'read x </dev/null'
 ok 0 '0027\nu=rwx,g=rx,o=\n' sh -c 'umask 027; umask; umask -S'

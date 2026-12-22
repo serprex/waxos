@@ -169,6 +169,8 @@ int truncate(const char *p, off_t n) {
 }
 int pipe(int *p) {
 	int h[2];
+	// before there are new fds, which it would take for given ones
+	if (!begun) begin();
 	if (__ret(__wax_pipe(h))) return -1;
 	int a = __newfd(h[0], 0, O_RDONLY), b = a < 0 ? -1 : __newfd(h[1], 0, O_WRONLY);
 	if (b < 0) {
@@ -266,6 +268,8 @@ char *getcwd(char *b, size_t n) {
 pid_t getpid(void) { return __wax_getpid(); }
 pid_t getppid(void) { return __wax_getppid(); }
 pid_t getpgrp(void) { return getpid(); }
+// There is one session, & its first program leads it
+pid_t getsid(pid_t p) { return p && kill(p, 0) ? -1 : 1; }
 uid_t getuid(void) { return 0; }
 uid_t geteuid(void) { return 0; }
 gid_t getgid(void) { return 0; }
@@ -452,6 +456,16 @@ pid_t waitpid(pid_t pid, int *st, int fl) {
 	return r[0];
 }
 pid_t wait(int *st) { return waitpid(-1, st, 0); }
+// Only for programs that ended, as waitpid has no more than that
+int waitid(idtype_t t, id_t id, siginfo_t *i, int fl) {
+	int st;
+	if (!(fl & WEXITED) || fl & ~(WEXITED | WNOHANG) || (t != P_ALL && (t != P_PID || id <= 0))) { errno = EINVAL; return -1; }
+	pid_t p = waitpid(t == P_ALL ? -1 : id, &st, fl & WNOHANG);
+	if (p < 0) return -1;
+	*i = (siginfo_t){ 0 };
+	if (p) { i->si_signo = SIGCHLD; i->si_code = CLD_EXITED; i->si_pid = p; i->si_status = WEXITSTATUS(st); }
+	return 0;
+}
 clock_t times(struct tms *t) {
 	unsigned long long v[4];
 	if (__ret(__wax_times(v))) return -1;

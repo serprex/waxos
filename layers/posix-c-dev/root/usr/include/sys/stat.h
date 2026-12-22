@@ -47,4 +47,7 @@ int stat(const char *restrict, struct stat *restrict), lstat(const char *restric
 int chmod(const char *, mode_t), mkdir(const char *, mode_t), mkfifo(const char *, mode_t);
 int futimens(int, const struct timespec *), utimensat(int, const char *, const struct timespec *, int);
 mode_t umask(mode_t);
+#ifdef _XOPEN_SOURCE
+int mknod(const char *, mode_t, dev_t);
+#endif
 #endif
