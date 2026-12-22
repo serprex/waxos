@@ -6,3 +6,6 @@ ok 0 '' pathchk abcdefghijklmno
 bad 1 '' pathchk -P ''
 bad 1 '' pathchk -P a/-b
 bad 2 '' pathchk
+bad 1 '' pathchk -pP a/-b
+ok 0 '' pathchk -- -b
+bad 2 '' pathchk -x a

@@ -2,7 +2,7 @@
 #include "tree_sitter/parser.h"
 
 static const char *const words[] = {
-	"apart", "const", "data", "dataspan", "enum", "export", "func", "global", "header", "import", "include",
+	"const", "data", "dataspan", "enum", "export", "func", "global", "header", "import", "include",
 	"macro", "memory", "object", "reserve", "start", "string", "tag", "type",
 };
 

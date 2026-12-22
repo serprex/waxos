@@ -34,7 +34,6 @@ module.exports = grammar({
       $.include_declaration,
       $.header_declaration,
       $.object_declaration,
-      $.apart_declaration,
       $.macro_declaration,
     ),
 
@@ -79,7 +78,6 @@ module.exports = grammar({
     include_declaration: $ => seq('include', field('path', $.string)),
     header_declaration: $ => seq('header', field('name', $.identifier), '{', repeat($.identifier), '}'),
     object_declaration: $ => 'object',
-    apart_declaration: $ => 'apart',
     macro_declaration: $ => seq('macro', field('name', $.identifier), repeat(field('param', $.identifier)), $.block),
 
     // Code

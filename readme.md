@@ -10,7 +10,6 @@ POSIX layer's tools are WASI programs, written in [wawk](layers/wawk) (awk) or w
 ./run.sh -n                       only build; the root is in target/waxos/LAYER/root
 ./run.sh -w                       build the web page, in target/web/LAYER/site
 ./run.sh -w -l posix -l lua       a web page with a menu of layers; the first is the default
-./run.sh -b                       build with only waxhost & the source, see below
 STRACE=1 ./run.sh ...             log each syscall waxhost makes
 QEMUFLAGS='-s -S' ./run.sh ...    more flags for QEMU
 ```
@@ -34,7 +33,7 @@ Each layer's `root/` goes in as is, `user/*.wa` are built with wawk's assembler 
 
 ## From nothing
 
-Building uses the host's awk. With `-b` it doesn't need it: `boot/` gets to wawk from a 201 byte wasm file & source.
+Building needs no awk or C compiler for the layers: `boot/` gets to wawk from a 201 byte wasm file & source, & wawk builds the rest.
 Each step is built by the one before:
 
 - `hex.wasm` turns hex into bytes, & is built from `hex.hex` by itself
@@ -56,14 +55,12 @@ With more than one `-l`, the page has a menu to pick a layer, & `?layer=lua` in 
 node web/node.js target/web/posix/site/posix.tar.gz sh /test/run.sh     the tests, in node
 ```
 
-Building needs awk.
-
 ## Layout
 
 - `kernel/` kernel, `x86_64-unknown-none`, built by `run.sh`
 - `host/` waxhost: wasmtime, WASI shims, & syscall server
 - `luwa/`, `lua/` submodules
-- `boot/` gets to wawk from nothing, for `-b`
+- `boot/` gets to wawk from nothing
 - `layers/` what goes in the image
 - `web/` the page, its `build.sh`, & a runner for node
 - `build.sh` builds layers' roots, in `target/waxos/LAYER/root`

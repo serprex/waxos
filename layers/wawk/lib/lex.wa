@@ -2,6 +2,10 @@
 # leave their text in tokstr, numbers their value in toknum, builtins their B_ id in tokop.
 # A / where an operand goes starts a regex: the parser sees T_DIV (or T_DIV_ASSIGN) & calls lexregex
 
+# the file being read, the first one, & the last one opened
+global srcf mut ?source
+global firstf mut ?source
+global files mut ?source
 global src mut ?bytes
 global srclen mut i32
 global pos mut i32
@@ -69,6 +73,56 @@ func sameas tab:?bytes at:i32 from:i32 len:i32 -> i32
 	1
 end
 
+func newsource name:?bytes text:&bytes -> &source
+	name text 0 1 ref.null source files struct.new source =files
+	files ref.as_non_null
+end
+# reads on in f, from where it was left
+func readon f:?source
+	f =srcf
+	f.text =src
+	src array.len =srclen
+	f.pos =pos
+	f.line =line
+end
+
+# @include "file": reads that file, then goes on after this. A path is from the dir of the file that has
+# it, or the current dir on the command line. As in gawk, a file is read once
+func readinc
+	local p:&bytes s:?bytes f:?source i:i32
+	pos 7 i32.add srclen i32.le_u if -> i32 strlit bytes "include" 0 pos 7 sameas else 0 end
+	i32.eqz if lexfail "unexpected @" end
+	pos 7 i32.add =pos
+	lex0 T_STRING i32.ne if lexfail "@include wants a file in quotes" end
+	tokstr ref.as_non_null =p
+	srcf.name =s
+	s nonnull p 0 p array.len byteat '/' i32.ne i32.and if
+		s array.len =i
+		block $dir
+			loop $l
+				i i32.eqz br_if $dir
+				s i 1 i32.sub array.get_u bytes '/' i32.eq br_if $dir
+				dec i
+				br $l
+			end
+		end
+		s 0 i slice p cat =p
+	end
+	files =f
+	while f nonnull do
+		f.name =s
+		s nonnull if s ref.as_non_null p sameb if return end end
+		f.older =f
+	end
+	p readfile =s
+	s ref.is_null if strlit bytes "can't open file " p cat synerr end
+	srcf pos struct.set source pos
+	srcf line struct.set source line
+	p s ref.as_non_null newsource =f
+	f srcf struct.set source next
+	f readon
+end
+
 func lex0 -> i32
 	local c:i32 start:i32
 	# blanks, backslash newline & comments
@@ -100,7 +154,11 @@ func lex0 -> i32
 	end
 	line =tokline
 	pos =start
-	c -1 i32.eq if T_EOF return end
+	c -1 i32.eq if
+		srcf.next ref.is_null if T_EOF return end
+		srcf.next readon
+		T_NEWLINE return
+	end
 	inc pos
 	c '\n' i32.eq if
 		inc line
@@ -110,6 +168,10 @@ func lex0 -> i32
 	c '.' i32.eq peekc isdigit i32.and if start lexnum return end
 	c isalpha if start lexword return end
 	c '"' i32.eq if lexstr return end
+	c '@' i32.eq if
+		readinc
+		T_NEWLINE return
+	end
 	c lexop
 end
 

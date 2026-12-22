@@ -1,13 +1,12 @@
 #!/bin/sh
 # Builds layers: each one's root dir, with all the files it has in waxos, in target/waxos/LAYER/root
-#   ./build.sh [-b] LAYER ..
-#   -b    build with nothing but waxhost, see boot/. Slower, & gives the same files
+#   ./build.sh LAYER ..
+# awk is wawk, which boot/ builds from nothing with waxhost.
 # run.sh makes an initrd of a root, & web/build.sh a web page.
 #
 # A layer is a dir in layers/ with a layer.sh, which sets any of:
 #   needs='a b'    layers that go in the root first; a later layer can replace their files
 #   tools='a b'    layers it's built with. They're built first, in roots of their own, & don't go in this one
-#   waxhost=1      build() runs waxhost, so build that first
 #   wa='src dest'  .wa files to build, one a line: the source from the top dir, & where it goes in the root
 #   init='cmd'     what waxhost runs when it's given no command, kept in /etc/waxos/init
 #   build() { }    makes any other files. Runs last, from the top dir, with these set, all full paths:
@@ -18,21 +17,13 @@
 #   the source   at /src/LAYER, so waxos can rebuild the tools
 set -e
 cd "$(dirname "$0")"
-boot=
-while getopts b o; do
-	case $o in
-	b) boot=1 ;;
-	*) exit 2 ;;
-	esac
-done
-shift $((OPTIND - 1))
-[ $# -gt 0 ] || { echo "usage: build.sh [-b] LAYER .." >&2; exit 2; }
+[ $# -gt 0 ] || { echo "usage: build.sh LAYER .." >&2; exit 2; }
 roots=$PWD/target/waxos
 host=$PWD/target/x86_64-unknown-linux-musl/release/waxhost
 
 # reads a layer's layer.sh. Use it in a subshell, so one layer's settings don't reach another
 load() {
-	needs= tools= waxhost= wa= init=
+	needs= tools= wa= init=
 	build() { :; }
 	. "layers/$1/layer.sh"
 }
@@ -48,25 +39,21 @@ add() {
 }
 # sets todo to the roots to build, each after those it's built with. $2 has the layers that led here
 todo=
-need_host=$boot
 plan() {
 	case " $2 " in *" $1 "*) echo "build.sh: $1 is needed to build itself:$2" >&2; exit 1 ;; esac
 	case " $todo " in *" $1 "*) return ;; esac
 	order=
 	add "$1"
 	for l in $order; do
-		[ -z "$(get "$l" waxhost)" ] || need_host=1
 		for n in $(get "$l" tools); do plan "$n" "$2 $1"; done
 	done
 	todo="$todo $1"
 }
 for layer in "$@"; do plan "$layer" ""; done
 
-[ -z "$need_host" ] || cargo build --release -q -p waxhost --target x86_64-unknown-linux-musl
-if [ -n "$boot" ]; then
-	sh boot/boot.sh "$host" target/boot
-	PATH=$PWD/target/boot/path:$PATH
-fi
+cargo build --release -q -p waxhost --target x86_64-unknown-linux-musl
+sh boot/boot.sh "$host" target/boot
+PATH=$PWD/target/boot/path:$PATH
 
 # Builds the .wa files in a list of "src dest" lines. One awk builds many, & 8 of them run at once
 assemble() {
@@ -117,29 +104,34 @@ put() {
 	cp "$1" "$root/$2"
 }
 
+# the .wa files of every layer that's in a root, built once. They wait here, in a dir for each layer.
+# Relative, as awk is given these paths split on spaces
+tmp=target/waxos/wa
+rm -rf "$tmp"
+mkdir -p "$tmp"
+order=
+for layer in $todo; do add "$layer"; done
+for l in $order; do
+	for f in layers/$l/user/*.wa; do
+		[ -f "$f" ] || continue
+		n=${f##*/}
+		echo "$f bin/${n%.wa}"
+	done >"$tmp/$l.list"
+	get "$l" wa | sed '/^$/d' >>"$tmp/$l.list"
+	while read -r f n; do
+		mkdir -p "$(dirname "$tmp/$l/$n")"
+		echo "$f $tmp/$l/$n"
+	done <"$tmp/$l.list"
+done >"$tmp/all"
+assemble "$tmp/all"
+
 for layer in $todo; do
 	out=$roots/$layer
 	root=$out/root
-	# built .wa files wait here, in a dir for each layer. Relative, as awk is given these paths split on spaces
-	tmp=target/waxos/$layer/wa
-	rm -rf "$root" "$tmp"
-	mkdir -p "$root/tmp" "$root/bin" "$root/lib" "$root/src" "$root/etc/waxos" "$tmp"
+	rm -rf "$root"
+	mkdir -p "$root/tmp" "$root/bin" "$root/lib" "$root/src" "$root/etc/waxos"
 	order=
 	add "$layer"
-
-	for l in $order; do
-		for f in layers/$l/user/*.wa; do
-			[ -f "$f" ] || continue
-			n=${f##*/}
-			echo "$f bin/${n%.wa}"
-		done >"$tmp/$l.list"
-		get "$l" wa | sed '/^$/d' >>"$tmp/$l.list"
-		while read -r f n; do
-			mkdir -p "$(dirname "$tmp/$l/$n")"
-			echo "$f $tmp/$l/$n"
-		done <"$tmp/$l.list"
-	done >"$tmp/all"
-	assemble "$tmp/all"
 
 	for l in $order; do
 		d=layers/$l
@@ -163,5 +155,5 @@ for layer in $todo; do
 		[ -z "$init" ] || echo "$init" >"$root/etc/waxos/init"
 	done
 	chmod +x "$root"/bin/*
-	rm -r "$tmp"
 done
+rm -r "$tmp"

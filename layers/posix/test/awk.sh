@@ -57,3 +57,23 @@ ok 0 '2000 1\n' awk 'BEGIN { for (i = 0; i < 2000; i++) n += ("x" i "y") ~ ("^x"
 ok 0 '1 0\n' awk 'BEGIN { for (i = 0; i < 4000; i++) { x = (x * 69069 + 1) % 65536; s = s (x > 32768 ? "a" : "b") }
 	r = "(a|b)*a(a|b)(a|b)(a|b)(a|b)(a|b)(a|b)(a|b)(a|b)(a|b)(a|b)(a|b)(a|b)c*$"
 	print s "abbbbbbbbbbbb" ~ r, s "abbbbbbbbbbbbb" ~ r }'
+
+# @include: from the dir of the file that has it, once each, & errors say which file
+mkdir -p i/lib
+printf 'function f(x) { return x + 1 }\n' >i/lib/f.awk
+printf '@include "f.awk"\nfunction g(x) { return f(x) * 2 }' >i/lib/g.awk
+printf '@include "lib/g.awk"\n@include "lib/f.awk" # again\n@include "lib/g.awk"\nBEGIN { print g(2) }\n' >i/m.awk
+ok 0 '6\n' awk -f i/m.awk
+printf 'BEGIN { print f(2) }' >i/b.awk
+ok 0 '6\n3\n' awk -f i/m.awk -f i/b.awk
+ok 0 '3\n' awk '@include "i/lib/f.awk"
+BEGIN { print f(2) }'
+printf '\nBEGIN { print 1 +* 2 }\n' >i/bad.awk
+ok 0 'wawk: syntax error at source line 2 of i/bad.awk: unexpected *\n' sh -c 'awk "@include \"i/bad.awk\"" 2>&1; :'
+printf '@include "bad.awk"\n' >i/n.awk
+printf '@include "lib/f.awk"\n\nBEGIN { print 1 +* 2 }\n' >i/after.awk
+ok 0 'wawk: syntax error at source line 3: unexpected *\n' sh -c 'awk -f i/after.awk 2>&1; :'
+bad 2 '' awk -f i/n.awk
+bad 2 '' awk '@include "i/none.awk"'
+bad 2 '' awk '@include f'
+bad 2 '' awk '@'

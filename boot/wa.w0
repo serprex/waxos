@@ -30,7 +30,6 @@ export _start
 #   0x728000 a switch's cases: value, group        0x730000 macro args   0x734000 funcs ref.func names
 #   0x740000 macros      0x7c0000 a macro's output 0x800000 bytes of data
 #   0x900000 a func      0xa00000 all funcs        0xb00000 the output
-global apart mut i32 # types are written one by one
 global src mut i32 = 0x100000 end
 global srcend mut i32 = 0x100000 end # where the next file read goes
 global file mut i32 # path of the file we're in
@@ -110,11 +109,10 @@ const w_i32ltu 0x300840
 const w_i32shru 0x300880
 const w_i32and 0x3008c0
 const w_rt 0x300900
-const w_apart 0x300940
 data d_words at=0x1000
 	"{ } -> = mut open macro include const enum header oneof type func import global string data reserve dataspan "
 	"tag memory export start struct array _types _imports _count _ "
-	"i32.eq i32.or i32.sub i32.lt_u i32.shr_u i32.and \"rt\" apart \0"
+	"i32.eq i32.or i32.sub i32.lt_u i32.shr_u i32.and \"rt\" \0"
 # =xxK gives the words after it opcodes from hex xx, & kind K. The kinds are what follows the op:
 #   - nothing, B block type, G tag, L label, b labels, F func, T type, Y catches, V types, X local, g global
 #   M offset= & align=, Z a zero, z 2 zeros, I i32, J i64, D f64, W v128, H heap type, P type & field, A 2 types, N type & number
@@ -1054,7 +1052,6 @@ func declare
 			newexport
 		else t w_start i32.eq then tk =startfn
 		else t w_header i32.eq then declheader
-		else t w_apart i32.eq then 1 =apart
 		else fail end
 	end
 end
@@ -1242,6 +1239,22 @@ func typedefs
 	for i nty do
 		i typedef
 	end
+end
+# 1 if the types go in one group: they name each other, or there's a header, which counts on it.
+# Func types that don't are left as they are, so they're the same as another module's
+func grouped -> i32
+	local i:i32 a:i32 t:i32
+	hdr if 1 return end
+	for i nty do
+		i tyaddr i32.load w_func i32.ne if 1 return end
+	end
+	0x600000 =a
+	while a fa i32.lt_u do
+		a i32.load offset=4 :=t kind 'r' i32.ne
+		if t 1 rest kind 'h' i32.ne if 1 return end end
+		a 12 i32.add =a
+	end
+	0
 end
 # all the types, in one group
 func typesec
@@ -1698,7 +1711,7 @@ func sections code:i32
 	o 1 i32.store offset=4
 	o 8 i32.add =o
 	1 section
-	apart if typedefs else 1 b typesec end
+	grouped if 1 b typesec else typedefs end
 	close
 	ni
 	if

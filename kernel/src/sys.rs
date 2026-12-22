@@ -203,14 +203,14 @@ extern "C" fn sys_dispatch(r: &Regs) -> isize {
 			// reading the console: let other threads run until a line is typed
 			if matches!(r.nr, 0 | 17 | 19) && sys().is_con(r.a[0]) {
 				while !unsafe { (*core::ptr::addr_of_mut!(serial::TTY)).poll() } {
-					task::yield_now();
+					task::nap();
 				}
 			}
 			// reading a fifo waits for something written, or for no writers
 			if matches!(r.nr, 0 | 17 | 19) {
 				if let Some(ino) = sys().fifo_fd(r.a[0]) {
 					while sys().fifo_waits(ino) {
-						task::yield_now();
+						task::nap();
 					}
 				}
 			}
@@ -219,7 +219,7 @@ extern "C" fn sys_dispatch(r: &Regs) -> isize {
 				if let Some(ino) = sys().fifo_fd(r.a[0]) {
 					let n = if r.nr == 20 { 1 } else { r.a[2].min(PIPE_BUF) };
 					while sys().ends(ino, false) > 0 && sys().fifo(ino).is_some_and(|f| FIFO_SIZE - f.buf.len() < n) {
-						task::yield_now();
+						task::nap();
 					}
 				}
 			}
@@ -228,7 +228,7 @@ extern "C" fn sys_dispatch(r: &Regs) -> isize {
 				let ms = r.a[2] as i32;
 				let end = if ms < 0 { u64::MAX } else { time::mono_ns() + ms as u64 * 1_000_000 };
 				while (0..r.a[1]).all(|i| unsafe { sys().polled(r.a[0] + i * 8) } == 0) && time::mono_ns() < end {
-					task::yield_now();
+					task::nap();
 				}
 			}
 			let res = unsafe { sys().call(r.nr, r.a) };
@@ -239,7 +239,7 @@ extern "C" fn sys_dispatch(r: &Regs) -> isize {
 					let opens = |s: &mut Sys| s.fifo(ino).map(|f| f.opens[write as usize]);
 					let seen = opens(sys());
 					while sys().ends(ino, write) == 0 && opens(sys()) == seen {
-						task::yield_now();
+						task::nap();
 					}
 				}
 			}

@@ -6,7 +6,6 @@
 #   ./run.sh -n                    only build: the root is in target/waxos/LAYER/root
 #   ./run.sh -w                    only build the web page, with web/build.sh
 #   ./run.sh -w -l posix -l lua    a web page with a menu of layers. The first is the default, & names the dir
-#   ./run.sh -b ..                 build with nothing but waxhost, see boot/. Slower, & gives the same files
 #   STRACE=1 ./run.sh ..           log each syscall waxhost makes
 #   QEMUFLAGS=.. ./run.sh ..       more flags for QEMU, as -monitor or -s
 set -e
@@ -14,25 +13,22 @@ cd "$(dirname "$0")"
 layers=
 build_only=
 web=
-boot=
-while getopts bl:nw o; do
+while getopts l:nw o; do
 	case $o in
 	l) case " $layers " in *" $OPTARG "*) ;; *) layers="$layers $OPTARG" ;; esac ;;
 	n) build_only=1 ;;
 	w) web=1 ;;
-	b) boot=-b ;;
 	*) exit 2 ;;
 	esac
 done
 shift $((OPTIND - 1))
 layers=${layers:-posix}
-[ -z "$web" ] || exec sh web/build.sh $boot $layers
+[ -z "$web" ] || exec sh web/build.sh $layers
 layer=${layers# }
 case $layer in *" "*) echo "run.sh: only -w takes more than one layer" >&2; exit 2 ;; esac
 
-cargo build --release -q -p waxhost --target x86_64-unknown-linux-musl
 cargo build --release -q -p waxkernel --target x86_64-unknown-none
-./build.sh $boot "$layer"
+./build.sh "$layer"
 # the initrd is the root & /waxhost
 out=$PWD/target/waxos/$layer
 ./host/flat.sh "$out/waxhost"

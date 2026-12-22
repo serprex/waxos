@@ -5,8 +5,6 @@ import { views } from './kernel.js';
 import { ns, random, bytes, text, EBADF, EFAULT, EINVAL } from './fs.js';
 
 const SYSTEM = ['wasi_snapshot_preview1', 'waxos', 'math'];
-// where a plugin's data & table entries go differs for each, so rt can say
-const BASES = ['__memory_base', '__table_base'];
 
 // the most bytes one write takes; the count it gives says how far it got
 const MAXIO = 1 << 28;
@@ -80,8 +78,8 @@ function typeOf(b, n) {
 	return r.u();
 }
 
-// the bytes of module b's type t when b's types are func types with no group, as "apart" gives, else null
-function apart(b, t) {
+// the bytes of module b's type t when b's types are func types with no group, else null
+function lone(b, t) {
 	const s = sections(b)[1];
 	const r = reader(b, s[1]);
 	const val = () => [0x63, 0x64].includes(r.u8()) && r.u();
@@ -450,8 +448,8 @@ function run({ module, wasm, args, env, pid, exec }) {
 			if (!like) return f;
 			const t = typeOf(wasm, +like.name);
 			const b = code.get(objs[h - 1]);
-			const same = apart(wasm, t);
-			if (b && same && same === apart(b, typeOf(b, +f.name))) return f;
+			const same = lone(wasm, t);
+			if (b && same && same === lone(b, typeOf(b, +f.name))) return f;
 			return typed(wasm, t, (...a) => f(...a));
 		},
 		mem_read: (h, from, to, n) => {
@@ -496,20 +494,22 @@ function run({ module, wasm, args, env, pid, exec }) {
 	for (const f of ['sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'atan2', 'exp', 'log', 'pow']) math[f] = Math[f];
 
 	// Makes an instance of m. Imports from the system's modules are the system's, rt.* are rt's exports,
-	// & the rest are from's. With no rt, rt.* are from's too. __memory_base & __table_base are rt's if it has them
-	const link = (m, rt, from) => {
+	// & the rest are from's. With no rt, rt.* are from's too. __memory_base & __table_base are base & tbase
+	const link = (m, rt, from, base = 0, tbase = 0) => {
 		let me;
+		const i32 = (n) => new WebAssembly.Global({ value: 'i32' }, n);
+		const bases = { __memory_base: i32(base), __table_base: i32(tbase) };
 		const system = {
 			wasi_snapshot_preview1: wasi,
 			math,
 			waxos: {
 				...waxos,
-				instantiate: (h, r) => {
+				instantiate: (h, r, base, tbase) => {
 					const mod = objs[h - 1];
 					if (!(mod instanceof WebAssembly.Module)) return keep('not a module', true);
 					if (r && !instance(r)) return keep('rt is not an instance', true);
 					try {
-						const i = link(mod, instance(r), me);
+						const i = link(mod, instance(r), me, base, tbase);
 						code.set(i, code.get(mod));
 						return keep(i);
 					} catch (e) {
@@ -523,7 +523,7 @@ function run({ module, wasm, args, env, pid, exec }) {
 			const imports = {};
 			for (const { module: a, name, kind } of WebAssembly.Module.imports(m)) {
 				const own = SYSTEM.includes(a);
-				let e = own ? system[a][name] : ((rt && (a === 'rt' || (BASES.includes(name) && name in rt.exports))) ? rt : from)?.exports[name];
+				let e = own ? system[a][name] : (bases[name] ?? (rt && a === 'rt' ? rt : from)?.exports[name]);
 				if (e === undefined) throw new Error(`no import ${a}.${name}`);
 				if (wrap && !own && kind === 'function') {
 					const f = e;

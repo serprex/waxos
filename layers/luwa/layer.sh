@@ -1,7 +1,6 @@
 # Lua: /lib/luwa.wasm from the luwa submodule, & the shim that runs it as luwa & lua. Built by the lua layer's Lua
 needs=base
 tools=lua
-waxhost=1
 init=luwa
 build() {
 	# what it's built with: the lua layer's tools, & luac to compile the prelude. test/run.sh uses it too

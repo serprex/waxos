@@ -246,6 +246,11 @@ pub fn yield_now() {
 	schedule();
 }
 
+// Lets others run, & comes back in 10 ms. For waiting on what nothing wakes us for
+pub fn nap() {
+	let _ = wait(State::Sleep, time::mono_ns() + 10_000_000);
+}
+
 // Runs the next thread that can run, round robin, & comes back when this one is picked again.
 // The current thread's state says whether it can be: set it before calling
 fn schedule() {

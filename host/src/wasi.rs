@@ -15,7 +15,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
-use wasmtime::{AsContextMut, Caller, Engine, Extern, ExternType, Func, Instance, Linker, Memory, Module, Result, Store};
+use wasmtime::{AsContextMut, Caller, Engine, Extern, ExternType, Func, Global, GlobalType, Instance, Linker, Memory, Module, Mutability, Result, Store, Val, ValType};
 
 // spawn's fds are less than this
 const MAXFD: i32 = 1024;
@@ -1142,11 +1142,11 @@ fn waxos(l: &mut Linker<Wasi>) -> Result<()> {
 		put(&mut c, p, &e[..e.len().min(n.max(0) as usize)])?;
 		Ok(e.len() as i32)
 	})?;
-	// instantiate(h, rt): makes an instance of module h. Imports from the system's modules are the system's,
+	// instantiate(h, rt, base, tbase): makes an instance of module h. Imports from the system's modules are the system's,
 	// rt.* are instance rt's exports, & the rest are the caller's exports, by name. With rt 0, rt.* are
-	// the caller's too. __memory_base & __table_base are rt's if it has them, for a plugin's data.
-	// Gives its handle, or less than 0 on an error
-	l.func_wrap(m, "instantiate", |mut c: Caller<Wasi>, h: i32, rt: i32| -> Result<i32> {
+	// the caller's too. __memory_base & __table_base are globals with base & tbase, where an object's data
+	// & table entries go. Gives its handle, or less than 0 on an error
+	l.func_wrap(m, "instantiate", |mut c: Caller<Wasi>, h: i32, rt: i32, base: i32, tbase: i32| -> Result<i32> {
 		let Some(Obj::Mod(module)) = obj(c.data(), h) else { return Ok(add_obj(c.data_mut(), Obj::Err("not a module".into()))) };
 		let module = module.clone();
 		let rt = match rt {
@@ -1157,7 +1157,7 @@ fn waxos(l: &mut Linker<Wasi>) -> Result<()> {
 			},
 		};
 		let from = c.data().cur;
-		match link(&mut c, &module, rt, from) {
+		match link(&mut c, &module, rt, from, (base, tbase)) {
 			Ok(i) => {
 				let mem = i.exports(&mut c).find_map(|e| e.into_memory());
 				Ok(add_obj(c.data_mut(), Obj::Inst(i, mem)))
@@ -1407,19 +1407,18 @@ fn fit(mut s: impl AsContextMut<Data = Wasi>, e: Extern, ty: &ExternType) -> Ext
 }
 
 // Makes an instance of module. Imports from the system's modules are the system's, rt.* are rt's exports,
-// & the rest are from's. With no rt, rt.* are from's too. __memory_base & __table_base are rt's if it has them
-fn link(mut s: impl AsContextMut<Data = Wasi>, module: &Module, rt: Option<Instance>, from: Option<Instance>) -> Result<Instance> {
+// & the rest are from's. With no rt, rt.* are from's too. __memory_base & __table_base are the two in base
+fn link(mut s: impl AsContextMut<Data = Wasi>, module: &Module, rt: Option<Instance>, from: Option<Instance>, base: (i32, i32)) -> Result<Instance> {
 	let sys = system(s.as_context_mut().engine());
-	// set once the instance is made, so system calls know who called
+	// set once the instance is made, so instantiate knows who called
 	let me: Arc<OnceLock<Instance>> = Arc::new(OnceLock::new());
 	let mut ext = Vec::new();
 	for imp in module.imports() {
 		let (m, n, ty) = (imp.module(), imp.name(), imp.ty());
 		let e = if SYSTEM.contains(&m) {
 			match sys.get(&mut s, m, n).ok() {
-				Some(Extern::Func(f)) => {
+				Some(Extern::Func(f)) if n == "instantiate" => {
 					let (me, ExternType::Func(ft)) = (me.clone(), &ty) else { wasmtime::bail!("{m}.{n} is a func") };
-					// a system call is always wrapped, to note which instance made it
 					Some(Extern::from(Func::new(&mut s, ft.clone(), move |mut c, a, r| {
 						let prev = std::mem::replace(&mut c.data_mut().cur, me.get().copied());
 						let res = f.call(&mut c, a, r);
@@ -1429,17 +1428,15 @@ fn link(mut s: impl AsContextMut<Data = Wasi>, module: &Module, rt: Option<Insta
 				}
 				e => e,
 			}
+		} else if let "__memory_base" | "__table_base" = n {
+			let b = if n == "__memory_base" { base.0 } else { base.1 };
+			Some(Global::new(&mut s, GlobalType::new(ValType::I32, Mutability::Const), Val::I32(b))?.into())
 		} else {
-			// where a plugin's data & table entries go differs for each, so rt can say
-			let base = matches!(n, "__memory_base" | "__table_base") && rt.is_some_and(|i| i.get_export(&mut s, n).is_some());
-			let i = if m == "rt" || base { rt.or(from) } else { from };
-			match i.and_then(|i| i.get_export(&mut s, n)) {
-				Some(e) => Some(fit(&mut s, e, &ty)),
-				None => None,
-			}
+			let i = if m == "rt" { rt.or(from) } else { from };
+			i.and_then(|i| i.get_export(&mut s, n))
 		};
 		match e {
-			Some(e) => ext.push(e),
+			Some(e) => ext.push(fit(&mut s, e, &ty)),
 			None => wasmtime::bail!("no import {m}.{n}"),
 		}
 	}
@@ -1526,7 +1523,7 @@ pub fn run(engine: &Engine, file: &PathBuf, args: &[OsString], cx: Ctx) -> Resul
 	add_fd(&mut wasi, Fd::Pre("/"));
 	let mut store = Store::new(engine, wasi);
 	store.limiter(|w| &mut w.limit);
-	let r = link(&mut store, &module, None, None)
+	let r = link(&mut store, &module, None, None, (0, 0))
 		.and_then(|i| {
 			store.data_mut().mem = i.get_memory(&mut store, "memory");
 			i.get_typed_func::<(), ()>(&mut store, "_start")

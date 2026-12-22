@@ -48,7 +48,7 @@ function reset() {
 	NIF = NIG = NDF = NDG = NTY = NTG = NDATA = NEXP = NPL = 0
 	NSIGP = NLOC = NPARAM = SPANAT = SPANTO = 0
 	HDRT = HDRI = HDRNTY = HDRBUILT = 0
-	MEMIMP = MEMMIN = MEMMAX = OBJECT = OBJBASE = APART = 0
+	MEMIMP = MEMMIN = MEMMAX = OBJECT = OBJBASE = 0
 	delete BUF; delete BL; delete PS; delete PL; delete T; delete TLOC; delete INCLUDED; delete DEPS
 	delete CONST; delete MACN; delete MACP; delete MACB; delete MACNB; delete NAMES; delete RESERVED
 	delete TYNAME; delete TYKIND; delete TYIDX; delete TYNF; delete TYNP; delete TYNR; delete TYOPEN; delete TYSUP
@@ -774,7 +774,6 @@ function passa(   t, i) {
 			EXPNAME[NEXP] = isstr(peek()) ? strtext(tk()) : EXPREF[NEXP]
 		} else if (t == "start") STARTNAME = tk()
 		else if (t == "object") OBJECT = 1
-		else if (t == "apart") APART = 1
 		else if (t == "header") declheader()
 		else die("expected a declaration, got " t)
 	}
@@ -1761,15 +1760,19 @@ function zeroinit(t,   i) {
 
 # Sections
 
-function assemble(   i, k, n) {
+function assemble(   i, k, n, one) {
 	bto("out")
 	b(0); b(97); b(115); b(109)
 	b(1); b(0); b(0); b(0)
 	if (NTY) {
-		if (APART) for (k = 0; k < NTY; k++) if (TYKIND[k] != "func") die("only func types can be apart")
-		if (APART && HDRN != "") die("header needs its types in a group")
+		# in one group when they name each other. Func types that don't are left as they are, so they're
+		# the same as another module's. header counts on the group
+		one = HDRN != ""
+		for (k = 0; k < NTY; k++) if (TYKIND[k] != "func") one = 1
+		for (k in TYP) if (substr(TYP[k], 2) in TYIDX) one = 1
+		for (k in TYR) if (substr(TYR[k], 2) in TYIDX) one = 1
 		bto("sec")
-		if (!APART) { uleb(1); b(78) }
+		if (one) { uleb(1); b(78) }
 		uleb(NTY)
 		for (k = 0; k < NTY; k++) typedef(k)
 		section(1)

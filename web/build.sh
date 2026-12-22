@@ -1,12 +1,9 @@
 #!/bin/sh
-# Builds the web page, in target/web/LAYER/site, LAYER being the first. Needs no QEMU, & posix no cargo
-#   web/build.sh [-b] LAYER ..    more than one gives the page a menu. The first is the default
-#   -b                            as build.sh has it
+# Builds the web page, in target/web/LAYER/site, LAYER being the first. Needs no QEMU
+#   web/build.sh LAYER ..    more than one gives the page a menu. The first is the default
 set -e
 cd "$(dirname "$0")/.."
-boot=
-[ "$1" != -b ] || { boot=-b; shift; }
-sh ./build.sh $boot "$@"
+sh ./build.sh "$@"
 site=target/web/$1/site
 rm -rf "$site"
 mkdir -p "$site"

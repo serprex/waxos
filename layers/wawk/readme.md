@@ -14,6 +14,9 @@ node bench/suite.js                    # run the tests of onetrue-awk, gawk & Go
 node bench/bench.js                    # time bench/*.awk & what setup.js got, in wawk & gawk
 ```
 
+`@include "file"` on a line of its own reads that file too, as in gawk, once each. But the path is from the dir of the file that has
+the line, not from `AWKPATH`. On the command line it's from the current dir.
+
 Strings are bytes: `length` counts those, & `.` in a regex is one byte.
 
 ## Layout
@@ -72,7 +75,6 @@ reserve NAME size
 export NAME ["as"]
 start NAME
 object
-apart
 header NAME { f1 f2 .. }
 ```
 
@@ -86,9 +88,9 @@ globals: `__memory_base`, imported too, + a place in the module's own data. So t
 `dataspan`, `memory`, `start`, `tag` & `header` can't be used. Custom section `waxlink` has the size & alignment of each. Only what has an
 `export` can be seen from outside.
 
-A module's types are all in one group, so they can name each other. But a type is only the same as another module's
-when their whole groups are. With `apart` each is by itself, so funcs can be shared between modules that both have it, with no
-wrapper around them. It's for modules that have only func types.
+Types that name each other, & those of a module with a `header`, are all in one group. A type in a group is only the same as
+another module's when their whole groups are. Without a group, func types are the same whenever they look the same, so
+modules can share funcs with no wrapper around them.
 
 `header` makes data for a module built at run time: `NAME_types` holds this module's types & `NAME_imports`
 an import section of f1 f2 .. from module "rt", so it can share our types & call those funcs.
@@ -98,8 +100,7 @@ Value types are `i32 i64 f32 f64 v128`, `&T` for a ref & `?T` for a nullable ref
 `any eq i31 struct array func extern none noextern nofunc exn`, & the short forms `anyref eqref` etc.
 Fields can also be `i8 i16`. A sub struct starts with its super's fields, its own follow.
 
-All types go in one rec group, so types can refer to each other in any order, & func types with the same
-signature are the same type. A super type comes before its sub types & is marked `open`.
+Types can refer to each other in any order, & func types with the same signature are the same type. A super type comes before its sub types & is marked `open`.
 
 A global without `=` starts as 0 or null.
 
