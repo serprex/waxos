@@ -7,6 +7,8 @@
 #   ./run.sh -w                    only build the web page, with web/build.sh
 #   ./run.sh -w -l posix -l lua    a web page with a menu of layers. The first is the default, & names the dir
 #   STRACE=1 ./run.sh ..           log each syscall waxhost makes
+#   CPUS=1 ./run.sh ..             how many cores, all of this computer's if not set
+# ^C goes to waxos. ^A x stops QEMU
 #   QEMUFLAGS=.. ./run.sh ..       more flags for QEMU, as -monitor or -s
 set -e
 cd "$(dirname "$0")"
@@ -44,7 +46,7 @@ fi
 accel="-accel kvm -cpu host"
 [ -w /dev/kvm ] || accel="-cpu max"
 set +e
-qemu-system-x86_64 $accel $QEMUFLAGS -m 2G -no-reboot -display none -serial stdio \
+qemu-system-x86_64 $accel $QEMUFLAGS -smp "${CPUS:-$(nproc)}" -m 2G -no-reboot -display none -serial mon:stdio \
 	-device isa-debug-exit,iobase=0xf4,iosize=1 \
 	-kernel target/x86_64-unknown-none/release/waxkernel -initrd "$out/initrd.tar" -append "$append"
 st=$?

@@ -1,6 +1,9 @@
 // COM1, polled: interrupts stay off. Output turns \n into \r\n.
-// Input is cooked a line at a time like a terminal: echo, backspace, ^U, & ^D for end of file
+// Input is cooked a line at a time like a terminal: echo, backspace, ^U, ^D for end of file, & ^C & ^\ for signals
+use alloc::collections::VecDeque;
+use alloc::vec::Vec;
 use core::arch::asm;
+use core::mem::take;
 
 const COM1: u16 = 0x3f8;
 
@@ -47,73 +50,72 @@ fn getb() -> Option<u8> {
 	unsafe { if inb(COM1 + 5) & 1 == 0 { None } else { Some(inb(COM1)) } }
 }
 
-// The line being typed or handed out, & whether it's done. eof is a ^D on an empty line
+// how much typed text waits to be read, before we take no more
+const AHEAD: usize = 4096;
+
 pub struct Tty {
-	line: [u8; 4096],
-	len: usize,
-	pos: usize,
-	ready: bool,
-	eof: bool,
+	// the line being typed
+	line: Vec<u8>,
+	// those done but not read yet. An empty one is a ^D, for end of file
+	done: VecDeque<Vec<u8>>,
+	// ^C or ^\ was typed: the signal's number
+	pub signal: Option<usize>,
 }
 
-pub static mut TTY: Tty = Tty { line: [0; 4096], len: 0, pos: 0, ready: false, eof: false };
+pub static mut TTY: Tty = Tty { line: Vec::new(), done: VecDeque::new(), signal: None };
 
 impl Tty {
 	// Takes in what's been typed. True once there's a line (or end of file) to read
 	pub fn poll(&mut self) -> bool {
-		while !self.ready {
-			let Some(b) = getb() else { return false };
+		while self.done.iter().map(Vec::len).sum::<usize>() < AHEAD {
+			let Some(b) = getb() else { break };
 			match b {
 				b'\r' | b'\n' => {
 					write(b"\n");
-					self.line[self.len] = b'\n';
-					self.len += 1;
-					self.ready = true;
+					self.line.push(b'\n');
+					self.done.push_back(take(&mut self.line));
 				}
-				// ^D: end of file on an empty line, else hand out what's there
-				4 => {
-					self.eof = self.len == 0;
-					self.ready = true;
+				// ^D hands out what's there, which is nothing on an empty line
+				4 => self.done.push_back(take(&mut self.line)),
+				// these drop all that wasn't read
+				3 | 0x1c => {
+					write(if b == 3 { b"^C" } else { b"^\\" });
+					self.line.clear();
+					self.done.clear();
+					self.signal = Some(if b == 3 { 2 } else { 3 });
 				}
 				0x7f | 8 => {
-					if self.len > 0 {
-						self.len -= 1;
+					if self.line.pop().is_some() {
 						write(b"\x08 \x08");
 					}
 				}
 				// ^U clears the line
 				0x15 => {
-					while self.len > 0 {
-						self.len -= 1;
+					while self.line.pop().is_some() {
 						write(b"\x08 \x08");
 					}
 				}
 				b if b >= 0x20 || b == b'\t' => {
-					if self.len < self.line.len() - 1 {
-						self.line[self.len] = b;
-						self.len += 1;
+					if self.line.len() < AHEAD - 1 {
+						self.line.push(b);
 						putb(b);
 					}
 				}
 				_ => {}
 			}
 		}
-		true
+		!self.done.is_empty()
 	}
 
-	// Reads up to buf.len() bytes of the current line, waiting for one if needed. 0 is end of file
+	// Reads up to buf.len() bytes of the first line that's done. 0 is end of file, or that there's none:
+	// callers wait for poll to say there is
 	pub fn read(&mut self, buf: &mut [u8]) -> usize {
-		while !self.poll() {
-			core::hint::spin_loop();
-		}
-		let n = buf.len().min(self.len - self.pos);
-		buf[..n].copy_from_slice(&self.line[self.pos..self.pos + n]);
-		self.pos += n;
-		if self.pos == self.len || self.eof {
-			self.ready = false;
-			self.eof = false;
-			self.len = 0;
-			self.pos = 0;
+		let Some(l) = self.done.front_mut() else { return 0 };
+		let n = buf.len().min(l.len());
+		buf[..n].copy_from_slice(&l[..n]);
+		l.drain(..n);
+		if l.is_empty() {
+			self.done.pop_front();
 		}
 		n
 	}

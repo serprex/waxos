@@ -45,7 +45,7 @@ struct sigaction {
 	sigset_t sa_mask;
 	int sa_flags;
 };
-// Only signals a program sends itself are delivered
+// Handlers only run for signals a program sends itself
 void (*signal(int, void (*)(int)))(int);
 int raise(int);
 int kill(pid_t, int);

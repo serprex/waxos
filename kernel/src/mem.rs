@@ -32,7 +32,7 @@ static mut MAP: Map = Map { bits: [0; WORDS], n: 0, low: 0, high: 0, files: 0 };
 
 #[allow(static_mut_refs)]
 fn map() -> &'static mut Map {
-	// SAFETY: one CPU & no interrupts, so nothing else holds it
+	// SAFETY: only core 0 comes here, with interrupts off, so nothing else holds it
 	unsafe { &mut MAP }
 }
 
@@ -116,14 +116,20 @@ fn find(n: usize) -> Option<usize> {
 
 // n bytes of zeroed memory, page aligned, or None
 pub fn alloc(n: usize) -> Option<usize> {
+	let at = take(n)?;
+	// SAFETY: the range was free & is mapped
+	unsafe { core::ptr::write_bytes(at as *mut u8, 0, round(n.max(1))) };
+	Some(at)
+}
+
+// The same, but with whatever was in it
+pub fn take(n: usize) -> Option<usize> {
 	if n > MAPPED {
 		return None;
 	}
 	let n = round(n.max(1));
 	let at = find(n / PAGE)? * PAGE;
 	reserve(at, at + n);
-	// SAFETY: the range was free & is mapped
-	unsafe { core::ptr::write_bytes(at as *mut u8, 0, n) };
 	Some(at)
 }
 

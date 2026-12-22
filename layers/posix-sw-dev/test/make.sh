@@ -318,4 +318,31 @@ awk 'BEGIN { for (i = 0; i < 300; i++) printf "V%d = $(V%d)\nt%d: t%d\n", i, i +
 ok 0 'end\n' make
 printf 'A = $(B)\nB = $(A)\nall: ; echo $(A)\n' >makefile
 bad 2 '' make
+# a signal ends make & the command, & the half made target goes
+mf <<'X'
+.PHONY: ph
+.PRECIOUS: keep
+half keep ph:
+>echo x >$@; sleep 9
+same:
+>sleep 9
+dir:
+>mkdir dir; sleep 9
+two: first
+>echo x >$@; sleep 9
+first:
+>echo x >$@
+X
+# sends make $2 while it makes $1. Says its status & whether the target's there
+sig() { ok 0 "$3" sh -c "make -s $1 2>/dev/null & while ! [ -e $1$4 ]; do sleep 0.05; done; kill -$2 \$!; wait \$!; echo \$?; [ -e $1 ] && echo there; rm -rf $1 first"; }
+sig half TERM '143\n'
+sig half HUP '129\n'
+sig two TERM '143\n'
+sig keep TERM '143\nthere\n'
+sig ph TERM '143\nthere\n'
+sig dir TERM '143\nthere\n'
+echo old >same; at 1 same
+ok 0 '143\nold\n' sh -c 'echo "same: dep; sleep 9" >same.mk; touch dep; make -s -f same.mk 2>/dev/null & sleep 0.6; kill $!; wait $!; echo $?; cat same'
+# what it had run is gone too
+ok 0 '0\n' sh -c 'echo "z: ; sleep 7.21" >z.mk; make -s -f z.mk 2>/dev/null & sleep 0.6; kill $!; wait $!; ps -o args= | grep -c "^/bin/sleep 7.21" | tr -d " "'
 cat counts >>../counts; cd ..

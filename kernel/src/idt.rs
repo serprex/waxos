@@ -83,6 +83,7 @@ const NAMES: [&str; 32] = [
 
 #[unsafe(no_mangle)]
 extern "C" fn fault(f: &Frame) -> ! {
+	crate::cores::stop_others();
 	let cr2: u64;
 	unsafe { asm!("mov {}, cr2", out(reg) cr2) };
 	crate::kprintln!(
@@ -133,6 +134,14 @@ pub fn init() {
 		for (i, g) in idt.iter_mut().take(32).enumerate() {
 			*g = gate(fault_stubs[i], 0);
 		}
+	}
+	load();
+}
+
+// Has this core use the table, which all share
+pub fn load() {
+	unsafe {
+		let idt = &*core::ptr::addr_of!(IDT);
 		let ptr: [u8; 10] = {
 			let mut p = [0u8; 10];
 			p[..2].copy_from_slice(&(size_of::<[Gate; 256]>() as u16 - 1).to_le_bytes());

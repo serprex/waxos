@@ -1,33 +1,42 @@
 // Threads. waxhost makes them with clone, as musl's pthread_create does; they share all memory & files.
-// One CPU for now: a thread runs until it waits (futex, sleep, console input), yields,
+// Each core has its own list of them. A thread runs until it waits (futex, sleep, console input), yields,
 // or the timer interrupts it (see cpu.rs), which happens only while the program runs, never in the kernel.
 // Each thread has its own kernel stack. A switched out thread's registers are saved on it:
-// what the program had at its syscall (see sys.rs), then the kernel's own below
-use crate::{kprintln, mem, sys, time};
+// what the program had at its syscall (see sys.rs), then the kernel's own below.
+// A thread that isn't running can move to another core, which its list entry is sent to
+use crate::cores::{self, Mail, all, me, send};
+use crate::{mem, sys, time};
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::arch::{asm, global_asm};
+use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering::SeqCst, fence};
 
-const KSTACK: usize = 256 << 10;
+pub const KSTACK: usize = 256 << 10;
 const MSR_FS_BASE: u32 = 0xc000_0100;
 const MSR_GS_BASE: u32 = 0xc000_0101;
 
+// how many free kernel stacks a core keeps
+const SPARE: usize = 4;
+// how long a call to core 0 looks for its answer before it lets others run, in ns
+const SPIN: u64 = 20_000;
+
 const EAGAIN: isize = 11;
 const EINVAL: isize = 22;
-const ENOMEM: isize = 12;
 const ENOSYS: isize = 38;
 const ETIMEDOUT: isize = 110;
 
-// What the syscall & timer stubs read through gs: one per CPU
+// What the syscall & timer stubs read through gs: one per core
 #[repr(C)]
 pub struct Cpu {
 	kstack_top: usize,
 	user_rsp: usize,
-	// 1 while the CPU halts in cpu::idle
+	// 1 while the core halts in cpu::idle
 	idle: usize,
+	// which core it is, for cores::me
+	id: usize,
 }
 
-static mut CPU0: Cpu = Cpu { kstack_top: 0, user_rsp: 0, idle: 0 };
+static mut CPUS: [Cpu; cores::MAX] = [const { Cpu { kstack_top: 0, user_rsp: 0, idle: 0, id: 0 } }; cores::MAX];
 
 // The FPU & SSE registers, as fxsave stores them
 #[repr(C, align(16))]
@@ -40,10 +49,12 @@ enum State {
 	// waiting on a futex at this address
 	Futex(usize),
 	Sleep,
+	// waiting for core 0's answer
+	Asked,
 	Dead,
 }
 
-struct Thread {
+pub struct Thread {
 	tid: usize,
 	// the kernel stack's start & where it was when switched out
 	kstack: usize,
@@ -54,6 +65,8 @@ struct Thread {
 	// when a wait ends, in mono_ns; u64::MAX for never
 	until: u64,
 	timed_out: bool,
+	// tkill wants its wait for core 0 to end
+	interrupted: bool,
 	// set to 0 & woken when the thread ends, for pthread_join
 	clear_tid: usize,
 	// CPU time used so far in ns: the program's & the kernel's for it. mark is when it was last added to
@@ -63,17 +76,21 @@ struct Thread {
 }
 
 struct Sched {
-	threads: Vec<Thread>,
+	threads: Vec<Box<Thread>>,
 	cur: usize,
-	next_tid: usize,
+	// kernel stacks for new threads
+	stacks: Vec<usize>,
 }
 
-static mut SCHED: Option<Sched> = None;
+static mut SCHEDS: [Option<Sched>; cores::MAX] = [const { None }; cores::MAX];
+static NEXT_TID: AtomicUsize = AtomicUsize::new(2);
+// how many threads there are, on all cores
+static LIVE: AtomicUsize = AtomicUsize::new(1);
 
 #[allow(static_mut_refs)]
 fn sched() -> &'static mut Sched {
-	// SAFETY: one CPU & no interrupts; callers don't hold this across a switch
-	unsafe { SCHED.as_mut().unwrap() }
+	// SAFETY: only this core uses its own, with interrupts off; callers don't hold this across a switch
+	unsafe { SCHEDS[me()].as_mut().unwrap() }
 }
 
 global_asm!(
@@ -112,7 +129,7 @@ global_asm!(
 .section .text
 .global timer_entry
 timer_entry:
-	# halted in the kernel: only wake it
+	# the one for mail comes here too. Halted in the kernel: only wake it
 	cmpq $0, %gs:16
 	jne timer_idle
 	cld
@@ -200,30 +217,45 @@ unsafe fn fxrstor(fx: &Fx) {
 }
 
 pub fn init() {
-	let kstack = mem::alloc(KSTACK).expect("no memory for a kernel stack");
+	init_core(0, mem::alloc(KSTACK).expect("no memory for a kernel stack"));
+	let s = sched();
+	s.threads[0].tid = 1;
+	s.threads[0].state = State::Run;
+}
+
+// Sets up core id, which is on this kernel stack or will be. Its first thread is dead, as only core 0 has one to run
+pub fn init_core(id: usize, kstack: usize) {
 	unsafe {
-		CPU0.kstack_top = kstack + KSTACK;
-		sys::wrmsr(MSR_GS_BASE, &raw const CPU0 as u64);
-		SCHED = Some(Sched {
-			threads: alloc::vec![Thread {
-				tid: 1,
+		CPUS[id].id = id;
+		CPUS[id].kstack_top = kstack + KSTACK;
+		sys::wrmsr(MSR_GS_BASE, &raw const CPUS[id] as u64);
+		SCHEDS[id] = Some(Sched {
+			threads: alloc::vec![Box::new(Thread {
+				tid: 0,
 				kstack,
 				ksp: 0,
 				fs: 0,
 				fx: Box::new(Fx([0; 512])),
-				state: State::Run,
+				state: State::Dead,
 				until: u64::MAX,
 				timed_out: false,
+				interrupted: false,
 				clear_tid: 0,
 				user: 0,
 				sys: 0,
 				mark: time::mono_ns(),
-			}],
+			})],
 			cur: 0,
-			next_tid: 2,
+			stacks: Vec::new(),
 		});
 	}
 	crate::cpu::init(timer_entry as *const () as u64);
+}
+
+// What a core other than 0 does once it's set up: runs the threads it's sent
+pub fn run() -> ! {
+	schedule();
+	unreachable!()
 }
 
 pub fn tid() -> usize {
@@ -251,13 +283,76 @@ pub fn nap() {
 	let _ = wait(State::Sleep, time::mono_ns() + 10_000_000);
 }
 
-// Runs the next thread that can run, round robin, & comes back when this one is picked again.
-// The current thread's state says whether it can be: set it before calling
+// Whether this thread was interrupted since it was last asked
+pub fn interrupted() -> bool {
+	let s = sched();
+	core::mem::take(&mut s.threads[s.cur].interrupted)
+}
+
+// Notes that thread tid is interrupted, if it's on this core
+fn interrupt_here(tid: usize) -> bool {
+	let t = sched().threads.iter_mut().find(|t| t.tid == tid);
+	let found = t.is_some();
+	if let Some(t) = t {
+		t.interrupted = true;
+	}
+	found
+}
+
+// Interrupts thread tid. One that's on its way to another core can be missed, so waxhost does it again
+// until it has worked
+pub fn interrupt(tid: usize) {
+	if !interrupt_here(tid) {
+		for i in (0..all().len()).filter(|&i| i != me()) {
+			send(i, Mail::Interrupt(tid));
+		}
+	}
+}
+
+// Does what other cores have asked of this one
+fn read_mail() {
+	for m in cores::mail() {
+		match m {
+			Mail::Call(a) => unsafe { answer(a) },
+			Mail::Answer(tid) => {
+				if let Some(t) = sched().threads.iter_mut().find(|t| t.tid == tid && t.state == State::Asked) {
+					t.state = State::Run;
+				}
+			}
+			Mail::Thread(t) => sched().threads.push(t),
+			Mail::Wake(addr, n) => {
+				wake_here(addr, n);
+			}
+			Mail::Interrupt(tid) => {
+				interrupt_here(tid);
+			}
+			Mail::Free(a, b) => mem::free(a, b),
+		}
+	}
+}
+
+// Gives a thread that could run to a core with nothing to do. Not the one we're on, nor keep
+fn share(keep: usize) {
+	let s = sched();
+	let Some(i) = (0..s.threads.len()).find(|&i| i != s.cur && i != keep && s.threads[i].state == State::Run) else { return };
+	let idle = |c: &cores::Core| c.busy.compare_exchange(0, 1, SeqCst, SeqCst).is_ok();
+	// core 0 last, as others ask it for things
+	let Some(to) = (0..all().len()).rev().find(|&c| c != me() && idle(&all()[c])) else { return };
+	let t = s.threads.remove(i);
+	if i < s.cur {
+		s.cur -= 1;
+	}
+	send(to, Mail::Thread(t));
+}
+
+// Runs the next thread that can run, round robin, & comes back when this one is picked again,
+// maybe on another core. The current thread's state says whether it can be: set it before calling
 fn schedule() {
 	charge(false);
-	let s = sched();
-	let n = s.threads.len();
 	let next = loop {
+		read_mail();
+		let s = sched();
+		let n = s.threads.len();
 		let now = time::mono_ns();
 		let mut soonest = u64::MAX;
 		for t in s.threads.iter_mut() {
@@ -270,16 +365,18 @@ fn schedule() {
 				}
 			}
 		}
+		all()[me()].busy.store(s.threads.iter().filter(|t| t.state == State::Run).count(), SeqCst);
 		if let Some(i) = (1..=n).map(|k| (s.cur + k) % n).find(|&i| s.threads[i].state == State::Run) {
 			break i;
 		}
-		if soonest == u64::MAX {
-			kprintln!("waxos: every thread is waiting & none can wake");
-			crate::exit(1);
-		}
-		// nothing to run until a timer is up: wait for it
-		crate::cpu::idle(soonest - now);
+		// nothing to run until a timer is up or there's mail
+		cores::sleep((soonest != u64::MAX).then(|| soonest - now));
 	};
+	let s = sched();
+	let tid = s.threads[next].tid;
+	// with an idle core to take next, this thread can carry on
+	share(if s.threads[s.cur].state == State::Run { s.cur } else { next });
+	let next = s.threads.iter().position(|t| t.tid == tid).unwrap_or(s.cur);
 	// time spent waiting above is no one's
 	s.threads[next].mark = time::mono_ns();
 	if next != s.cur {
@@ -292,14 +389,14 @@ fn switch(next: usize) {
 	let s = sched();
 	let prev = s.cur;
 	unsafe {
-		let (p, q): (*mut Thread, *mut Thread) = (&raw mut s.threads[prev], &raw mut s.threads[next]);
+		let (p, q): (*mut Thread, *mut Thread) = (&raw mut *s.threads[prev], &raw mut *s.threads[next]);
 		fxsave(&mut (*p).fx);
 		(*p).fs = sys::rdmsr(MSR_FS_BASE);
 		sys::wrmsr(MSR_FS_BASE, (*q).fs);
 		fxrstor(&(*q).fx);
-		CPU0.kstack_top = (*q).kstack + KSTACK;
+		CPUS[me()].kstack_top = (*q).kstack + KSTACK;
 		s.cur = next;
-		// ksp is written as we leave, so a list that moves later doesn't matter
+		// ksp is written as we leave, before another core can be sent this thread
 		ctx_switch(&raw mut (*p).ksp, (*q).ksp);
 	}
 }
@@ -312,7 +409,11 @@ fn reap() {
 	while i < s.threads.len() {
 		if s.threads[i].state == State::Dead && s.threads[i].tid != cur_tid {
 			let t = s.threads.remove(i);
-			mem::free(t.kstack, t.kstack + KSTACK);
+			if s.stacks.len() < SPARE {
+				s.stacks.push(t.kstack);
+			} else {
+				send(0, Mail::Free(t.kstack, t.kstack + KSTACK));
+			}
 		} else {
 			i += 1;
 		}
@@ -334,7 +435,8 @@ unsafe fn ts(p: usize) -> u64 {
 	s.saturating_mul(1_000_000_000).saturating_add(ns)
 }
 
-fn wake(addr: usize, n: usize) -> usize {
+// Wakes up to n of this core's threads that wait on addr
+fn wake_here(addr: usize, n: usize) -> usize {
 	let mut woke = 0;
 	for t in sched().threads.iter_mut() {
 		if woke == n {
@@ -347,6 +449,74 @@ fn wake(addr: usize, n: usize) -> usize {
 		}
 	}
 	woke
+}
+
+// The count of waiters addr is in. Others may share it
+fn hash(addr: usize) -> usize {
+	(addr >> 2 ^ addr >> 8 ^ addr >> 14) % 64
+}
+
+// Wakes n threads that wait on addr, or some more: each core with waiters wakes up to what's left.
+// Futex users look again when woken, so more is fine. Gives how many were woken here, as the rest isn't known yet
+fn wake(addr: usize, n: usize) -> usize {
+	let woke = wake_here(addr, n);
+	if woke > 0 {
+		let s = sched();
+		share(s.cur);
+	}
+	if woke < n {
+		for (i, c) in all().iter().enumerate() {
+			if i != me() && c.waits[hash(addr)].load(SeqCst) > 0 {
+				send(i, Mail::Wake(addr, n - woke));
+			}
+		}
+	}
+	woke
+}
+
+// A syscall core 0 was asked for. It's on the kernel stack of the thread that waits for it
+pub struct Ask {
+	call: *mut sys::Call,
+	res: Option<Result<usize, isize>>,
+	core: usize,
+	tid: usize,
+	state: AtomicU32,
+}
+
+// Ask's states. The thread is looking at it; it has the answer; the thread waits for Mail::Answer
+const LOOKING: u32 = 0;
+const DONE: u32 = 1;
+const WAITING: u32 = 2;
+
+// Has core 0 try a call once
+pub fn ask(call: &mut sys::Call) -> Option<Result<usize, isize>> {
+	let mut a = Ask { call, res: None, core: me(), tid: tid(), state: AtomicU32::new(LOOKING) };
+	let p = &raw mut a;
+	// SAFETY: core 0 writes res, then DONE, & doesn't look at it again. We're here until then
+	unsafe {
+		send(0, Mail::Call(p));
+		let t = time::mono_ns();
+		while (*p).state.load(SeqCst) != DONE {
+			if time::mono_ns() - t < SPIN {
+				core::hint::spin_loop();
+			} else if (*p).state.compare_exchange(LOOKING, WAITING, SeqCst, SeqCst).is_ok() {
+				let _ = wait(State::Asked, u64::MAX);
+			}
+		}
+		(*p).res
+	}
+}
+
+unsafe fn answer(a: *const Ask) {
+	let a = a as *mut Ask;
+	unsafe {
+		(*a).res = sys::turn(&mut *(*a).call);
+		let (core, tid) = ((*a).core, (*a).tid);
+		// once it's DONE the thread can go on, & *a is gone
+		if (*a).state.swap(DONE, SeqCst) == WAITING {
+			send(core, Mail::Answer(tid));
+		}
+	}
 }
 
 // Waits on the current thread until woken or the time (mono_ns) is up
@@ -369,15 +539,15 @@ pub unsafe fn call(nr: usize, a: [usize; 6], regs: *const usize) -> Option<Resul
 			56 => clone(a, regs),
 			// exit ends this thread; the last one to end powers off
 			60 => {
-				let s = sched();
-				if s.threads.iter().filter(|t| t.state != State::Dead).count() == 1 {
+				if LIVE.fetch_sub(1, SeqCst) == 1 {
 					crate::exit(a[0] as i32);
 				}
+				let s = sched();
 				let t = &mut s.threads[s.cur];
 				let ct = t.clear_tid;
 				t.state = State::Dead;
 				if ct != 0 {
-					put(ct, 0u32);
+					(*(ct as *const AtomicU32)).store(0, SeqCst);
 					wake(ct, 1);
 				}
 				schedule();
@@ -435,32 +605,31 @@ unsafe fn futex(a: [usize; 6]) -> Result<usize, isize> {
 		match a[1] & 0x7f {
 			// wait: a[3] is a time from now. wait_bitset: a[3] is a time on the clock
 			0 | 9 => {
-				if get::<u32>(addr) != a[2] as u32 {
-					return Err(EAGAIN);
-				}
 				let until = match (a[3], a[1] & 0x7f) {
 					(0, _) => u64::MAX,
 					(p, 0) => time::mono_ns().saturating_add(ts(p)),
 					(p, _) if a[1] & CLOCK_REALTIME != 0 => ts(p).saturating_sub(time::unix_ns() - time::mono_ns()),
 					(p, _) => ts(p),
 				};
-				wait(State::Futex(addr), until)
+				// counted before looking at the value: whoever changes it after that sees the count & sends us a wake
+				let waits = &all()[me()].waits[hash(addr)];
+				waits.fetch_add(1, SeqCst);
+				let r = if (*(addr as *const AtomicU32)).load(SeqCst) == a[2] as u32 { wait(State::Futex(addr), until) } else { Err(EAGAIN) };
+				waits.fetch_sub(1, SeqCst);
+				r
 			}
-			1 | 10 => Ok(wake(addr, a[2])),
-			// requeue & cmp_requeue: wake a[2], move up to a[3] more to wait on a[4]
+			1 | 10 => {
+				// the program's write to addr is seen before we look at the counts
+				fence(SeqCst);
+				Ok(wake(addr, a[2]))
+			}
+			// requeue & cmp_requeue: those to move to a[4] are woken instead, & go on to wait there by themselves
 			3 | 4 => {
 				if a[1] & 0x7f == 4 && get::<u32>(addr) != a[5] as u32 {
 					return Err(EAGAIN);
 				}
-				let woke = wake(addr, a[2]);
-				let mut moved = 0;
-				for t in sched().threads.iter_mut() {
-					if moved < a[3] && t.state == State::Futex(addr) {
-						t.state = State::Futex(a[4]);
-						moved += 1;
-					}
-				}
-				Ok(woke + moved)
+				fence(SeqCst);
+				Ok(wake(addr, a[2].saturating_add(a[3])))
 			}
 			_ => Err(ENOSYS),
 		}
@@ -481,10 +650,12 @@ unsafe fn clone(a: [usize; 6], regs: *const usize) -> Result<usize, isize> {
 	if flags & 0xff != 0 && flags & 0xff != 17 {
 		return Err(EINVAL);
 	}
-	let kstack = mem::alloc(KSTACK).ok_or(ENOMEM)?;
-	let s = sched();
-	let tid = s.next_tid;
-	s.next_tid += 1;
+	let kstack = match sched().stacks.pop() {
+		Some(k) => k,
+		// mmap, for private memory of no file
+		None => sys::ask(9, [0, KSTACK, 3, 0x22, usize::MAX, 0])?,
+	};
+	let tid = NEXT_TID.fetch_add(1, SeqCst);
 	unsafe {
 		// the program's registers as the parent's, but clone gives 0 & the stack is the new one
 		let top = kstack + KSTACK;
@@ -505,7 +676,7 @@ unsafe fn clone(a: [usize; 6], regs: *const usize) -> Result<usize, isize> {
 		if flags & CLONE_CHILD_SETTID != 0 {
 			put(a[3], tid as u32);
 		}
-		s.threads.push(Thread {
+		let t = Box::new(Thread {
 			tid,
 			kstack,
 			ksp,
@@ -514,11 +685,21 @@ unsafe fn clone(a: [usize; 6], regs: *const usize) -> Result<usize, isize> {
 			state: State::Run,
 			until: u64::MAX,
 			timed_out: false,
+			interrupted: false,
 			clear_tid: if flags & CLONE_CHILD_CLEARTID != 0 { a[3] } else { 0 },
 			user: 0,
 			sys: 0,
 			mark: 0,
 		});
+		LIVE.fetch_add(1, SeqCst);
+		// to the core with the least to run. Core 0 counts as having one more, as others ask it for things
+		let (to, c) = all().iter().enumerate().rev().min_by_key(|(i, c)| c.busy.load(SeqCst) + (*i == 0) as usize).unwrap();
+		if to == me() {
+			sched().threads.push(t);
+		} else {
+			c.busy.fetch_add(1, SeqCst);
+			send(to, Mail::Thread(t));
+		}
 	}
 	Ok(tid)
 }

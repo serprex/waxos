@@ -5,7 +5,7 @@
 // one that can't be done yet is tried again when what it waits for changes
 import {
 	Fs, now, newPipe, random, bytes, text, DEV, FIFO, CHR, DIR, REG, LNK,
-	EBADF, ECHILD, EEXIST, EINVAL, EIO, EISDIR, ENOENT, ENOSPC, ENOTDIR, ENOTSUP, EPERM, EPIPE, ERANGE, ESPIPE,
+	EBADF, ECHILD, EEXIST, EINTR, EINVAL, EIO, EISDIR, ENOENT, ENOSPC, ENOTDIR, ENOTSUP, EPERM, EPIPE, ERANGE, ESPIPE, ESRCH,
 } from './fs.js';
 
 // spawn's fds are less than this
@@ -15,12 +15,22 @@ const PIPE_SIZE = 64 << 10;
 // how much data a call can give
 export const DATA = 1 << 20;
 const HEAD = 32;
-// The shared memory's parts. ctl is i32s: state, errno, length of data & whether the call waited
-export const views = (mem) => ({ ctl: new Int32Array(mem, 0, 4), val: new Float64Array(mem, 16, 1), data: new Uint8Array(mem, HEAD) });
+// The shared memory's parts. ctl is i32s: state, errno, length of data & whether the call waited. sig is 1 when
+// there's a caught signal to take
+export const views = (mem) => ({ ctl: new Int32Array(mem, 0, 4), val: new Float64Array(mem, 16, 1), sig: new Int32Array(mem, 24, 1), data: new Uint8Array(mem, HEAD) });
 // what files can take up in all, as df shows it
 const DISK = 1 << 30;
 // idle workers kept ready, as starting one takes a while
 const IDLE = 3;
+
+// Signals, with Linux's numbers. As masks, signal n is bit n: those that stop a process, & those that
+// do nothing if they aren't caught
+const INT = 2;
+const KILL = 9;
+const CONT = 18;
+const STOP = 19;
+const STOPS = (1 << STOP) | (1 << 20) | (1 << 21) | (1 << 22);
+const NOTHING = (1 << 17) | (1 << CONT) | (1 << 23) | (1 << 28);
 
 // thrown by a call that has to wait
 const WAIT = Symbol('wait');
@@ -83,13 +93,14 @@ export class Kernel {
 		this.wake(this.outWait);
 	}
 
-	// ^C: stops all but the first process. There are no signals, so if the shell then doesn't
-	// ask for input soon, it's in a loop, & is started again
+	// ^C: sends INT to all. When the first process doesn't deal with it, that one isn't ended, as there'd
+	// be nothing left. If it then doesn't ask for input soon, it's in a loop, & is started again
 	interrupt() {
 		const sh = this.procs.get(1);
 		if (!sh) return;
 		this.input = [];
-		this.stopAll();
+		for (const p of [...this.procs.values()]) if (p !== sh || (sh.caught | sh.ignored) & (1 << INT)) this.signal(p, INT);
+		if ((sh.caught | sh.ignored) & (1 << INT)) return;
 		clearTimeout(this.restart);
 		this.restart = setTimeout(() => {
 			if (this.procs.get(1) !== sh || this.ttyWait.has(sh)) return;
@@ -106,8 +117,11 @@ export class Kernel {
 	}
 
 	stop(p, status) {
-		p.w.kill();
-		p.w = null;
+		if (p.w) {
+			p.w.kill();
+			// it may have sent more
+			p.w.p = p.w = null;
+		}
 		this.exited(p, status, [0, 0]);
 	}
 
@@ -117,6 +131,10 @@ export class Kernel {
 		const on = (m) => {
 			const p = w.p;
 			if (!p) return;
+			if (p.stopped) {
+				p.resume = () => on(m);
+				return;
+			}
 			if (m.op === 'exit') {
 				w.p = p.w = null;
 				if (this.idle.length < IDLE) this.idle.push(w);
@@ -126,6 +144,8 @@ export class Kernel {
 			}
 			p.call = m;
 			p.st = null;
+			p.cpu = m.cpu;
+			p.busy = false;
 			w.ctl[3] = 0;
 			this.call(p);
 		};
@@ -143,6 +163,10 @@ export class Kernel {
 
 	// Runs a process's call, or tries it again
 	call(p) {
+		if (p.stopped) {
+			p.resume = () => this.call(p);
+			return;
+		}
 		let e = 0;
 		let r;
 		try {
@@ -152,6 +176,18 @@ export class Kernel {
 			if (typeof x !== 'number') console.error(x);
 			e = typeof x === 'number' ? x : EIO;
 		}
+		this.answer(p, e, r);
+	}
+
+	answer(p, e, r) {
+		// it may have ended itself
+		if (!p.w) return;
+		if (p.stopped) {
+			p.resume = () => this.answer(p, e, r);
+			return;
+		}
+		p.busy = true;
+		p.since = performance.now();
 		const { ctl, val, data } = p.w;
 		ctl[1] = e;
 		ctl[2] = 0;
@@ -166,6 +202,7 @@ export class Kernel {
 	// Makes p's call wait until wake(q) for one of the queues qs, or until ms went by
 	wait(p, qs, ms = Infinity) {
 		p.w.ctl[3] = 1;
+		p.waits = true;
 		p.on = qs;
 		for (const q of qs) q.add(p);
 		// a longer time than setTimeout takes is waited for in parts
@@ -175,6 +212,7 @@ export class Kernel {
 
 	unwait(p) {
 		for (const q of p.on) q.delete(p);
+		p.waits = false;
 		p.on = [];
 		clearTimeout(p.timer);
 	}
@@ -235,7 +273,11 @@ export class Kernel {
 	// Starts a process. files has what's open at each of its fds
 	spawn(parent, args, env, cwd, umask, files) {
 		const { why, status, ...prog } = this.load(args, cwd);
-		const p = { pid: this.npid++, parent, args: prog.args, env, cwd, umask, fds: [], live: new Set(), done: new Map(), kids: [0, 0], waits: new Set(), on: [], w: null };
+		const p = { pid: this.npid++, parent, args: prog.args, env, cwd, umask, fds: [], live: new Set(), done: new Map(), kids: [0, 0], ended: new Set(), on: [], w: null };
+		// signals: masks of those it ignores, as its parent does, catches & has to deal with
+		Object.assign(p, { ignored: parent?.ignored ?? 0, caught: 0, pending: 0, stopped: false, resume: null });
+		// for proc: when it started, its CPU time in ns at its last call, & whether it has run since then
+		Object.assign(p, { start: now(), cpu: 0, busy: true, since: performance.now() });
 		this.setFds(p, files);
 		this.procs.set(p.pid, p);
 		parent?.live.add(p.pid);
@@ -247,6 +289,7 @@ export class Kernel {
 		}
 		p.w = this.idle.shift() ?? this.worker();
 		p.w.p = p;
+		p.w.sig[0] = 0;
 		// the next command won't have to wait for a worker to start
 		if (!this.idle.length) this.idle.push(this.worker());
 		p.w.post({ ...prog, env, pid: p.pid });
@@ -266,7 +309,7 @@ export class Kernel {
 			this.host.exit(status);
 		} else if (!par.gone) {
 			par.done.set(p.pid, [status, t[0] + p.kids[0], t[1] + p.kids[1]]);
-			this.wake(par.waits);
+			this.wake(par.ended);
 		}
 	}
 
@@ -480,7 +523,7 @@ export class Kernel {
 				if (type < 3) r = this.ready(p, id, type === 2, on);
 				else if (id < 0 ? !p.done.size : !p.done.has(id)) {
 					if (id < 0 ? !p.live.size : !p.live.has(id)) throw ECHILD;
-					on.push(p.waits);
+					on.push(p.ended);
 					r = null;
 				}
 				if (r) out.push(i, 0, ...r);
@@ -805,6 +848,8 @@ export class Kernel {
 		const { why, status, ...prog } = this.load(args, p.cwd);
 		p.args = prog.args;
 		p.env = env ?? p.env;
+		p.caught = 0;
+		p.w.sig[0] = 0;
 		if (why) {
 			this.say(p, why + '\n');
 			return status;
@@ -826,7 +871,116 @@ export class Kernel {
 		}
 		if (pid < 0 ? !p.live.size : !p.live.has(pid)) throw ECHILD;
 		if (nohang) return new Uint8Array(8);
-		this.wait(p, [p.waits]);
+		this.wait(p, [p.ended]);
+	}
+
+	// ---- signals
+
+	// Sends signal n to p
+	signal(p, n) {
+		const b = 1 << n;
+		if (n === CONT) p.pending &= ~STOPS;
+		else if (b & STOPS) p.pending &= ~(1 << CONT);
+		if (p.ignored & b || (b & NOTHING && !(p.caught & b))) {
+			if (n === CONT) this.go(p);
+			return;
+		}
+		p.pending |= b;
+		if (n === CONT) this.go(p);
+		else this.act(p);
+	}
+
+	// Has a stopped process go on
+	go(p) {
+		p.stopped = false;
+		this.act(p);
+		// what it did while it was stopped waited for this
+		const f = p.resume;
+		p.resume = null;
+		if (p.w) f?.();
+	}
+
+	// Does what the signals that came to p do. Caught ones wait for sigtake, & end the call it waits in
+	act(p) {
+		if (!this.procs.has(p.pid)) return;
+		if (p.pending & (1 << KILL)) return this.stop(p, 128 + KILL);
+		if (p.pending & STOPS & ~p.caught) {
+			p.pending &= ~STOPS | p.caught;
+			p.stopped = true;
+		}
+		if (p.stopped) return;
+		const end = p.pending & ~p.caught;
+		if (end) return this.stop(p, 128 + 31 - Math.clz32(end & -end));
+		if (!p.pending || !p.w) return;
+		Atomics.store(p.w.sig, 0, 1);
+		// what's shown on the console isn't cut short
+		if (!p.waits || p.on.includes(this.outWait)) return;
+		this.unwait(p);
+		// part of a write may be done
+		if (p.call.op === 'write' && p.st) this.answer(p, 0, p.st);
+		else this.answer(p, EINTR);
+	}
+
+	// Whether p is the one with pid top or one it started, or one those started, while the ones between still run
+	under(p, top) {
+		while (p && !p.gone && p.pid > top) p = p.parent;
+		return p?.pid === top && !p.gone;
+	}
+
+	// as kill in wasi.rs
+	sys_kill(p, pid, n) {
+		if (n < 0 || n > 31) throw EINVAL;
+		const to = [...this.procs.values()].filter((o) => (pid === -1 ? o.pid !== 1 && o !== p : pid > 0 ? o.pid === pid : this.under(o, pid ? -pid : p.pid)));
+		if (!to.length) throw ESRCH;
+		if (n) for (const o of to) if (!o.gone) this.signal(o, n);
+	}
+
+	// Sets what signal n does: 0 the default, 1 nothing, 2 it's caught. Gives what it did, or -1
+	sys_signal(p, n, how) {
+		if (n < 1 || n > 31 || how < 0 || how > 2) return -1;
+		const b = 1 << n;
+		const old = p.ignored & b ? 1 : p.caught & b ? 2 : 0;
+		if (n === KILL || n === STOP) return old;
+		p.ignored = how === 1 ? p.ignored | b : p.ignored & ~b;
+		p.caught = how === 2 ? p.caught | b : p.caught & ~b;
+		if (how === 1 || (!how && b & NOTHING)) p.pending &= ~b;
+		this.act(p);
+		return old;
+	}
+
+	// the next caught signal that came, or 0
+	sys_sigtake(p) {
+		const got = p.pending & p.caught;
+		const b = got & -got;
+		p.pending &= ~b;
+		if (!(p.pending & p.caught)) p.w.sig[0] = 0;
+		return b && 31 - Math.clz32(b);
+	}
+
+	ppid(p) {
+		return p.parent ? (p.parent.gone ? 1 : p.parent.pid) : 0;
+	}
+
+	sys_getppid(p) {
+		return this.ppid(p);
+	}
+
+	sys_title(p, args) {
+		p.args = args;
+	}
+
+	// as proc in wasi.rs. There's no way to see how much memory a worker has
+	sys_proc(p, pid) {
+		const o = [...this.procs.values()].filter((o) => o.pid >= pid).sort((a, b) => a.pid - b.pid)[0];
+		if (!o) throw ESRCH;
+		const args = bytes(o.args.map((a) => a + '\0').join(''));
+		const state = o.stopped ? 'T' : o.busy || o === p ? 'R' : 'S';
+		const cpu = o.cpu + (o.busy ? (performance.now() - o.since) * 1e6 : 0);
+		const b = new Uint8Array(40 + args.length);
+		b.set(new Uint8Array(new Uint32Array([o.pid, this.ppid(o), state.charCodeAt(0), args.length]).buffer));
+		b.set(u64s(o.start, Math.round(cpu), 0), 16);
+		b.set(args, 40);
+		return b.subarray(0, DATA);
 	}
 
 	// the CPU times of the commands p waited for

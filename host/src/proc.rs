@@ -1,5 +1,5 @@
 // Processes: each command runs on a thread of its own, with its own fds.
-// In waxos those are the kernel's threads; with one CPU they take turns.
+// In waxos those are the kernel's threads, which it spreads over the cores.
 // A pipe joins one command's stdout to the next one's stdin, all inside waxhost.
 // The shell is a wasm program, wash: it starts commands with waxos.spawn, see wasi.rs
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -9,9 +9,9 @@ use std::io::{IsTerminal, Read, Write};
 use std::mem::ManuallyDrop;
 use std::os::fd::FromRawFd;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicI32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 
 // how much a pipe holds before its writer waits
 pub const PIPE_SIZE: usize = 64 << 10;
@@ -71,6 +71,7 @@ impl Watch {
 	}
 	// None waits as long as it takes
 	pub fn wait(&self, most: Option<std::time::Duration>) {
+		let _s = Asleep::new();
 		let g = CHANGED.0.lock().unwrap();
 		let same = |_: &mut ()| CHANGES.load(Ordering::SeqCst) == self.0;
 		match most {
@@ -97,6 +98,23 @@ struct PipeState {
 struct Pipe {
 	s: Mutex<PipeState>,
 	cv: Condvar,
+}
+
+impl Pipe {
+	// Waits for a change, or gives an error when this command gets a signal
+	fn wait<'a>(self: &'a Arc<Pipe>, s: MutexGuard<'a, PipeState>) -> std::io::Result<MutexGuard<'a, PipeState>> {
+		let Some(me) = me() else { return Ok(self.cv.wait(s).unwrap()) };
+		me.on.lock().unwrap().pipe = Some(self.clone());
+		// looked at after pipe is set: a signal that comes later than this sees it, & wakes us
+		let r = if me.interrupted() {
+			Err(std::io::ErrorKind::Interrupted.into())
+		} else {
+			let _s = Asleep::new();
+			Ok(self.cv.wait(s).unwrap())
+		};
+		me.on.lock().unwrap().pipe = None;
+		r
+	}
 }
 
 // One end of a pipe. Copies count as more readers or writers; when the last writer
@@ -149,7 +167,7 @@ impl End {
 	pub fn read(&self, b: &mut [u8]) -> std::io::Result<usize> {
 		let mut s = self.p.s.lock().unwrap();
 		while s.buf.is_empty() && s.writers > 0 {
-			s = self.p.cv.wait(s).unwrap();
+			s = self.p.wait(s)?;
 		}
 		let n = b.len().min(s.buf.len());
 		for (d, c) in b.iter_mut().zip(s.buf.drain(..n)) {
@@ -165,7 +183,9 @@ impl End {
 		let (n, gone) = if self.write { (PIPE_SIZE.saturating_sub(s.buf.len()), s.readers == 0) } else { (s.buf.len(), s.writers == 0) };
 		(n > 0 || gone).then_some((n, gone))
 	}
-	pub fn write(&self, mut b: &[u8]) -> std::io::Result<()> {
+	// Gives less than b's length when a signal came after that many
+	pub fn write(&self, mut b: &[u8]) -> std::io::Result<usize> {
+		let all = b.len();
 		let mut s = self.p.s.lock().unwrap();
 		while !b.is_empty() {
 			if s.readers == 0 {
@@ -173,7 +193,11 @@ impl End {
 			}
 			let room = PIPE_SIZE.saturating_sub(s.buf.len());
 			if room == 0 {
-				s = self.p.cv.wait(s).unwrap();
+				s = match self.p.wait(s) {
+					Ok(s) => s,
+					Err(e) if b.len() == all => return Err(e),
+					Err(_) => break,
+				};
 				continue;
 			}
 			let n = room.min(b.len());
@@ -182,7 +206,7 @@ impl End {
 			self.p.cv.notify_all();
 			changed();
 		}
-		Ok(())
+		Ok(all - b.len())
 	}
 }
 
@@ -193,7 +217,7 @@ pub fn all(b: &[u8], mut f: impl FnMut(&[u8], usize) -> std::io::Result<usize>) 
 		match f(&b[done..], done) {
 			Ok(0) => break,
 			Ok(k) => done += k,
-			Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+			Err(e) if e.kind() == std::io::ErrorKind::Interrupted && !me().is_some_and(|m| m.interrupted()) => {}
 			Err(e) if done == 0 => return Err(e),
 			Err(_) => break,
 		}
@@ -234,6 +258,7 @@ impl Fd {
 		Some(match self {
 			Fd::Std(0) => {
 				flush();
+				let _s = Asleep::new();
 				// what std's stdin reads ahead, poll can't see
 				(&*std_file(0)).read(b)
 			}
@@ -247,7 +272,7 @@ impl Fd {
 		Some(match self {
 			Fd::Std(1) => std::io::stdout().write_all(b).map(|_| b.len()),
 			Fd::Std(2) => std::io::stderr().write_all(b).map(|_| b.len()),
-			Fd::PipeW(p) => p.write(b).map(|_| b.len()),
+			Fd::PipeW(p) => p.write(b),
 			Fd::File(f) => {
 				let mut f = f.lock().unwrap();
 				all(b, |b, _| f.write(b))
@@ -297,7 +322,7 @@ impl Kids {
 pub struct Ctx {
 	pub env: Vec<OsString>,
 	pub cwd: PathBuf,
-	pub pid: i32,
+	pub entry: Entry,
 	pub umask: u32,
 	pub fds: Vec<Option<Fd>>,
 	// none, unless it takes another's place with exec
@@ -307,7 +332,7 @@ pub struct Ctx {
 impl Ctx {
 	// The first command has waxhost's own, & pid 1
 	pub fn first() -> Ctx {
-		Ctx {
+		let c = Ctx {
 			env: std::env::vars_os()
 				.map(|(mut k, v)| {
 					k.push("=");
@@ -316,21 +341,384 @@ impl Ctx {
 				})
 				.collect(),
 			cwd: std::env::current_dir().unwrap_or_else(|_| "/".into()),
-			pid: 1,
+			entry: Entry::new(None),
 			// waxhost's own is made 0, as each command has one & applies it itself
 			// SAFETY: umask only swaps a number
 			umask: unsafe { libc::umask(0) } as u32,
 			fds: (0..3).map(|n| Some(Fd::Std(n))).collect(),
 			kids: Kids::new(),
+		};
+		c.entry.here();
+		c
+	}
+}
+
+// Signals, with Linux's numbers. In the masks below, signal n is bit n
+pub const NSIG: i32 = 32;
+const INT: i32 = 2;
+const QUIT: i32 = 3;
+const KILL: i32 = 9;
+const CONT: i32 = 18;
+const STOP: i32 = 19;
+// what each does when it's not caught or ignored: STOP, TSTP, TTIN & TTOU stop the command, CHLD, CONT, URG & WINCH
+// do nothing more, & the rest end it
+const STOPS: u32 = 1 << STOP | 1 << 20 | 1 << 21 | 1 << 22;
+const NOTHING: u32 = 1 << 17 | 1 << CONT | 1 << 23 | 1 << 28;
+
+// What a command's thread waits on, for signals to wake it
+#[derive(Default)]
+struct On {
+	// a pthread_t
+	thread: Option<usize>,
+	pipe: Option<Arc<Pipe>>,
+}
+
+// A command that's running, for others to look at & signal
+pub struct Proc {
+	pub pid: i32,
+	// 1 once the parent has ended
+	pub ppid: AtomicI32,
+	// when it started, in ns since 1970
+	pub start: u64,
+	pub args: Mutex<Vec<OsString>>,
+	// signals that came & weren't dealt with, & what's done with those that come
+	pending: AtomicU32,
+	ignored: AtomicU32,
+	caught: AtomicU32,
+	stopped: AtomicBool,
+	asleep: AtomicBool,
+	// how often it has looked for signals
+	looks: AtomicU64,
+	// CPU time in ns, as of its last look or wait
+	cpu: AtomicU64,
+	// bytes its memories hold
+	pub size: AtomicUsize,
+	on: Mutex<On>,
+}
+
+static PROCS: Mutex<BTreeMap<i32, Arc<Proc>>> = Mutex::new(BTreeMap::new());
+
+thread_local! {
+	// the command this thread runs
+	static ME: std::cell::RefCell<Option<Arc<Proc>>> = const { std::cell::RefCell::new(None) };
+}
+
+fn me() -> Option<Arc<Proc>> {
+	ME.with_borrow(|m| m.clone())
+}
+
+// A command's place in the table, which goes when this does
+pub struct Entry(pub Arc<Proc>);
+
+impl Entry {
+	// It ignores what its parent does. The first command gets pid 1
+	pub fn new(parent: Option<&Proc>) -> Entry {
+		static NEXT: AtomicI32 = AtomicI32::new(1);
+		let p = Arc::new(Proc {
+			pid: NEXT.fetch_add(1, Ordering::Relaxed),
+			ppid: AtomicI32::new(parent.map_or(0, |p| p.pid)),
+			start: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64),
+			args: Mutex::default(),
+			pending: AtomicU32::new(0),
+			ignored: AtomicU32::new(parent.map_or(0, |p| p.ignored.load(Ordering::SeqCst))),
+			caught: AtomicU32::new(0),
+			stopped: AtomicBool::new(false),
+			asleep: AtomicBool::new(false),
+			looks: AtomicU64::new(0),
+			cpu: AtomicU64::new(0),
+			size: AtomicUsize::new(0),
+			on: Mutex::default(),
+		});
+		PROCS.lock().unwrap().insert(p.pid, p.clone());
+		Entry(p)
+	}
+	// The command runs on this thread
+	fn here(&self) {
+		// SAFETY: it only gives this thread's handle
+		self.0.on.lock().unwrap().thread = Some(unsafe { libc::pthread_self() } as usize);
+		ME.set(Some(self.0.clone()));
+	}
+}
+
+impl Drop for Entry {
+	fn drop(&mut self) {
+		let pid = self.0.pid;
+		let mut t = PROCS.lock().unwrap();
+		t.remove(&pid);
+		for p in t.values() {
+			let _ = p.ppid.compare_exchange(pid, 1, Ordering::SeqCst, Ordering::SeqCst);
+		}
+		drop(t);
+		// the thread may end after this, so it can't be signalled any more
+		*self.0.on.lock().unwrap() = On::default();
+		// one that couldn't start goes on its parent's thread
+		if me().is_some_and(|m| m.pid == pid) {
+			ME.set(None);
 		}
 	}
 }
 
-static NEXT_PID: AtomicI32 = AtomicI32::new(2);
+// Notes that this command waits, while it's held
+pub struct Asleep(Option<Arc<Proc>>);
 
-// A new process id, for waxos.spawn
-pub fn next_pid() -> i32 {
-	NEXT_PID.fetch_add(1, Ordering::Relaxed)
+impl Asleep {
+	pub fn new() -> Asleep {
+		let p = me();
+		if let Some(p) = &p {
+			p.count();
+			p.asleep.store(true, Ordering::SeqCst);
+		}
+		Asleep(p)
+	}
+}
+
+impl Drop for Asleep {
+	fn drop(&mut self) {
+		if let Some(p) = &self.0 {
+			p.asleep.store(false, Ordering::SeqCst);
+		}
+	}
+}
+
+// Sends no signal, but has the thread's wait in the kernel end early
+fn interrupt(t: usize) {
+	extern "C" fn nothing(_: libc::c_int) {}
+	static SET: std::sync::Once = std::sync::Once::new();
+	// SAFETY: the handler does nothing, & without SA_RESTART it ends the wait. The caller knows the thread hasn't ended
+	unsafe {
+		SET.call_once(|| {
+			let mut a: libc::sigaction = std::mem::zeroed();
+			a.sa_sigaction = nothing as extern "C" fn(libc::c_int) as libc::sighandler_t;
+			libc::sigaction(libc::SIGUSR1, &a, std::ptr::null_mut());
+		});
+		libc::pthread_kill(t as libc::pthread_t, libc::SIGUSR1);
+	}
+}
+
+impl Proc {
+	// Notes the CPU time used so far. Only from its own thread
+	fn count(&self) {
+		let (t, _) = times();
+		self.cpu.store(t[0] + t[1], Ordering::Relaxed);
+	}
+
+	// Whether there's a signal to deal with, so a wait should end
+	pub fn interrupted(&self) -> bool {
+		self.pending.load(Ordering::SeqCst) != 0
+	}
+
+	// Does what the signals that came do, stopping here if one says so. Gives the one that ends the
+	// command, if any. Caught ones stay until take. Only from its own thread
+	pub fn look(&self) -> Option<i32> {
+		self.looks.fetch_add(1, Ordering::SeqCst);
+		loop {
+			let p = self.pending.load(Ordering::SeqCst);
+			if p & 1 << KILL != 0 {
+				return Some(KILL);
+			}
+			let p = p & !self.caught.load(Ordering::SeqCst);
+			if p & STOPS != 0 {
+				self.stopped.store(true, Ordering::SeqCst);
+				self.pending.fetch_and(!STOPS | self.caught.load(Ordering::SeqCst), Ordering::SeqCst);
+			}
+			let watch = Watch::new();
+			if self.stopped.load(Ordering::SeqCst) {
+				if self.pending.load(Ordering::SeqCst) & 1 << KILL == 0 {
+					watch.wait(None);
+				}
+				continue;
+			}
+			let p = p & !STOPS;
+			return (p != 0).then(|| p.trailing_zeros() as i32);
+		}
+	}
+
+	// The next caught signal that came, or 0
+	pub fn take(&self) -> i32 {
+		let p = self.pending.load(Ordering::SeqCst) & self.caught.load(Ordering::SeqCst);
+		if p == 0 {
+			return 0;
+		}
+		let n = p.trailing_zeros();
+		self.pending.fetch_and(!(1 << n), Ordering::SeqCst);
+		n as i32
+	}
+
+	// What's done with signal n from now on: 0 what it does by default, 1 nothing, 2 it's caught. Gives what was
+	pub fn set(&self, n: i32, how: i32) -> i32 {
+		let b = 1 << n;
+		let old = if self.ignored.load(Ordering::SeqCst) & b != 0 {
+			1
+		} else if self.caught.load(Ordering::SeqCst) & b != 0 {
+			2
+		} else {
+			0
+		};
+		if n != KILL && n != STOP {
+			let put = |m: &AtomicU32, on: bool| if on { m.fetch_or(b, Ordering::SeqCst) } else { m.fetch_and(!b, Ordering::SeqCst) };
+			put(&self.ignored, how == 1);
+			put(&self.caught, how == 2);
+			if how == 1 || how == 0 && NOTHING & b != 0 {
+				self.pending.fetch_and(!b, Ordering::SeqCst);
+			}
+		}
+		old
+	}
+
+	// The program is replaced by exec: what it caught isn't any more
+	pub fn uncatch(&self) {
+		self.caught.store(0, Ordering::SeqCst);
+	}
+
+	// Has the command look for signals, wherever it is: in wasm, or waiting for a pipe, a command, a time or
+	// the kernel. It may just be about to wait, so it's told again until it has looked. One that's
+	// in our own code for longer, as when compiling, does so once it's done
+	fn nudge(&self) {
+		let was = self.looks.load(Ordering::SeqCst);
+		for i in 0..20 {
+			crate::tick();
+			changed();
+			let pipe = {
+				let on = self.on.lock().unwrap();
+				if let Some(t) = on.thread {
+					interrupt(t);
+				}
+				on.pipe.clone()
+			};
+			if let Some(p) = pipe {
+				let _s = p.s.lock().unwrap();
+				p.cv.notify_all();
+			}
+			if self.await_look(was, 50 << i.min(5)) {
+				return;
+			}
+		}
+	}
+
+	// Waits up to us for a look since was. True also when the command has ended or is stopped
+	fn await_look(&self, was: u64, us: u64) -> bool {
+		let t = std::time::Instant::now();
+		loop {
+			if self.looks.load(Ordering::SeqCst) != was || self.stopped.load(Ordering::SeqCst) || self.on.lock().unwrap().thread.is_none() {
+				return true;
+			}
+			if t.elapsed().as_micros() as u64 >= us {
+				return false;
+			}
+			std::thread::yield_now();
+		}
+	}
+
+	// Sends signal n
+	fn signal(&self, n: i32) {
+		let b = 1 << n;
+		if n == CONT {
+			self.pending.fetch_and(!STOPS, Ordering::SeqCst);
+			self.stopped.store(false, Ordering::SeqCst);
+			changed();
+		} else if STOPS & b != 0 {
+			self.pending.fetch_and(!(1 << CONT), Ordering::SeqCst);
+		}
+		let caught = self.caught.load(Ordering::SeqCst) & b != 0;
+		if self.ignored.load(Ordering::SeqCst) & b != 0 || NOTHING & b != 0 && !caught {
+			return;
+		}
+		self.pending.fetch_or(b, Ordering::SeqCst);
+		if n == KILL {
+			// a stopped command waits for a change
+			changed();
+		}
+		// our own is looked for when the call to send it ends
+		if me().is_none_or(|m| m.pid != self.pid) {
+			self.nudge();
+		}
+	}
+
+	// R running, S waiting or T stopped, & its CPU time
+	pub fn state(&self) -> (u8, u64) {
+		let busy = if me().is_some_and(|m| m.pid == self.pid) {
+			self.count();
+			true
+		} else if self.stopped.load(Ordering::SeqCst) || self.asleep.load(Ordering::SeqCst) {
+			false
+		} else {
+			// it notes its time when it looks
+			let was = self.looks.load(Ordering::SeqCst);
+			crate::tick();
+			self.await_look(was, 2000)
+		};
+		let c = if self.stopped.load(Ordering::SeqCst) { b'T' } else if busy { b'R' } else { b'S' };
+		(c, self.cpu.load(Ordering::Relaxed))
+	}
+}
+
+// Called in each running command after a tick. Gives the signal that ends it, if any
+pub fn ticked() -> Option<i32> {
+	let p = me()?;
+	p.count();
+	p.look()
+}
+
+// The first command with this pid or a higher one
+pub fn after(pid: i32) -> Option<Arc<Proc>> {
+	PROCS.lock().unwrap().range(pid..).next().map(|(_, p)| p.clone())
+}
+
+// Whether p is top or one it started, or one those started, while the ones between still run
+fn under(t: &BTreeMap<i32, Arc<Proc>>, p: &Proc, top: i32) -> bool {
+	let mut at = p.pid;
+	while at > top {
+		let Some(p) = t.get(&at) else { return false };
+		at = p.ppid.load(Ordering::SeqCst);
+	}
+	at == top
+}
+
+// Sends signal n, or with 0 only looks whether it could be. pid 0 is from & all it started, -1 all
+// but from & the first, & other negative ones are -pid & all it started. False when there's none
+pub fn kill(from: &Proc, pid: i32, n: i32) -> bool {
+	let to: Vec<Arc<Proc>> = {
+		let t = PROCS.lock().unwrap();
+		let want = |p: &Proc| match pid {
+			-1 => p.pid != 1 && p.pid != from.pid,
+			0 => under(&t, p, from.pid),
+			_ if pid < 0 => pid != i32::MIN && under(&t, p, -pid),
+			_ => p.pid == pid,
+		};
+		// parents first, so a shell doesn't go on with its next command
+		t.values().filter(|p| want(p)).cloned().collect()
+	};
+	if n != 0 {
+		for p in &to {
+			p.signal(n);
+		}
+	}
+	!to.is_empty()
+}
+
+// Has ^C & ^\ on the terminal signal all commands. A shell has those it runs in the background ignore them.
+// Called before there are other threads, as they're to leave these signals to the one made here
+pub fn keys() {
+	// SAFETY: set is made by sigemptyset
+	unsafe {
+		let mut set: libc::sigset_t = std::mem::zeroed();
+		libc::sigemptyset(&mut set);
+		libc::sigaddset(&mut set, INT);
+		libc::sigaddset(&mut set, QUIT);
+		libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
+		let _ = std::thread::Builder::new().stack_size(64 << 10).spawn(move || {
+			loop {
+				let mut n = 0;
+				if libc::sigwait(&set, &mut n) != 0 {
+					return;
+				}
+				let all: Vec<_> = PROCS.lock().unwrap().values().cloned().collect();
+				for p in all {
+					p.signal(n);
+				}
+			}
+		});
+	}
 }
 
 // User & system CPU time, in ns
@@ -378,6 +766,7 @@ pub fn spawn(words: Vec<OsString>, cx: Ctx, done: impl FnOnce(i32, Times) + Send
 	let mut job: Job = Box::new(move || {
 		KIDS.set([0; 2]);
 		BEFORE.set(thread_times());
+		cx.entry.here();
 		let code = crate::command(words, cx);
 		let (t, k) = times();
 		Box::new(move || done(code, [t[0] + k[0], t[1] + k[1]]))

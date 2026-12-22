@@ -74,7 +74,8 @@ pub fn hz() -> u64 {
 
 // Nanoseconds since boot
 pub fn mono_ns() -> u64 {
-	let t = rdtsc() - unsafe { TSC0 };
+	// another core's count can be a little behind
+	let t = rdtsc().saturating_sub(unsafe { TSC0 });
 	(t as u128 * 1_000_000_000 / hz() as u128) as u64
 }
 

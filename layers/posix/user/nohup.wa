@@ -1,0 +1,70 @@
+# nohup utility [arg ..]: runs utility with SIGHUP ignored. When its stdout would be the terminal it's appended to
+# nohup.out here, or in $HOME when that can't be opened, & a stderr on the terminal goes where stdout does.
+# Status: the utility's, 126 can't run it, 127 not found or our own error
+include "../lib/io.wa"
+include "../../base/signal.wa"
+
+import func exec "waxos" "exec" argv:i32 len:i32 env:i32 envlen:i32 fds:i32 n:i32 -> i32
+import func umask "waxos" "umask" mask:i32 -> i32
+
+data spec "\0"
+data notfound ": not found\0"
+data m_out "nohup.out\0"
+data m_home "HOME=\0"
+data m_to "output goes to \0"
+# pairs of its fd & ours, for exec
+reserve FDS 16
+
+func isatty fd:i32 -> i32
+	fd NUMBUF fd_fdstat_get if 0 return end
+	NUMBUF i32.load8_u 2 i32.eq
+end
+
+# opens the file at p to append. New ones are only ours to read & write. -1 when it can't be
+func append p:i32 -> i32
+	local old:i32 e:i32
+	127 umask =old
+	CWD 1 p p strlen 1 i64.const 64 i64.const 0 1 8 path_open =e
+	old umask drop
+	e if -1 return end
+	8 i32.load
+end
+
+func main
+	local fd:i32 p:i32 h:i32 n:i32 last:i32 e:i32
+	init
+	while spec getopt -1 i32.ne do end
+	optind argc i32.ge_s if m_missing 0 127 die end
+	1 =fd
+	1 isatty if
+		m_out =p
+		p append =fd
+		fd -1 i32.eq if
+			m_home getenv :=h
+			if
+				h strlen =n
+				n 11 i32.add alloc =p
+				p h n memory.copy
+				p n i32.add '/' i32.store8
+				p n i32.add 1 i32.add m_out 10 memory.copy
+				p append =fd
+			end
+		end
+		fd -1 i32.eq if p 8 i32.load fail 127 proc_exit end
+		m_to warn 2 p puts 2 newline
+		FDS 1 i32.store
+		FDS fd i32.store offset=4
+		1 =n
+	else 0 =n end
+	2 isatty if
+		FDS n 8 i32.mul i32.add 2 i32.store
+		FDS n 8 i32.mul i32.add fd i32.store offset=4
+		inc n
+	end
+	SIGHUP SIG_IGN signal drop
+	argc 1 i32.sub arg =last
+	optind arg last last strlen i32.add 1 i32.add optind arg i32.sub 0 -1 FDS n exec =e
+	e 44 i32.eq if optind arg warn 2 notfound puts 2 newline 127 proc_exit end
+	optind arg e fail 126 proc_exit
+end
+export main "_start"

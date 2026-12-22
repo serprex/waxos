@@ -8,9 +8,11 @@
 #   -n  write the commands, don't run them          -t  touch the targets, don't run the commands
 # What isn't in POSIX isn't here: % rules, := & functions like $(shell ..).
 # A target is up to date when it's as old as what it's made from.
-# Status: 0, 1 as -q says, 2 for an error
+# Status: 0, 1 as -q says, 2 for an error. HUP, INT, QUIT & TERM end it, with the command that's running. The target
+# that was being made goes, if its time has changed, unless it's a directory or .PRECIOUS or .PHONY says no
 include "../lib/ar.wa"
 include "../../posix/lib/buf.wa"
+include "../../base/signal.wa"
 
 import func spawn "waxos" "spawn" argv:i32 len:i32 env:i32 envlen:i32 fds:i32 n:i32 res:i32 -> i32
 import func wait "waxos" "wait" pid:i32 nohang:i32 res:i32 -> i32
@@ -52,6 +54,7 @@ data m_uptodate " is up to date\0"
 data m_because " isn't made, as something it needs failed\0"
 data m_run ": can't run \0"
 data m_touch "touch \0"
+data m_removed "removed \0"
 data m_jobs "bad number of jobs: \0"
 
 data d_macros "AR=ar\nARFLAGS=-rv\nYACC=yacc\nYFLAGS=\nLEX=lex\nLFLAGS=\nLDFLAGS=\nCC=c17\nCFLAGS=-O 1\n\0"
@@ -100,6 +103,7 @@ const PHONY 4
 const SILENT 8
 const IGNORE 16
 const SUFFIX 32
+const PRECIOUS 64
 macro OLD { i64.const -1 }
 macro NEW { i64.const 0x7fffffffffffffff }
 # states. After BUSY, what update gives
@@ -125,6 +129,10 @@ global nrun mut i32
 global really mut i32
 # whether $$ stays as it is, & $s are doubled, for :::=
 global keep mut i32
+# whether .PRECIOUS is there for all
+global o_precious mut i32
+# when cur was changed, as its commands started
+global curtime mut i64
 # set when $(MAKE) is expanded
 global usedmake mut i32
 
@@ -599,9 +607,42 @@ func shell text:i32 errors:i32 nfds:i32
 	a bptr a blen envs bptr envs blen NUMBUF nfds NUMBUF 16 i32.add spawn :=e
 	if m_run 2 i32.add sh btext 126 die end
 end
+# catches sig, unless we were started to ignore it
+func catch sig:i32
+	sig SIG_CATCH signal SIG_IGN i32.eq if sig SIG_IGN signal drop end
+end
+
+# ends make if a signal came, with the command pid when that's not 0
+func ended pid:i32
+	local s:i32 p:i32
+	sigtake :=s
+	i32.eqz if return end
+	pid if
+		0 pid i32.sub s sendsig drop
+		while pid 0 NUMBUF wait EINTR i32.eq do sigtake drop end
+	end
+	cur if
+		cur i32.load offset=4 =p
+		cur PHONY PRECIOUS i32.or has o_precious i32.or i32.eqz if
+			p split
+			curlib i32.eqz if p 0 stat i32.eqz if
+				# not a directory
+				ST i32.load offset=16 61440 i32.and 16384 i32.ne ST i64.load offset=48 curtime i64.ne i32.and if
+					p unlink i32.eqz if m_removed p say end
+				end
+			end end
+		end
+	end
+	flush
+	128 s i32.add proc_exit
+end
+
 # waits for it. Gives its status
 func finish -> i32
-	NUMBUF i32.load offset=16 0 NUMBUF 16 i32.add wait drop
+	local pid:i32
+	NUMBUF i32.load offset=16 =pid
+	while pid 0 NUMBUF 16 i32.add wait EINTR i32.eq do pid ended end
+	0 ended
 	NUMBUF i32.load offset=20
 end
 
@@ -630,7 +671,9 @@ end
 # runs or writes n's commands, those of rule. Gives 1 when one failed
 func run n:i32 rule:i32 -> i32
 	local c:i32 b:i32 p:i32 e:i32 k:i32 quiet:i32 ignore:i32 force:i32 st:i32 dry:i32 ask:i32 touch:i32
+	n PHONY has if -> i64 OLD else n i32.load offset=4 mtime end =curtime
 	n =cur
+	0 ended
 	really i32.eqz if o_dry =dry o_ask =ask o_touch =touch end
 	o_silent n SILENT has i32.or =quiet
 	quiet 1 i32.shl =quiet
@@ -1073,6 +1116,7 @@ func rule p:i32 pe:i32 q:i32 qe:i32
 					else
 						s S_PHONY i32.eq if v w v i32.sub node PHONY flag end
 						s S_SILENT i32.eq if v w v i32.sub node SILENT flag end
+						s S_PRECIOUS i32.eq if v w v i32.sub node PRECIOUS flag end
 						s S_IGNORE i32.eq if v w v i32.sub node IGNORE flag end
 					end
 					w =v
@@ -1082,6 +1126,7 @@ func rule p:i32 pe:i32 q:i32 qe:i32
 			k i32.eqz if
 				s S_SUFFIXES i32.eq if 0 =suffixes end
 				s S_SILENT i32.eq if 1 =o_silent end
+				s S_PRECIOUS i32.eq if 1 =o_precious end
 				s S_IGNORE i32.eq if 1 =o_ignore end
 			end
 			br $t
@@ -1454,6 +1499,7 @@ func main
 		end
 	end
 	writeflags
+	o_dry o_ask i32.or o_print i32.or i32.eqz if SIGHUP catch SIGINT catch SIGQUIT catch SIGTERM catch end
 	environs
 	0 arg =p
 	p p p strlen i32.add '/' memchr i32.load8_u p i32.load8_u '/' i32.ne i32.and if getcwd :=c if c p join =p end end

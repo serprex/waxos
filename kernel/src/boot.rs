@@ -18,6 +18,7 @@ global_asm!(
 
 .section .data.boot, "aw"
 .balign 4096
+.global boot_pml4, boot_gdt
 boot_pml4: .fill 512, 8, 0
 boot_pdpt: .fill 512, 8, 0
 boot_pd: .fill 2048, 8, 0

@@ -264,7 +264,7 @@ char *getcwd(char *b, size_t n) {
 	return b;
 }
 pid_t getpid(void) { return __wax_getpid(); }
-pid_t getppid(void) { return 1; }
+pid_t getppid(void) { return __wax_getppid(); }
 pid_t getpgrp(void) { return getpid(); }
 uid_t getuid(void) { return 0; }
 uid_t geteuid(void) { return 0; }

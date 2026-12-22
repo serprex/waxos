@@ -27,6 +27,8 @@ fn new_engine() -> Result<Engine> {
 		.wasm_function_references(true)
 		.wasm_exceptions(true)
 		.wasm_tail_call(true)
+		// loops & calls check whether there was a tick, for signals
+		.epoch_interruption(true)
 		// waxos has no signals: bounds & stack checks are done by the code itself
 		.signals_based_traps(false)
 		.memory_reservation(0)
@@ -43,6 +45,13 @@ fn new_engine() -> Result<Engine> {
 // One engine for all threads, so compiled modules are shared
 static ENGINE: OnceLock<Engine> = OnceLock::new();
 
+// Has each command that's in wasm call proc::ticked
+pub fn tick() {
+	if let Some(e) = ENGINE.get() {
+		e.increment_epoch();
+	}
+}
+
 // Runs waxhost's command line: none takes it from /etc/waxos/init, else one command
 pub fn run(args: Vec<OsString>) -> i32 {
 	let engine = match new_engine() {
@@ -53,6 +62,7 @@ pub fn run(args: Vec<OsString>) -> i32 {
 		}
 	};
 	let _ = ENGINE.set(engine);
+	proc::keys();
 	if args.is_empty() {
 		match std::fs::read_to_string("/etc/waxos/init") {
 			Ok(s) if s.split_whitespace().next().is_some() => {

@@ -1,4 +1,5 @@
-// Signals a program sends itself. Others can't reach it, as waxos has no way to interrupt one yet.
+// Signals. A program can send any, but only those it sends itself run its handlers: one from another does what it
+// does by default, whatever signal() said, as nothing here looks for them yet.
 // setjmp's side is in the compiler, see gen.c
 #include "wax.h"
 #include <signal.h>
@@ -46,8 +47,9 @@ int raise(int s) {
 int kill(pid_t p, int s) {
 	if (s < 0 || s >= NSIG) { errno = EINVAL; return -1; }
 	if (p == getpid() || p == 0) return s ? raise(s) : 0;
-	errno = ENOSYS;
-	return -1;
+	int e = __wax_kill(p, s);
+	if (e) { errno = e; return -1; }
+	return 0;
 }
 int sigaction(int s, const struct sigaction *restrict a, struct sigaction *restrict old) {
 	if (bad(s)) return -1;

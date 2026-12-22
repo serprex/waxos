@@ -7,12 +7,13 @@ use crate::fs::{FIFO_SIZE, Fifo, MAX_INODES, ENOSPC, EEXIST, EINVAL, EISDIR, ELO
 use crate::{kprintln, mem, serial, task, time};
 use alloc::vec::Vec;
 use core::arch::{asm, global_asm};
+use core::sync::atomic::{AtomicBool, Ordering};
 
 global_asm!(
 	r#"
 .section .text
 // The program's registers go on this thread's kernel stack: Regs below, then the rest.
-// gs points at this CPU's task::Cpu: its kernel stack top, then a spot for the program's rsp
+// gs points at this core's task::Cpu: its kernel stack top, then a spot for the program's rsp
 .global sys_entry
 sys_entry:
 	mov %rsp, %gs:8
@@ -81,6 +82,7 @@ struct Regs {
 }
 
 const ENOSYS: isize = 38;
+const EINTR: isize = 4;
 const EBADF: isize = 9;
 const ENOMEM: isize = 12;
 const EFAULT: isize = 14;
@@ -107,7 +109,6 @@ struct Sys {
 	fds: Vec<Option<Fd>>,
 	cwd: usize,
 	cwd_path: Vec<u8>,
-	strace: bool,
 	rand: u64,
 	warned: [bool; 512],
 	// the bits taken off a new file's mode
@@ -115,10 +116,11 @@ struct Sys {
 }
 
 static mut SYS: Option<Sys> = None;
+static STRACE: AtomicBool = AtomicBool::new(false);
 
 #[allow(static_mut_refs)]
 fn sys() -> &'static mut Sys {
-	// SAFETY: one CPU & no interrupts. Threads switch only in task.rs, never while this is held
+	// SAFETY: only core 0 comes here, with interrupts off. Threads switch only in task.rs, never while this is held
 	unsafe { SYS.as_mut().unwrap() }
 }
 
@@ -145,11 +147,18 @@ pub fn init(fs: Fs, strace: bool) {
 			fds: alloc::vec![Some(Fd::Con), Some(Fd::Con), Some(Fd::Con)],
 			cwd: 0,
 			cwd_path: b"/".into(),
-			strace,
 			rand: time::rdtsc() | 1,
 			warned: [false; 512],
 			umask: 0o022,
 		});
+	}
+	STRACE.store(strace, Ordering::Relaxed);
+	init_core();
+}
+
+// Has this core's syscall instruction come here
+pub fn init_core() {
+	unsafe {
 		wrmsr(MSR_EFER, rdmsr(MSR_EFER) | 1);
 		// syscall loads cs 0x08 & ss 0x10, the kernel's
 		wrmsr(MSR_STAR, 0x08 << 32);
@@ -191,70 +200,204 @@ unsafe fn put<T>(p: usize, v: T) {
 
 // whether syscalls are logged
 pub fn strace() -> bool {
-	sys().strace
+	STRACE.load(Ordering::Relaxed)
 }
+
+const MAP_FIXED: usize = 0x10;
+const MAP_ANON: usize = 0x20;
+const MAP_FIXED_NOREPLACE: usize = 0x100000;
 
 #[unsafe(no_mangle)]
 extern "C" fn sys_dispatch(r: &Regs) -> isize {
 	task::charge(true);
-	let res = match unsafe { task::call(r.nr, r.a, r as *const Regs as *const usize) } {
-		Some(res) => res,
-		None => {
-			// reading the console: let other threads run until a line is typed
-			if matches!(r.nr, 0 | 17 | 19) && sys().is_con(r.a[0]) {
-				while !unsafe { (*core::ptr::addr_of_mut!(serial::TTY)).poll() } {
-					task::nap();
-				}
-			}
-			// reading a fifo waits for something written, or for no writers
-			if matches!(r.nr, 0 | 17 | 19) {
-				if let Some(ino) = sys().fifo_fd(r.a[0]) {
-					while sys().fifo_waits(ino) {
-						task::nap();
-					}
-				}
-			}
-			// writing one waits for room, or for no readers
-			if matches!(r.nr, 1 | 18 | 20) {
-				if let Some(ino) = sys().fifo_fd(r.a[0]) {
-					let n = if r.nr == 20 { 1 } else { r.a[2].min(PIPE_BUF) };
-					while sys().ends(ino, false) > 0 && sys().fifo(ino).is_some_and(|f| FIFO_SIZE - f.buf.len() < n) {
-						task::nap();
-					}
-				}
-			}
-			// poll waits until a fd is ready or the time in ms is up; less than 0 is forever
-			if r.nr == 7 {
-				let ms = r.a[2] as i32;
-				let end = if ms < 0 { u64::MAX } else { time::mono_ns() + ms as u64 * 1_000_000 };
-				while (0..r.a[1]).all(|i| unsafe { sys().polled(r.a[0] + i * 8) } == 0) && time::mono_ns() < end {
-					task::nap();
-				}
-			}
-			let res = unsafe { sys().call(r.nr, r.a) };
-			sys().sweep();
-			// opening a fifo to read waits for a writer, & to write for a reader
-			if let (2 | 257, Ok(fd)) = (r.nr, res) {
-				if let Some((ino, write)) = sys().fifo_alone(fd) {
-					let opens = |s: &mut Sys| s.fifo(ino).map(|f| f.opens[write as usize]);
-					let seen = opens(sys());
-					while sys().ends(ino, write) == 0 && opens(sys()) == seen {
-						task::nap();
-					}
-				}
-			}
-			res
-		}
-	};
+	let res = unsafe { task::call(r.nr, r.a, r as *const Regs as *const usize).or_else(|| local(r.nr, r.a)) };
+	let res = res.unwrap_or_else(|| ask(r.nr, r.a));
 	let v = match res {
 		Ok(v) => v as isize,
 		Err(e) => -e,
 	};
 	if strace() {
-		kprintln!("[sys {} {:x?} = {}]", r.nr, &r.a, v);
+		kprintln!("[{} sys {} {:x?} = {}]", crate::cores::me(), r.nr, &r.a, v);
 	}
 	task::charge(false);
 	v
+}
+
+// A syscall for core 0, which may have to be tried a few times
+pub struct Call {
+	nr: usize,
+	a: [usize; 6],
+	// when poll gives up
+	until: u64,
+	// a fifo just opened, waiting for its other end: the fd, inode, whether that's a writer, & opens before
+	opened: Option<(usize, usize, bool, Option<usize>)>,
+}
+
+// Has core 0 do a syscall, & waits for it
+pub fn ask(nr: usize, a: [usize; 6]) -> Result<usize, isize> {
+	let ms = a[2] as i32;
+	let until = if nr != 7 || ms < 0 { u64::MAX } else { time::mono_ns() + ms as u64 * 1_000_000 };
+	let mut c = Call { nr, a, until, opened: None };
+	let res = loop {
+		let r = if crate::cores::me() == 0 { unsafe { turn(&mut c) } } else { task::ask(&mut c) };
+		match r {
+			Some(r) => break r,
+			None if task::interrupted() => {
+				// a fifo that waited for its other end was open already
+				if let Some((fd, ..)) = c.opened {
+					let _ = ask(3, [fd, 0, 0, 0, 0, 0]);
+				}
+				break Err(EINTR);
+			}
+			None => task::nap(),
+		}
+	};
+	// new memory is cleared here, not on core 0, which others wait for
+	if let (9, Ok(at)) = (nr, res) {
+		if a[3] & (MAP_FIXED | MAP_FIXED_NOREPLACE) == 0 && a[3] & MAP_ANON != 0 {
+			unsafe { core::ptr::write_bytes(at as *mut u8, 0, mem::round(a[1])) };
+		}
+	}
+	res
+}
+
+// Does the call, on core 0. None if it would have to wait: nothing's done then, & it's to be tried again
+pub unsafe fn turn(c: &mut Call) -> Option<Result<usize, isize>> {
+	let (nr, a) = (c.nr, c.a);
+	let s = sys();
+	// opening a fifo to read waits for a writer, & to write for a reader
+	if let Some((fd, ino, write, seen)) = c.opened {
+		let opens = s.fifo(ino).map(|f| f.opens[write as usize]);
+		return (s.ends(ino, write) > 0 || opens != seen).then_some(Ok(fd));
+	}
+	if matches!(nr, 0 | 17 | 19) {
+		// the console waits for a line
+		if s.is_con(a[0]) && !unsafe { (*core::ptr::addr_of_mut!(serial::TTY)).poll() } {
+			return None;
+		}
+		// a fifo waits for something written, or for no writers
+		if let Some(ino) = s.fifo_fd(a[0]) {
+			if s.fifo_waits(ino) {
+				return None;
+			}
+		}
+	}
+	// writing a fifo waits for room, or for no readers
+	if matches!(nr, 1 | 18 | 20) {
+		if let Some(ino) = s.fifo_fd(a[0]) {
+			let n = if nr == 20 { 1 } else { a[2].min(PIPE_BUF) };
+			if s.ends(ino, false) > 0 && s.fifo(ino).is_some_and(|f| FIFO_SIZE - f.buf.len() < n) {
+				return None;
+			}
+		}
+	}
+	// sigtimedwait: waits for a key that's a signal
+	if nr == 128 {
+		let t = unsafe { &mut *core::ptr::addr_of_mut!(serial::TTY) };
+		t.poll();
+		return t.signal.take().map(|n| {
+			// musl's sigwait takes the number from the siginfo
+			if a[1] != 0 {
+				unsafe { put(a[1], n as i32) };
+			}
+			Ok(n)
+		});
+	}
+	// poll waits until a fd is ready or the time in ms is up; less than 0 is forever
+	if nr == 7 && (0..a[1]).all(|i| unsafe { s.polled(a[0] + i * 8) } == 0) && time::mono_ns() < c.until {
+		return None;
+	}
+	let res = unsafe { s.call(nr, a) };
+	s.sweep();
+	if let (2 | 257, Ok(fd)) = (nr, res) {
+		if let Some((ino, write)) = s.fifo_alone(fd) {
+			c.opened = Some((fd, ino, write, s.fifo(ino).map(|f| f.opens[write as usize])));
+			return None;
+		}
+	}
+	Some(res)
+}
+
+// The syscalls any core answers by itself. None for the others
+unsafe fn local(nr: usize, a: [usize; 6]) -> Option<Result<usize, isize>> {
+	unsafe {
+		Some(match nr {
+			10 => Ok(0),
+			// no brk: musl's malloc then uses mmap
+			12 => Err(ENOMEM),
+			13 => {
+				if a[2] != 0 {
+					put(a[2], [0u64; 4]);
+				}
+				Ok(0)
+			}
+			14 => {
+				if a[2] != 0 {
+					put(a[2], 0u64);
+				}
+				Ok(0)
+			}
+			15 => Err(ENOSYS),
+			// mremap: musl then copies
+			25 => Err(ENOSYS),
+			28 => {
+				// MADV_DONTNEED gives zero pages
+				if a[2] == 4 {
+					core::ptr::write_bytes(a[0] as *mut u8, 0, a[1]);
+				}
+				Ok(0)
+			}
+			39 => Ok(1),
+			110 => Ok(0),
+			231 => crate::exit(a[0] as i32),
+			// kill, tkill, tgkill: there are no handlers. SIGUSR1 ends a thread's wait, as waxhost has one that
+			// does nothing. Others end us, as in abort(), which would go on to hlt: in ring 0 that stops the CPU for good
+			62 | 200 | 234 => {
+				let sig = if nr == 234 { a[2] } else { a[1] };
+				if sig == 10 && nr != 62 {
+					task::interrupt(if nr == 234 { a[1] } else { a[0] });
+					return Some(Ok(0));
+				}
+				if sig == 0 {
+					return Some(Ok(0));
+				}
+				kprintln!("waxos: killed by signal {sig}");
+				crate::exit(128 + sig as i32)
+			}
+			96 => {
+				let ns = time::unix_ns();
+				put(a[0], [ns / 1_000_000_000, ns % 1_000_000_000 / 1000]);
+				Ok(0)
+			}
+			158 => match a[0] {
+				0x1002 => {
+					wrmsr(MSR_FS_BASE, a[1] as u64);
+					Ok(0)
+				}
+				0x1003 => {
+					put(a[1], rdmsr(MSR_FS_BASE));
+					Ok(0)
+				}
+				_ => Err(EINVAL),
+			},
+			204 => {
+				put(a[2], 1u64);
+				Ok(8)
+			}
+			228 => {
+				let ns = if a[0] == 0 || a[0] == 5 || a[0] == 8 { time::unix_ns() } else { time::mono_ns() };
+				put(a[1], [ns / 1_000_000_000, ns % 1_000_000_000]);
+				Ok(0)
+			}
+			229 => {
+				if a[1] != 0 {
+					put(a[1], [0u64, 1]);
+				}
+				Ok(0)
+			}
+			_ => return None,
+		})
+	}
 }
 
 impl Sys {
@@ -545,16 +688,14 @@ impl Sys {
 	}
 
 	fn mmap(&mut self, addr: usize, len: usize, flags: usize, fd: usize, off: usize) -> Result<usize, isize> {
-		const MAP_FIXED: usize = 0x10;
-		const MAP_ANON: usize = 0x20;
-		const MAP_FIXED_NOREPLACE: usize = 0x100000;
 		let len = mem::round(len);
 		let at = if flags & (MAP_FIXED | MAP_FIXED_NOREPLACE) != 0 {
 			// over memory the program already has, as fresh pages
 			unsafe { core::ptr::write_bytes(addr as *mut u8, 0, len) };
 			addr
 		} else {
-			mem::alloc(len).ok_or(ENOMEM)?
+			// what isn't a file's is cleared in ask
+			if flags & MAP_ANON != 0 { mem::take(len) } else { mem::alloc(len) }.ok_or(ENOMEM)?
 		};
 		if flags & MAP_ANON == 0 {
 			// a file is copied in; changes aren't written back
@@ -637,26 +778,10 @@ impl Sys {
 					Ok(to as usize)
 				}
 				9 => self.mmap(a[0], a[1], a[3], a[4], a[5]),
-				10 => Ok(0),
 				11 => {
 					mem::free(a[0], a[0] + a[1]);
 					Ok(0)
 				}
-				// no brk: musl's malloc then uses mmap
-				12 => Err(ENOMEM),
-				13 => {
-					if a[2] != 0 {
-						put(a[2], [0u64; 4]);
-					}
-					Ok(0)
-				}
-				14 => {
-					if a[2] != 0 {
-						put(a[2], 0u64);
-					}
-					Ok(0)
-				}
-				15 => Err(ENOSYS),
 				16 => {
 					if !matches!(self.fd(a[0])?, Fd::Con) {
 						return Err(ENOTTY);
@@ -708,15 +833,6 @@ impl Sys {
 					}
 					Ok(n)
 				}
-				// mremap: musl then copies
-				25 => Err(ENOSYS),
-				28 => {
-					// MADV_DONTNEED gives zero pages
-					if a[2] == 4 {
-						core::ptr::write_bytes(a[0] as *mut u8, 0, a[1]);
-					}
-					Ok(0)
-				}
 				32 => {
 					let f = self.dupfd(a[0])?;
 					Ok(self.newfd(f, 0))
@@ -729,19 +845,6 @@ impl Sys {
 					self.close(a[1]);
 					self.fds[a[1]] = Some(f);
 					Ok(a[1])
-				}
-				39 => Ok(1),
-				110 => Ok(0),
-				231 => crate::exit(a[0] as i32),
-				// kill, tkill, tgkill: there's only us, so a signal ends us, as abort() does.
-				// Without this abort() goes on to hlt, which in ring 0 stops the CPU for good
-				62 | 200 | 234 => {
-					let sig = if nr == 234 { a[2] } else { a[1] };
-					if sig == 0 {
-						return Ok(0);
-					}
-					kprintln!("waxos: killed by signal {sig}");
-					crate::exit(128 + sig as i32)
 				}
 				61 => Err(ECHILD),
 				63 => {
@@ -863,11 +966,6 @@ impl Sys {
 					}
 					self.statfs(a[1])
 				}
-				96 => {
-					let ns = time::unix_ns();
-					put(a[0], [ns / 1_000_000_000, ns % 1_000_000_000 / 1000]);
-					Ok(0)
-				}
 				97 | 302 => {
 					// getrlimit & prlimit64: no limits, but a stack of 8 MiB
 					let (res, old) = if nr == 97 { (a[0], a[1]) } else { (a[1], a[3]) };
@@ -893,33 +991,7 @@ impl Sys {
 					}
 					Ok(0)
 				}
-				158 => match a[0] {
-					0x1002 => {
-						wrmsr(MSR_FS_BASE, a[1] as u64);
-						Ok(0)
-					}
-					0x1003 => {
-						put(a[1], rdmsr(MSR_FS_BASE));
-						Ok(0)
-					}
-					_ => Err(EINVAL),
-				},
-				204 => {
-					put(a[2], 1u64);
-					Ok(8)
-				}
 				217 => self.getdents(a[0], buf(a[1], a[2])),
-				228 => {
-					let ns = if a[0] == 0 || a[0] == 5 || a[0] == 8 { time::unix_ns() } else { time::mono_ns() };
-					put(a[1], [ns / 1_000_000_000, ns % 1_000_000_000]);
-					Ok(0)
-				}
-				229 => {
-					if a[1] != 0 {
-						put(a[1], [0u64, 1]);
-					}
-					Ok(0)
-				}
 				318 => {
 					self.random(buf(a[0], a[1]));
 					Ok(a[1])

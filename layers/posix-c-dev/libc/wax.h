@@ -43,6 +43,8 @@ WASI(path_link)(int, int, const char *, int, int, const char *, int);
 WASI(path_symlink)(const char *, int, int, const char *, int);
 WASI(path_readlink)(int, const char *, int, char *, int, int *);
 WASI(path_filestat_set_times)(int, int, const char *, int, long long, long long, int);
+WAX(kill)(int, int);
+WAX(getppid)(void);
 WAX(spawn)(const char *, int, const char *, int, const int *, int, int *);
 WAX(exec)(const char *, int, const char *, int, const int *, int);
 WAX(wait)(int, int, int *);

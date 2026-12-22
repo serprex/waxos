@@ -11,8 +11,11 @@ POSIX layer's tools are WASI programs, written in [wawk](layers/wawk) (awk) or w
 ./run.sh -w                       build the web page, in target/web/LAYER/site
 ./run.sh -w -l posix -l lua       a web page with a menu of layers; the first is the default
 STRACE=1 ./run.sh ...             log each syscall waxhost makes
+CPUS=1 ./run.sh ...               how many cores, all of this computer's if not set
 QEMUFLAGS='-s -S' ./run.sh ...    more flags for QEMU
 ```
+
+`^C` goes to waxos. `^A x` stops QEMU.
 
 ## Layers
 

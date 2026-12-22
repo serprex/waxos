@@ -7,6 +7,7 @@ export const ECHILD = 12;
 export const EEXIST = 20;
 export const EFAULT = 21;
 export const EFBIG = 22;
+export const EINTR = 27;
 export const EINVAL = 28;
 export const EIO = 29;
 export const EISDIR = 31;
@@ -20,6 +21,7 @@ export const EPERM = 63;
 export const EPIPE = 64;
 export const ERANGE = 68;
 export const ESPIPE = 70;
+export const ESRCH = 71;
 
 // the most bytes a file can have, as in the kernel
 const MAXFILE = 2 ** 32;

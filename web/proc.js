@@ -108,7 +108,7 @@ function typed(b, t, f) {
 
 // ---- system calls
 
-let post, ctl, val, data;
+let post, ctl, val, sig, data;
 // CPU times of the program before this one, when that ended with exec
 let spent;
 
@@ -116,7 +116,7 @@ let spent;
 export function message(m, send) {
 	if (m.mem) {
 		post = send;
-		({ ctl, val, data } = views(m.mem));
+		({ ctl, val, sig, data } = views(m.mem));
 	} else {
 		const end = run(m);
 		if (end) post(end);
@@ -142,7 +142,8 @@ function run({ module, wasm, args, env, pid, exec }) {
 	const call = (op, ...args) => {
 		const t = performance.now();
 		Atomics.store(ctl, 0, 0);
-		post({ op, args });
+		const [u, s] = times();
+		post({ op, args, cpu: u + s });
 		Atomics.wait(ctl, 0, 0);
 		const d = performance.now() - t;
 		if (ctl[3]) idle += d;
@@ -243,13 +244,6 @@ function run({ module, wasm, args, env, pid, exec }) {
 		return num32(res, 'write', fd, b, off);
 	};
 
-	const sleep = (ms) => {
-		const t = performance.now();
-		const still = new Int32Array(new SharedArrayBuffer(4));
-		for (let left = ms; left > 0; left = ms - (performance.now() - t)) Atomics.wait(still, 0, 0, left);
-		idle += performance.now() - t;
-	};
-
 	// as poll in wasi.rs. With kids it can wait for commands to end too
 	const poll = (subs, events, n, res, kids) => {
 		n >>>= 0;
@@ -284,13 +278,13 @@ function run({ module, wasm, args, env, pid, exec }) {
 		}
 		const t = performance.now();
 		let got = 0;
-		if (ask.length) {
+		if (ask.length || first) {
 			const e = call('poll', ask, first);
 			if (e) return e;
 			const r = new Int32Array(result().slice().buffer);
 			got = r.length;
 			for (let i = 0; i < r.length; i += 4) whose[r[i]].got = r.subarray(i + 1, i + 4);
-		} else if (first) sleep(first);
+		}
 		// with nothing else ready, the first time is up
 		const past = Math.max(performance.now() - t, got ? 0 : first);
 		const ready = all.filter((a) => a.got || a.wait <= past);
@@ -423,6 +417,20 @@ function run({ module, wasm, args, env, pid, exec }) {
 		chdir: (p, n) => call('chdir', str(p, n)),
 		getcwd: (p, n, res) => sized(p, res, 'getcwd', n),
 		getpid: () => pid,
+		getppid: () => (call('getppid'), val[0]),
+		kill: (id, n) => call('kill', id, n),
+		signal: (n, how) => (call('signal', n, how), val[0]),
+		sigtake: () => (Atomics.load(sig, 0) ? (call('sigtake'), val[0]) : 0),
+		title: (p, n) => {
+			call('title', words(p, n));
+		},
+		proc: (id, p, n, res) => {
+			const e = call('proc', id);
+			if (e) return e;
+			put(p, result().subarray(0, n >>> 0));
+			put32(res, ctl[2]);
+			return 0;
+		},
 		module_new: (p, n) => {
 			const b = get(p, n);
 			try {

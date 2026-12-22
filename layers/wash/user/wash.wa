@@ -8,11 +8,12 @@
 # - < > >> >| <> << <<- <& >& with fds 0 to 9, which commands get too
 # - { .. } ( .. ) if while until for case & functions, with redirects on them too
 # - these are built in: break : continue . eval exec exit export readonly return set shift times trap unset
-#   alias cd command false getopts hash pwd read true type ulimit umask unalias wait
+#   alias cd command false getopts hash kill pwd read true type ulimit umask unalias wait
 # - an alias's value can't have ; & | ( ) or a newline in it
-# - trap keeps actions for all signals, but waxos has no signals yet, so only EXIT runs
+# - a trap's action runs once the command that's running ends, or at once in wait & read. An interactive shell
+#   drops the line on INT (^C), & doesn't mind QUIT & TERM. Commands run with & ignore INT & QUIT
 # - $LINENO is the line of the command in the script, or in the function from where its definition starts
-# - ulimit only says unlimited. $PPID isn't set. There's no job control (set -m) or line editing
+# - ulimit only says unlimited. There's no job control (set -m) or line editing
 # How it works: commands are run straight from their text, there's no tree. To find where one ends before it runs
 # (a compound command, or $(..)), it's read once with skip above 0, which runs nothing.
 # waxos has no fork: what must run apart from this shell runs in a new wash -c, whose text starts with our
@@ -20,6 +21,7 @@
 # compound command in a pipeline. Commands start with the waxos import spawn, see waxhost's wasi.rs
 include "../../base/wasi.wa"
 include "../../base/fnmatch.wa"
+include "../../base/signal.wa"
 
 import func spawn "waxos" "spawn" argv:i32 len:i32 env:i32 envlen:i32 fds:i32 n:i32 res:i32 -> i32
 import func exec "waxos" "exec" argv:i32 len:i32 env:i32 envlen:i32 fds:i32 n:i32 -> i32
@@ -28,8 +30,10 @@ import func pipe "waxos" "pipe" res:i32 -> i32
 import func chdir "waxos" "chdir" p:i32 n:i32 -> i32
 import func getcwd "waxos" "getcwd" p:i32 n:i32 res:i32 -> i32
 import func getpid "waxos" "getpid" -> i32
+import func getppid "waxos" "getppid" -> i32
 import func xstat "waxos" "stat" p:i32 n:i32 follow:i32 res:i32 -> i32
 import func umask "waxos" "umask" mask:i32 -> i32
+import func title "waxos" "title" p:i32 n:i32
 import func times "waxos" "times" res:i32 -> i32
 import func textfd "waxos" "textfd" p:i32 n:i32 res:i32 -> i32
 import func environ_sizes_get "wasi_snapshot_preview1" "environ_sizes_get" n:i32 size:i32 -> i32
@@ -82,7 +86,6 @@ const ALIASES 3211264
 const ALEND 3276790
 const TRAPS 3276800
 const TRAPSZ 512
-const NSIG 32
 # read's line, & whether each byte was escaped
 const RBUF 3342336
 const RBLEN 131071
@@ -150,6 +153,8 @@ data M_NOHOME "HOME not set\0"
 data M_NOOLD "OLDPWD not set\0"
 data M_NOFN "not in a function\0"
 data M_BADSIG "bad signal\0"
+data M_NOPROC "no such process\0"
+data M_WANTPID "wants a pid\0"
 data M_BADNAME "bad name\0"
 data M_NOTF "not found\0"
 data M_ISALIAS " is an alias for \0"
@@ -180,6 +185,8 @@ data M_PS4 "PS4\0"
 data M_PATH "PATH\0"
 data M_HOME "HOME\0"
 data M_PWD "PWD\0"
+data M_KILLW "kill\0"
+data M_PPID "PPID\0"
 data M_OLDPWD "OLDPWD\0"
 data M_CDPATH "CDPATH\0"
 data M_ENV "ENV\0"
@@ -211,6 +218,7 @@ data M_DASHV "-v\0"
 data M_DASHA "-a\0"
 data M_DASHS "-S\0"
 data M_BIGP "-P\0"
+data M_BIGB "-B\0"
 data M_PERMS "rwx\0"
 data M_UEQ "u=\0"
 data M_GEQ ",g=\0"
@@ -219,9 +227,8 @@ data M_OPTNAMES "-o\0"
 # letters of set's options, one for each in ONS, - for none
 data OLS "ae-mCfn-bu-v-xh\0"
 data KWS "if\0then\0elif\0else\0fi\0while\0until\0do\0done\0for\0in\0case\0esac\0{\0}\0!\0)\0\0"
-data BNS "break\0:\0continue\0.\0eval\0exec\0exit\0export\0readonly\0return\0set\0shift\0times\0trap\0unset\0alias\0cd\0command\0false\0getopts\0hash\0pwd\0read\0true\0type\0ulimit\0umask\0unalias\0wait\0\0"
+data BNS "break\0:\0continue\0.\0eval\0exec\0exit\0export\0readonly\0return\0set\0shift\0times\0trap\0unset\0alias\0cd\0command\0false\0getopts\0hash\0kill\0pwd\0read\0true\0type\0ulimit\0umask\0unalias\0wait\0\0"
 data ONS "allexport\0errexit\0ignoreeof\0monitor\0noclobber\0noglob\0noexec\0nolog\0notify\0nounset\0pipefail\0verbose\0vi\0xtrace\0hashall\0\0"
-data SIGS "EXIT\0HUP\0INT\0QUIT\0ILL\0TRAP\0ABRT\0BUS\0FPE\0KILL\0USR1\0SEGV\0USR2\0PIPE\0ALRM\0TERM\0STKFLT\0CHLD\0CONT\0STOP\0TSTP\0TTIN\0TTOU\0URG\0XCPU\0XFSZ\0VTALRM\0PROF\0WINCH\0POLL\0PWR\0SYS\0\0"
 
 # a command's tokens: words & redirects, each 12 bytes: kind, fd, the word (a here-doc's is its record).
 # A word's fd is 1 when it's name=value before the command
@@ -232,7 +239,7 @@ enum { E_END E_SEMI E_AMP E_AND E_OR E_PIPE E_ERR E_DSEMI E_SEMIAMP E_CLOSE }
 enum 1 { K_IF K_THEN K_ELIF K_ELSE K_FI K_WHILE K_UNTIL K_DO K_DONE K_FOR K_IN K_CASE K_ESAC K_LB K_RB K_BANG K_PAREN }
 # builtins, in BNS's order. Up to B_SPECIAL they're POSIX's special builtins
 enum 1 { B_BRK B_COLON B_CONT B_DOT B_EVAL B_EXEC B_EXIT B_EXPORT B_RDONLY B_RET B_SET B_SHIFT B_TIMES B_TRAP B_UNSET
-	B_ALIAS B_CD B_CMD B_FALSE B_GETOPTS B_HASH B_PWD B_READ B_TRUE B_TYPE B_ULIMIT B_UMASK B_UNALIAS B_WAIT }
+	B_ALIAS B_CD B_CMD B_FALSE B_GETOPTS B_HASH B_KILL B_PWD B_READ B_TRUE B_TYPE B_ULIMIT B_UMASK B_UNALIAS B_WAIT }
 const B_SPECIAL 15
 # what break, continue & return leave to do
 enum { J_NONE J_BREAK J_CONT J_RET }
@@ -371,6 +378,10 @@ global optlast mut i32
 global optsub mut i32
 # in the EXIT trap
 global leaving mut i32
+# this is a -c, which ends after its text
+global oneshot mut i32
+# signals that came & whose traps haven't run yet: signal n is bit n
+global sigs mut i32
 # the command being started takes our place
 global execing mut i32
 # exec's redirects are to stay
@@ -880,7 +891,7 @@ func cflags w:i32 f:i32
 			inc q
 			while q i32.load8_u if -> i32 q i32.load8_u '=' i32.ne else 0 end do q i32.load8_u cput inc q end
 			' ' cput
-		end
+		else inc q end
 		q q strlen i32.add 1 i32.add =q
 	end
 	any if '\n' cput end
@@ -893,6 +904,7 @@ func buildc p:i32 n:i32 words:i32 -> i32
 	CBUF =cp
 	M_WASHN cputs 0 cput
 	M_BIGP cputs shpid numtext cputs 0 cput
+	M_BIGB cputs lastbg numtext cputs 0 cput
 	M_DASHC cputs 0 cput
 	VARS =v
 	while v vend i32.lt_u do
@@ -2554,7 +2566,9 @@ func runout p:i32 n:i32 qu:i32
 				0 DIRBUF i32.store
 				4 DIRLEN i32.store
 			end
-			r 0 1 8 fd_read br_if $eof
+			r 0 1 8 fd_read =e
+			e EINTR i32.eq if gotsig drop br $rd end
+			e br_if $eof
 			8 i32.load =e
 			e i32.eqz br_if $eof
 			q CEND i32.lt_u if q e i32.add =q end
@@ -2562,7 +2576,7 @@ func runout p:i32 n:i32 qu:i32
 		end
 	end
 	r fd_close drop
-	pid 0 RES wait i32.eqz if RES i32.load offset=4 =cst end
+	pid waitpid =cst
 	while q CBUF i32.gt_u if -> i32 q 1 i32.sub i32.load8_u '\n' i32.eq else 0 end do dec q end
 	q CBUF i32.gt_u if
 		# it can be more than the words have room for, but not the stack
@@ -2784,8 +2798,12 @@ func redirs t:i32 -> i32
 			to f i32.store
 			br $t
 		end
-		w k openfile :=f
-		-1 i32.eq if w 8 i32.load sayerr 1 return end
+		# opening a fifo waits
+		loop $l
+			w k openfile =f
+			f -1 i32.eq 8 i32.load EINTR i32.eq i32.and if gotsig if 1 return end br $l end
+		end
+		f -1 i32.eq if w 8 i32.load sayerr 1 return end
 		f opened
 		to f i32.store
 	end
@@ -3077,7 +3095,13 @@ end
 
 # waits for command pid to end. Gives its status
 func waitpid pid:i32 -> i32
-	pid 0 RES wait if 127 return end
+	local e:i32
+	loop $l
+		pid 0 RES wait =e
+		# a signal's trap runs after the command
+		e EINTR i32.eq if gotsig drop br $l end
+	end
+	e if 127 return end
 	RES i32.load offset=4
 end
 
@@ -3132,8 +3156,23 @@ func tempback n:i32
 	end
 end
 
-# runs the command in AV, giving its status
-func simple -> i32
+# whether the command just read is the last this shell runs, so it can take our place. Then $! of a list run
+# with & is the command itself
+func lastcmd -> i32
+	local p:i32 k:i32
+	oneshot lbase SRC i32.eq i32.and loops depth i32.or leaving i32.or i32.eqz i32.and i32.eqz if 0 return end
+	pos =p
+	while p srcend i32.lt_u do
+		p i32.load8_u isblank p i32.load8_u '\n' i32.eq i32.or i32.eqz if 0 return end
+		inc p
+	end
+	# a trap would be lost
+	for k NSIG do TRAPS k TRAPSZ i32.mul i32.add i32.load8_u if 0 return end end
+	sigs i32.eqz
+end
+
+# runs the command in AV, giving its status. With last 1 nothing's done with that, but to exit with it
+func simple last:i32 -> i32
 	local w:i32 b:i32 f:i32 st:i32 n:i32
 	trace
 	nw ci i32.eq if
@@ -3171,8 +3210,10 @@ func simple -> i32
 		n tempback
 		st return
 	end
-	startcmd :=n
-	if -> i32 n waitpid else sst end
+	last if lastcmd =execing end
+	startcmd =n
+	0 =execing
+	n if -> i32 n waitpid else sst end
 end
 
 # ends the shell, after the EXIT trap
@@ -3316,7 +3357,7 @@ func pipeline -> i32
 				# set -e doesn't count here: a && b, a || b & ! a
 				t E_AND i32.eq t E_OR i32.eq i32.or bang i32.or =ne
 				ne if inc noerr end
-				k i32.eqz if mkav simple =status
+				k i32.eqz if mkav bang i32.eqz simple =status
 				else k 3 i32.eq then
 					# its here-docs' texts are kept with it
 					sp =s1
@@ -3444,7 +3485,7 @@ end
 
 # reads an and-or list, & runs it if live. One ending in & runs in a wash -c in the background
 func andor
-	local s:i32 t:i32 pid:i32 h0:i32 h1:i32 s0:i32
+	local s:i32 t:i32 pid:i32 h0:i32 h1:i32 s0:i32 i0:i32 q0:i32
 	pos =s
 	hdnl =h0
 	hdend =h1
@@ -3458,7 +3499,13 @@ func andor
 			s =lcmd
 			sp =s0
 			fdsfrom
+			# ^C isn't for it
+			gotsig drop
+			SIGINT SIG_IGN signal =i0
+			SIGQUIT SIG_IGN signal =q0
 			s pend h0 h1 pnl pdend withdocs 8 i32.load spawnc =pid
+			SIGINT i0 signal drop
+			SIGQUIT q0 signal drop
 			s0 =sp
 			pid if pid =lastbg pid s pend addjob 0 =status else sst =status end
 			return
@@ -3482,6 +3529,7 @@ func list
 		';' ';' at2 ';' '&' at2 i32.or if return end
 		kw ender if return end
 		andor
+		skip i32.eqz if dotraps end
 		br $l
 	end
 end
@@ -3803,6 +3851,45 @@ func reap
 	end
 end
 
+# Takes in the signals that came. Gives 128 & the first one whose trap is to run, or that ends an interactive
+# shell's line, or 0
+func gotsig -> i32
+	local k:i32
+	while sigtake :=k do
+		# without a trap QUIT & TERM do nothing. sigdef says who gets here without one
+		TRAPS k TRAPSZ i32.mul i32.add i32.load8_u k SIGINT i32.eq i32.or if sigs 1 k i32.shl i32.or =sigs end
+	end
+	sigs if -> i32 sigs i32.ctz 128 i32.add else 0 end
+end
+
+# runs the traps of the signals that came. Between commands, with none being read
+func dotraps
+	local k:i32 s:i32 st:i32 s0:i32 j0:i32 j1:i32
+	gotsig i32.eqz skip i32.or bad i32.or if return end
+	while sigs 0 i32.ne bad i32.eqz i32.and do
+		sigs i32.ctz =k
+		sigs 1 k i32.shl i32.xor =sigs
+		TRAPS k TRAPSZ i32.mul i32.add =s
+		s i32.load8_u if
+			status =st
+			jump =j0
+			jumpn =j1
+			0 =jump
+			sp =s0
+			s 1 i32.add spush =s
+			s if s s strlen lcmd lineat subrun end
+			s0 =sp
+			# a break or return in it counts, else what was under way goes on
+			jump i32.eqz if j0 =jump j1 =jumpn end
+			bad i32.eqz if st =status end
+		else inter if
+			# ^C: back to the prompt
+			err newline
+			130 quit
+		end end
+	end
+end
+
 # Builtins. Each gives its status. Their args are the words in AV from ci, the name
 
 func nargs -> i32
@@ -4079,16 +4166,26 @@ func doexec -> i32
 	sst
 end
 
-# Signals: names as trap & kill take them, or numbers. Gives the number, or -1
-func signo w:i32 -> i32
-	local k:i32
-	w isnum if w atoi =k k NSIG i32.lt_s if -> i32 k else -1 end return end
-	w i32.load8_u 'S' i32.eq w i32.load8_u offset=1 'I' i32.eq i32.and w i32.load8_u offset=2 'G' i32.eq i32.and if w 3 i32.add =w end
-	SIGS w w strlen inlist 1 i32.sub
+# what signal k does in this shell when it has no trap
+func sigdef k:i32 -> i32
+	inter if k SIGINT i32.eq k SIGQUIT i32.eq i32.or k SIGTERM i32.eq i32.or if SIG_CATCH return end end
+	SIG_DFL
+end
+
+# makes signal k do what trap s says, or with 0 what it does without one. Gives 0 when it can't: a shell
+# that isn't interactive leaves those it was started to ignore
+func setsig k:i32 s:i32 old:i32 -> i32
+	local how:i32
+	s if -> i32 s i32.load8_u offset=1 if -> i32 SIG_CATCH else SIG_IGN end else k sigdef end =how
+	k how signal SIG_IGN i32.eq old i32.eqz i32.and inter i32.eqz i32.and if
+		k SIG_IGN signal drop
+		0 return
+	end
+	1
 end
 
 func dotrap -> i32
-	local i:i32 a:i32 k:i32 s:i32 st:i32 any:i32
+	local i:i32 a:i32 k:i32 s:i32 st:i32 any:i32 was:i32
 	1 =i
 	1 ba M_DD streq if inc i end
 	# lists them
@@ -4100,7 +4197,7 @@ func dotrap -> i32
 				out M_TRAPW puts
 				out s 1 i32.add putq
 				out M_SP2 1 wput
-				out SIGS k 1 i32.add nth puts
+				out k signame puts
 				out newline
 			end
 		end
@@ -4117,15 +4214,65 @@ func dotrap -> i32
 			TRAPS k TRAPSZ i32.mul i32.add =s
 			# KILL & STOP can't be caught
 			k 9 i32.eq k 19 i32.eq i32.or if i ba M_BADSIG badarg =st
-			else any if s 0 i32.store8
 			else
-				s 1 i32.store8
-				s 1 i32.add a a strlen 1 i32.add memory.copy
-			end end
+				s i32.load8_u =was
+				any if s 0 i32.store8
+				else
+					s 1 i32.store8
+					s 1 i32.add a a strlen 1 i32.add memory.copy
+				end
+				k if
+					k any if -> i32 0 else s end was setsig i32.eqz if s 0 i32.store8 end
+				end
+			end
 		end
 	end
 	st if st sbfail return end
 	0
+end
+
+# kill [-s sig | -sig] pid ..; kill -l [status]. A pid can be %n for a job
+func dokill -> i32
+	local i:i32 a:i32 k:i32 p:i32 st:i32
+	1 =i
+	SIGTERM =k
+	1 ba =a
+	a i32.load8_u '-' i32.eq a M_DD streq i32.eqz i32.and a i32.load8_u offset=1 0 i32.ne i32.and if
+		inc i
+		a i32.load16_u offset=1 'l\0' i32.eq if
+			2 nargs i32.gt_s if
+				1 =k
+				for k NSIG do out k signame puts out newline end
+				0 return
+			end
+			2 ba isnum if -> i32 2 ba atoi else -1 end =k
+			# also the status of a command it ended
+			k 128 i32.gt_s if k 128 i32.sub =k end
+			k NSIG i32.ge_u if 2 ba M_BADSIG badarg return end
+			out k signame puts
+			out newline
+			0 return
+		end
+		a i32.load16_u offset=1 's\0' i32.eq if 2 ba =a inc i else inc a end
+		a signo :=k
+		0 i32.lt_s if a M_BADSIG badarg return end
+		i ba M_DD streq if inc i end
+	else a M_DD streq if inc i end end
+	i nargs i32.gt_s if M_KILLW M_WANTPID say2 2 return end
+	for $p i nargs 1 i32.add do
+		i ba =a
+		a i32.load8_u '%' i32.eq a 1 i32.add isnum i32.and if
+			a 1 i32.add atoi 1 i32.sub =p
+			p MAXJOBS i32.lt_u if -> i32 JOBS p JOBSZ i32.mul i32.add i32.load else 0 end :=p
+			i32.eqz if a M_NOPROC badarg drop 1 =st br $p end
+		else
+			a a i32.load8_u '-' i32.eq i32.add =p
+			p isnum i32.eqz if a M_BADNUM badarg drop 1 =st br $p end
+			p a i32.ne if -> i32 0 p atoi i32.sub else p atoi end =p
+		end
+		p k sendsig if a M_NOPROC badarg drop 1 =st end
+	end
+	st
 end
 
 func dounset -> i32
@@ -4433,7 +4580,13 @@ func doread -> i32
 		loop $rd
 			0 RES i32.store
 			4 1 i32.store
-			0 sfd 0 1 8 fd_read if 1 =eof br $end end
+			0 sfd 0 1 8 fd_read =a
+			a EINTR i32.eq if
+				gotsig :=a
+				if a return end
+				br $rd
+			end
+			a if 1 =eof br $end end
 			8 i32.load i32.eqz if 1 =eof br $end end
 			RES i32.load8_u =c
 			esc if
@@ -4680,7 +4833,13 @@ func dowait -> i32
 	local i:i32 st:i32 p:i32
 	nargs i32.eqz if
 		loop $l
-			-1 0 RES wait i32.eqz if RES i32.load RES i32.load offset=4 jobdone br $l end
+			-1 0 RES wait =st
+			st i32.eqz if RES i32.load RES i32.load offset=4 jobdone br $l end
+			st EINTR i32.eq if
+				gotsig :=st
+				if st return end
+				br $l
+			end
 		end
 		0 return
 	end
@@ -4688,7 +4847,15 @@ func dowait -> i32
 	for i nargs 1 i32.add do
 		i ba isnum i32.eqz if i ba M_BADNUM badarg return end
 		i ba atoi =p
-		p 0 RES wait if 127 =st else
+		loop $l
+			p 0 RES wait =st
+			st EINTR i32.eq if
+				gotsig :=st
+				if st return end
+				br $l
+			end
+		end
+		st if 127 =st else
 			RES i32.load offset=4 =st
 			p st jobdone
 		end
@@ -4753,6 +4920,7 @@ func builtin b:i32 -> i32
 	case B_CMD docommand return
 	case B_GETOPTS dogetopts return
 	case B_HASH dohash return
+	case B_KILL dokill return
 	case B_PWD dopwd return
 	case B_READ doread return
 	case B_TYPE dotype return
@@ -4766,9 +4934,9 @@ end
 
 # Reading the input
 
-# reads a line, with its newline, to dst. Gives its length, or -1 at the end
+# reads a line, with its newline, to dst. Gives its length, -1 at the end, or -2 when ^C drops the line
 func readline dst:i32 -> i32
-	local n:i32 c:i32
+	local n:i32 c:i32 e:i32
 	block $done
 		loop $l
 			inpos inlen i32.ge_u if
@@ -4776,7 +4944,13 @@ func readline dst:i32 -> i32
 				0 INBUF i32.store
 				# the commands may read stdin too, so only what's needed is read from it
 				4 infd if -> i32 BUFLEN else 1 end i32.store
-				infd 0 1 8 fd_read if 1 =ineof br $done end
+				infd 0 1 8 fd_read =e
+				e EINTR i32.eq if
+					dotraps
+					bad if 0 =bad -2 return end
+					br $l
+				end
+				e if 1 =ineof br $done end
 				8 i32.load =inlen
 				0 =inpos
 				inlen i32.eqz if 1 =ineof br $done end
@@ -4899,6 +5073,26 @@ func motd
 	fd fd_close drop
 end
 
+# has ps show only the command of the text at p, which buildc made with our variables before it
+func hidevars p:i32
+	local q:i32 s0:i32 n:i32
+	p =q
+	# past the last LINENO=
+	while p i32.load8_u do
+		p i32.load8_u 'L' i32.eq if p M_LINENO 7 memeq if p =q end end
+		inc p
+	end
+	while q p i32.lt_u if -> i32 q i32.load8_u '\n' i32.ne else 0 end do inc q end
+	q p i32.lt_u if inc q end
+	p q i32.sub 2000 i32.lt_u if -> i32 p q i32.sub else 2000 end =n
+	sp =s0
+	M_WASHN spush drop
+	M_DASHC spush drop
+	q n spushn drop
+	s0 sp s0 i32.sub title
+	s0 =sp
+end
+
 # whether fd is a terminal
 func isatty fd:i32 -> i32
 	fd STAT fd_fdstat_get if 0 return end
@@ -4928,13 +5122,14 @@ func getenv
 	M_IFS M_IFS strlen findvar :=q
 	if q 0 i32.store8 end
 	M_PWD cwdtext setv
+	M_PPID getppid numtext setv
 	M_OPTIND M_ONE setv
 	1 =optlast
 	1 =optsub
 end
 
 func main
-	local i:i32 a:i32 c:i32 n:i32 cflag:i32 sflag:i32 argc:i32 argt:i32 text:i32 p:i32 on:i32
+	local i:i32 a:i32 c:i32 n:i32 cflag:i32 sflag:i32 argc:i32 argt:i32 text:i32 p:i32 on:i32 sub:i32
 	PAGES 2 i32.sub memory.grow -1 i32.eq if
 		# not say: our fds aren't set up yet
 		2 M_WASH puts
@@ -4972,9 +5167,10 @@ func main
 			i argc i32.ge_s br_if $opts
 			CBUF i 4 i32.mul i32.add i32.load =a
 			a i32.load8_u =c
-			# from our buildc: the pid for $$
-			a i32.load8_u '-' i32.eq a i32.load8_u offset=1 'P' i32.eq i32.and a 2 i32.add isnum i32.and if
-				a 2 i32.add atoi =shpid
+			# from our buildc: the pids for $$ & $!
+			a i32.load8_u '-' i32.eq a i32.load8_u offset=1 'P' i32.eq a i32.load8_u offset=1 'B' i32.eq i32.or i32.and a 2 i32.add isnum i32.and if
+				a i32.load8_u offset=1 'P' i32.eq if a 2 i32.add atoi =shpid else a 2 i32.add atoi =lastbg end
+				1 =sub
 				inc i
 				br $l
 			end
@@ -5028,10 +5224,15 @@ func main
 		text strlen =n
 		n SRCEND SRC i32.sub i32.gt_u if M_BIGARGS say 2 proc_exit end
 		SRC text n memory.copy
+		sub if SRC n i32.add 0 i32.store8 SRC hidevars end
+		inter i32.eqz =oneshot
 		SRC n run
 		status doexit
 	end
 	inter if
+		SIGINT SIG_CATCH signal drop
+		SIGQUIT SIG_CATCH signal drop
+		SIGTERM SIG_CATCH signal drop
 		motd
 		# $ENV names a file to run first
 		M_ENV getv :=p
@@ -5061,14 +5262,16 @@ func main
 	end
 	loop $line
 		inter if reap M_PS1 M_PROMPT prompt end
-		SRC readline :=n
-		0 i32.lt_s if status doexit end
+		SRC readline =n
+		n -2 i32.eq br_if $line
+		n 0 i32.lt_s if status doexit end
 		block $whole
 			loop $more
 				SRC n complete br_if $whole
 				inter if M_PS2 M_MORE prompt end
-				SRC n i32.add readline :=c
-				0 i32.lt_s br_if $whole
+				SRC n i32.add readline =c
+				c -2 i32.eq br_if $line
+				c 0 i32.lt_s br_if $whole
 				addto n c
 				br $more
 			end

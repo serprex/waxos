@@ -27,7 +27,7 @@ struct Wasi {
 	cwd: PathBuf,
 	// the permission bits new files leave out
 	umask: u32,
-	pid: i32,
+	entry: crate::proc::Entry,
 	fds: Vec<Option<Fd>>,
 	// the fds our parent gave us that are still open. Commands we start get them too
 	given: BTreeSet<usize>,
@@ -47,9 +47,10 @@ struct Wasi {
 // The most a command's memories, tables & GC heap can hold together
 const MOST: usize = 512 << 20;
 
-#[derive(Default)]
 struct Limit {
 	held: usize,
+	// whose size this is
+	of: Arc<crate::proc::Proc>,
 }
 
 impl Limit {
@@ -60,6 +61,7 @@ impl Limit {
 			return false;
 		}
 		self.held = held;
+		self.of.size.store(held, std::sync::atomic::Ordering::Relaxed);
 		true
 	}
 }
@@ -90,7 +92,9 @@ const EAGAIN: i32 = 6;
 const EBADF: i32 = 8;
 const ECHILD: i32 = 12;
 const ENOENT: i32 = 44;
+const EINTR: i32 = 27;
 const EINVAL: i32 = 28;
+const ESRCH: i32 = 71;
 const EFAULT: i32 = 21;
 const EIO: i32 = 29;
 const ENOTDIR: i32 = 54;
@@ -123,6 +127,20 @@ fn errno(e: &std::io::Error) -> i32 {
 		95 => ENOTSUP,
 		_ => EIO,
 	}
+}
+
+// Deals with signals that came. An error ends the program, by one that does that.
+// Gives whether a caught one is left, for the call to end with EINTR
+fn signals(c: &mut Caller<Wasi>) -> Result<bool> {
+	let p = &c.data().entry.0;
+	if let Some(n) = p.look() {
+		return Err(Exit(128 + n).into());
+	}
+	Ok(p.interrupted())
+}
+
+fn eintr(e: &std::io::Error) -> bool {
+	e.kind() == std::io::ErrorKind::Interrupted
 }
 
 fn mem(c: &mut Caller<Wasi>) -> Result<Memory> {
@@ -197,22 +215,42 @@ fn gather(c: &mut Caller<Wasi>, iv: i32, n: i32, res: i32, f: impl Fn(&Wasi, &[u
 		for (p, len) in v {
 			all.extend_from_slice(slice(c, p, len)?.0);
 		}
-		match f(c.data(), &all, 0) {
-			None => return Ok(EBADF),
-			Some(Err(e)) => return Ok(errno(&e)),
-			Some(Ok(k)) => done = k,
+		loop {
+			match f(c.data(), &all, 0) {
+				None => return Ok(EBADF),
+				Some(Err(e)) if eintr(&e) => {
+					if signals(c)? {
+						return Ok(EINTR);
+					}
+				}
+				Some(Err(e)) => return Ok(errno(&e)),
+				Some(Ok(k)) => {
+					done = k;
+					break;
+				}
+			}
 		}
 	} else {
 		for (p, len) in v {
-			let (b, w) = slice(c, p, len)?;
-			let want = b.len().min(MAXIO - done);
-			match f(w, &b[..want], done) {
+			let r = loop {
+				let (b, w) = slice(c, p, len)?;
+				let want = b.len().min(MAXIO - done);
+				match f(w, &b[..want], done) {
+					Some(Err(e)) if done == 0 && eintr(&e) => {
+						if signals(c)? {
+							return Ok(EINTR);
+						}
+					}
+					r => break r,
+				}
+			};
+			match r {
 				None => return Ok(EBADF),
 				Some(Err(e)) if done == 0 => return Ok(errno(&e)),
 				Some(Err(_)) => break,
 				Some(Ok(k)) => {
 					done += k;
-					if k < b.len() {
+					if k < len as u32 as usize {
 						break;
 					}
 				}
@@ -227,16 +265,26 @@ fn gather(c: &mut Caller<Wasi>, iv: i32, n: i32, res: i32, f: impl Fn(&Wasi, &[u
 fn scatter(c: &mut Caller<Wasi>, iv: i32, n: i32, res: i32, f: impl Fn(&Wasi, &mut [u8], usize) -> Option<std::io::Result<usize>>) -> Result<i32> {
 	let mut done = 0;
 	for (p, len) in iovs(c, iv, n)? {
-		let (b, w) = slice(c, p, len)?;
-		let want = b.len().min(MAXIO - done);
-		match f(w, &mut b[..want], done) {
+		let r = loop {
+			let (b, w) = slice(c, p, len)?;
+			let want = b.len().min(MAXIO - done);
+			match f(w, &mut b[..want], done) {
+				Some(Err(e)) if done == 0 && eintr(&e) => {
+					if signals(c)? {
+						return Ok(EINTR);
+					}
+				}
+				r => break r,
+			}
+		};
+		match r {
 			None => return Ok(EBADF),
 			Some(Err(e)) if done == 0 => return Ok(errno(&e)),
 			Some(Err(_)) => break,
 			Some(Ok(k)) => {
 				done += k;
 				// a short read ends it, as readv does
-				if k < b.len() {
+				if k < len as u32 as usize {
 					break;
 				}
 			}
@@ -453,6 +501,9 @@ fn poll(c: &mut Caller<Wasi>, subs: i32, events: i32, n: i32, res: i32, kids: bo
 	let mut ready: Vec<Option<(i32, usize, bool)>> = vec![None; all.len()];
 	loop {
 		let watch = crate::proc::Watch::new();
+		if c.data().entry.0.interrupted() && signals(c)? {
+			return Ok(EINTR);
+		}
 		c.data_mut().kids.reap();
 		let w = c.data();
 		let now = clock(1);
@@ -517,10 +568,12 @@ fn poll(c: &mut Caller<Wasi>, subs: i32, events: i32, n: i32, res: i32, kids: bo
 				_ if left == u64::MAX => -1,
 				t => t,
 			};
+			let _s = (ms != 0).then(crate::proc::Asleep::new);
 			// SAFETY: raw is a list of that many pollfds
-			unsafe { libc::poll(raw.as_mut_ptr(), raw.len() as libc::nfds_t, ms) };
+			let n = unsafe { libc::poll(raw.as_mut_ptr(), raw.len() as libc::nfds_t, ms) };
 			for (r, i) in raw.iter().zip(&whose) {
-				if r.revents != 0 {
+				// after an error, as when a signal comes, there's nothing in revents
+				if n > 0 && r.revents != 0 {
 					let e = if r.revents & libc::POLLNVAL != 0 { EBADF } else { 0 };
 					ready[*i] = Some((e, 0, r.revents & libc::POLLHUP != 0));
 				}
@@ -786,6 +839,34 @@ fn linker(engine: &Engine) -> Result<Linker<Wasi>> {
 				}
 			} else {
 				let w = rights & 64 != 0 || of & 9 != 0 || ff & 1 != 0;
+				use std::os::unix::fs::FileTypeExt;
+				// opening a fifo waits for its other end, & std would go on waiting after a signal
+				if std::fs::metadata(&path).is_ok_and(|m| m.file_type().is_fifo()) && of & 5 != 5 {
+					let how = if !w { libc::O_RDONLY } else if rights & 2 != 0 { libc::O_RDWR } else { libc::O_WRONLY };
+					let name = cpath(&path);
+					let f = loop {
+						let r = {
+							let _s = crate::proc::Asleep::new();
+							// SAFETY: name ends in a 0, & a fd it gives is ours
+							match unsafe { libc::open(name.as_ptr(), how | libc::O_CLOEXEC) } {
+								-1 => Err(std::io::Error::last_os_error()),
+								fd => Ok(unsafe { <File as std::os::fd::FromRawFd>::from_raw_fd(fd) }),
+							}
+						};
+						match r {
+							Ok(f) => break f,
+							Err(e) if eintr(&e) => {
+								if signals(&mut c)? {
+									return Ok(EINTR);
+								}
+							}
+							Err(e) => return Ok(errno(&e)),
+						}
+					};
+					let i = add_fd(c.data_mut(), Fd::File(Arc::new(Mutex::new(f))));
+					put32(&mut c, res, i as u32)?;
+					return Ok(0);
+				}
 				let r = OpenOptions::new()
 					.read(rights & 2 != 0 || !w)
 					.write(w && ff & 1 == 0)
@@ -1025,9 +1106,10 @@ fn waxos(l: &mut Linker<Wasi>) -> Result<()> {
 			Err(e) => return Ok(e),
 		};
 		let w = c.data_mut();
-		let pid = crate::proc::next_pid();
+		let entry = crate::proc::Entry::new(Some(&w.entry.0));
+		let pid = entry.0.pid;
 		let tx = w.kids.tx.clone();
-		let cx = Ctx { env, cwd: w.cwd.clone(), pid, umask: w.umask, fds, kids: Kids::new() };
+		let cx = Ctx { env, cwd: w.cwd.clone(), entry, umask: w.umask, fds, kids: Kids::new() };
 		if crate::proc::spawn(argv, cx, move |code, t| {
 			let _ = tx.send((pid, code, t));
 			crate::proc::changed();
@@ -1051,7 +1133,7 @@ fn waxos(l: &mut Linker<Wasi>) -> Result<()> {
 	})?;
 	// wait(pid, nohang, res): waits for that command to end, or any with pid -1.
 	// Puts its pid at res & its status at res+4. With nohang, when none has ended the pid is 0.
-	// ECHILD when there's none to wait for
+	// ECHILD when there's none to wait for, EINTR when a signal we catch came first
 	l.func_wrap(m, "wait", |mut c: Caller<Wasi>, pid: i32, nohang: i32, res: i32| {
 		loop {
 			let watch = crate::proc::Watch::new();
@@ -1072,6 +1154,12 @@ fn waxos(l: &mut Linker<Wasi>) -> Result<()> {
 			if nohang != 0 {
 				put32(&mut c, res, 0)?;
 				return Ok(0);
+			}
+			if c.data().entry.0.interrupted() {
+				if signals(&mut c)? {
+					return Ok(EINTR);
+				}
+				continue;
 			}
 			watch.wait(None);
 		}
@@ -1127,7 +1215,64 @@ fn waxos(l: &mut Linker<Wasi>) -> Result<()> {
 		Ok(0)
 	})?;
 	// getpid(): this program's pid
-	l.func_wrap(m, "getpid", |c: Caller<Wasi>| c.data().pid)?;
+	l.func_wrap(m, "getpid", |c: Caller<Wasi>| c.data().entry.0.pid)?;
+	// getppid(): that of the program that started it, 1 once that has ended, or 0 for the first
+	l.func_wrap(m, "getppid", |c: Caller<Wasi>| c.data().entry.0.ppid.load(std::sync::atomic::Ordering::SeqCst))?;
+	// kill(pid, sig): sends a signal, by Linux's numbers. 0 only looks whether pid is there. pid 0 is this program & all
+	// it started, & those started, -1 all but this one & the first, & less than that -pid & all it started. ESRCH when there's none
+	l.func_wrap(m, "kill", |mut c: Caller<Wasi>, pid: i32, sig: i32| {
+		if !(0..crate::proc::NSIG).contains(&sig) {
+			return Ok(EINVAL);
+		}
+		let found = crate::proc::kill(&c.data().entry.0, pid, sig);
+		// one of them may be us
+		signals(&mut c)?;
+		Ok(if found { 0 } else { ESRCH })
+	})?;
+	// signal(sig, how): what a signal does from now on: 0 the default, 1 nothing, 2 it's kept for sigtake, & ends a call
+	// that waits with EINTR. Gives what it did before, or -1 for a bad one. Programs we start or
+	// exec ignore what we do, & have the default for the rest
+	l.func_wrap(m, "signal", |mut c: Caller<Wasi>, sig: i32, how: i32| {
+		if !(1..crate::proc::NSIG).contains(&sig) || !(0..3).contains(&how) {
+			return Ok(-1);
+		}
+		let old = c.data().entry.0.set(sig, how);
+		signals(&mut c)?;
+		Ok(old)
+	})?;
+	// sigtake(): the next signal that came & is caught, or 0
+	l.func_wrap(m, "sigtake", |c: Caller<Wasi>| c.data().entry.0.take())?;
+	// title(ptr, len): what proc gives as our args from now on, words each ending in a 0
+	l.func_wrap(m, "title", |mut c: Caller<Wasi>, p: i32, n: i32| -> Result<()> {
+		let w = words(&bytes(&mut c, p, n)?);
+		*c.data().entry.0.args.lock().unwrap() = w;
+		Ok(())
+	})?;
+	// proc(pid, buf, len, res): the running program with this pid, or the next higher one there is, else ESRCH.
+	// At buf: pid u32, parent's u32, state u32 (R runs, S waits, T is stopped), length of its args u32, start u64 in ns
+	// since 1970, CPU time u64 in ns, memory in bytes u64, then its args, each ending in a 0. Puts at res how long
+	// that is; what's past len is left out
+	l.func_wrap(m, "proc", |mut c: Caller<Wasi>, pid: i32, buf: i32, len: i32, res: i32| {
+		let Some(p) = crate::proc::after(pid) else { return Ok(ESRCH) };
+		let (state, cpu) = p.state();
+		let mut args = Vec::new();
+		for a in p.args.lock().unwrap().iter() {
+			args.extend(a.as_bytes());
+			args.push(0);
+		}
+		let ppid = p.ppid.load(std::sync::atomic::Ordering::SeqCst);
+		let mut b = Vec::new();
+		for v in [p.pid as u32, ppid as u32, state as u32, args.len() as u32] {
+			b.extend(v.to_le_bytes());
+		}
+		for v in [p.start, cpu, p.size.load(std::sync::atomic::Ordering::Relaxed) as u64] {
+			b.extend(v.to_le_bytes());
+		}
+		b.extend(args);
+		put(&mut c, buf, &b[..b.len().min(len as u32 as usize)])?;
+		put32(&mut c, res, b.len() as u32)?;
+		Ok(0)
+	})?;
 	// module_new(ptr, len): compiles the wasm at ptr. Gives its handle, or less than 0 on an error
 	l.func_wrap(m, "module_new", |mut c: Caller<Wasi>, p: i32, n: i32| {
 		let b = bytes(&mut c, p, n)?;
@@ -1503,12 +1648,15 @@ pub fn run(engine: &Engine, file: &PathBuf, args: &[OsString], cx: Ctx) -> Resul
 			return Ok(End::Exit(1));
 		}
 	};
+	cx.entry.0.uncatch();
+	*cx.entry.0.args.lock().unwrap() = args.to_vec();
+	let limit = Limit { held: 0, of: cx.entry.0.clone() };
 	let mut wasi = Wasi {
 		args: args.to_vec(),
 		env: cx.env,
 		cwd: cx.cwd,
 		umask: cx.umask,
-		pid: cx.pid,
+		entry: cx.entry,
 		given: (0..cx.fds.len()).filter(|&i| cx.fds[i].is_some()).collect(),
 		fds: cx.fds,
 		mem: None,
@@ -1516,13 +1664,23 @@ pub fn run(engine: &Engine, file: &PathBuf, args: &[OsString], cx: Ctx) -> Resul
 		next: None,
 		objs: Vec::new(),
 		cur: None,
-		limit: Limit::default(),
+		limit,
 	};
 	// 3 & 4, unless it was given those
 	add_fd(&mut wasi, Fd::Pre("."));
 	add_fd(&mut wasi, Fd::Pre("/"));
 	let mut store = Store::new(engine, wasi);
 	store.limiter(|w| &mut w.limit);
+	// at each tick, see proc.rs
+	store.set_epoch_deadline(1);
+	store.epoch_deadline_callback(|_| match crate::proc::ticked() {
+		Some(n) => Err(Exit(128 + n).into()),
+		None => Ok(wasmtime::UpdateDeadline::Continue(1)),
+	});
+	// one may have come before that
+	if let Some(n) = crate::proc::ticked() {
+		return Ok(End::Exit(128 + n));
+	}
 	let r = link(&mut store, &module, None, None, (0, 0))
 		.and_then(|i| {
 			store.data_mut().mem = i.get_memory(&mut store, "memory");
@@ -1533,7 +1691,7 @@ pub fn run(engine: &Engine, file: &PathBuf, args: &[OsString], cx: Ctx) -> Resul
 	if store.data().next.is_some() {
 		let w = store.into_data();
 		let (args, env, fds) = w.next.unwrap();
-		return Ok(End::Exec(args, Ctx { env, cwd: w.cwd, pid: w.pid, umask: w.umask, fds, kids: w.kids }));
+		return Ok(End::Exec(args, Ctx { env, cwd: w.cwd, entry: w.entry, umask: w.umask, fds, kids: w.kids }));
 	}
 	let code = match r {
 		Ok(()) => 0,

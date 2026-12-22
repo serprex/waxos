@@ -1,0 +1,138 @@
+# timeout [-fp] [-k time] [-s signal] time utility [arg ..]: runs utility, & after time sends it a signal, TERM
+# if not set with -s. 0 is no limit.
+#   -f       signals only the utility, not what it started
+#   -k time  sends KILL too, if it's still there that long after the first signal
+#   -p       gives the utility's own status, also when the time was up
+# A time is seconds, with a fraction like 0.5 & an s, m, h or d if wanted. A signal we get is passed on.
+# Status: the utility's, 124 the time was up, 125 our own error, 126 can't run it, 127 not found, 137 KILL was sent
+include "../lib/io.wa"
+include "../../base/signal.wa"
+
+import func spawn "waxos" "spawn" argv:i32 len:i32 env:i32 envlen:i32 fds:i32 n:i32 res:i32 -> i32
+import func wait "waxos" "wait" pid:i32 nohang:i32 res:i32 -> i32
+import func poll "waxos" "poll" subs:i32 events:i32 n:i32 res:i32 -> i32
+
+data spec "fk:ps:\0"
+data notfound ": not found\0"
+data m_badtime "bad time: \0"
+data m_badsig "bad signal: \0"
+# two of poll's subscriptions, then its events & their count
+reserve SUBS 96
+reserve EVS 72
+
+# the time at p in ns
+func duration p:i32 -> i64
+	local v:i64 scale:i64 unit:i64 c:i32 any:i32
+	loop $l
+		p i32.load8_u '0' i32.sub :=c
+		10 i32.lt_u if
+			# about 100 years is enough
+			v i64.const 3000000000 i64.lt_u if v i64.const 10 i64.mul c i64.extend_i32_u i64.add =v end
+			1 =any
+			inc p
+			br $l
+		end
+	end
+	v i64.const 1000000000 i64.mul =v
+	p i32.load8_u '.' i32.eq if
+		inc p
+		i64.const 100000000 =scale
+		loop $f
+			p i32.load8_u '0' i32.sub :=c
+			10 i32.lt_u if
+				v c i64.extend_i32_u scale i64.mul i64.add =v
+				scale i64.const 10 i64.div_u =scale
+				1 =any
+				inc p
+				br $f
+			end
+		end
+	end
+	p i32.load8_u =c
+	i64.const 1 =unit
+	c if
+		c 'm' i32.eq if i64.const 60 =unit
+		else c 'h' i32.eq then i64.const 3600 =unit
+		else c 'd' i32.eq then i64.const 86400 =unit
+		else c 's' i32.ne then 0 =any end
+		p i32.load8_u offset=1 if 0 =any end
+	end
+	any i32.eqz if m_badtime optarg 125 die end
+	# more than fits is as good as no limit
+	v i64.const 9000000000000000000 unit i64.div_u i64.gt_u if i64.const 0 return end
+	v unit i64.mul
+end
+
+func main
+	local c:i32 only:i32 keep:i32 sig:i32 kill:i64 most:i64 until:i64 last:i32 e:i32 pid:i32 to:i32 st:i32 s:i32
+	init
+	SIGTERM =sig
+	loop $o
+		spec getopt :=c
+		-1 i32.ne if
+			c 'f' i32.eq if 1 =only
+			else c 'p' i32.eq then 1 =keep
+			else c 'k' i32.eq then optarg duration =kill
+			else
+				optarg signo =sig
+				sig 0 i32.le_s if m_badsig optarg 125 die end
+			end
+			br $o
+		end
+	end
+	optind 2 i32.add argc i32.gt_s if m_missing 0 125 die end
+	optind arg =optarg
+	inc optind
+	optarg duration =most
+	# before it starts, so that none ends us & leaves it. It gets the default for these, unless we were
+	# started to ignore them
+	SIGHUP pass SIGINT pass SIGQUIT pass SIGTERM pass
+	argc 1 i32.sub arg =last
+	optind arg last last strlen i32.add 1 i32.add optind arg i32.sub 0 -1 0 0 NUMBUF spawn :=e
+	if
+		e 44 i32.eq if optind arg warn 2 notfound puts 2 newline 127 proc_exit end
+		optind arg e fail 126 proc_exit
+	end
+	NUMBUF i32.load =pid
+	only if -> i32 pid else 0 pid i32.sub end =to
+	most i64.eqz i32.eqz if 1 now most i64.add =until end
+	# waits for pid to end, & until that time if it's set
+	SUBS 3 i32.store8 offset=8
+	SUBS pid i32.store offset=16
+	SUBS 1 i32.store offset=64
+	SUBS 1 i32.store offset=88
+	loop $l
+		SUBS until i64.store offset=72
+		SUBS EVS until i64.eqz if -> i32 1 else 2 end EVS 64 i32.add poll =e
+		e EINTR i32.eq if
+			while sigtake :=s do to s sendsig drop end
+			br $l
+		end
+		pid 1 NUMBUF wait drop
+		NUMBUF i32.load i32.eqz if
+			until i64.eqz br_if $l
+			1 now until i64.lt_u br_if $l
+			st if
+				to SIGKILL sendsig drop
+				137 =st
+				i64.const 0 =until
+			else
+				to sig sendsig drop
+				# a stopped one has to go on to get it
+				to SIGCONT sendsig drop
+				124 =st
+				kill i64.eqz if -> i64 i64.const 0 else 1 now kill i64.add end =until
+			end
+			br $l
+		end
+	end
+	st i32.eqz keep i32.or if NUMBUF i32.load offset=4 =st end
+	st =status
+	done
+end
+
+# catches sig, unless we were started to ignore it
+func pass sig:i32
+	sig SIG_CATCH signal SIG_IGN i32.eq if sig SIG_IGN signal drop end
+end
+export main "_start"

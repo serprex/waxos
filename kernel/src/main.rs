@@ -9,6 +9,7 @@
 extern crate alloc;
 
 mod boot;
+mod cores;
 mod cpu;
 mod data;
 mod fs;
@@ -69,6 +70,7 @@ pub fn exit(code: i32) -> ! {
 
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
+	cores::stop_others();
 	kprintln!("\nwaxos: kernel panic: {info}");
 	exit(4)
 }
@@ -125,7 +127,7 @@ extern "C" fn kmain(info: u32) -> ! {
 	mods_reserve(si);
 	let cmdline = if si.cmdline_paddr != 0 {
 		mem::reserve(si.cmdline_paddr as usize, si.cmdline_paddr as usize + 4096);
-		unsafe { core::ffi::CStr::from_ptr(si.cmdline_paddr as *const core::ffi::c_char) }.to_str().unwrap_or("")
+		unsafe { core::ffi::CStr::from_ptr(si.cmdline_paddr as *const ::core::ffi::c_char) }.to_str().unwrap_or("")
 	} else {
 		""
 	};
@@ -152,6 +154,8 @@ extern "C" fn kmain(info: u32) -> ! {
 	};
 	sys::init(fs, opts.split(' ').any(|w| w == "strace"));
 	task::init();
+	cores::start();
+	kprintln!("waxos: {} cores", cores::all().len());
 	let Some(img) = sys::image(b"/waxhost") else {
 		kprintln!("waxos: no /waxhost in the initrd");
 		exit(1)
