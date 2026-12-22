@@ -9,7 +9,7 @@ use crate::{mem, sys, time};
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::arch::{asm, global_asm};
-use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering::SeqCst, fence};
+use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering::{Acquire, Relaxed, Release, SeqCst}, fence};
 
 pub const KSTACK: usize = 256 << 10;
 const MSR_FS_BASE: u32 = 0xc000_0100;
@@ -335,7 +335,7 @@ fn read_mail() {
 fn share(keep: usize) {
 	let s = sched();
 	let Some(i) = (0..s.threads.len()).find(|&i| i != s.cur && i != keep && s.threads[i].state == State::Run) else { return };
-	let idle = |c: &cores::Core| c.busy.compare_exchange(0, 1, SeqCst, SeqCst).is_ok();
+	let idle = |c: &cores::Core| c.busy.compare_exchange(0, 1, Relaxed, Relaxed).is_ok();
 	// core 0 last, as others ask it for things
 	let Some(to) = (0..all().len()).rev().find(|&c| c != me() && idle(&all()[c])) else { return };
 	let t = s.threads.remove(i);
@@ -365,7 +365,7 @@ fn schedule() {
 				}
 			}
 		}
-		all()[me()].busy.store(s.threads.iter().filter(|t| t.state == State::Run).count(), SeqCst);
+		all()[me()].busy.store(s.threads.iter().filter(|t| t.state == State::Run).count(), Relaxed);
 		if let Some(i) = (1..=n).map(|k| (s.cur + k) % n).find(|&i| s.threads[i].state == State::Run) {
 			break i;
 		}
@@ -496,10 +496,10 @@ pub fn ask(call: &mut sys::Call) -> Option<Result<usize, isize>> {
 	unsafe {
 		send(0, Mail::Call(p));
 		let t = time::mono_ns();
-		while (*p).state.load(SeqCst) != DONE {
+		while (*p).state.load(Acquire) != DONE {
 			if time::mono_ns() - t < SPIN {
 				core::hint::spin_loop();
-			} else if (*p).state.compare_exchange(LOOKING, WAITING, SeqCst, SeqCst).is_ok() {
+			} else if (*p).state.compare_exchange(LOOKING, WAITING, Relaxed, Relaxed).is_ok() {
 				let _ = wait(State::Asked, u64::MAX);
 			}
 		}
@@ -513,7 +513,7 @@ unsafe fn answer(a: *const Ask) {
 		(*a).res = sys::turn(&mut *(*a).call);
 		let (core, tid) = ((*a).core, (*a).tid);
 		// once it's DONE the thread can go on, & *a is gone
-		if (*a).state.swap(DONE, SeqCst) == WAITING {
+		if (*a).state.swap(DONE, Release) == WAITING {
 			send(core, Mail::Answer(tid));
 		}
 	}
@@ -539,7 +539,7 @@ pub unsafe fn call(nr: usize, a: [usize; 6], regs: *const usize) -> Option<Resul
 			56 => clone(a, regs),
 			// exit ends this thread; the last one to end powers off
 			60 => {
-				if LIVE.fetch_sub(1, SeqCst) == 1 {
+				if LIVE.fetch_sub(1, Relaxed) == 1 {
 					crate::exit(a[0] as i32);
 				}
 				let s = sched();
@@ -547,6 +547,7 @@ pub unsafe fn call(nr: usize, a: [usize; 6], regs: *const usize) -> Option<Resul
 				let ct = t.clear_tid;
 				t.state = State::Dead;
 				if ct != 0 {
+					// SeqCst, as wake looks at the counts next: see futex
 					(*(ct as *const AtomicU32)).store(0, SeqCst);
 					wake(ct, 1);
 				}
@@ -615,7 +616,7 @@ unsafe fn futex(a: [usize; 6]) -> Result<usize, isize> {
 				let waits = &all()[me()].waits[hash(addr)];
 				waits.fetch_add(1, SeqCst);
 				let r = if (*(addr as *const AtomicU32)).load(SeqCst) == a[2] as u32 { wait(State::Futex(addr), until) } else { Err(EAGAIN) };
-				waits.fetch_sub(1, SeqCst);
+				waits.fetch_sub(1, Relaxed);
 				r
 			}
 			1 | 10 => {
@@ -655,7 +656,7 @@ unsafe fn clone(a: [usize; 6], regs: *const usize) -> Result<usize, isize> {
 		// mmap, for private memory of no file
 		None => sys::ask(9, [0, KSTACK, 3, 0x22, usize::MAX, 0])?,
 	};
-	let tid = NEXT_TID.fetch_add(1, SeqCst);
+	let tid = NEXT_TID.fetch_add(1, Relaxed);
 	unsafe {
 		// the program's registers as the parent's, but clone gives 0 & the stack is the new one
 		let top = kstack + KSTACK;
@@ -691,13 +692,13 @@ unsafe fn clone(a: [usize; 6], regs: *const usize) -> Result<usize, isize> {
 			sys: 0,
 			mark: 0,
 		});
-		LIVE.fetch_add(1, SeqCst);
+		LIVE.fetch_add(1, Relaxed);
 		// to the core with the least to run. Core 0 counts as having one more, as others ask it for things
-		let (to, c) = all().iter().enumerate().rev().min_by_key(|(i, c)| c.busy.load(SeqCst) + (*i == 0) as usize).unwrap();
+		let (to, c) = all().iter().enumerate().rev().min_by_key(|(i, c)| c.busy.load(Relaxed) + (*i == 0) as usize).unwrap();
 		if to == me() {
 			sched().threads.push(t);
 		} else {
-			c.busy.fetch_add(1, SeqCst);
+			c.busy.fetch_add(1, Relaxed);
 			send(to, Mail::Thread(t));
 		}
 	}

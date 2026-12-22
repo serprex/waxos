@@ -6,7 +6,7 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::arch::{asm, global_asm};
 use core::ptr::null_mut;
-use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU16, AtomicU32, AtomicUsize, Ordering::SeqCst};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU16, AtomicU32, AtomicUsize, Ordering::{Acquire, Relaxed, Release, SeqCst}};
 
 pub const MAX: usize = 32;
 // where the other cores start, in 16 bit mode, so it's under 1 MiB. Nothing else is kept there once we're booted
@@ -55,7 +55,7 @@ static CORES: [Core; MAX] = [const {
 static COUNT: AtomicUsize = AtomicUsize::new(1);
 
 pub fn all() -> &'static [Core] {
-	&CORES[..COUNT.load(SeqCst)]
+	&CORES[..COUNT.load(Relaxed)]
 }
 
 // Which core this is
@@ -68,18 +68,20 @@ pub fn me() -> usize {
 pub fn send(to: usize, mail: Mail) {
 	let l = Box::into_raw(Box::new(Letter { next: null_mut(), mail }));
 	let b = &CORES[to].mail;
-	let mut first = b.load(SeqCst);
+	let mut first = b.load(Relaxed);
 	loop {
 		// SAFETY: it's ours until it's in the list
 		unsafe { (*l).next = first };
-		match b.compare_exchange(first, l, SeqCst, SeqCst) {
+		// SeqCst here & in sleep: we add mail then look at looking, it clears looking then looks for mail.
+		// One of us must see the other, or the mail waits with no interrupt
+		match b.compare_exchange(first, l, SeqCst, Relaxed) {
 			Ok(_) => break,
 			Err(f) => first = f,
 		}
 	}
 	// with mail there already, whoever sent the first interrupts it
 	if first.is_null() && !CORES[to].looking.load(SeqCst) {
-		cpu::interrupt(CORES[to].apic.load(SeqCst));
+		cpu::interrupt(CORES[to].apic.load(Relaxed));
 	}
 }
 
@@ -87,10 +89,10 @@ pub fn send(to: usize, mail: Mail) {
 pub fn mail() -> Vec<Mail> {
 	let b = &CORES[me()].mail;
 	let mut out = Vec::new();
-	if b.load(SeqCst).is_null() {
+	if b.load(Relaxed).is_null() {
 		return out;
 	}
-	let mut l = b.swap(null_mut(), SeqCst);
+	let mut l = b.swap(null_mut(), Acquire);
 	while !l.is_null() {
 		// SAFETY: taken out of the list, so it's ours alone
 		let b = unsafe { Box::from_raw(l) };
@@ -104,7 +106,7 @@ pub fn mail() -> Vec<Mail> {
 // Called by a core that's about to print why it stops the machine. Only the first gets to
 pub fn stop_others() {
 	static STOPPED: AtomicUsize = AtomicUsize::new(0);
-	if STOPPED.fetch_add(1, SeqCst) > 0 {
+	if STOPPED.fetch_add(1, Relaxed) > 0 {
 		loop {
 			unsafe { asm!("cli; hlt") };
 		}
@@ -116,9 +118,9 @@ pub fn sleep(ns: Option<u64>) {
 	// look for a while first, as halting & being woken takes longer than most waits
 	if all().len() > 1 {
 		let c = &CORES[me()];
-		c.looking.store(true, SeqCst);
+		c.looking.store(true, Relaxed);
 		let (t, most) = (time::mono_ns(), ns.unwrap_or(LOOK).min(LOOK));
-		while c.mail.load(SeqCst).is_null() && time::mono_ns() - t < most {
+		while c.mail.load(Relaxed).is_null() && time::mono_ns() - t < most {
 			core::hint::spin_loop();
 		}
 		c.looking.store(false, SeqCst);
@@ -211,11 +213,11 @@ static READY: AtomicUsize = AtomicUsize::new(1);
 extern "C" fn ap_main(id: usize) -> ! {
 	idt::load();
 	sys::init_core();
-	task::init_core(id, ap_stacks[id].load(SeqCst) - task::KSTACK);
-	CORES[id].apic.store(cpu::id(), SeqCst);
-	READY.fetch_add(1, SeqCst);
+	task::init_core(id, ap_stacks[id].load(Acquire) - task::KSTACK);
+	CORES[id].apic.store(cpu::id(), Relaxed);
+	READY.fetch_add(1, Release);
 	// until core 0 has counted us all
-	while COUNT.load(SeqCst) == 1 {
+	while COUNT.load(Acquire) == 1 {
 		core::hint::spin_loop();
 	}
 	task::run()
@@ -230,7 +232,7 @@ fn pause(us: u64) {
 
 // Starts the other cores, from core 0
 pub fn start() {
-	CORES[0].apic.store(cpu::id(), SeqCst);
+	CORES[0].apic.store(cpu::id(), Relaxed);
 	unsafe {
 		let (a, b) = (&raw const ap_start, &raw const ap_end);
 		core::ptr::copy_nonoverlapping(a, START as *mut u8, b as usize - a as usize);
@@ -244,7 +246,7 @@ pub fn start() {
 	// those there are have come once none did for 10 ms
 	let mut n = 0;
 	loop {
-		let now = ap_count.load(SeqCst).min(MAX);
+		let now = ap_count.load(Relaxed).min(MAX);
 		if now == n {
 			break;
 		}
@@ -252,10 +254,10 @@ pub fn start() {
 		pause(10_000);
 	}
 	for s in &ap_stacks[1..n] {
-		s.store(mem::take(task::KSTACK).expect("no memory for a kernel stack") + task::KSTACK, SeqCst);
+		s.store(mem::take(task::KSTACK).expect("no memory for a kernel stack") + task::KSTACK, Release);
 	}
-	while READY.load(SeqCst) < n {
+	while READY.load(Acquire) < n {
 		core::hint::spin_loop();
 	}
-	COUNT.store(n, SeqCst);
+	COUNT.store(n, Release);
 }

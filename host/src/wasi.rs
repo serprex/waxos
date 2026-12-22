@@ -1118,7 +1118,7 @@ fn waxos(l: &mut Linker<Wasi>) -> Result<()> {
 		};
 		let w = c.data_mut();
 		let me = &w.entry.0;
-		let entry = crate::proc::Entry::new(Some(me), me.kids.load(std::sync::atomic::Ordering::SeqCst));
+		let entry = crate::proc::Entry::new(Some(me), me.kids.load(std::sync::atomic::Ordering::Relaxed));
 		let pid = entry.0.pid;
 		let tx = w.kids.tx.clone();
 		let cx = Ctx { env, cwd: w.cwd.clone(), entry, umask: w.umask, fds, kids: Kids::new() };
@@ -1235,7 +1235,7 @@ fn waxos(l: &mut Linker<Wasi>) -> Result<()> {
 	// getpid(): this program's pid
 	l.func_wrap(m, "getpid", |c: Caller<Wasi>| c.data().entry.0.pid)?;
 	// getppid(): that of the program that started it, 1 once that has ended, or 0 for the first
-	l.func_wrap(m, "getppid", |c: Caller<Wasi>| c.data().entry.0.ppid.load(std::sync::atomic::Ordering::SeqCst))?;
+	l.func_wrap(m, "getppid", |c: Caller<Wasi>| c.data().entry.0.ppid.load(std::sync::atomic::Ordering::Relaxed))?;
 	// kill(pid, sig): sends a signal, by Linux's numbers. 0 only looks whether pid is there. pid 0 is this program & all
 	// it started, & those started, -1 all but this one & the first, & less than that -pid, its process group & all it
 	// started. ESRCH when there's none
@@ -1252,7 +1252,7 @@ fn waxos(l: &mut Linker<Wasi>) -> Result<()> {
 	// as its number, -2 the same & it's put in front, & more than 0 is that one. Gives our own group
 	l.func_wrap(m, "group", |c: Caller<Wasi>, how: i32| {
 		let p = &c.data().entry.0;
-		p.kids.store(how.max(crate::proc::NEW_FRONT), std::sync::atomic::Ordering::SeqCst);
+		p.kids.store(how.max(crate::proc::NEW_FRONT), std::sync::atomic::Ordering::Relaxed);
 		p.group
 	})?;
 	// front(group): the group that ^C, ^\ & ^Z signal, & that may read the terminal. With 0, as at the start, the first
@@ -1334,7 +1334,7 @@ fn waxos(l: &mut Linker<Wasi>) -> Result<()> {
 			args.extend(a.as_bytes());
 			args.push(0);
 		}
-		let ppid = p.ppid.load(std::sync::atomic::Ordering::SeqCst);
+		let ppid = p.ppid.load(std::sync::atomic::Ordering::Relaxed);
 		let mut b = Vec::new();
 		for v in [p.pid as u32, ppid as u32, state as u32, args.len() as u32] {
 			b.extend(v.to_le_bytes());

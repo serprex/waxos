@@ -58,6 +58,8 @@ static WATCHERS: AtomicUsize = AtomicUsize::new(0);
 static CHANGED: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
 
 pub fn changed() {
+	// SeqCst here & in Watch: we count a change then look for watchers, they count themselves then look for changes.
+	// One of us must see the other, or they sleep through it
 	CHANGES.fetch_add(1, Ordering::SeqCst);
 	if WATCHERS.load(Ordering::SeqCst) > 0 {
 		let _g = CHANGED.0.lock().unwrap();
@@ -71,7 +73,7 @@ pub struct Watch(u64);
 impl Watch {
 	pub fn new() -> Watch {
 		WATCHERS.fetch_add(1, Ordering::SeqCst);
-		Watch(CHANGES.load(Ordering::SeqCst))
+		Watch(CHANGES.load(Ordering::Acquire))
 	}
 	// None waits as long as it takes
 	pub fn wait(&self, most: Option<std::time::Duration>) {
@@ -87,7 +89,7 @@ impl Watch {
 
 impl Drop for Watch {
 	fn drop(&mut self) {
-		WATCHERS.fetch_sub(1, Ordering::SeqCst);
+		WATCHERS.fetch_sub(1, Ordering::Relaxed);
 	}
 }
 
@@ -304,14 +306,14 @@ pub fn flush() {
 
 // Reading the terminal stops a command that isn't in the group in front, with TTIN
 fn behind() -> std::io::Result<()> {
-	let (Some(p), front) = (me(), FRONT.load(Ordering::SeqCst)) else { return Ok(()) };
+	let (Some(p), front) = (me(), FRONT.load(Ordering::Relaxed)) else { return Ok(()) };
 	if front == 0 || p.group == front || !std_tty(0) {
 		return Ok(());
 	}
-	if p.ignored.load(Ordering::SeqCst) & 1 << TTIN != 0 {
+	if p.ignored.load(Ordering::Relaxed) & 1 << TTIN != 0 {
 		return Err(std::io::Error::from_raw_os_error(libc::EIO));
 	}
-	p.pending.fetch_or(1 << TTIN, Ordering::SeqCst);
+	p.pending.fetch_or(1 << TTIN, Ordering::Relaxed);
 	Err(std::io::ErrorKind::Interrupted.into())
 }
 
@@ -412,6 +414,8 @@ pub struct Proc {
 	pending: AtomicU32,
 	ignored: AtomicU32,
 	caught: AtomicU32,
+	// held while stopped, stopsig & the STOPS in pending change together
+	stop: Mutex<()>,
 	stopped: AtomicBool,
 	// the signal that stopped it, till its parent is told
 	stopsig: AtomicI32,
@@ -432,7 +436,7 @@ pub const NEW_FRONT: i32 = -2;
 static FRONT: AtomicI32 = AtomicI32::new(0);
 
 pub fn set_front(g: i32) {
-	FRONT.store(g, Ordering::SeqCst);
+	FRONT.store(g, Ordering::Relaxed);
 }
 
 static PROCS: Mutex<BTreeMap<i32, Arc<Proc>>> = Mutex::new(BTreeMap::new());
@@ -465,8 +469,9 @@ impl Entry {
 			start: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64),
 			args: Mutex::default(),
 			pending: AtomicU32::new(0),
-			ignored: AtomicU32::new(parent.map_or(0, |p| p.ignored.load(Ordering::SeqCst))),
+			ignored: AtomicU32::new(parent.map_or(0, |p| p.ignored.load(Ordering::Relaxed))),
 			caught: AtomicU32::new(0),
+			stop: Mutex::default(),
 			stopped: AtomicBool::new(false),
 			stopsig: AtomicI32::new(0),
 			asleep: AtomicBool::new(false),
@@ -492,7 +497,7 @@ impl Drop for Entry {
 		let mut t = PROCS.lock().unwrap();
 		t.remove(&pid);
 		for p in t.values() {
-			let _ = p.ppid.compare_exchange(pid, 1, Ordering::SeqCst, Ordering::SeqCst);
+			let _ = p.ppid.compare_exchange(pid, 1, Ordering::Relaxed, Ordering::Relaxed);
 		}
 		drop(t);
 		// the thread may end after this, so it can't be signalled any more
@@ -512,7 +517,7 @@ impl Asleep {
 		let p = me();
 		if let Some(p) = &p {
 			p.count();
-			p.asleep.store(true, Ordering::SeqCst);
+			p.asleep.store(true, Ordering::Relaxed);
 		}
 		Asleep(p)
 	}
@@ -521,7 +526,7 @@ impl Asleep {
 impl Drop for Asleep {
 	fn drop(&mut self) {
 		if let Some(p) = &self.0 {
-			p.asleep.store(false, Ordering::SeqCst);
+			p.asleep.store(false, Ordering::Relaxed);
 		}
 	}
 }
@@ -550,28 +555,37 @@ impl Proc {
 
 	// Whether there's a signal to deal with, so a wait should end
 	pub fn interrupted(&self) -> bool {
-		self.pending.load(Ordering::SeqCst) != 0
+		self.pending.load(Ordering::Relaxed) != 0
 	}
 
 	// Does what the signals that came do, stopping here if one says so. Gives the one that ends the
 	// command, if any. Caught ones stay until take. Only from its own thread
 	pub fn look(&self) -> Option<i32> {
+		// SeqCst here, in nudge & where signal adds to pending: we count a look then read pending, they add to
+		// pending then read the count. One of us must see the other, or the signal is taken as seen when it was not
 		self.looks.fetch_add(1, Ordering::SeqCst);
 		loop {
 			let p = self.pending.load(Ordering::SeqCst);
 			if p & 1 << KILL != 0 {
 				return Some(KILL);
 			}
-			let p = p & !self.caught.load(Ordering::SeqCst);
+			let p = p & !self.caught.load(Ordering::Relaxed);
 			if p & STOPS != 0 {
-				self.stopsig.store((p & STOPS).trailing_zeros() as i32, Ordering::SeqCst);
-				self.stopped.store(true, Ordering::SeqCst);
+				let held = self.stop.lock().unwrap();
+				// again, as a CONT may have come since & cleared them
+				let caught = self.caught.load(Ordering::Relaxed);
+				let s = self.pending.load(Ordering::Relaxed) & STOPS & !caught;
+				if s != 0 {
+					self.stopsig.store(s.trailing_zeros() as i32, Ordering::Relaxed);
+					self.stopped.store(true, Ordering::Release);
+					self.pending.fetch_and(!STOPS | caught, Ordering::Relaxed);
+				}
+				drop(held);
 				changed();
-				self.pending.fetch_and(!STOPS | self.caught.load(Ordering::SeqCst), Ordering::SeqCst);
 			}
 			let watch = Watch::new();
-			if self.stopped.load(Ordering::SeqCst) {
-				if self.pending.load(Ordering::SeqCst) & 1 << KILL == 0 {
+			if self.stopped.load(Ordering::Acquire) {
+				if self.pending.load(Ordering::Relaxed) & 1 << KILL == 0 {
 					watch.wait(None);
 				}
 				continue;
@@ -583,31 +597,31 @@ impl Proc {
 
 	// The next caught signal that came, or 0
 	pub fn take(&self) -> i32 {
-		let p = self.pending.load(Ordering::SeqCst) & self.caught.load(Ordering::SeqCst);
+		let p = self.pending.load(Ordering::Acquire) & self.caught.load(Ordering::Relaxed);
 		if p == 0 {
 			return 0;
 		}
 		let n = p.trailing_zeros();
-		self.pending.fetch_and(!(1 << n), Ordering::SeqCst);
+		self.pending.fetch_and(!(1 << n), Ordering::Relaxed);
 		n as i32
 	}
 
 	// What's done with signal n from now on: 0 what it does by default, 1 nothing, 2 it's caught. Gives what was
 	pub fn set(&self, n: i32, how: i32) -> i32 {
 		let b = 1 << n;
-		let old = if self.ignored.load(Ordering::SeqCst) & b != 0 {
+		let old = if self.ignored.load(Ordering::Relaxed) & b != 0 {
 			1
-		} else if self.caught.load(Ordering::SeqCst) & b != 0 {
+		} else if self.caught.load(Ordering::Relaxed) & b != 0 {
 			2
 		} else {
 			0
 		};
 		if n != KILL && n != STOP {
-			let put = |m: &AtomicU32, on: bool| if on { m.fetch_or(b, Ordering::SeqCst) } else { m.fetch_and(!b, Ordering::SeqCst) };
+			let put = |m: &AtomicU32, on: bool| if on { m.fetch_or(b, Ordering::Relaxed) } else { m.fetch_and(!b, Ordering::Relaxed) };
 			put(&self.ignored, how == 1);
 			put(&self.caught, how == 2);
 			if how == 1 || how == 0 && NOTHING & b != 0 {
-				self.pending.fetch_and(!b, Ordering::SeqCst);
+				self.pending.fetch_and(!b, Ordering::Relaxed);
 			}
 		}
 		old
@@ -615,7 +629,7 @@ impl Proc {
 
 	// The program is replaced by exec: what it caught isn't any more
 	pub fn uncatch(&self) {
-		self.caught.store(0, Ordering::SeqCst);
+		self.caught.store(0, Ordering::Relaxed);
 	}
 
 	// Has the command look for signals, wherever it is: in wasm, or waiting for a pipe, a command, a time or
@@ -647,7 +661,7 @@ impl Proc {
 	fn await_look(&self, was: u64, us: u64) -> bool {
 		let t = std::time::Instant::now();
 		loop {
-			if self.looks.load(Ordering::SeqCst) != was || self.stopped.load(Ordering::SeqCst) || self.on.lock().unwrap().thread.is_none() {
+			if self.looks.load(Ordering::Acquire) != was || self.stopped.load(Ordering::Acquire) || self.on.lock().unwrap().thread.is_none() {
 				return true;
 			}
 			if t.elapsed().as_micros() as u64 >= us {
@@ -661,17 +675,20 @@ impl Proc {
 	fn signal(&self, n: i32) {
 		let b = 1 << n;
 		if n == CONT {
-			self.pending.fetch_and(!STOPS, Ordering::SeqCst);
-			self.stopsig.store(0, Ordering::SeqCst);
-			self.stopped.store(false, Ordering::SeqCst);
+			let held = self.stop.lock().unwrap();
+			self.pending.fetch_and(!STOPS, Ordering::Relaxed);
+			self.stopsig.store(0, Ordering::Relaxed);
+			self.stopped.store(false, Ordering::Release);
+			drop(held);
 			changed();
 		} else if STOPS & b != 0 {
-			self.pending.fetch_and(!(1 << CONT), Ordering::SeqCst);
+			self.pending.fetch_and(!(1 << CONT), Ordering::Relaxed);
 		}
-		let caught = self.caught.load(Ordering::SeqCst) & b != 0;
-		if self.ignored.load(Ordering::SeqCst) & b != 0 || NOTHING & b != 0 && !caught {
+		let caught = self.caught.load(Ordering::Relaxed) & b != 0;
+		if self.ignored.load(Ordering::Relaxed) & b != 0 || NOTHING & b != 0 && !caught {
 			return;
 		}
+		// SeqCst, as look says
 		self.pending.fetch_or(b, Ordering::SeqCst);
 		if n == KILL {
 			// a stopped command waits for a change
@@ -688,15 +705,15 @@ impl Proc {
 		let busy = if me().is_some_and(|m| m.pid == self.pid) {
 			self.count();
 			true
-		} else if self.stopped.load(Ordering::SeqCst) || self.asleep.load(Ordering::SeqCst) {
+		} else if self.stopped.load(Ordering::Relaxed) || self.asleep.load(Ordering::Relaxed) {
 			false
 		} else {
 			// it notes its time when it looks
-			let was = self.looks.load(Ordering::SeqCst);
+			let was = self.looks.load(Ordering::Relaxed);
 			crate::tick();
 			self.await_look(was, 2000)
 		};
-		let c = if self.stopped.load(Ordering::SeqCst) { b'T' } else if busy { b'R' } else { b'S' };
+		let c = if self.stopped.load(Ordering::Relaxed) { b'T' } else if busy { b'R' } else { b'S' };
 		(c, self.cpu.load(Ordering::Relaxed))
 	}
 }
@@ -717,7 +734,7 @@ pub fn after(pid: i32) -> Option<Arc<Proc>> {
 pub fn stopped(from: &BTreeSet<i32>, pid: i32) -> Option<(i32, i32)> {
 	let t = PROCS.lock().unwrap();
 	let mut want = from.iter().filter(|p| pid < 0 || **p == pid).filter_map(|p| t.get(p));
-	want.find_map(|p| match p.stopsig.swap(0, Ordering::SeqCst) {
+	want.find_map(|p| match p.stopsig.swap(0, Ordering::Relaxed) {
 		0 => None,
 		n => Some((p.pid, n)),
 	})
@@ -728,7 +745,7 @@ fn under(t: &BTreeMap<i32, Arc<Proc>>, p: &Proc, top: i32) -> bool {
 	let mut at = p.pid;
 	while at > top {
 		let Some(p) = t.get(&at) else { return false };
-		at = p.ppid.load(Ordering::SeqCst);
+		at = p.ppid.load(Ordering::Relaxed);
 	}
 	at == top
 }
@@ -773,7 +790,7 @@ pub fn keys() {
 				if libc::sigwait(&set, &mut n) != 0 {
 					return;
 				}
-				let front = FRONT.load(Ordering::SeqCst);
+				let front = FRONT.load(Ordering::Relaxed);
 				if n == TSTP && front == 0 {
 					// nothing here could go on with it, so Linux stops waxhost
 					if !waxos() {
