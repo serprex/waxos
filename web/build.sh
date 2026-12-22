@@ -8,7 +8,7 @@ site=target/web/$1/site
 rm -rf "$site"
 mkdir -p "$site"
 # all but node.js, which is for the tests
-for f in index.html page.js sw.js boot.js worker.js kernel.js fs.js proc.js; do cp web/$f "$site/"; done
+for f in index.html page.js term.js sw.js boot.js worker.js kernel.js fs.js proc.js; do cp web/$f "$site/"; done
 for l in "$@"; do tar --format=ustar -C "target/waxos/$l/root" -czf "$site/$l.tar.gz" .; done
 # what the menu has
 printf '%s\n' "$@" >"$site/layers"

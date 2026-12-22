@@ -99,6 +99,7 @@ const EFAULT: i32 = 21;
 const EIO: i32 = 29;
 const ENOTDIR: i32 = 54;
 const ENOTSUP: i32 = 58;
+const ENOTTY: i32 = 59;
 const ESPIPE: i32 = 70;
 
 fn errno(e: &std::io::Error) -> i32 {
@@ -444,6 +445,16 @@ fn file(w: &Wasi, fd: i32) -> std::result::Result<Arc<Mutex<File>>, i32> {
 	}
 }
 
+// The real fd of the terminal that fd is, if it's one
+fn tty(w: &Wasi, fd: i32) -> Option<i32> {
+	use std::os::fd::AsRawFd;
+	match w.fds.get(fd as usize)?.as_ref()? {
+		Fd::Std(n) if crate::proc::std_tty(*n) => Some(*n),
+		Fd::File(f) => f.try_lock().ok().filter(|f| f.is_terminal()).map(|f| f.as_raw_fd()),
+		_ => None,
+	}
+}
+
 // What poll waits for
 enum Src {
 	Bad(i32),
@@ -461,7 +472,7 @@ fn source(w: &Wasi, fd: i32, write: bool) -> Src {
 	let ev = if write { libc::POLLOUT } else { libc::POLLIN };
 	match (w.fds.get(fd as usize).and_then(|f| f.as_ref()), write) {
 		(Some(Fd::Pre(_) | Fd::Dir(_)), _) => Src::Bad(ENOTSUP),
-		(Some(Fd::Std(n)), _) if (*n > 0) == write => Src::Std(*n, ev),
+		(Some(Fd::Std(n)), _) if (*n > 0) == write || !write && crate::proc::std_tty(*n) => Src::Std(*n, ev),
 		(Some(Fd::File(f)), _) => Src::File(f.clone(), ev),
 		(Some(Fd::PipeR(p)), false) | (Some(Fd::PipeW(p)), true) => Src::Pipe(p.clone()),
 		_ => Src::Bad(EBADF),
@@ -1106,7 +1117,8 @@ fn waxos(l: &mut Linker<Wasi>) -> Result<()> {
 			Err(e) => return Ok(e),
 		};
 		let w = c.data_mut();
-		let entry = crate::proc::Entry::new(Some(&w.entry.0));
+		let me = &w.entry.0;
+		let entry = crate::proc::Entry::new(Some(me), me.kids.load(std::sync::atomic::Ordering::SeqCst));
 		let pid = entry.0.pid;
 		let tx = w.kids.tx.clone();
 		let cx = Ctx { env, cwd: w.cwd.clone(), entry, umask: w.umask, fds, kids: Kids::new() };
@@ -1131,10 +1143,11 @@ fn waxos(l: &mut Linker<Wasi>) -> Result<()> {
 			Err(e) => Ok(e),
 		}
 	})?;
-	// wait(pid, nohang, res): waits for that command to end, or any with pid -1.
-	// Puts its pid at res & its status at res+4. With nohang, when none has ended the pid is 0.
+	// wait(pid, how, res): waits for that command to end, or any with pid -1.
+	// Puts its pid at res & its status at res+4. how is bits: with 1 it doesn't wait, & when none has ended the
+	// pid is 0. With 2 one that was stopped counts too, & its status is 256 + the signal's number.
 	// ECHILD when there's none to wait for, EINTR when a signal we catch came first
-	l.func_wrap(m, "wait", |mut c: Caller<Wasi>, pid: i32, nohang: i32, res: i32| {
+	l.func_wrap(m, "wait", |mut c: Caller<Wasi>, pid: i32, how: i32, res: i32| {
 		loop {
 			let watch = crate::proc::Watch::new();
 			let w = &mut c.data_mut().kids;
@@ -1151,7 +1164,12 @@ fn waxos(l: &mut Linker<Wasi>) -> Result<()> {
 			if if pid < 0 { w.live.is_empty() } else { !w.live.contains(&pid) } {
 				return Ok(ECHILD);
 			}
-			if nohang != 0 {
+			if how & 2 != 0 && let Some((p, sig)) = crate::proc::stopped(&w.live, pid) {
+				put32(&mut c, res, p as u32)?;
+				put32(&mut c, res + 4, 256 + sig as u32)?;
+				return Ok(0);
+			}
+			if how & 1 != 0 {
 				put32(&mut c, res, 0)?;
 				return Ok(0);
 			}
@@ -1219,7 +1237,8 @@ fn waxos(l: &mut Linker<Wasi>) -> Result<()> {
 	// getppid(): that of the program that started it, 1 once that has ended, or 0 for the first
 	l.func_wrap(m, "getppid", |c: Caller<Wasi>| c.data().entry.0.ppid.load(std::sync::atomic::Ordering::SeqCst))?;
 	// kill(pid, sig): sends a signal, by Linux's numbers. 0 only looks whether pid is there. pid 0 is this program & all
-	// it started, & those started, -1 all but this one & the first, & less than that -pid & all it started. ESRCH when there's none
+	// it started, & those started, -1 all but this one & the first, & less than that -pid, its process group & all it
+	// started. ESRCH when there's none
 	l.func_wrap(m, "kill", |mut c: Caller<Wasi>, pid: i32, sig: i32| {
 		if !(0..crate::proc::NSIG).contains(&sig) {
 			return Ok(EINVAL);
@@ -1228,6 +1247,61 @@ fn waxos(l: &mut Linker<Wasi>) -> Result<()> {
 		// one of them may be us
 		signals(&mut c)?;
 		Ok(if found { 0 } else { ESRCH })
+	})?;
+	// group(how): the process group of the programs we start from now on: 0 is ours, -1 a new one for each, with its pid
+	// as its number, -2 the same & it's put in front, & more than 0 is that one. Gives our own group
+	l.func_wrap(m, "group", |c: Caller<Wasi>, how: i32| {
+		let p = &c.data().entry.0;
+		p.kids.store(how.max(crate::proc::NEW_FRONT), std::sync::atomic::Ordering::SeqCst);
+		p.group
+	})?;
+	// front(group): the group that ^C, ^\ & ^Z signal, & that may read the terminal. With 0, as at the start, the first
+	// two go to all programs, & ^Z does nothing
+	l.func_wrap(m, "front", |_: Caller<Wasi>, g: i32| crate::proc::set_front(g.max(0)))?;
+	// ttyget(fd, res): the terminal's modes, as i32s at res: 1 when it gives whole lines, 1 when it echoes, 1 when ^C, ^\ &
+	// ^Z signal, then its rows & columns, 0 when it can't tell. ENOTTY when fd isn't a terminal
+	l.func_wrap(m, "ttyget", |mut c: Caller<Wasi>, fd: i32, res: i32| {
+		crate::proc::flush();
+		let Some(n) = tty(c.data(), fd) else { return Ok(ENOTTY) };
+		// SAFETY: both only write what they're given
+		let (e, t, w) = unsafe {
+			let mut t: libc::termios = std::mem::zeroed();
+			let mut w: libc::winsize = std::mem::zeroed();
+			let e = libc::tcgetattr(n, &mut t);
+			libc::ioctl(n, libc::TIOCGWINSZ, &mut w);
+			(e, t, w)
+		};
+		if e != 0 {
+			return Ok(ENOTTY);
+		}
+		let on = |b| (t.c_lflag & b != 0) as u32;
+		for (i, v) in [on(libc::ICANON), on(libc::ECHO), on(libc::ISIG), w.ws_row as u32, w.ws_col as u32].into_iter().enumerate() {
+			put32(&mut c, res + 4 * i as i32, v)?;
+		}
+		Ok(0)
+	})?;
+	// ttyset(fd, lines, echo, signals): sets the first three of those. Without lines each key can be read as it's typed
+	l.func_wrap(m, "ttyset", |c: Caller<Wasi>, fd: i32, lines: i32, echo: i32, sigs: i32| {
+		crate::proc::flush();
+		let Some(n) = tty(c.data(), fd) else { return ENOTTY };
+		// SAFETY: t is written before it's read
+		unsafe {
+			let mut t: libc::termios = std::mem::zeroed();
+			if libc::tcgetattr(n, &mut t) != 0 {
+				return ENOTTY;
+			}
+			let mut set = |b: libc::tcflag_t, on: bool| if on { t.c_lflag |= b } else { t.c_lflag &= !b };
+			// IEXTEN has ^V, & IXON ^S & ^Q
+			set(libc::ICANON | libc::IEXTEN, lines != 0);
+			set(libc::ECHO, echo != 0);
+			set(libc::ISIG, sigs != 0);
+			if lines != 0 { t.c_iflag |= libc::IXON } else { t.c_iflag &= !libc::IXON }
+			if lines == 0 {
+				t.c_cc[libc::VMIN] = 1;
+				t.c_cc[libc::VTIME] = 0;
+			}
+			libc_errno(libc::tcsetattr(n, libc::TCSADRAIN, &t))
+		}
 	})?;
 	// signal(sig, how): what a signal does from now on: 0 the default, 1 nothing, 2 it's kept for sigtake, & ends a call
 	// that waits with EINTR. Gives what it did before, or -1 for a bad one. Programs we start or

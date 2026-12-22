@@ -5,7 +5,7 @@
 // one that can't be done yet is tried again when what it waits for changes
 import {
 	Fs, now, newPipe, random, bytes, text, DEV, FIFO, CHR, DIR, REG, LNK,
-	EBADF, ECHILD, EEXIST, EINTR, EINVAL, EIO, EISDIR, ENOENT, ENOSPC, ENOTDIR, ENOTSUP, EPERM, EPIPE, ERANGE, ESPIPE, ESRCH,
+	EBADF, ECHILD, EEXIST, EINTR, EINVAL, EIO, EISDIR, ENOENT, ENOSPC, ENOTDIR, ENOTSUP, ENOTTY, EPERM, EPIPE, ERANGE, ESPIPE, ESRCH,
 } from './fs.js';
 
 // spawn's fds are less than this
@@ -29,7 +29,9 @@ const INT = 2;
 const KILL = 9;
 const CONT = 18;
 const STOP = 19;
-const STOPS = (1 << STOP) | (1 << 20) | (1 << 21) | (1 << 22);
+const TSTP = 20;
+const TTIN = 21;
+const STOPS = (1 << STOP) | (1 << TSTP) | (1 << TTIN) | (1 << 22);
 const NOTHING = (1 << 17) | (1 << CONT) | (1 << 23) | (1 << 28);
 
 // thrown by a call that has to wait
@@ -43,6 +45,8 @@ export class Kernel {
 	//   full()                      whether the console has too much to show yet. Call wrote() once it hasn't
 	//   want()                      called when a program waits for input
 	//   exit(status)                called when the first process ends
+	//   modes(modes)                called when a program changes the terminal's: [lines, echo, signals], see ttyget in wasi.rs
+	//   size()                      the terminal's rows & columns, if it can tell
 	constructor(host) {
 		this.host = host;
 		this.fs = new Fs();
@@ -52,6 +56,9 @@ export class Kernel {
 		// input not read yet: lines, where an empty one is end of file. ended is for when there's no more
 		this.input = [];
 		this.ended = false;
+		this.modes = [1, 1, 1];
+		// the process group keys signal, or 0 for all
+		this.front = 0;
 		this.ttyWait = new Set();
 		this.outWait = new Set();
 	}
@@ -70,12 +77,14 @@ export class Kernel {
 		}
 		const env = ['HOME=/', 'PATH=/bin', 'TERM=' + term, 'TMPDIR=/tmp', 'LC_ALL=C'];
 		this.npid = 1;
+		this.front = 0;
+		this.setModes([1, 1, 1]);
 		if (!args.length || !this.command(args[0], cwd)) {
 			this.host.write(2, bytes(`${args[0] ?? 'waxos'}: not found\n`));
 			this.host.exit(127);
 			return;
 		}
-		this.spawn(null, args, env, cwd, 0o022, [0, 1, 2].map((n) => ({ t: 'con', n, r: !n, w: n > 0 })));
+		this.spawn(null, args, env, cwd, 0o022, [0, 1, 2].map((n) => ({ t: 'con', n, r: !n || !!this.host.tty, w: n > 0 })));
 	}
 
 	// Input from the console; null is end of file
@@ -93,11 +102,22 @@ export class Kernel {
 		this.wake(this.outWait);
 	}
 
-	// ^C: sends INT to all. When the first process doesn't deal with it, that one isn't ended, as there'd
+	setModes(m) {
+		this.modes = m;
+		this.host.modes?.(m);
+	}
+
+	// ^C, ^\ or ^Z sends signal n to the group in front. With none ^C goes to all. When the first process doesn't deal with it, that one isn't ended, as there'd
 	// be nothing left. If it then doesn't ask for input soon, it's in a loop, & is started again
-	interrupt() {
+	interrupt(n = INT) {
 		const sh = this.procs.get(1);
 		if (!sh) return;
+		if (this.front) {
+			this.input = [];
+			for (const p of [...this.procs.values()]) if (p.group === this.front) this.signal(p, n);
+			return;
+		}
+		if (n !== INT) return;
 		this.input = [];
 		for (const p of [...this.procs.values()]) if (p !== sh || (sh.caught | sh.ignored) & (1 << INT)) this.signal(p, INT);
 		if ((sh.caught | sh.ignored) & (1 << INT)) return;
@@ -275,7 +295,11 @@ export class Kernel {
 		const { why, status, ...prog } = this.load(args, cwd);
 		const p = { pid: this.npid++, parent, args: prog.args, env, cwd, umask, fds: [], live: new Set(), done: new Map(), kids: [0, 0], ended: new Set(), on: [], w: null };
 		// signals: masks of those it ignores, as its parent does, catches & has to deal with
-		Object.assign(p, { ignored: parent?.ignored ?? 0, caught: 0, pending: 0, stopped: false, resume: null });
+		// its process group, & that of those it starts, as group in wasi.rs
+		const kids = parent?.group_ ?? -1;
+		Object.assign(p, { group: kids > 0 ? kids : kids ? p.pid : parent.group, group_: 0 });
+		if (kids === -2) this.front = p.pid;
+		Object.assign(p, { ignored: parent?.ignored ?? 0, caught: 0, pending: 0, stopped: false, stopsig: 0, resume: null });
 		// for proc: when it started, its CPU time in ns at its last call, & whether it has run since then
 		Object.assign(p, { start: now(), cpu: 0, busy: true, since: performance.now() });
 		this.setFds(p, files);
@@ -411,6 +435,22 @@ export class Kernel {
 
 	readTty(p, n) {
 		if (!n) return new Uint8Array(0);
+		if (this.front && p.group !== this.front && this.host.tty) {
+			if (p.ignored & (1 << TTIN)) throw EIO;
+			if (p.caught & (1 << TTIN)) {
+				this.signal(p, TTIN);
+				throw EINTR;
+			}
+			// it's asked again once it goes on
+			p.pending |= 1 << TTIN;
+			this.act(p);
+			if (p.stopped) p.resume = () => this.call(p);
+			throw WAIT;
+		}
+		// each key is an input of its own when it's not a line at a time
+		while (!this.modes[0] && this.input.length > 1 && this.input[0].length < n) {
+			this.input.splice(0, 2, new Uint8Array([...this.input[0], ...this.input[1]]));
+		}
 		const b = this.input[0];
 		if (!b) {
 			if (this.ended) return new Uint8Array(0);
@@ -858,8 +898,8 @@ export class Kernel {
 		return -1;
 	}
 
-	// Gives a pid & its status as i32s. With nohang, when none has ended the pid is 0
-	sys_wait(p, pid, nohang) {
+	// Gives a pid & its status as i32s. how is as in wasi.rs
+	sys_wait(p, pid, how) {
 		const hit = pid < 0 ? Math.min(...p.done.keys()) : pid;
 		const d = p.done.get(hit);
 		if (d) {
@@ -870,7 +910,16 @@ export class Kernel {
 			return new Uint8Array(new Int32Array([hit, d[0]]).buffer);
 		}
 		if (pid < 0 ? !p.live.size : !p.live.has(pid)) throw ECHILD;
-		if (nohang) return new Uint8Array(8);
+		if (how & 2) {
+			for (const id of p.live) {
+				const o = this.procs.get(id);
+				if (!o?.stopsig || (pid >= 0 && id !== pid)) continue;
+				const r = new Uint8Array(new Int32Array([id, 256 + o.stopsig]).buffer);
+				o.stopsig = 0;
+				return r;
+			}
+		}
+		if (how & 1) return new Uint8Array(8);
 		this.wait(p, [p.ended]);
 	}
 
@@ -893,6 +942,7 @@ export class Kernel {
 	// Has a stopped process go on
 	go(p) {
 		p.stopped = false;
+		p.stopsig = 0;
 		this.act(p);
 		// what it did while it was stopped waited for this
 		const f = p.resume;
@@ -905,8 +955,12 @@ export class Kernel {
 		if (!this.procs.has(p.pid)) return;
 		if (p.pending & (1 << KILL)) return this.stop(p, 128 + KILL);
 		if (p.pending & STOPS & ~p.caught) {
+			const b = p.pending & STOPS & ~p.caught;
+			p.stopsig = 31 - Math.clz32(b & -b);
 			p.pending &= ~STOPS | p.caught;
 			p.stopped = true;
+			// its parent may wait for that. Later, as p may be in the middle of a call
+			if (p.parent && !p.parent.gone) queueMicrotask(() => this.wake(p.parent.ended));
 		}
 		if (p.stopped) return;
 		const end = p.pending & ~p.caught;
@@ -930,9 +984,35 @@ export class Kernel {
 	// as kill in wasi.rs
 	sys_kill(p, pid, n) {
 		if (n < 0 || n > 31) throw EINVAL;
-		const to = [...this.procs.values()].filter((o) => (pid === -1 ? o.pid !== 1 && o !== p : pid > 0 ? o.pid === pid : this.under(o, pid ? -pid : p.pid)));
+		const to = [...this.procs.values()].filter((o) => (pid === -1 ? o.pid !== 1 && o !== p : pid > 0 ? o.pid === pid : (pid && o.group === -pid) || this.under(o, pid ? -pid : p.pid)));
 		if (!to.length) throw ESRCH;
 		if (n) for (const o of to) if (!o.gone) this.signal(o, n);
+	}
+
+	sys_group(p, how) {
+		p.group_ = Math.max(how, -2);
+		return p.group;
+	}
+
+	sys_front(p, g) {
+		this.front = Math.max(g, 0);
+		this.wake(this.ttyWait);
+	}
+
+	// fd's file, if it's the terminal
+	tty(p, fd) {
+		const { f } = this.fd(p, fd);
+		if (!this.host.tty || (f.t !== 'con' && !(f.i?.kind === CHR && f.i.val === DEV.tty))) throw ENOTTY;
+	}
+
+	sys_ttyget(p, fd) {
+		this.tty(p, fd);
+		return new Uint8Array(new Int32Array([...this.modes, ...(this.host.size?.() ?? [0, 0])]).buffer);
+	}
+
+	sys_ttyset(p, fd, ...m) {
+		this.tty(p, fd);
+		this.setModes(m);
 	}
 
 	// Sets what signal n does: 0 the default, 1 nothing, 2 it's caught. Gives what it did, or -1

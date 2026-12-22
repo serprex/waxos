@@ -1,0 +1,108 @@
+# What this layer adds to sh, as a plugin: jobs, fg, bg, fc with the history, & editing a line as in vi, with set -o vi.
+# wash loads it, see Plugins there. The code of each is in jobs.wa, hist.wa & edit.wa
+object
+import func puts "env" "puts" fd:i32 p:i32
+import func putnum "env" "putnum" fd:i32 n:i32
+import func newline "env" "newline" fd:i32
+import func write "env" "write" fd:i32 p:i32 n:i32 -> i32
+import func ba "env" "ba" i:i32 -> i32
+import func nargs "env" "nargs" -> i32
+import func badarg "env" "badarg" a:i32 m:i32 -> i32
+import func say2 "env" "say2" a:i32 b:i32
+import func out "env" "out" -> i32
+import func err "env" "err" -> i32
+import func sfd "env" "sfd" i:i32 -> i32
+import func getv "env" "getv" p:i32 -> i32
+import func numtext "env" "numtext" n:i32 -> i32
+import func subrun "env" "subrun" p:i32 n:i32 line:i32
+import func spush "env" "spush" p:i32 -> i32
+import func reap "env" "reap"
+import func gotsig "env" "gotsig" -> i32
+import func dotraps "env" "dotraps"
+import func jobslot "env" "jobslot" n:i32 -> i32
+import func jobnum "env" "jobnum" j:i32 -> i32
+import func shjobof "env" "jobof" w:i32 -> i32
+import func waitjob "env" "waitjob" j:i32 intr:i32 -> i32
+import func infront "env" "infront"
+import func findalias "env" "findalias" p:i32 n:i32 -> i32
+import func uptoeq "env" "uptoeq" p:i32 -> i32
+import global opts "env" "opts" mut i32
+import global inter "env" "inter" mut i32
+import global status "env" "status" mut i32
+import global sigs "env" "sigs" mut i32
+import global prtext "env" "prtext" mut i32
+import global prlen "env" "prlen" mut i32
+import global sp "env" "sp" mut i32
+
+import func fd_read "wasi_snapshot_preview1" "fd_read" fd:i32 iov:i32 n:i32 res:i32 -> i32
+import func fd_close "wasi_snapshot_preview1" "fd_close" fd:i32 -> i32
+import func path_open "wasi_snapshot_preview1" "path_open" dir:i32 dirflags:i32 path:i32 len:i32 oflags:i32 rights:i64 inherit:i64 fdflags:i32 res:i32 -> i32
+import func fd_seek "wasi_snapshot_preview1" "fd_seek" fd:i32 off:i64 whence:i32 res:i32 -> i32
+import func fd_filestat_set_size "wasi_snapshot_preview1" "fd_filestat_set_size" fd:i32 size:i64 -> i32
+import func path_unlink_file "wasi_snapshot_preview1" "path_unlink_file" dir:i32 p:i32 n:i32 -> i32
+import func sendsig "waxos" "kill" pid:i32 sig:i32 -> i32
+import func front "waxos" "front" g:i32
+import func getpid "waxos" "getpid" -> i32
+
+include "../../base/str.wa"
+include "../../base/cwd.wa"
+include "../lib/term.wa"
+macro dec v { @v 1 i32.sub =@v }
+
+# set's options, as wash has them
+const O_M 8
+const O_NOLOG 128
+const O_B 256
+const O_VI 4096
+const SIGINT 2
+const SIGCONT 18
+
+data w_fc "fc\0"
+data w_jobs "jobs\0"
+data w_fg "fg\0"
+data w_bg "bg\0"
+data w_dd "--\0"
+data w_none "\0"
+data m_opt "bad option\0"
+data m_nojob "no such job\0"
+
+reserve TMEMORY 9216
+
+include "jobs.wa"
+include "hist.wa"
+include "edit.wa"
+
+# the shell is interactive & starts
+func start
+	TMEMORY =tmem
+	0 sfd =tin
+	2 sfd =tout
+	tin SHMODES ttyget i32.eqz if
+		1 =ontty
+		opts O_M i32.or =opts
+		infront
+	end
+	histload
+end
+
+# before a prompt. What ran may have left the terminal in a bad state
+func before
+	ontty if tin SHMODES i32.load SHMODES i32.load offset=4 SHMODES i32.load offset=8 ttyset drop end
+	telljobs drop
+end
+
+func builtin w:i32 -> i32
+	TMEMORY =tmem
+	w w_jobs streq if dojobs return end
+	w w_fg streq if dofg return end
+	w w_bg streq if dobg return end
+	dofc
+end
+
+export start
+export before
+export builtin
+export idle
+export jobof
+export got
+export line

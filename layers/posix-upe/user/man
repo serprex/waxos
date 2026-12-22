@@ -1,0 +1,108 @@
+#!/bin/sh
+# man name ..: what a tool does & how it's called, from the comment its source in /src starts with
+# man -k word ..: the tools with a word in the first lines of theirs, whatever its case
+# On a terminal it's shown by $PAGER, or more. Exits 1 when a name has nothing
+usage() {
+	echo 'usage: man [-k] name ..' >&2
+	exit 2
+}
+k=
+while getopts k o; do
+	case $o in
+	k) k=1;;
+	*) usage;;
+	esac
+done
+shift $((OPTIND - 1))
+[ $# -gt 0 ] || usage
+text=$(awk -v k="$k" -v src="${WAXBIN:+$WAXBIN/..}/src" '
+# the comment at the start of file f, or its first max lines, in H. Gives how many lines
+function header(f, max,   l, n, c) {
+	n = 0
+	while ((getline l < f) > 0) {
+		if (l ~ /^#!/ && !n) continue
+		if (!n) c = l ~ /^\/\// ? "^// ?" : "^# ?"
+		if (l !~ c || n == max) break
+		sub(c, "", l)
+		H[++n] = l
+	}
+	close(f)
+	return n
+}
+# where the source of name is, in the layers from the last
+function find(name,   i, f, l) {
+	if (name in AKA) name = AKA[name]
+	for (i = 1; i <= nf; i++) {
+		f = F[i]
+		sub(/.*\//, "", f)
+		sub(/\.wa$/, "", f)
+		if (f == name) return F[i]
+	}
+	return ""
+}
+BEGIN {
+	n = split("awk wawk sh wash [ test vi ex", a, " ")
+	for (i = 1; i < n; i += 2) AKA[a[i]] = a[i + 1]
+	n = split("break : continue . eval exec exit export readonly return set shift times trap unset", a, " ")
+	for (i = 1; i <= n; i++) SH[a[i]]
+	# those of POSIX that waxos may not have
+	n = split("admin at batch cflow crontab cxref delta fuser gencat get gettext ipcrm ipcs lex locale localedef logger lp " \
+		"mailx mesg msgfmt newgrp ngettext nice prs renice rmdel sact sccs stty tabs tput unget uucp uustat uux val what who write " \
+		"xgettext yacc c17 ctags ar make nm strip", a, " ")
+	for (i = 1; i <= n; i++) STD[a[i]]
+	cmd = "for f in \"" src "\"/*/user/* \"" src "\"/posix-c-dev/c17/main.c \"" src "\"/posix-c-dev/*/*; do echo \"$f\"; done"
+	while ((cmd | getline f) > 0) {
+		# C tools are at NAME/NAME.c
+		if (f ~ /\/posix-c-dev\/[^\/]*\/[^\/]*$/ && f !~ /\/user\//) {
+			m = split(f, a, "/")
+			if (a[m] == "main.c") f = f "/c17"
+			else if (a[m] != a[m - 1] ".c" && a[m] != a[m - 1] ".wa" && a[m] != a[m - 1]) continue
+			else if (a[m] ~ /\.c$/) f = f "/" a[m - 1]
+		}
+		if (f !~ /\*/) F[++nf] = f
+	}
+	close(cmd)
+	for (i = 1; i < ARGC; i++) {
+		w = ARGV[i]
+		if (k != "") {
+			w = tolower(w)
+			for (j = 1; j <= nf; j++) {
+				f = F[j]
+				name = f
+				sub(/.*\//, "", name)
+				sub(/\.wa$/, "", name)
+				if (f ~ /\.c\/[^\/]*$/) sub(/\/[^\/]*$/, "", f)
+				m = header(f, 3)
+				s = name
+				for (l = 1; l <= m; l++) s = s " " H[l]
+				if (index(tolower(s), w)) {
+					if (index(H[1], name) != 1) H[1] = name ": " H[1]
+					print H[1]
+					some = 1
+				}
+			}
+			continue
+		}
+		f = find(w)
+		if (f == "") {
+			if (w in SH) print w ": part of sh. See man sh"
+			else if (w in STD) { print w ": a standard tool that waxos does not have here"; bad = 1 }
+			else { print "man: nothing for " w | "cat >&2"; bad = 1; continue }
+			some = 1
+			continue
+		}
+		if (f ~ /\.c\/[^\/]*$/) sub(/\/[^\/]*$/, "", f)
+		m = header(f, 100000)
+		if (some) print ""
+		for (l = 1; l <= m; l++) print H[l]
+		some = 1
+	}
+	if (k != "" && !some) print "man: nothing about it" | "cat >&2"
+	exit bad || !some
+}' "$@")
+st=$?
+if [ -n "$text" ]; then
+	if [ -t 1 ]; then printf '%s\n' "$text" | ${PAGER:-more}
+	else printf '%s\n' "$text"; fi
+fi
+exit $st

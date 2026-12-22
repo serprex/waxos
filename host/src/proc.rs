@@ -26,17 +26,7 @@ const RESERVE: usize = 64 << 20;
 
 // Whether there's room for n more bytes. Only waxos can say: Linux counts its file cache as used
 pub fn room(n: usize) -> bool {
-	static WAXOS: OnceLock<bool> = OnceLock::new();
-	let waxos = *WAXOS.get_or_init(|| {
-		// SAFETY: uname only writes to u
-		let u = unsafe {
-			let mut u: libc::utsname = std::mem::zeroed();
-			libc::uname(&mut u);
-			u
-		};
-		u.sysname.iter().zip(b"waxos\0").all(|(a, b)| *a as u8 == *b)
-	});
-	if !waxos {
+	if !waxos() {
 		return true;
 	}
 	// SAFETY: sysinfo only writes to s
@@ -46,6 +36,20 @@ pub fn room(n: usize) -> bool {
 		s
 	};
 	s.freeram as usize >= n.saturating_add(RESERVE)
+}
+
+// Whether this runs in waxos, not on Linux
+fn waxos() -> bool {
+	static WAXOS: OnceLock<bool> = OnceLock::new();
+	*WAXOS.get_or_init(|| {
+		// SAFETY: uname only writes to u
+		let u = unsafe {
+			let mut u: libc::utsname = std::mem::zeroed();
+			libc::uname(&mut u);
+			u
+		};
+		u.sysname.iter().zip(b"waxos\0").all(|(a, b)| *a as u8 == *b)
+	})
 }
 
 // Counts changes to pipes & commands that ended, so poll & wait can sleep until there's one
@@ -256,11 +260,15 @@ impl Fd {
 	// None when it isn't for reading
 	pub fn read(&self, b: &mut [u8]) -> Option<std::io::Result<usize>> {
 		Some(match self {
-			Fd::Std(0) => {
+			// more reads keys from stderr when the text is on stdin
+			Fd::Std(n) if *n == 0 || std_tty(*n) => {
 				flush();
+				if let Err(e) = behind() {
+					return Some(Err(e));
+				}
 				let _s = Asleep::new();
 				// what std's stdin reads ahead, poll can't see
-				(&*std_file(0)).read(b)
+				(&*std_file(*n)).read(b)
 			}
 			Fd::PipeR(p) => p.read(b),
 			Fd::File(f) => f.lock().unwrap().read(b),
@@ -292,6 +300,19 @@ pub fn say(fds: &[Option<Fd>], s: &str) {
 // Shows what's been written to waxhost's stdout so far
 pub fn flush() {
 	let _ = std::io::stdout().flush();
+}
+
+// Reading the terminal stops a command that isn't in the group in front, with TTIN
+fn behind() -> std::io::Result<()> {
+	let (Some(p), front) = (me(), FRONT.load(Ordering::SeqCst)) else { return Ok(()) };
+	if front == 0 || p.group == front || !std_tty(0) {
+		return Ok(());
+	}
+	if p.ignored.load(Ordering::SeqCst) & 1 << TTIN != 0 {
+		return Err(std::io::Error::from_raw_os_error(libc::EIO));
+	}
+	p.pending.fetch_or(1 << TTIN, Ordering::SeqCst);
+	Err(std::io::ErrorKind::Interrupted.into())
 }
 
 // The commands one started
@@ -341,7 +362,7 @@ impl Ctx {
 				})
 				.collect(),
 			cwd: std::env::current_dir().unwrap_or_else(|_| "/".into()),
-			entry: Entry::new(None),
+			entry: Entry::new(None, 0),
 			// waxhost's own is made 0, as each command has one & applies it itself
 			// SAFETY: umask only swaps a number
 			umask: unsafe { libc::umask(0) } as u32,
@@ -360,9 +381,11 @@ const QUIT: i32 = 3;
 const KILL: i32 = 9;
 const CONT: i32 = 18;
 const STOP: i32 = 19;
+const TSTP: i32 = 20;
+const TTIN: i32 = 21;
 // what each does when it's not caught or ignored: STOP, TSTP, TTIN & TTOU stop the command, CHLD, CONT, URG & WINCH
 // do nothing more, & the rest end it
-const STOPS: u32 = 1 << STOP | 1 << 20 | 1 << 21 | 1 << 22;
+const STOPS: u32 = 1 << STOP | 1 << TSTP | 1 << TTIN | 1 << 22;
 const NOTHING: u32 = 1 << 17 | 1 << CONT | 1 << 23 | 1 << 28;
 
 // What a command's thread waits on, for signals to wake it
@@ -378,6 +401,10 @@ pub struct Proc {
 	pub pid: i32,
 	// 1 once the parent has ended
 	pub ppid: AtomicI32,
+	// its process group: the pid of the first in it. Those it starts are in it too, unless kids says otherwise
+	pub group: i32,
+	// the group of those it starts: 0 is its own, NEW a new one for each, & NEW_FRONT also puts that in front
+	pub kids: AtomicI32,
 	// when it started, in ns since 1970
 	pub start: u64,
 	pub args: Mutex<Vec<OsString>>,
@@ -386,6 +413,8 @@ pub struct Proc {
 	ignored: AtomicU32,
 	caught: AtomicU32,
 	stopped: AtomicBool,
+	// the signal that stopped it, till its parent is told
+	stopsig: AtomicI32,
 	asleep: AtomicBool,
 	// how often it has looked for signals
 	looks: AtomicU64,
@@ -394,6 +423,16 @@ pub struct Proc {
 	// bytes its memories hold
 	pub size: AtomicUsize,
 	on: Mutex<On>,
+}
+
+pub const NEW: i32 = -1;
+pub const NEW_FRONT: i32 = -2;
+
+// the group keys on the terminal signal, or 0 for all commands
+static FRONT: AtomicI32 = AtomicI32::new(0);
+
+pub fn set_front(g: i32) {
+	FRONT.store(g, Ordering::SeqCst);
 }
 
 static PROCS: Mutex<BTreeMap<i32, Arc<Proc>>> = Mutex::new(BTreeMap::new());
@@ -411,11 +450,17 @@ fn me() -> Option<Arc<Proc>> {
 pub struct Entry(pub Arc<Proc>);
 
 impl Entry {
-	// It ignores what its parent does. The first command gets pid 1
-	pub fn new(parent: Option<&Proc>) -> Entry {
+	// It ignores what its parent does. The first command gets pid 1. kids is as in Proc
+	pub fn new(parent: Option<&Proc>, kids: i32) -> Entry {
 		static NEXT: AtomicI32 = AtomicI32::new(1);
+		let pid = NEXT.fetch_add(1, Ordering::Relaxed);
+		if kids == NEW_FRONT {
+			set_front(pid);
+		}
 		let p = Arc::new(Proc {
-			pid: NEXT.fetch_add(1, Ordering::Relaxed),
+			pid,
+			group: if kids > 0 { kids } else { parent.filter(|_| kids == 0).map_or(pid, |p| p.group) },
+			kids: AtomicI32::new(0),
 			ppid: AtomicI32::new(parent.map_or(0, |p| p.pid)),
 			start: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64),
 			args: Mutex::default(),
@@ -423,6 +468,7 @@ impl Entry {
 			ignored: AtomicU32::new(parent.map_or(0, |p| p.ignored.load(Ordering::SeqCst))),
 			caught: AtomicU32::new(0),
 			stopped: AtomicBool::new(false),
+			stopsig: AtomicI32::new(0),
 			asleep: AtomicBool::new(false),
 			looks: AtomicU64::new(0),
 			cpu: AtomicU64::new(0),
@@ -518,7 +564,9 @@ impl Proc {
 			}
 			let p = p & !self.caught.load(Ordering::SeqCst);
 			if p & STOPS != 0 {
+				self.stopsig.store((p & STOPS).trailing_zeros() as i32, Ordering::SeqCst);
 				self.stopped.store(true, Ordering::SeqCst);
+				changed();
 				self.pending.fetch_and(!STOPS | self.caught.load(Ordering::SeqCst), Ordering::SeqCst);
 			}
 			let watch = Watch::new();
@@ -614,6 +662,7 @@ impl Proc {
 		let b = 1 << n;
 		if n == CONT {
 			self.pending.fetch_and(!STOPS, Ordering::SeqCst);
+			self.stopsig.store(0, Ordering::SeqCst);
 			self.stopped.store(false, Ordering::SeqCst);
 			changed();
 		} else if STOPS & b != 0 {
@@ -664,6 +713,16 @@ pub fn after(pid: i32) -> Option<Arc<Proc>> {
 	PROCS.lock().unwrap().range(pid..).next().map(|(_, p)| p.clone())
 }
 
+// One of the commands in from that has stopped, & by which signal. Each time is told once
+pub fn stopped(from: &BTreeSet<i32>, pid: i32) -> Option<(i32, i32)> {
+	let t = PROCS.lock().unwrap();
+	let mut want = from.iter().filter(|p| pid < 0 || **p == pid).filter_map(|p| t.get(p));
+	want.find_map(|p| match p.stopsig.swap(0, Ordering::SeqCst) {
+		0 => None,
+		n => Some((p.pid, n)),
+	})
+}
+
 // Whether p is top or one it started, or one those started, while the ones between still run
 fn under(t: &BTreeMap<i32, Arc<Proc>>, p: &Proc, top: i32) -> bool {
 	let mut at = p.pid;
@@ -675,14 +734,14 @@ fn under(t: &BTreeMap<i32, Arc<Proc>>, p: &Proc, top: i32) -> bool {
 }
 
 // Sends signal n, or with 0 only looks whether it could be. pid 0 is from & all it started, -1 all
-// but from & the first, & other negative ones are -pid & all it started. False when there's none
+// but from & the first, & other negative ones are -pid, its group & all it started. False when there's none
 pub fn kill(from: &Proc, pid: i32, n: i32) -> bool {
 	let to: Vec<Arc<Proc>> = {
 		let t = PROCS.lock().unwrap();
 		let want = |p: &Proc| match pid {
 			-1 => p.pid != 1 && p.pid != from.pid,
 			0 => under(&t, p, from.pid),
-			_ if pid < 0 => pid != i32::MIN && under(&t, p, -pid),
+			_ if pid < 0 => pid != i32::MIN && (p.group == -pid || under(&t, p, -pid)),
 			_ => p.pid == pid,
 		};
 		// parents first, so a shell doesn't go on with its next command
@@ -696,7 +755,8 @@ pub fn kill(from: &Proc, pid: i32, n: i32) -> bool {
 	!to.is_empty()
 }
 
-// Has ^C & ^\ on the terminal signal all commands. A shell has those it runs in the background ignore them.
+// Has ^C, ^\ & ^Z on the terminal signal the group in front. With none ^C & ^\ go to all commands, & a shell has
+// those it runs in the background ignore them.
 // Called before there are other threads, as they're to leave these signals to the one made here
 pub fn keys() {
 	// SAFETY: set is made by sigemptyset
@@ -705,6 +765,7 @@ pub fn keys() {
 		libc::sigemptyset(&mut set);
 		libc::sigaddset(&mut set, INT);
 		libc::sigaddset(&mut set, QUIT);
+		libc::sigaddset(&mut set, TSTP);
 		libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
 		let _ = std::thread::Builder::new().stack_size(64 << 10).spawn(move || {
 			loop {
@@ -712,8 +773,16 @@ pub fn keys() {
 				if libc::sigwait(&set, &mut n) != 0 {
 					return;
 				}
-				let all: Vec<_> = PROCS.lock().unwrap().values().cloned().collect();
-				for p in all {
+				let front = FRONT.load(Ordering::SeqCst);
+				if n == TSTP && front == 0 {
+					// nothing here could go on with it, so Linux stops waxhost
+					if !waxos() {
+						libc::raise(libc::SIGSTOP);
+					}
+					continue;
+				}
+				let to: Vec<_> = PROCS.lock().unwrap().values().filter(|p| front == 0 || p.group == front).cloned().collect();
+				for p in to {
 					p.signal(n);
 				}
 			}

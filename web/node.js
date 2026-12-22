@@ -38,14 +38,23 @@ if (isMainThread) {
 				reading = true;
 				process.stdin.on('data', (b) => {
 					process.stdin.pause();
-					k.typed(new Uint8Array(b));
+					// enter, as terminals mostly have it
+					k.typed(new Uint8Array(b).map((c) => (c === 13 && process.stdin.isTTY ? 10 : c)));
 				});
 				process.stdin.on('end', () => k.end());
 			}
 			process.stdin.resume();
 		},
+
+		modes: ([lines]) => process.stdin.isTTY && process.stdin.setRawMode(!lines),
+		size: () => (process.stdout.isTTY ? [process.stdout.rows, process.stdout.columns] : [0, 0]),
 		exit: (status) => process.exit(status),
 	});
+	// ^\ still ends node
+	if (process.stdin.isTTY) {
+		process.on('SIGINT', () => k.interrupt(2));
+		process.on('SIGTSTP', () => k.interrupt(20));
+	}
 	k.boot(new Uint8Array(tar));
 	// args are strings with a char for each byte
 	k.start(args.map((a) => Buffer.from(a).toString('latin1')));

@@ -1,0 +1,247 @@
+# Tests for term: keys to type, tabs, & a regex the screen has to match some time after.
+# In keys \r \e \cX & \\ work. @P in a regex is sh's prompt at the end
+
+== jobs
+sleep 50\r	sleep 50$
+\cZ	\[1\] \+ Stopped \(SIGTSTP\) sleep 50\n@P
+sleep 60 | cat &\r	\[2\] [0-9]+\n@P
+jobs\r	\[1\] \+ Stopped \(SIGTSTP\) sleep 50\n\[2\] - Running sleep 60 \| cat\n@P
+bg\r	\[1\] sleep 50\n@P
+fg %sleep\\ 6\r	6\nsleep 60 \| cat$
+\cC	\n@P
+echo $?; fg\r	130\nsleep 50$
+\cZ	Stopped[^\n]*\n@P
+kill %1; wait %1; echo =$?\r	=143\n.*@P
+jobs; echo end\r	echo end\nend\n@P
+
+== pipe
+cat | cat\r	cat$
+hi\r	hi\nhi$
+\cZ	Stopped \(SIGTSTP\) cat \| cat\n@P
+fg\r	\ncat \| cat$
+yo\r	yo\nyo$
+\cD	yo\n@P
+
+== ttin
+cat &\r	\[1\] [0-9]+\n@P
+\r	Stopped \(SIGTTIN\) cat\n@P
+fg\r	fg\ncat$
+x\r	x\nx$
+\cC	@P
+
+== intr
+sleep 9; echo no\r	no$
+\cC	\n@P
+echo =$?\r	=130\n@P
+while :; do sleep 0.1; done\r	done$
+\cC	@P
+trap 'echo caught' INT\r	@P
+\cC	caught
+\r	@P
+
+== notify
+set -b\r	@P
+sleep 0.5 &\r	\[1\] [0-9]+\n\$ ?\n\[1\] \+ Done sleep 0.5\n@P
+echo ok\r	\nok\n@P
+
+== edit
+set -o vi\r	vi\n@P
+echo one two three	three$
+\ebbdw	\$ echo one three$
+u	one two three$
+$xxp	two thre$
+0cwprintf %s\\\\n\e	\$ printf %s\\\\n one two thre$
+A\e0Dimy line\e0iecho \eA!\r	\$ echo my line!\nmy line!\n@P
+
+== history
+set -o vi\r	vi\n@P
+echo aa\r	\naa\n@P
+echo bb\r	\nbb\n@P
+\ek	\$ echo bb$
+k	\$ echo aa$
+Ac\r	\naac\n@P
+\e/bb\r	\$ echo bb$
+n	\$ echo bb$
+j	\$ echo aac$
+ccecho \e[A\e[A	\$ echo aa$
+\r	\naa\n@P
+fc -l -4 -3\r	[0-9] +echo aa\n[0-9] +echo bb\n@P
+
+== complete
+set -o vi\r	vi\n@P
+: >zlong1; : >zlong2\r	2\n@P
+echo zl\e\\	\$ echo zlong$
+2\eA\r	\nzlong2\n@P
+echo z\e*	\$ echo zlong1 zlong2$
+\r	\nzlong1 zlong2\n@P
+ls /et\e\\	ls /etc/$
+\cC	@P
+
+== repeat
+set -o vi\r	vi\n@P
+echo a b c d e f\e0wdw	\$ echo b c d e f$
+.	\$ echo c d e f$
+2.	\$ echo e f$
+ix\ew.	\$ echo xe xf$
+~hr-\r	\nxe -f\n@P
+
+== long
+set -o vi\r	vi\n@P
+echo abcdefghijabcdefghijabcdefghijabcdefghijabcdefghij	\$ [a-j]+$
+\e0	\$ echo [a-j]+$
+$	\$ [a-j]+j$
+A\r	(abcdefghij\n?)+\n@P
+
+== utf8
+set -o vi\r	vi\n@P
+echo aéb\ehx	\$ echo ab$
+iü\r	\naüb\n@P
+
+# vi. f has numbered lines
+== vimove
+i=1; while [ $i -le 30 ]; do echo $i; i=$((i + 1)); done >f; vi f\r	^1\n2\n3\n.*\n11\n"f" 30 lines, 81 characters\n<0,0>$
+jjj	<3,0>$
+G	\n30(\n~)*(\n.*)?<[0-9]+,0>$
+1G	^1\n2\n.*<0,0>$
+\cF	^10\n
+\cB	^1\n
+\cD	^7\n.*<10,0>$
+1GL	11.*<10,0>$
+H	<0,0>$
+/2.\r	20.*<[0-9]+,0>$
+nn	22
+?1.\r	19
+:q\r	@P
+
+== viedit
+printf 'one two three\\nfour five\\n\\nsix\\n' >f; vi f\r	^one two three\nfour five\n\nsix\n~\n
+wdw	^one three\nfour
+u	^one two three\nfour.*<0,5>$
+b.	^one three\nfour
+xp	^one hteee\nfour|^one htree\nfour
+Aend\e	treeend\n.*<0,11>$
+j0cwFIVE\e	\nFIVE five\n.*<1,3>$
+w.	\nFIVE FIVE\n
+oa\rb\e	\nFIVE FIVE\na\nb\n\nsix\n.*<3,0>$
+dd	\nFIVE FIVE\na\n\nsix\n
+kP	\nFIVE FIVE\nb\na\n\nsix\n
+3J	\nFIVE FIVE\nb a\nsix\n
+0~	\nB a\nsix\n
+:wq\r	@P
+cat f\r	\nFIVE FIVE\nB a\nsix\n@P
+
+== viops
+printf 'a(b[c]d)e f\\n  if x\\nlast. Two.  New one\\n' >f; vi f\r	^a\(b
+%	<0,0>$|<0,7>$
+0f[d%	^a\(bd\)e f\n
+$F(r{	^a\{bd\)e f\n
+j^	<1,2>$
+>>	\n          if x\n
+<<	\n  if x\n
+yyp	\n  if x\n  if x\nlast
+j0)	<3,12>$
+d)	\nlast. Two.\n|\nlast. Two.  \n
+kdG	^a\{bd\)e f\n  if x\n~
+"ayy"ap"ap	  if x\n  if x\n  if x\n~
+1Gdj	^  if x\n  if x\n~
+:1,2s/if/of/\r	^  of x\n  of x\n~
+3ix\e	xxx
+R123\e	123
+ma0`a	<1,[0-9]>$
+:q!\r	@P
+
+== vimap
+vi f\r	^\n~.*"f" new file
+:map q ihi^V	:map q ihi
+\e:map q ahi\cV\e\r	^\n~
+q	^hi\n~
+q.	^hihihi\n~
+:ab zz zebra\r	^hihihi\n~
+A zz.\e	^hihihi zebra\.\n~
+:set ai sw=2\ro\cTone\rtwo\r\cDthree\e	zebra\.\n  one\n  two\nthree\n~
+:q\r	not written
+ZZ	@P
+cat f\r	three\n@P
+
+== viutf
+printf 'a\\303\\251z\\tq\\001\\n' >f; vi f\r	^aéz     q\^A\n~
+l	<0,1>$
+l	<0,2>$
+l	<0,7>$
+l	<0,8>$
+iü\e	^aéz     üq\^A\n~
+0lx	^az      üq
+:set list\r	^az\^Iüq\^A\$\n~
+:q!\r	@P
+
+== vilong
+i=0; while [ $i -lt 9 ]; do printf 0123456789; i=$((i + 1)); done >f; vi f\r	^0123.*9\n0123456789\n~
+$	<2,9>$
+0	<0,0>$
+i\rx\e	^\nx0123
+u	^0123
+:set nu\r	^     1  0123
+:q!\r	@P
+
+== vistop
+vi f\r	new file
+ihello\e	^hello\n~
+\cZ	Stopped \(SIGTSTP\) vi f\n@P
+fg\r	^hello\n~
+:!echo out\r	out\n.*\[press enter\]$
+\r	^hello\n~
+!!tr a-z A-Z\r	^HELLO\n~
+:s/L/l/gc\r	change it\?
+n	change it\?
+y	^HElLO|^HELlO
+:q!\r	@P
+
+== exvi
+printf '1\\n2\\n' >f; ex f\r	"f" 2 lines, 4 characters\n:$
+p\r	p\n2\n:$
+vi\r	^1\n2\n~.*<1,0>$
+Q	:$
+q\r	@P
+
+# more. A page is 11 lines
+== more
+i=1; while [ $i -le 40 ]; do echo l$i; i=$((i + 1)); done >f; more f\r	l1\n.*\nl11\n--More--\(f\)$
+ 	^l12\n.*\nl22\n--More--$
+\r	^l13\n.*\nl23\n--More--$
+b	^l2\n.*\nl12\n--More--$
+d	^l7\n
+u	^l2\n
+/l3.\r	^l30\n.*l40\n\(END\)$
+''	^l2\n
+3s	^l16\n
+ma5g	^l5\n
+'a	^l16\n
+?!l\r	no match$
+=	f file 1 of 1 line 26 of 40$
+G	^l30\n
+n	no match$|END
+:q\r	@P
+
+== more2
+printf 'one\\n' >f; printf 'b\\bbo\\bold _\\bu\\001\\n\\n\\n\\nx\\n' >g; cat f g f g f g f g | more -s\r	bold u\^A\n\nx\n.*--More--\(stdin\)$
+q	@P
+more f\r	\none\n@P
+more nosuch f\r	no such file
+:n\r	^(.*\n)?one\n\(END\)
+:p\r	no such file
+q	@P
+MORE=-e more f g\r	one\n--More--|one\n\(END\)\(f\), next: g$
+ 	x\n@P
+
+== moretag
+printf 'a\\nb\\nc(\\n' >f; printf 'cc\\tf\\t/^c($/\\n' >tags; more -t cc\r	^c\(\n\(END\)
+v	^a\nb\nc\(\n~.*<2,0>$
+:q\r	^c\(\n\(END\)
+h	\[press enter\]
+\r	^c\(\n
+q	@P
+
+== man
+man more\r	^more \[-ceisu\].*--More--\(stdin\)$
+/ZZ\r	q :q ZZ  ends
+q	@P

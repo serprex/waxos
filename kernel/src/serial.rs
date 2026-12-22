@@ -1,5 +1,6 @@
 // COM1, polled: interrupts stay off. Output turns \n into \r\n.
-// Input is cooked a line at a time like a terminal: echo, backspace, ^U, ^D for end of file, & ^C & ^\ for signals
+// Input is cooked a line at a time like a terminal: echo, backspace, ^U, ^D for end of file, & ^C, ^\ & ^Z for signals.
+// A program can turn each of those off, to get each key as it's typed
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use core::arch::asm;
@@ -58,47 +59,72 @@ pub struct Tty {
 	line: Vec<u8>,
 	// those done but not read yet. An empty one is a ^D, for end of file
 	done: VecDeque<Vec<u8>>,
-	// ^C or ^\ was typed: the signal's number
+	// ^C, ^\ or ^Z was typed: the signal's number
 	pub signal: Option<usize>,
+	// what's on, as termios's c_lflag has it: ISIG, ICANON & ECHO
+	pub modes: u32,
 }
 
-pub static mut TTY: Tty = Tty { line: Vec::new(), done: VecDeque::new(), signal: None };
+pub const ISIG: u32 = 1;
+pub const ICANON: u32 = 2;
+pub const ECHO: u32 = 8;
+
+pub static mut TTY: Tty = Tty { line: Vec::new(), done: VecDeque::new(), signal: None, modes: ISIG | ICANON | ECHO };
 
 impl Tty {
+	// Changes what's on. A line that was being typed can be read without its end
+	pub fn set(&mut self, modes: u32) {
+		if self.modes & !modes & ICANON != 0 && !self.line.is_empty() {
+			self.done.push_back(take(&mut self.line));
+		}
+		self.modes = modes & (ISIG | ICANON | ECHO);
+	}
+
+	fn echo(&self, b: &[u8]) {
+		if self.modes & ECHO != 0 {
+			write(b);
+		}
+	}
+
 	// Takes in what's been typed. True once there's a line (or end of file) to read
 	pub fn poll(&mut self) -> bool {
 		while self.done.iter().map(Vec::len).sum::<usize>() < AHEAD {
 			let Some(b) = getb() else { break };
 			match b {
+				// these drop all that wasn't read
+				3 | 0x1c | 0x1a if self.modes & ISIG != 0 => {
+					self.echo(match b { 3 => b"^C", 0x1a => b"^Z", _ => b"^\\" });
+					self.line.clear();
+					self.done.clear();
+					self.signal = Some(match b { 3 => 2, 0x1a => 20, _ => 3 });
+				}
+				b if self.modes & ICANON == 0 => {
+					let b = if b == b'\r' { b'\n' } else { b };
+					self.echo(&[b]);
+					self.done.push_back(alloc::vec![b]);
+				}
 				b'\r' | b'\n' => {
-					write(b"\n");
+					self.echo(b"\n");
 					self.line.push(b'\n');
 					self.done.push_back(take(&mut self.line));
 				}
 				// ^D hands out what's there, which is nothing on an empty line
 				4 => self.done.push_back(take(&mut self.line)),
-				// these drop all that wasn't read
-				3 | 0x1c => {
-					write(if b == 3 { b"^C" } else { b"^\\" });
-					self.line.clear();
-					self.done.clear();
-					self.signal = Some(if b == 3 { 2 } else { 3 });
-				}
 				0x7f | 8 => {
 					if self.line.pop().is_some() {
-						write(b"\x08 \x08");
+						self.echo(b"\x08 \x08");
 					}
 				}
 				// ^U clears the line
 				0x15 => {
 					while self.line.pop().is_some() {
-						write(b"\x08 \x08");
+						self.echo(b"\x08 \x08");
 					}
 				}
 				b if b >= 0x20 || b == b'\t' => {
 					if self.line.len() < AHEAD - 1 {
 						self.line.push(b);
-						putb(b);
+						self.echo(&[b]);
 					}
 				}
 				_ => {}
@@ -107,9 +133,17 @@ impl Tty {
 		!self.done.is_empty()
 	}
 
-	// Reads up to buf.len() bytes of the first line that's done. 0 is end of file, or that there's none:
-	// callers wait for poll to say there is
+	// Reads up to buf.len() bytes of the first line that's done, or of all keys typed. 0 is end of file, or that
+	// there's none: callers wait for poll to say there is
 	pub fn read(&mut self, buf: &mut [u8]) -> usize {
+		let mut n = self.next(buf);
+		while self.modes & ICANON == 0 && n > 0 && n < buf.len() && !self.done.is_empty() {
+			n += self.next(&mut buf[n..]);
+		}
+		n
+	}
+
+	fn next(&mut self, buf: &mut [u8]) -> usize {
 		let Some(l) = self.done.front_mut() else { return 0 };
 		let n = buf.len().min(l.len());
 		buf[..n].copy_from_slice(&l[..n]);

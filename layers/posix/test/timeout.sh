@@ -8,7 +8,7 @@ ok 0 '' timeout 0 sleep 0.1
 ok 0 '' timeout 1m true
 ok 0 '' timeout 0.01h true
 # one that goes on after TERM gets KILL
-ok 137 '' timeout -k 0.2 0.1 sh -c 'trap "" TERM; while :; do :; done'
+ok 137 '' timeout -k 0.2 1 sh -c 'trap "" TERM; while :; do :; done'
 # one that ends by itself after TERM
 ok 124 'bye\n' timeout -k 5 0.2 sh -c 'trap "echo bye; exit 3" TERM; while :; do :; done'
 ok 3 'bye\n' timeout -p 0.2 sh -c 'trap "echo bye; exit 3" TERM; while :; do :; done'

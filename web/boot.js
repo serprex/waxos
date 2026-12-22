@@ -1,10 +1,12 @@
 // The worker that runs the kernel for the page, with the layer named after the ? in its URL. From the page it gets
-// { start }, { line: bytes }, { eof }, { intr } & { shown: bytes }, & gives { out: bytes } & { exit: status }
+// { start }, { size: [rows, cols] }, { line: bytes }, or keys, { eof }, { intr: signal } & { shown: bytes }, & gives
+// { out: bytes }, { modes: [lines, echo, signals] } & { exit: status }
 import { Kernel } from './kernel.js';
 
 // how much output can wait to be shown before programs wait too
 const MOST = 1 << 18;
 let waiting = 0;
+let size = [0, 0];
 
 const k = new Kernel({
 	tty: true,
@@ -20,6 +22,8 @@ const k = new Kernel({
 	},
 	full: () => waiting > MOST,
 	want() {},
+	modes: (modes) => postMessage({ modes }),
+	size: () => size,
 	exit: (status) => postMessage({ exit: status }),
 });
 
@@ -43,7 +47,8 @@ onmessage = async ({ data: m }) => {
 		}
 	} else if (m.line) k.typed(m.line);
 	else if (m.eof) k.typed(null);
-	else if (m.intr) k.interrupt();
+	else if (m.intr) k.interrupt(m.intr);
+	else if (m.size) size = m.size;
 	else if (m.shown) {
 		waiting -= m.shown;
 		if (waiting <= MOST) k.wrote();

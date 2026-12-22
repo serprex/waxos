@@ -790,12 +790,16 @@ impl Sys {
 						// TCGETS: a terminal, so isatty is true
 						0x5401 => {
 							put(a[2], [0u8; 60]);
+							put(a[2] + 12, (*core::ptr::addr_of!(serial::TTY)).modes);
 							Ok(0)
 						}
-						0x5402..=0x5404 => Ok(0),
-						// TIOCGWINSZ
+						0x5402..=0x5404 => {
+							(*core::ptr::addr_of_mut!(serial::TTY)).set(((a[2] + 12) as *const u32).read_unaligned());
+							Ok(0)
+						}
+						// TIOCGWINSZ: a serial line can't tell
 						0x5413 => {
-							put(a[2], [24u16, 80, 0, 0]);
+							put(a[2], [0u16; 4]);
 							Ok(0)
 						}
 						_ => Err(ENOTTY),

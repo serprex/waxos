@@ -20,6 +20,7 @@ export const ENOTSUP = 58;
 export const EPERM = 63;
 export const EPIPE = 64;
 export const ERANGE = 68;
+export const ENOTTY = 59;
 export const ESPIPE = 70;
 export const ESRCH = 71;
 

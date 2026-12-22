@@ -27,6 +27,8 @@ Each layer's `root/` goes in as is, `user/*.wa` are built with wawk's assembler 
 - wawk: needs base. [awk](layers/wawk/readme.md), as `wawk` & `awk`, & `make.awk`, the assembler for `.wa`
 - wash: the shell, `/bin/wash` & `/bin/sh`
 - posix: needs base wash wawk. POSIX.1-2024 minus the optional groups. Regexes are in a plugin, `/lib/re.wasm`, which `grep`, `sed` & others load when they need one
+- posix-upe: needs posix. `vi` & `ex`, `man`, `more` & `talk`. A plugin for sh, `/lib/sh/upe.wasm`, has `fc`, `jobs`, `fg` & `bg`, history & `set -o vi`.
+  A file in `/lib/sh` is a builtin sh finds in the plugin it names. `sh layers/posix-upe/test/term` tests what needs a terminal
 - posix-sw-dev: needs posix. `ar`, `make`, `nm` & `strip`, POSIX's Software Development option
 - posix-c-dev: needs posix-sw-dev. `c17`, a C compiler & linker that builds itself, `yacc`, `lex`, `ctags` & a C library
 - lua: needs base wash, built with posix-c-dev. Lua 5.5 from [its C source](https://github.com/lua/lua). The `lua/` submodule is [a SHA-256 copy](https://github.com/serprex/lua256), as git won't put a SHA-1 submodule in a SHA-256 repo.

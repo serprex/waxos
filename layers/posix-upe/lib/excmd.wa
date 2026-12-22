@@ -1,0 +1,1524 @@
+# ex's commands. docmds runs a line of them, & vi's : does too
+
+# names, each after how many letters of it are enough: a is 1, b 2 & c 3. X_ are their places
+data x_cmds "babbreviate\0aappend\0bargs\0bcd\0bchdir\0achange\0bcopy\0at\0adelete\0aedit\0bex\0afile\0aglobal\0ainsert\0ajoin\0alist\0cmap\0bmark\0ak\0amove\0anext\0bnumber\0aopen\0cpreserve\0aprint\0bput\0aquit\0aread\0crecover\0crewind\0bset\0bshell\0bsource\0bstop\0bsuspend\0asubstitute\0btag\0cunabbreviate\0aundo\0cunmap\0av\0bversion\0bvisual\0awrite\0bwq\0axit\0byank\0az\0\0"
+enum { X_AB X_APPEND X_ARGS X_CD X_CHDIR X_CHANGE X_COPY X_T X_DELETE X_EDIT X_EX X_FILE X_GLOBAL X_INSERT X_JOIN X_LIST X_MAP X_MARK
+	X_K X_MOVE X_NEXT X_NUMBER X_OPEN X_PRESERVE X_PRINT X_PUT X_QUIT X_READ X_RECOVER X_REWIND X_SET X_SHELL X_SOURCE X_STOP
+	X_SUSPEND X_SUBST X_TAG X_UNAB X_UNDO X_UNMAP X_V X_VERSION X_VISUAL X_WRITE X_WQ X_XIT X_YANK X_Z }
+data e_cmd "unknown command\0"
+data e_extra "too much after the command\0"
+data e_nofile "no file name\0"
+data e_changed "not written since the last change (use ! to go on)\0"
+data e_more "more files to edit\0"
+data e_nomore "no more files\0"
+data e_exists "the file exists (use ! to write it)\0"
+data e_ro "read only (use ! to write it)\0"
+data e_nest "can't nest global\0"
+data e_dest "no destination\0"
+data e_inself "can't move into itself\0"
+data e_undo "nothing to undo\0"
+data e_buf "nothing in that buffer\0"
+data e_nolast "no previous command\0"
+data e_tag "no such tag\0"
+data e_delim "bad delimiter\0"
+data e_eof "at the end of the file\0"
+data e_empty "no lines in the buffer\0"
+data e_nosave "nothing saved for it\0"
+data m_lines " lines, \0"
+data m_chars " characters\0"
+data m_newf " new file\0"
+data m_bang "!\0"
+data m_ver "ex & vi, waxos\0"
+data m_nl "\n\0"
+data m_glob "printf '%s\\n' \0"
+data m_ex "/ex.\0"
+data m_ls "ls -l \0"
+
+# the file, the one before (#), & whether the buffer holds all of file
+global file mut i32
+global altfile mut i32
+global whole mut i32
+global argat mut i32
+global argn mut i32
+global args mut i32
+global moresaid mut i32
+global quit mut i32
+global silent mut i32
+global inter mut i32
+global lastsh mut i32
+global lastat mut i32
+# lines to take as input before stdin: a text, or 0
+global intext mut i32
+global inglobal mut i32
+# in visual mode, & asked for it
+global visual mut i32
+global wantvi mut i32
+# for the last s: its new text & flags
+global lastrep mut i32
+global subg mut i32
+global subc mut i32
+# where the match of xexec is
+global ms mut i32
+global me mut i32
+# buffers: 0 the unnamed, 1 to 9, then a to z from 10. Each a buf of lines, or 0, & 1 when it's a part of a line, not
+# whole lines
+global regs mut i32
+# the buffer a command names, 0 when none, & whether to add to it
+global regno mut i32
+global regadd mut i32
+# lines for the message of a change
+global wrote mut i32
+
+func regbuf r:i32 -> i32 regs r 3 i32.shl i32.add i32.load end
+func regpart r:i32 -> i32 regs r 3 i32.shl i32.add i32.load offset=4 end
+
+# puts the lines in new in buffer regno & the unnamed one. part is 1 for a part of a line. del is 1 when they're deleted
+func regset part:i32 del:i32
+	local b:i32 i:i32 q:i32 k:i32
+	buf =b
+	b new bcopy
+	del regno i32.eqz i32.and part i32.eqz nnew 1 i32.gt_s i32.or i32.and if
+		# 1 goes to 2 & so on
+		regs 16 i32.add regs 8 i32.add 64 memory.copy
+		regs b i32.store offset=8
+		regs part i32.store offset=12
+	end
+	regno if
+		regs regno 3 i32.shl i32.add =q
+		regadd q i32.load 0 i32.ne i32.and if
+			q i32.load =k
+			part q i32.load offset=4 i32.and if
+				# goes on in its last line
+				tmp bclear
+				k bptr k blen i32.add 4 i32.sub i32.load =i
+				tmp i i32.load i i32.load offset=4 bput
+				b bptr i32.load =i
+				tmp i i32.load i i32.load offset=4 bput
+				k k blen 4 i32.sub i32.store offset=4
+				NUMBUF tmp bptr tmp blen mkline i32.store
+				k NUMBUF 4 bput
+				k b bptr 4 i32.add b blen 4 i32.sub bput
+			else
+				k b bptr b blen bput
+				q 0 i32.store offset=4
+			end
+		else
+			q b i32.store
+			q part i32.store offset=4
+		end
+		buf =k
+		k b bcopy
+		k =b
+	end
+	regs b i32.store
+	regs part i32.store offset=4
+end
+
+# a buffer's place for its name c, or -1
+func regof c:i32 -> i32
+	0 =regadd
+	c '1' i32.sub 9 i32.lt_u if c '0' i32.sub return end
+	c isletter i32.eqz if -1 return end
+	c 32 i32.and i32.eqz =regadd
+	c 32 i32.or 'a' i32.sub 10 i32.add
+end
+
+func yanklines a:i32 b:i32 del:i32
+	new bclear
+	while a b i32.le_s do a line addnew inc a end
+	0 del regset
+end
+
+# puts l where line i is, marks & all
+func replace i:i32 l:i32
+	local k:i32 old:i32
+	i line =old
+	for k 27 do marks k 2 i32.shl i32.add i32.load old i32.eq if marks k 2 i32.shl i32.add l i32.store end end
+	l old i32.load offset=8 i32.store offset=8
+	i l setline
+end
+
+# Regexes. One is 3 i32s: the regex, & whether it's to start & end where a word does, for \< & \>
+func mkre t:i32 -> i32
+	local b:i32 c:i32 d:i32 r:i32 magic:i32 q:i32
+	opt O_MAGIC =magic
+	buf =b
+	12 alloc =r
+	t i32.load16_u '\\<' i32.eq if r 1 i32.store offset=4 t 2 i32.add =t end
+	while $l t i32.load8_u :=c do
+		inc t
+		t i32.load8_u =d
+		c '\\' i32.eq d 0 i32.ne i32.and if
+			inc t
+			d '>' i32.eq t i32.load8_u i32.eqz i32.and if r 1 i32.store offset=8 br $l end
+			d '<' i32.eq d '>' i32.eq i32.or if br $l end
+			d '~' i32.eq magic i32.or i32.eqz oneof d { '.' '*' '[' } i32.and if b d bputc br $l end
+			d '~' i32.eq if magic if b '~' bputc else b lastrep putlit end br $l end
+			b '\\' bputc b d bputc
+			br $l
+		end
+		c '~' i32.eq magic i32.and if b lastrep putlit br $l end
+		oneof c { '.' '*' '[' } magic i32.eqz i32.and if b '\\' bputc b c bputc br $l end
+		c '[' i32.eq if
+			t 1 i32.sub brend =q
+			q if b t 1 i32.sub q t i32.sub 1 i32.add bput q =t br $l end
+		end
+		b c bputc
+	end
+	b btext opt O_IC if -> i32 RE_ICASE else 0 end bre =c
+	c i32.eqz if reerr =err 0 return end
+	r c i32.store
+	r
+end
+
+# adds the text of a replacement to a regex, for ~
+func putlit b:i32 s:i32
+	s i32.eqz if return end
+	while s i32.load8_u do
+		s i32.load8_u '\\' i32.eq s i32.load8_u offset=1 0 i32.ne i32.and if inc s end
+		s i32.load8_u special if b '\\' bputc end
+		b s i32.load8_u bputc
+		inc s
+	end
+end
+func special c:i32 -> i32
+	oneof c { '.' '*' '[' } c '\\' i32.eq i32.or c '^' i32.eq i32.or c '$' i32.eq i32.or
+end
+
+func inword s:i32 len:i32 i:i32 -> i32
+	i len i32.ge_u if 0 return end
+	s i i32.add i32.load8_u =s
+	s isletter s isdigit i32.or s '_' i32.eq i32.or s 127 i32.gt_u i32.or
+end
+
+# looks for r in the len bytes at s from from on. Sets ms & me
+func xexec r:i32 s:i32 len:i32 from:i32 -> i32
+	local e:i32 re:i32
+	r i32.load =re
+	loop $l
+		from len i32.gt_s if 0 return end
+		re s len from 0 rexec i32.eqz if 0 return end
+		0 regstart =ms
+		0 regend =me
+		block $no
+			r i32.load offset=4 if
+				ms if s len ms 1 i32.sub inword br_if $no end
+				s len ms inword i32.eqz br_if $no
+			end
+			r i32.load offset=8 if
+				# the longest that ends where a word does
+				me =e
+				loop $e
+					e 0 i32.gt_s if -> i32 s len e 1 i32.sub inword s len e inword i32.eqz i32.and else 0 end if
+						e me i32.eq if 1 return end
+						re s e ms RE_AT RE_ALL i32.or rexec if e =me 1 return end
+					end
+					e 1 i32.sub =e
+					e ms i32.ge_s br_if $e
+				end
+				br $no
+			end
+			1 return
+		end
+		ms 1 i32.add =from
+		br $l
+	end
+	unreachable
+end
+
+func has r:i32 i:i32 -> i32
+	i line =i
+	r i i32.load i i32.load offset=4 0 xexec
+end
+
+# Input
+
+# the next line of input, in new memory, or 0 at the end
+func inline -> i32
+	local s:i32 b:i32 e:i32
+	intext if
+		intext i32.load8_u i32.eqz if 0 return end
+		intext =s
+		s s strlen i32.add =e
+		s e 10 memchr =e
+		buf =b
+		b s e s i32.sub bput
+		e i32.load8_u 0 i32.ne e i32.add =intext
+		b btext return
+	end
+	visual if 0 vireadln return end
+	flush
+	buf =b
+	stdin b readln 0 i32.le_s if 0 return end
+	b btext
+end
+
+# a line of commands. One that ends in \ goes on to the next, for s & g
+func incmd -> i32
+	local s:i32 e:i32 k:i32 t:i32
+	loop $l
+		inline =t
+		t i32.eqz if s return end
+		s if -> i32 s m_nl cat2 t cat2 else t end =s
+		s s strlen i32.add =e
+		0 =k
+		while e k i32.sub s i32.gt_u if -> i32 e k i32.sub 1 i32.sub i32.load8_u '\\' i32.eq else 0 end do inc k end
+		k 1 i32.and br_if $l
+	end
+	s
+end
+
+# text for a, i & c up to a ., to new
+func readtext
+	local s:i32
+	new bclear
+	loop $l
+		inline :=s
+		i32.eqz if return end
+		s i32.load16_u '.\0' i32.eq if return end
+		s s strlen mkline addnew
+		br $l
+	end
+end
+
+# runs the lines of text s as commands
+func runtext s:i32
+	local was:i32 l:i32
+	intext =was
+	s =intext
+	block $end
+		loop $l
+			incmd :=l
+			i32.eqz br_if $end
+			l docmds
+			err quit i32.or i32.eqz br_if $l
+		end
+	end
+	was =intext
+end
+
+# all of file f as a text, or 0
+func readall f:i32 -> i32
+	local fd:i32 k:i32
+	f 0 open :=fd
+	-1 i32.eq if 0 return end
+	fd slurp =k
+	fd fd_close drop
+	k 0 i32.lt_s if 0 return end
+	slurped k i32.add 0 i32.store8
+	# room for that 0
+	8 alloc drop
+	slurped
+end
+
+# Args of commands
+
+# the text from p up to the end, or with bar up to a | that has no \ or ^V before it. % & # in it become the names of files
+func argtext bar:i32 -> i32
+	local b:i32 c:i32 f:i32
+	blanks
+	buf =b
+	loop $l
+		p i32.load8_u =c
+		c i32.eqz c '|' i32.eq bar i32.and i32.or i32.eqz if
+			inc p
+			c '\\' i32.eq c 22 i32.eq i32.or if
+				p i32.load8_u =f
+				oneof f { '%' '#' '|' } if b f bputc inc p br $l end
+			end
+			c '%' i32.eq c '#' i32.eq i32.or if
+				c '%' i32.eq if -> i32 file else altfile end =f
+				f i32.eqz if e_nofile =err m_none return end
+				b f f strlen bput
+				br $l
+			end
+			b c bputc
+			br $l
+		end
+	end
+	# less the blanks at its end
+	while b blen if -> i32 b bptr b blen i32.add 1 i32.sub i32.load8_u 33 i32.lt_u else 0 end do b b blen 1 i32.sub i32.store offset=4 end
+	b btext
+end
+
+# a buf of pointers to the names in text s, those the shell makes of it
+func names s:i32 -> i32
+	local b:i32 q:i32 c:i32 any:i32 k:i32
+	buf =b
+	s =q
+	while q i32.load8_u :=c do
+		oneof c { '*' '?' '[' } c '$' i32.eq i32.or c '~' i32.eq i32.or c '`' i32.eq i32.or c '\\' i32.eq i32.or c '\'' i32.eq i32.or c '"' i32.eq i32.or if 1 =any end
+		inc q
+	end
+	any if
+		m_glob s cat2 1 startsh :=k
+		-1 i32.eq if e_run =err b return end
+		k slurp =q
+		k fd_close drop
+		waitsh
+		q 0 i32.le_s if b return end
+		slurped q i32.add 0 i32.store8
+		8 alloc drop
+		slurped =s
+	end
+	any if -> i32 10 else ' ' end =c
+	loop $l
+		while s i32.load8_u c i32.eq do inc s end
+		s i32.load8_u if
+			NUMBUF s i32.store
+			b NUMBUF 4 bput
+			while s i32.load8_u c i32.ne s i32.load8_u 0 i32.ne i32.and do inc s end
+			s i32.load8_u if s 0 i32.store8 inc s br $l end
+		end
+	end
+	b
+end
+
+# the one file name after a command, or 0
+func onename -> i32
+	local s:i32 b:i32
+	1 argtext =s
+	err if 0 return end
+	s i32.load8_u i32.eqz if 0 return end
+	s names =b
+	b blen 4 i32.ne if e_nofile =err 0 return end
+	b bptr i32.load
+end
+
+# the flags after a command: 1 for l, 2 for #, 4 for p, & + or - move the line that's shown
+func flags -> i32
+	local c:i32 how:i32
+	loop $l
+		blanks
+		p i32.load8_u =c
+		inc p
+		c 'l' i32.eq if how 1 i32.or =how br $l end
+		c '#' i32.eq if how 2 i32.or =how br $l end
+		c 'p' i32.eq if how 4 i32.or =how br $l end
+		c '+' i32.eq if inc showoff br $l end
+		c '-' i32.eq if dec showoff br $l end
+	end
+	dec p
+	c c '|' i32.ne i32.and c '"' i32.ne i32.and if e_extra =err end
+	how
+end
+global showoff mut i32
+
+# a count after a command: that many lines from the last of its addresses on
+func count
+	local k:i32
+	blanks
+	p i32.load8_u isdigit if
+		number =k
+		k i32.eqz if e_addr =err return end
+		a2 =a1
+		a2 k i32.add 1 i32.sub =a2
+		a2 n i32.gt_s if n =a2 end
+	end
+end
+
+# a buffer's name after a command
+func bufname
+	local c:i32
+	0 =regno
+	blanks
+	p i32.load8_u =c
+	c isletter p i32.load8_u offset=1 isletter i32.eqz i32.and if
+		c regof =regno
+		inc p
+	end
+end
+
+func defaults f1:i32 f2:i32
+	naddr i32.eqz if f1 =a1 f2 =a2 end
+end
+
+# says so & gives 1 when line 0 won't do
+func zero -> i32
+	n i32.eqz if e_empty =err 1 return end
+	a1 1 i32.lt_s if e_addr =err 1 return end
+	0
+end
+
+func show i:i32 how:i32
+	local l:i32
+	i line =l
+	how 2 i32.and 0 i32.ne opt O_NU i32.or if i i64.extend_i32_u 10 6 ' ' outu ' ' putc ' ' putc end
+	how 1 i32.and 0 i32.ne opt O_LIST i32.or if l i32.load l i32.load offset=4 listl return end
+	l i32.load l i32.load offset=4 putn
+	10 putc
+end
+
+# shows the current line after a command that changed it
+func after how:i32
+	cur showoff i32.add =cur
+	0 =showoff
+	cur n i32.gt_s if n =cur end
+	cur 1 i32.lt_s if n 0 i32.ne =cur end
+	cur i32.eqz inglobal how i32.eqz i32.and i32.or visual i32.or if return end
+	how opt O_AP silent i32.eqz i32.and i32.or if cur how show end
+end
+
+# goes to line i, noting where that was for ''
+func jump i:i32
+	cur if marks cur line i32.store offset=104 end
+	i =cur
+end
+
+# Files
+
+func sayfile f:i32 nl:i32
+	silent if return end
+	'"' putc f outs '"' putc
+	nl 0 i32.lt_s if m_newf outs 10 putc return end
+	' ' putc
+	nl i64.extend_i32_u outnum m_lines outs nbytes outnum m_chars outs 10 putc
+end
+
+# makes the buffer file f's, or empty with f 0. A file that isn't there is new
+func loadfile f:i32
+	local old:i32 isnew:i32
+	file =old
+	0 =n
+	new bclear
+	i64.const 0 =nbytes
+	f if
+		file if -> i32 f file streq i32.eqz else 0 end if old =altfile end
+		f =file
+		f 0 open :=old
+		-1 i32.eq if 8 i32.load 44 i32.eq =isnew isnew i32.eqz if e_read =err end
+		else
+			old fd_close drop
+			f isdirname if e_read =err else f readlines end
+		end
+	end
+	0 insert
+	n =cur
+	visual wantvi i32.or n 0 i32.ne i32.and if 1 =cur end
+	0 =changed
+	0 =canundo
+	1 =whole
+	marks 0 108 memory.fill
+	f if err i32.eqz if f isnew if -> i32 -1 else n end sayfile end end
+end
+func isdirname f:i32 -> i32
+	f 1 stat if 0 return end
+	ST isdir
+end
+
+# whether the buffer can be left: it's written, with ! or by autowrite
+func leave bang:i32 -> i32
+	changed i32.eqz bang i32.or if 1 return end
+	opt O_AW file 0 i32.ne i32.and opt O_RO i32.eqz i32.and if
+		n 1 i32.lt_s if -> i32 0 else 1 end =a1
+		a1 n file 0 writelines
+		err if 0 return end
+		file n sayfile
+		0 =changed
+		1 return
+	end
+	e_changed =err
+	0
+end
+
+func dowrite bang:i32 -> i32
+	local add:i32 f:i32 l:i32 own:i32
+	naddr i32.eqz if n 0 i32.ne =a1 n =a2 end
+	n i32.eqz if 1 =a1 0 =a2 end
+	blanks
+	p i32.load8_u '!' i32.eq bang i32.eqz i32.and if
+		0 argtext =f
+		err if 0 return end
+		visual if viout end
+		flush
+		a1 a2 f 0 writelines
+		visual if 1 =ranout traw drop end
+		0 return
+	end
+	p i32.load16_u '>>' i32.eq if p 2 i32.add =p 1 =add end
+	onename =f
+	err if 0 return end
+	f i32.eqz if file =f end
+	f i32.eqz if e_nofile =err 0 return end
+	file if f file streq =own else f =file 1 =whole 1 =own f 1 stat i32.eqz =own end
+	own if -> i32 opt O_RO whole i32.eqz i32.or else f 1 stat i32.eqz opt O_WA i32.eqz i32.and add i32.eqz i32.and end bang i32.eqz i32.and if
+		own opt O_RO i32.and if -> i32 e_ro else e_exists end =err
+		0 return
+	end
+	a1 a2 f add writelines
+	err if 0 return end
+	f a2 a1 i32.sub 1 i32.add sayfile
+	a1 1 i32.le_s a2 n i32.eq i32.and f file streq i32.and if 0 =changed 1 =whole end
+	1
+end
+
+func argfile i:i32 -> i32 args i 2 i32.shl i32.add i32.load end
+
+func setargs b:i32
+	b bptr =args
+	b blen 2 i32.shr_u =argn
+	0 =argat
+	0 =moresaid
+end
+
+# +command before a file's name
+func plus -> i32
+	local b:i32
+	blanks
+	p i32.load8_u '+' i32.ne if 0 return end
+	inc p
+	buf =b
+	while p i32.load8_u 32 i32.gt_u do
+		p i32.load8_u '\\' i32.eq p i32.load8_u offset=1 0 i32.ne i32.and if inc p end
+		b p i32.load8_u bputc
+		inc p
+	end
+	b blen i32.eqz if b '$' bputc end
+	b btext
+end
+
+# Saving what a killed ex had: in $directory/ex.NAME, with a % for each /
+func savename f:i32 -> i32
+	local s:i32 q:i32
+	opt O_DIR m_ex cat2 f if -> i32 f else m_none end cat2 =s
+	s opt O_DIR strlen i32.add 4 i32.add =q
+	while q i32.load8_u do q i32.load8_u '/' i32.eq if q '%' i32.store8 end inc q end
+	s
+end
+
+func preserve
+	n i32.eqz if return end
+	1 n file savename 0 writelines
+end
+
+# Shell commands
+
+# text s with a ! at its start the last command, shown when that changes it
+func shtext s:i32 -> i32
+	local b:i32 did:i32
+	buf =b
+	while s i32.load8_u do
+		s i32.load16_u '\\!' i32.eq if b '!' bputc s 2 i32.add =s
+		else s i32.load8_u '!' i32.eq then
+			lastsh i32.eqz if e_nolast =err m_none return end
+			b lastsh lastsh strlen bput
+			inc s
+			1 =did
+		else b s i32.load8_u bputc inc s end
+	end
+	b btext =lastsh
+	did visual i32.eqz i32.and if b bline end
+	lastsh
+end
+# in visual mode, whether the screen has something else on it now
+global ranout mut i32
+
+# runs a command, or the shell with 0, on the terminal
+func shell s:i32
+	visual if viout end
+	flush
+	opt O_AW changed i32.and file 0 i32.ne i32.and if 0 leave drop end
+	s if -> i32 s else opt O_SHELL end 0 startsh -1 i32.eq if e_run =err else waitsh end
+	visual if 1 =ranout traw drop end
+end
+
+import func textfd "waxos" "textfd" p:i32 n:i32 res:i32 -> i32
+
+# makes lines a to b what command s writes when it's given them
+func filter a:i32 b:i32 s:i32
+	local t:i32 i:i32 l:i32 fd:i32 q:i32 len:i32 out:i32
+	buf =t
+	a =i
+	while i b i32.le_s do i line =l t l i32.load l i32.load offset=4 bput t 10 bputc inc i end
+	t bptr t blen NUMBUF textfd if e_run =err return end
+	NUMBUF i32.load =fd
+	NUMBUF pipe if e_run =err return end
+	NUMBUF i32.load =out
+	NUMBUF i32.load offset=4 =l
+	s strlen 7 i32.add =len
+	len alloc =q
+	q m_shc 6 memory.copy
+	q 6 i32.add s len 6 i32.sub memory.copy
+	flush
+	NUMBUF 0 i32.store
+	NUMBUF fd i32.store offset=4
+	NUMBUF 1 i32.store offset=8
+	NUMBUF l i32.store offset=12
+	NUMBUF 2 i32.store offset=16
+	NUMBUF l i32.store offset=20
+	q len 0 -1 NUMBUF 3 NUMBUF 24 i32.add spawn =q
+	fd fd_close drop
+	l fd_close drop
+	q if out fd_close drop e_run =err return end
+	NUMBUF i32.load offset=24 =shpid
+	out reader =q
+	buf =t
+	new bclear
+	while q t readln 1 i32.eq do t bptr t blen mkline addnew end
+	out fd_close drop
+	waitsh
+	change
+	a b yankquiet
+	a b delete
+	a 1 i32.sub insert
+	n i32.eqz if 0 =cur else a n i32.gt_s if -> i32 n else a end =cur end
+end
+func yankquiet a:i32 b:i32
+	local k:i32
+	new =k
+	buf =new
+	0 =regno
+	a b 1 yanklines
+	k =new
+end
+
+# Substitution
+
+# the new text up to d, made into what putrep takes: & is the match, \x as s has it, & a newline splits the line. ~ is
+# the last one
+func reptext d:i32 -> i32
+	local b:i32 c:i32 e:i32 magic:i32
+	opt O_MAGIC =magic
+	buf =b
+	loop $l
+		p i32.load8_u =c
+		c i32.eqz c d i32.eq i32.or i32.eqz if
+			inc p
+			c '\\' i32.eq if
+				p i32.load8_u =e
+				e if inc p end
+				e i32.eqz if b '\\' bputc b '\\' bputc br $l end
+				e d i32.eq d '&' i32.ne i32.and if b e bputc br $l end
+				magic i32.eqz if
+					e '&' i32.eq if b '&' bputc br $l end
+					e '~' i32.eq if lastrep if b lastrep lastrep strlen bput end br $l end
+				end
+				e 13 i32.eq if b '\\' bputc end
+				e 10 i32.eq if b 10 bputc br $l end
+				b '\\' bputc b e bputc
+				br $l
+			end
+			c 22 i32.eq p i32.load8_u 0 i32.ne i32.and if b '\\' bputc b p i32.load8_u bputc inc p br $l end
+			c 13 i32.eq if 10 =c end
+			c '&' i32.eq magic i32.eqz i32.and if b '\\' bputc end
+			c '~' i32.eq magic i32.and if lastrep if b lastrep lastrep strlen bput end br $l end
+			b c bputc
+			br $l
+		end
+	end
+	c if inc p end
+	b btext =c
+	c i32.load16_u '%\0' i32.eq lastrep 0 i32.ne i32.and if lastrep return end
+	c
+end
+
+# adds new text t for the match in s to b. \u \l change the next char's case, & \U \L all up to \E
+func putrep b:i32 t:i32 s:i32
+	local c:i32 one:i32 all:i32 g:i32 from:i32 to:i32
+	while t i32.load8_u :=c do
+		inc t
+		-1 =g
+		c '&' i32.eq if 0 =g end
+		c '\\' i32.eq t i32.load8_u 0 i32.ne i32.and if
+			t i32.load8_u =c
+			inc t
+			c isdigit if c '0' i32.sub =g end
+			c 'u' i32.eq c 'l' i32.eq i32.or if c =one -2 =g end
+			c 'U' i32.eq c 'L' i32.eq i32.or if c =all -2 =g end
+			c 'E' i32.eq c 'e' i32.eq i32.or if 0 =all 0 =one -2 =g end
+		end
+		g -1 i32.eq if NUMBUF c i32.store8 NUMBUF =from from 1 i32.add =to
+		else g 0 i32.ge_s then
+			g i32.eqz if ms =from me =to else g regstart =from g regend =to end
+			from 0 i32.lt_s if 0 =from 0 =to end
+			s from i32.add =from
+			s to i32.add =to
+		else 0 =from 0 =to end
+		while from to i32.lt_u do
+			from i32.load8_u =c
+			one if -> i32 one else all end =g
+			c isletter g 0 i32.ne i32.and if
+				g 32 i32.or 'u' i32.eq if c -33 i32.and =c else c 32 i32.or =c end
+			end
+			0 =one
+			b c bputc
+			inc from
+		end
+	end
+end
+
+# shows the match & asks whether to change it. Gives y, n or q
+func asksub i:i32 s:i32 -> i32
+	local k:i32 c:i32 a:i32
+	visual if i ms 'y' askvis return end
+	i 4 show
+	for k ms do s k i32.add i32.load8_u 9 i32.eq if -> i32 9 else ' ' end putc end
+	me ms i32.sub 1 i32.gt_s if -> i32 me ms i32.sub else 1 end =k
+	while k do '^' putc dec k end
+	flush
+	inline =a
+	a i32.eqz if 'q' return end
+	a i32.load8_u
+end
+
+# s in lines a1 to a2
+func dosub r:i32 t:i32 how:i32
+	local i:i32 l:i32 s:i32 len:i32 pos:i32 last:i32 b:i32 did:i32 any:i32 stop:i32 e:i32 q:i32 c:i32
+	buf =b
+	a1 =i
+	while $lines i a2 i32.le_s stop i32.eqz i32.and do
+		i line =l
+		l i32.load =s
+		l i32.load offset=4 =len
+		0 =pos
+		0 =did
+		-1 =last
+		b bclear
+		block $end
+			loop $m
+				r s len pos xexec i32.eqz br_if $end
+				ms me i32.eq ms last i32.eq i32.and i32.eqz if
+					b s pos i32.add ms pos i32.sub bput
+					subc if -> i32 i s asksub else 'y' end =c
+					c 'q' i32.eq if 1 =stop ms =pos br $end end
+					c 'y' i32.eq if
+						b t s putrep
+						1 =did
+					else b s ms i32.add me ms i32.sub bput end
+					me =last
+					me =pos
+					subg i32.eqz br_if $end
+				end
+				ms me i32.eq if
+					pos len i32.ge_s br_if $end
+					s pos i32.add s len i32.add re_get drop
+					b s pos i32.add re_next s i32.sub pos i32.sub bput
+					re_next s i32.sub =pos
+				end
+				br $m
+			end
+		end
+		did if
+			b s pos i32.add len pos i32.sub bput
+			change
+			1 =any
+			b bptr =s
+			s b blen i32.add =e
+			s e 10 memchr =q
+			i s q s i32.sub mkline replace
+			new bclear
+			while q e i32.lt_u do
+				q 1 i32.add =s
+				s e 10 memchr =q
+				s q s i32.sub mkline addnew
+			end
+			i insert
+			i nnew i32.add =i
+			a2 nnew i32.add =a2
+			i =cur
+		end
+		inc i
+	end
+	any i32.eqz inglobal i32.eqz i32.and subc i32.eqz i32.and if e_match =err return end
+	any if how after end
+end
+
+# s/re/new/opts, & with again & or ~ or s alone, which do the last one again. again 2 is ~, with the last regex used
+func subcmd again:i32
+	local d:i32 r:i32 t:i32 c:i32 how:i32
+	cur cur defaults
+	lastsub =r
+	again i32.eqz if
+		p i32.load8_u =d
+		d i32.eqz d '|' i32.eq i32.or d ' ' i32.eq i32.or d '"' i32.eq i32.or d isletter i32.or d isdigit i32.or if 1 =again
+		else
+			d '\\' i32.eq d 10 i32.eq i32.or if e_delim =err return end
+			inc p
+			d getre =r
+			err if return end
+			d reptext =t
+			t =lastrep
+		end
+	end
+	again 2 i32.eq if lastre =r end
+	r i32.eqz lastrep i32.eqz i32.or if e_nore =err return end
+	r =lastsub
+	0 =subg
+	0 =subc
+	loop $o
+		p i32.load8_u =c
+		c 'g' i32.eq if 1 =subg inc p br $o end
+		c 'c' i32.eq if 1 =subc inc p br $o end
+		c 'r' i32.eq if lastre =r inc p br $o end
+	end
+	count
+	err if return end
+	flags =how
+	err if return end
+	zero if return end
+	r lastrep how dosub
+end
+global lastsub mut i32
+
+# Commands
+
+# copy & move
+func movecopy move:i32
+	local d:i32 i:i32 from:i32 to:i32 how:i32 l:i32 k:i32
+	cur cur defaults
+	zero if return end
+	a1 =from
+	a2 =to
+	address =d
+	err if return end
+	d -2 i32.eq if e_dest =err return end
+	d n i32.gt_u if e_addr =err return end
+	flags =how
+	err if return end
+	move d from i32.ge_s i32.and d to i32.lt_s i32.and if e_inself =err return end
+	change
+	new bclear
+	from =i
+	while i to i32.le_s do
+		i line =l
+		move if -> i32 l else l i32.load l i32.load offset=4 mkline end addnew
+		inc i
+	end
+	nnew =k
+	move if
+		from to delete
+		d to i32.ge_s if d k i32.sub =d end
+	end
+	d insert
+	d k i32.add =cur
+	how after
+end
+
+# makes lines a to b one. bang leaves the blanks as they are. Gives where the last join is, for vi
+func joinlines a:i32 b:i32 bang:i32 -> i32
+	local t:i32 i:i32 l:i32 s:i32 len:i32 c:i32 at:i32
+	buf =t
+	a =i
+	while i b i32.le_s do
+		i line =l
+		l i32.load =s
+		l i32.load offset=4 =len
+		i a i32.ne bang i32.eqz i32.and if
+			while len if -> i32 s i32.load8_u ' ' i32.eq s i32.load8_u 9 i32.eq i32.or else 0 end do inc s dec len end
+			t blen =at
+			at len 0 i32.ne i32.and if
+				t bptr at i32.add 1 i32.sub i32.load8_u =c
+				s i32.load8_u ')' i32.eq c ' ' i32.eq i32.or c 9 i32.eq i32.or i32.eqz if
+					t ' ' bputc
+					oneof c { '.' '!' '?' } if t ' ' bputc end
+				end
+			end
+		else t blen =at end
+		t s len bput
+		inc i
+	end
+	change
+	a t bptr t blen mkline replace
+	b a i32.gt_s if a 1 i32.add b delete end
+	a =cur
+	at
+end
+
+# moves lines a to b by k times shiftwidth
+func shift a:i32 b:i32 k:i32
+	local i:i32 l:i32 s:i32 e:i32 w:i32 t:i32 ts:i32
+	buf =t
+	opt O_TS =ts
+	change
+	a =i
+	while i b i32.le_s do
+		i line =l
+		l i32.load =s
+		s l i32.load offset=4 i32.add =e
+		0 =w
+		while s e i32.lt_u if -> i32 s i32.load8_u ' ' i32.eq s i32.load8_u 9 i32.eq i32.or else 0 end do
+			s i32.load8_u 9 i32.eq if w ts i32.add w ts i32.rem_s i32.sub =w else inc w end
+			inc s
+		end
+		s e i32.lt_u if
+			w k opt O_SW i32.mul i32.add =w
+			t bclear
+			t w indent
+			t s e s i32.sub bput
+			i t bptr t blen mkline replace
+		end
+		inc i
+	end
+	b =cur
+end
+
+# adds w columns of tabs & blanks
+func indent t:i32 w:i32
+	local ts:i32
+	opt O_TS =ts
+	while w ts i32.ge_s do t 9 bputc w ts i32.sub =w end
+	while w 0 i32.gt_s do t ' ' bputc dec w end
+end
+
+func putlines b:i32 a:i32
+	new b bcopy
+	change
+	# each put is lines of its own, for marks
+	0 =b
+	while b new blen i32.lt_s do
+		new bptr b i32.add i32.load =regno
+		new bptr b i32.add regno i32.load regno i32.load offset=4 mkline i32.store
+		b 4 i32.add =b
+	end
+	0 =regno
+	a insert
+end
+
+func global_ not:i32
+	local d:i32 r:i32 list:i32 i:i32 l:i32 was:i32 b:i32 c:i32
+	inglobal if e_nest =err return end
+	1 n defaults
+	p i32.load8_u =d
+	d i32.eqz d ' ' i32.eq i32.or d isletter i32.or d isdigit i32.or if e_delim =err return end
+	inc p
+	d getre =r
+	err if return end
+	# \ before a newline goes
+	buf =b
+	while p i32.load8_u :=c do
+		c '\\' i32.eq p i32.load8_u offset=1 10 i32.eq i32.and i32.eqz if b c bputc end
+		inc p
+	end
+	b btext =list
+	list i32.load8_u i32.eqz if m_p =list end
+	n i32.eqz if return end
+	1 =i
+	while i n i32.le_s do
+		i line
+		i a1 i32.ge_s i a2 i32.le_s i32.and if -> i32 r i has not i32.ne else 0 end
+		i32.store offset=8
+		inc i
+	end
+	savecopy
+	1 =saved
+	1 =canundo
+	1 =inglobal
+	1 =i
+	block $end
+		while $next i n i32.le_s do
+			i line =l
+			l i32.load offset=8 i32.eqz if inc i br $next end
+			l 0 i32.store offset=8
+			i =cur
+			list runtext
+			err quit i32.or br_if $end
+			# the lines may have moved
+			1 =i
+		end
+	end
+	0 =inglobal
+	p p strlen i32.add =p
+end
+data m_p "p\0"
+
+# z: shows a window of lines
+func dozed
+	local c:i32 k:i32 how:i32 a:i32 b:i32 i:i32
+	cur 1 i32.add =i
+	i n i32.gt_s if n =i end
+	naddr if a2 =i end
+	n i32.eqz if e_empty =err return end
+	blanks
+	'+' =c
+	p i32.load8_u =k
+	k '+' i32.eq k '-' i32.eq i32.or k '.' i32.eq i32.or k '=' i32.eq i32.or k '^' i32.eq i32.or if k =c inc p end
+	k '^' i32.eq if
+		while p i32.load8_u '^' i32.eq do inc p end
+	end
+	blanks
+	p i32.load8_u isdigit if number =k k opt O_WINDOW i32.ne if O_WINDOW k setopt end else opt O_WINDOW =k end
+	k 1 i32.lt_s if 1 =k end
+	flags =how
+	err if return end
+	i =a
+	c '-' i32.eq if i k i32.sub 1 i32.add =a end
+	c '^' i32.eq if i k 2 i32.mul i32.sub 1 i32.add =a end
+	c '.' i32.eq c '=' i32.eq i32.or if i k 1 i32.sub 2 i32.div_s i32.sub =a end
+	a k i32.add 1 i32.sub =b
+	a 1 i32.lt_s if 1 =a end
+	b n i32.gt_s if n =b end
+	b =cur
+	c '=' i32.eq if i =cur end
+	while a b i32.le_s do
+		c '=' i32.eq a i i32.eq i32.and =k
+		k if dashes end
+		a how show
+		k if dashes end
+		inc a
+	end
+end
+func dashes
+	local k:i32
+	for k 40 do '-' putc end
+	10 putc
+end
+
+# finds tag t & goes there
+func gotag t:i32 bang:i32
+	local b:i32 f:i32 s:i32 e:i32 k:i32 i:i32 len:i32 q:i32 m:i32
+	opt O_TAGS =f
+	t strlen =len
+	opt O_TL len i32.lt_s opt O_TL 0 i32.ne i32.and if opt O_TL =len end
+	buf =b
+	block $found
+		loop $f
+			while f i32.load8_u ' ' i32.eq do inc f end
+			f i32.load8_u i32.eqz if e_tag =err return end
+			b bclear
+			while f i32.load8_u 32 i32.gt_u do b f i32.load8_u bputc inc f end
+			b btext readall =s
+			s i32.eqz br_if $f
+			while s i32.load8_u do
+				s s strlen i32.add =e
+				s e 10 memchr =e
+				s t len memeq if s len i32.add i32.load8_u 9 i32.eq opt O_TL 0 i32.ne i32.or br_if $found end
+				e e i32.load8_u 0 i32.ne i32.add =s
+			end
+			br $f
+		end
+	end
+	e 0 i32.store8
+	# name, file, & where: a number or /re/
+	s e 9 memchr 1 i32.add =s
+	s e i32.ge_u if e_tag =err return end
+	s e 9 memchr =k
+	k e i32.ge_u if e_tag =err return end
+	k 0 i32.store8
+	inc k
+	file if -> i32 s file streq else 0 end i32.eqz if
+		bang leave i32.eqz if return end
+		s loadfile
+		err if return end
+	end
+	k i32.load8_u isdigit if
+		k num i32.wrap_i64 =i
+		i n i32.gt_s i 1 i32.lt_s i32.or if e_addr =err return end
+		i jump
+		return
+	end
+	k i32.load8_u =q
+	oneof q { '/' '?' } i32.eqz if e_tag =err return end
+	inc k
+	p =f
+	k =p
+	p q 0 redelim =k
+	f =p
+	opt O_MAGIC =m
+	O_MAGIC 0 setopt
+	k mkre =k
+	O_MAGIC m setopt
+	k i32.eqz if return end
+	1 =i
+	while i n i32.le_s do
+		k i has if i jump return end
+		inc i
+	end
+	e_match =err
+end
+
+func nextfile bang:i32
+	local b:i32 c:i32
+	bang leave i32.eqz if return end
+	plus =c
+	1 argtext =b
+	err if return end
+	b i32.load8_u if
+		b names setargs
+		err if return end
+	else
+		argat 1 i32.add argn i32.ge_s if e_nomore =err return end
+		inc argat
+	end
+	argn i32.eqz if e_nofile =err return end
+	argat argfile loadfile
+	c if c docmds end
+end
+
+# @: runs buffer c as commands
+func runbuf r:i32
+	local b:i32 i:i32 l:i32 t:i32
+	r regbuf =b
+	b i32.eqz if e_buf =err return end
+	r =lastat
+	buf =t
+	while i b blen i32.lt_s do
+		b bptr i i32.add i32.load =l
+		t l i32.load l i32.load offset=4 bput
+		t 10 bputc
+		i 4 i32.add =i
+	end
+	t btext runtext
+end
+
+# which command the word at p names, setting p past it, or -1
+func which -> i32
+	local e:i32 len:i32 q:i32 i:i32
+	p =e
+	while e i32.load8_u isletter do inc e end
+	e p i32.sub =len
+	len if
+		x_cmds =q
+		while q i32.load8_u do
+			len q i32.load8_u 'a' i32.sub i32.gt_u len q strlen i32.lt_u i32.and if
+				q 1 i32.add p len memeq if e =p i return end
+			end
+			q q strlen i32.add 1 i32.add =q
+			inc i
+		end
+		# ka, & s with its flags
+		p i32.load8_u 'k' i32.eq if inc p X_K return end
+		p i32.load8_u 's' i32.eq if inc p X_SUBST return end
+	end
+	-1
+end
+
+# runs a line of commands
+func docmds s:i32
+	local was:i32
+	p =was
+	s =p
+	loop $l
+		docmd
+		err quit i32.or i32.eqz if p i32.load8_u '|' i32.eq if inc p br $l end end
+	end
+	was =p
+end
+
+# runs the command at p, & leaves p at the end or a |
+func docmd
+	local c:i32 how:i32 f:i32 k:i32 i:i32 bang:i32 x:i32 st:i32
+	loop $b
+		blanks
+		p i32.load8_u ':' i32.eq if inc p br $b end
+	end
+	0 =showoff
+	p i32.load8_u '%' i32.eq if
+		inc p
+		n 0 i32.ne =a1
+		n =a2
+		2 =naddr
+	else
+		addresses
+		err if return end
+	end
+	blanks
+	p i32.load8_u =c
+	c i32.eqz c '|' i32.eq i32.or c '"' i32.eq i32.or if
+		c '"' i32.eq if p p strlen i32.add =p end
+		naddr if
+			a2 i32.eqz if 1 =a2 end
+			n i32.eqz if e_empty =err return end
+			a2 jump
+			visual i32.eqz if cur 4 show end
+		else c i32.eqz visual i32.eqz i32.and inglobal i32.eqz i32.and intext i32.eqz i32.and then
+			cur n i32.ge_s if e_eof =err return end
+			inc cur
+			cur 4 show
+		end
+		return
+	end
+	c '!' i32.eq if
+		inc p
+		0 argtext =f
+		err if return end
+		f shtext =f
+		err if return end
+		naddr if zero if return end a1 a2 f filter 0 after return end
+		f shell
+		silent visual i32.or i32.eqz if m_bang outs 10 putc end
+		return
+	end
+	c '<' i32.eq c '>' i32.eq i32.or if
+		while p i32.load8_u c i32.eq do inc p inc k end
+		cur cur defaults
+		count
+		err if return end
+		flags =how
+		err if return end
+		zero if return end
+		a1 a2 c '<' i32.eq if -> i32 0 k i32.sub else k end shift
+		how after
+		return
+	end
+	c '=' i32.eq if
+		inc p
+		n n defaults
+		flags =how
+		err if return end
+		a2 i64.extend_i32_u outnum 10 putc
+		return
+	end
+	c '&' i32.eq if inc p 1 subcmd return end
+	c '~' i32.eq if inc p 2 subcmd return end
+	c '#' i32.eq if inc p X_NUMBER =x
+	else c '@' i32.eq c '*' i32.eq i32.or then
+		inc p
+		blanks
+		p i32.load8_u =c
+		lastat =k
+		c isletter c isdigit i32.or if c regof =k inc p
+		else oneof c { '@' '*' } if inc p end end
+		naddr if a2 =cur end
+		k runbuf
+		return
+	else
+		which =x
+		x 0 i32.lt_s if e_cmd =err return end
+	end
+	p i32.load8_u '!' i32.eq x X_READ i32.ne i32.and if 1 =bang inc p end
+	switch $sw x
+	case X_AB 2 domap
+	case X_APPEND case X_INSERT case X_CHANGE
+		cur cur defaults
+		x X_CHANGE i32.eq if count err if return end end
+		flags =how
+		err if return end
+		x X_INSERT i32.eq a1 i32.eqz i32.and if 1 =a1 end
+		x X_CHANGE i32.eq if a1 i32.eqz if 1 =a1 end n i32.eqz if 1 =a1 0 =a2 end end
+		readtext
+		change
+		nnew =k
+		x X_APPEND i32.eq if
+			a2 insert
+			a2 k i32.add =cur
+		else
+			x X_CHANGE i32.eq a2 a1 i32.ge_s i32.and if new =f buf =new 0 =regno a1 a2 1 yanklines f =new a1 a2 delete end
+			a1 1 i32.sub insert
+			k if -> i32 a1 k i32.add 1 i32.sub else a1 1 i32.sub end =cur
+			cur i32.eqz n 0 i32.ne i32.and if 1 =cur end
+		end
+		how if how after end
+	case X_ARGS
+		for i argn do
+			i if ' ' putc end
+			i argat i32.eq if '[' putc end
+			i argfile outs
+			i argat i32.eq if ']' putc end
+		end
+		argn if 10 putc end
+	case X_CD case X_CHDIR
+		onename =f
+		err if return end
+		f i32.eqz if m_home getenv =f end
+		f i32.eqz if e_nofile =err return end
+		f f strlen chdir if e_read =err end
+	case X_COPY case X_T 0 movecopy
+	case X_MOVE 1 movecopy
+	case X_DELETE case X_YANK
+		cur cur defaults
+		bufname
+		count
+		err if return end
+		x X_DELETE i32.eq if flags =how err if return end end
+		zero if return end
+		a1 a2 x X_DELETE i32.eq yanklines
+		x X_YANK i32.eq br_if $sw
+		change
+		a1 a2 delete
+		a1 n i32.gt_s if -> i32 n else a1 end =cur
+		how after
+	case X_EDIT case X_EX case X_VISUAL case X_OPEN
+		plus =k
+		onename =f
+		err if return end
+		x X_VISUAL i32.eq x X_OPEN i32.eq i32.or f i32.eqz i32.and if
+			naddr if a2 jump end
+			1 =wantvi
+			return
+		end
+		f i32.eqz if file =f end
+		bang leave i32.eqz if return end
+		x X_VISUAL i32.eq if 1 =wantvi end
+		f loadfile
+		k err i32.eqz i32.and if k docmds end
+	case X_FILE
+		onename =f
+		err if return end
+		f if file =altfile f =file 0 =whole end
+		file i32.eqz if e_nofile =err return end
+		'"' putc file outs '"' putc
+		changed if ' ' putc '+' putc end
+		' ' putc cur i64.extend_i32_u outnum '/' putc n i64.extend_i32_u outnum 10 putc
+	case X_GLOBAL bang global_
+	case X_V 1 global_
+	case X_JOIN
+		cur cur 1 i32.add defaults
+		naddr 1 i32.eq if a1 1 i32.add =a2 end
+		p =k
+		blanks
+		p i32.load8_u isdigit if number =i naddr if a2 naddr 1 i32.eq i32.sub =a1 end a1 i i32.add =a2 end
+		a2 n i32.gt_s naddr 2 i32.lt_s i32.and if n =a2 end
+		flags =how
+		err if return end
+		zero if return end
+		a2 n i32.gt_s if e_addr =err return end
+		a1 a2 i32.ge_s if e_eof =err return end
+		a1 a2 bang joinlines drop
+		how after
+	case X_LIST case X_NUMBER case X_PRINT
+		cur cur defaults
+		count
+		err if return end
+		flags =how
+		err if return end
+		zero if return end
+		how x X_LIST i32.eq if -> i32 1 else x X_NUMBER i32.eq if -> i32 2 else 4 end end i32.or =how
+		a1 =i
+		while i a2 i32.le_s do i how show inc i end
+		a2 =cur
+	case X_MAP bang domap
+	case X_UNMAP bang dounmap
+	case X_UNAB 2 dounmap
+	case X_MARK case X_K
+		cur cur defaults
+		zero if return end
+		blanks
+		p i32.load8_u 'a' i32.sub =k
+		p i32.load8_u '\'' i32.eq p i32.load8_u '`' i32.eq i32.or if 26 =k end
+		k 27 i32.ge_u if e_mark =err return end
+		inc p
+		marks k 2 i32.shl i32.add a2 line i32.store
+	case X_NEXT bang nextfile
+	case X_REWIND
+		bang leave i32.eqz if return end
+		argn i32.eqz if e_nofile =err return end
+		0 =argat
+		0 argfile loadfile
+	case X_PRESERVE preserve
+	case X_RECOVER
+		onename =f
+		err if return end
+		f i32.eqz if file =f end
+		bang leave i32.eqz if return end
+		f recover
+	case X_PUT
+		cur cur defaults
+		0 =regno
+		blanks
+		p i32.load8_u =c
+		c isletter c isdigit i32.or if c regof =regno inc p end
+		flags =how
+		err if return end
+		regno regbuf =k
+		k i32.eqz if e_buf =err return end
+		k a2 putlines
+		a2 nnew i32.add =cur
+		how after
+	case X_QUIT
+		bang i32.eqz if
+			changed if e_changed =err return end
+			nomore i32.eqz if return end
+		end
+		1 =quit
+	case X_READ
+		naddr i32.eqz if cur =a2 end
+		blanks
+		p i32.load8_u '!' i32.eq if
+			0 argtext =f
+			err if return end
+			f 1 i32.add shtext =k
+			err if return end
+			m_bang k cat2 =f
+			flush
+		else onename =f end
+		err if return end
+		f i32.eqz if file =f end
+		f i32.eqz if e_nofile =err return end
+		f i32.load8_u '!' i32.ne if f isdirname if e_read =err return end end
+		f readlines
+		err if return end
+		nnew if
+			change
+			a2 insert
+			visual if -> i32 a2 1 i32.add else a2 nnew i32.add end =cur
+		end
+		f i32.load8_u '!' i32.ne if file i32.eqz if f =file end f nnew sayfile end
+	case X_SET doset
+	case X_SHELL 0 shell
+	case X_SOURCE
+		onename =f
+		err if return end
+		f i32.eqz if e_nofile =err return end
+		f readall =k
+		k i32.eqz if e_read =err return end
+		k runtext
+	case X_STOP case X_SUSPEND
+		visual if viout end
+		flush
+		0 20 sendsig drop
+		visual if 1 =ranout traw drop end
+	case X_SUBST blanks 0 subcmd
+	case X_TAG
+		1 argtext =f
+		f i32.load8_u i32.eqz if e_tag =err return end
+		f bang gotag
+		err if return end
+		visual i32.eqz if cur 4 show end
+	case X_UNDO
+		doundo
+		err if return end
+		0 after
+	case X_VERSION m_ver outs 10 putc
+	case X_WRITE bang dowrite drop
+	case X_WQ
+		bang dowrite drop
+		err if return end
+		bang i32.eqz if nomore i32.eqz if return end end
+		1 =quit
+	case X_XIT
+		changed if bang dowrite drop end
+		err if return end
+		nomore bang i32.or i32.eqz if return end
+		1 =quit
+	case X_Z dozed
+	end
+	err if return end
+	blanks
+	p i32.load8_u =c
+	c '"' i32.eq if p p strlen i32.add =p return end
+	c 0 i32.ne c '|' i32.ne i32.and if e_extra =err end
+end
+data m_home "HOME=\0"
+import func chdir "waxos" "chdir" p:i32 n:i32 -> i32
+
+func doundo
+	local l:i32
+	canundo i32.eqz if e_undo =err return end
+	1 =changed
+	lines =l ulines =lines l =ulines
+	n =l un =n l =un
+	room =l uroom =room l =uroom
+	cur =l udot =cur l =udot
+end
+
+# whether all files were seen. Else says so, but only once
+func nomore -> i32
+	argat 1 i32.add argn i32.ge_s moresaid i32.or if 1 return end
+	1 =moresaid
+	e_more =err
+	0
+end
+
+# takes what was saved of file f
+func recover f:i32
+	local s:i32
+	f i32.eqz if e_nofile =err return end
+	f savename =s
+	s 1 stat if e_nosave =err return end
+	s loadfile
+	err if return end
+	f =file
+	s unlink drop
+	1 =changed
+	f n sayfile
+end

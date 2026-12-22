@@ -1,0 +1,232 @@
+# The terminal, for programs that get each key: its modes, keys & drawing. Used by the tools here & sh's plugin,
+# so it has no fixed addresses but those of wasi.wa. Needs write & strlen, & TMEM zero bytes at tmem
+#   traw -> i32       gives keys as they're typed, with no echo or signals. Not 0 when there's no terminal at tin
+#   tcook             puts the modes back as they were
+#   tsize l c         sets rows & cols. l & c are LINES & COLUMNS, or 0
+#   tkey ms -> i32    the next key: a byte, or one of KY_. -1 at the end of file, -2 when ms went by, -3 on a signal
+#   tput, tputs, tputn, tnum & tmove write to the terminal, once tflush is called
+import func ttyget "waxos" "ttyget" fd:i32 res:i32 -> i32
+import func ttyset "waxos" "ttyset" fd:i32 lines:i32 echo:i32 sigs:i32 -> i32
+import func tpoll "waxos" "poll" subs:i32 events:i32 n:i32 res:i32 -> i32
+
+enum 256 { KY_UP KY_DOWN KY_RIGHT KY_LEFT KY_HOME KY_END KY_PGUP KY_PGDN KY_DEL KY_INS KY_AT }
+
+const TMEM 9216
+global tmem mut i32
+macro T_WAS { tmem }
+macro T_NOW { tmem 24 i32.add }
+macro T_SUBS { tmem 48 i32.add }
+macro T_EV { tmem 144 i32.add }
+macro T_IN { tmem 256 i32.add }
+# keys to give again, last first
+macro T_BACK { tmem 512 i32.add }
+macro T_OUT { tmem 1024 i32.add }
+# where keys come from & what's drawn goes to
+global tin mut i32
+global tout mut i32 = 1 end
+global rows mut i32 = 24 end
+global cols mut i32 = 80 end
+global tn mut i32
+global tinat mut i32
+global tinn mut i32
+global tback mut i32
+global traws mut i32
+# what a KY_AT says: the cursor's row & column
+global atrow mut i32
+global atcol mut i32
+
+func tflush
+	tn if tout T_OUT tn write drop end
+	0 =tn
+end
+
+func tput c:i32
+	tn 8192 i32.ge_s if tflush end
+	T_OUT tn i32.add c i32.store8
+	inc tn
+end
+
+func tputn p:i32 n:i32
+	while n 0 i32.gt_s do p i32.load8_u tput inc p n 1 i32.sub =n end
+end
+
+func tputs p:i32 p p strlen tputn end
+
+func tnum n:i32
+	n 10 i32.ge_u if n 10 i32.div_u tnum end
+	n 10 i32.rem_u '0' i32.add tput
+end
+
+# to row r & column c, from 0
+func tmove r:i32 c:i32
+	27 tput '[' tput
+	r 1 i32.add tnum ';' tput c 1 i32.add tnum 'H' tput
+end
+
+# ESC [ c
+func tesc c:i32 27 tput '[' tput c tput end
+
+func traw -> i32
+	traws if 0 return end
+	tin T_WAS ttyget if 1 return end
+	tin 0 0 0 ttyset if 1 return end
+	1 =traws
+	0
+end
+
+func tcook
+	tflush
+	traws i32.eqz if return end
+	0 =traws
+	tin T_WAS i32.load T_WAS i32.load offset=4 T_WAS i32.load offset=8 ttyset drop
+end
+
+func tnumof p:i32 -> i32
+	local n:i32
+	p i32.eqz if 0 return end
+	while p i32.load8_u '0' i32.sub 10 i32.lt_u do n 10 i32.mul p i32.load8_u '0' i32.sub i32.add =n inc p end
+	n
+end
+
+# LINES & COLUMNS win, then what the system says. A serial line can't tell, so there the terminal's asked where the
+# cursor goes when it's sent far away
+func tsize l:i32 c:i32
+	local k:i32 i:i32
+	l tnumof =l
+	c tnumof =c
+	tin T_NOW ttyget i32.eqz if
+		l i32.eqz if T_NOW i32.load offset=12 =l end
+		c i32.eqz if T_NOW i32.load offset=16 =c end
+	end
+	l i32.eqz c i32.eqz i32.or traws i32.and if
+		27 tput '7' tput
+		998 998 tmove
+		'6' tesc 'n' tput
+		27 tput '8' tput
+		tflush
+		block $got
+			# what's typed before the answer is kept
+			loop $l
+				300 tkey =k
+				k KY_AT i32.eq br_if $got
+				k 0 i32.lt_s i 60 i32.ge_s i32.or i32.eqz if k i keep inc i br $l end
+			end
+			0 =atrow
+		end
+		while i do i 1 i32.sub =i T_IN 128 i32.add i 2 i32.shl i32.add i32.load tunkey end
+		atrow if
+			l i32.eqz if atrow =l end
+			c i32.eqz if atcol =c end
+		end
+	end
+	l 2 i32.lt_s if 24 =l end
+	c 8 i32.lt_s if 80 =c end
+	l =rows
+	c =cols
+end
+
+func keep k:i32 i:i32
+	i 31 i32.gt_s if return end
+	T_IN 128 i32.add i 2 i32.shl i32.add k i32.store
+end
+
+# gives key k again
+func tunkey k:i32
+	tback 15 i32.gt_s if return end
+	T_BACK tback 2 i32.shl i32.add k i32.store
+	inc tback
+end
+
+# whether keys wait to be read
+func tready -> i32 tback tinat tinn i32.lt_s i32.or end
+
+# a byte, or as tkey. ms -1 waits as long as it takes
+func tbyte ms:i32 -> i32
+	local e:i32
+	tinat tinn i32.lt_s if
+		T_IN tinat i32.add i32.load8_u
+		inc tinat
+		return
+	end
+	tflush
+	ms 0 i32.ge_s if
+		# two things to wait for: tin, & a time
+		T_SUBS 0 96 memory.fill
+		T_SUBS 1 i32.store8 offset=8
+		T_SUBS tin i32.store offset=16
+		T_SUBS 1 i32.store8 offset=48
+		T_SUBS 0 i32.store8 offset=56
+		T_SUBS 1 i32.store offset=64
+		T_SUBS ms i64.extend_i32_s i64.const 1000000 i64.mul i64.store offset=72
+		T_SUBS T_EV 2 8 tpoll if -3 return end
+		T_EV i32.load8_u offset=10 if else -2 return end
+	end
+	0 T_IN i32.store
+	4 128 i32.store
+	tin 0 1 8 fd_read =e
+	e 27 i32.eq if -3 return end
+	e if -1 return end
+	8 i32.load =tinn
+	0 =tinat
+	tinn i32.eqz if -1 return end
+	1 =tinat
+	T_IN i32.load8_u
+end
+
+func tkey ms:i32 -> i32
+	local c:i32 d:i32 n:i32 m:i32
+	tback if
+		tback 1 i32.sub =tback
+		T_BACK tback 2 i32.shl i32.add i32.load return
+	end
+	ms tbyte :=c
+	27 i32.ne if c return end
+	# an ESC alone, or the start of what a key like an arrow sends, which comes at once
+	tinat tinn i32.lt_s if -> i32 0 else 60 end tbyte =d
+	d 0 i32.lt_s if 27 return end
+	d 'O' i32.eq if
+		50 tbyte =c
+		c arrow =n
+		n if n return end
+		c 0 i32.ge_s if c tunkey end
+		d tunkey
+		27 return
+	end
+	d '[' i32.ne if d tunkey 27 return end
+	50 tbyte =c
+	c arrow =n
+	n if n return end
+	c '0' i32.sub 10 i32.ge_u if
+		c 0 i32.ge_s if c tunkey end
+		d tunkey
+		27 return
+	end
+	loop $l
+		c '0' i32.sub 10 i32.lt_u if n 10 i32.mul c i32.add '0' i32.sub =n
+		else c ';' i32.eq then n =m 0 =n
+		else c 'R' i32.eq then m =atrow n =atcol KY_AT return
+		else
+			# an arrow with shift & the like held
+			c arrow :=d
+			if d return end
+			m if m =n end
+			n 1 i32.eq n 7 i32.eq i32.or if KY_HOME return end
+			n 4 i32.eq n 8 i32.eq i32.or if KY_END return end
+			n 2 i32.eq if KY_INS return end
+			n 3 i32.eq if KY_DEL return end
+			n 5 i32.eq if KY_PGUP return end
+			n 6 i32.eq if KY_PGDN return end
+			27 return
+		end
+		50 tbyte =c
+		br $l
+	end
+	unreachable
+end
+
+func arrow c:i32 -> i32
+	c 'A' i32.sub 4 i32.lt_u if c 'A' i32.sub KY_UP i32.add return end
+	c 'H' i32.eq if KY_HOME return end
+	c 'F' i32.eq if KY_END return end
+	0
+end

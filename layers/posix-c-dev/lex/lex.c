@@ -1,4 +1,4 @@
-// lex [-t] [-n|-v] [file..]
+// lex [-t] [-n|-v] [file..]: makes scanners
 // Makes a scanner in C, lex.yy.c or stdout with -t, from patterns & what to do for each. -v says how large it is.
 // The patterns become one DFA, whose table is kept small by having states only list how they differ from another.
 // As POSIX has it, & unlike flex, {m,n} repeats all before it: ab{2} is abab, & a(b{2}) is abb.

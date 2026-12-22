@@ -1,0 +1,53 @@
+#!/bin/sh
+# Tests what needs a terminal: types at sh, more & vi, & looks at the screen that makes. Runs on Linux, where script
+# gives it a terminal. term.txt has the tests.
+#   sh layers/posix-upe/test/term [linux | web | CORES] [NAME ..]
+# after ./run.sh -l posix-upe -n. The awk is waxos's own. linux, the default, uses waxhost here, & a number of cores boots waxos in QEMU.
+# web runs the web page's kernel in node, after ./run.sh -w -l posix-upe
+cd "$(dirname "$0")/../../.." || exit
+top=$PWD out=$PWD/target/waxos/posix-upe here=$PWD/layers/posix-upe/test
+R=12 C=40
+
+if [ "$1" = -one ]; then
+	where=$2 name=$3
+	d=$(mktemp -d) || exit
+	mkfifo "$d/keys" "$d/out"
+	mkdir "$d/home"
+	if [ "$where" = linux ]; then
+		first=
+		cmd="stty rows $R cols $C; cd $d/home; exec env -i HOME=$d/home TMPDIR=$d TERM=xterm WAXBIN=$out/root/bin WAXLIB=$out/root/lib PATH=/bin $top/target/x86_64-unknown-linux-musl/release/waxhost sh -i"
+	elif [ "$where" = web ]; then
+		first='cd /tmp'
+		cmd="stty rows $R cols $C; exec node $top/web/node.js $top/target/web/posix-upe/site/posix-upe.tar.gz sh -i"
+	else
+		# a serial line can't tell its size
+		first="export LINES=$R COLUMNS=$C"
+		kvm='-cpu max'
+		[ -w /dev/kvm ] && kvm='-accel kvm -cpu host'
+		cmd="exec qemu-system-x86_64 $kvm -smp $where -m 2G -no-reboot -display none -serial mon:stdio -device isa-debug-exit,iobase=0xf4,iosize=1 -kernel $top/target/x86_64-unknown-none/release/waxkernel -initrd $out/initrd.tar"
+	fi
+	while sleep 0.05; do printf '\001'; done >"$d/out" 2>/dev/null &
+	tick=$!
+	SHELL=/bin/sh script -qfc "$cmd" /dev/null <"$d/keys" >"$d/out" 2>&1 &
+	pty=$!
+	env -i WAXBIN=$out/root/bin PATH=/bin "$top/target/x86_64-unknown-linux-musl/release/waxhost" awk -v cases="$here/term.txt" -v name="$name" -v keys="$d/keys" -v R=$R -v C=$C -v first="$first" -f "$here/term.awk" <"$d/out"
+	st=$?
+	kill $pty $tick 2>/dev/null
+	wait
+	rm -r "$d"
+	[ $st = 0 ] && echo "ok $name"
+	exit $st
+fi
+
+where=linux jobs=8
+case $1 in linux) shift;; web) where=web; shift;; [0-9]*) where=$1 jobs=4; shift;; esac
+[ $# = 0 ] && set -- $(sed -n 's/^== //p' "$here/term.txt")
+printf '%s\n' "$@" | xargs -P $jobs -n 1 sh "$here/term" -one "$where" | {
+	ok=0 bad=0
+	while IFS= read -r l; do
+		case $l in 'ok '*) ok=$((ok + 1)); continue;; 'FAIL '*|'no test '*) bad=$((bad + 1));; esac
+		printf '%s\n' "$l"
+	done
+	echo "$where: $ok passed, $bad failed"
+	[ $bad = 0 ] && [ $ok = $# ]
+}

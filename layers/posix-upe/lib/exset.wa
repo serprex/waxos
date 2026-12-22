@@ -1,0 +1,222 @@
+# ex's options, maps & abbreviations
+
+# each: b off or B on, n a number or s a text, then its name & its short name. O_ are their places
+data x_opts "bautoindent\0ai\0Bautoprint\0ap\0bautowrite\0aw\0berrorbells\0eb\0bexrc\0ex\0bignorecase\0ic\0blist\0li\0Bmagic\0ma\0bnumber\0nu\0Bprompt\0pr\0breadonly\0ro\0Bremap\0re\0bshowmatch\0sm\0bshowmode\0smd\0bterse\0te\0Bwarn\0wn\0Bwrapscan\0ws\0bwriteany\0wa\0nreport\0rp\0nscroll\0scr\0nshiftwidth\0sw\0ntabstop\0ts\0ntaglength\0tl\0nwindow\0wi\0nwrapmargin\0wm\0sdirectory\0dir\0sshell\0sh\0stags\0tag\0sterm\0tty\0sparagraphs\0para\0ssections\0sect\0sedcompatible\0ed\0\0"
+enum { O_AI O_AP O_AW O_EB O_EXRC O_IC O_LIST O_MAGIC O_NU O_PROMPT O_RO O_REMAP O_SM O_SMD O_TERSE O_WARN O_WS O_WA
+	O_REPORT O_SCROLL O_SW O_TS O_TL O_WINDOW O_WM O_DIR O_SHELL O_TAGS O_TERM O_PARA O_SECT O_ED }
+const NOPTS 32
+data x_tags "tags /usr/lib/tags\0"
+data x_tmp "/tmp\0"
+data x_shell "/bin/sh\0"
+data x_term "TERM=\0"
+data x_no "no\0"
+data x_all "all\0"
+data e_opt "no such option\0"
+data e_val "bad value for an option\0"
+data e_map "no such map\0"
+data e_space "use ^V before a blank\0"
+
+global optv mut i32
+macro opt i { optv @i 2 i32.shl i32.add i32.load }
+
+func setopt i:i32 v:i32 optv i 2 i32.shl i32.add v i32.store end
+
+func optinit
+	local q:i32 i:i32
+	NOPTS 4 i32.mul alloc =optv
+	x_opts =q
+	while q i32.load8_u do
+		i q i32.load8_u 'B' i32.eq setopt
+		q q strlen i32.add 1 i32.add =q
+		q q strlen i32.add 1 i32.add =q
+		inc i
+	end
+	O_REPORT 5 setopt
+	O_SW 8 setopt
+	O_TS 8 setopt
+	O_DIR x_tmp setopt
+	O_SHELL x_shell setopt
+	O_TAGS x_tags setopt
+	x_term getenv =q
+	O_TERM q if -> i32 q else m_none end setopt
+	O_PARA m_none setopt
+	O_SECT m_none setopt
+	O_ED m_none setopt
+end
+
+# shows option i, whose entry is at q
+func showopt q:i32 i:i32
+	local k:i32
+	q i32.load8_u =k
+	k 32 i32.or 'b' i32.eq if
+		opt i i32.eqz if x_no outs end
+		q 1 i32.add outs
+	else
+		q 1 i32.add outs
+		'=' putc
+		k 'n' i32.eq if opt i i64.extend_i32_s outnum else opt i outs end
+	end
+	10 putc
+end
+
+# set [option[=value|?] ..]. all shows them all, & nothing those that were changed
+func doset
+	local w:i32 q:i32 i:i32 k:i32 e:i32 c:i32 name:i32 no:i32 any:i32
+	loop $w
+		blanks
+		p i32.load8_u =c
+		c i32.eqz c '|' i32.eq i32.or c '"' i32.eq i32.or if
+			any i32.eqz if 1 showopts end
+			return
+		end
+		1 =any
+		# the word, copied. \ keeps a blank in it
+		tmp bclear
+		loop $c
+			p i32.load8_u =c
+			c i32.eqz c ' ' i32.eq i32.or c 9 i32.eq i32.or c '|' i32.eq i32.or i32.eqz if
+				c '\\' i32.eq p i32.load8_u offset=1 0 i32.ne i32.and if inc p p i32.load8_u =c end
+				tmp c bputc
+				inc p
+				br $c
+			end
+		end
+		tmp btext =w
+		w x_all streq if 0 showopts br $w end
+		w =e
+		while e i32.load8_u isletter do inc e end
+		e i32.load8_u =c
+		e 0 i32.store8
+		0 =no
+		x_opts =q
+		0 =i
+		w =name
+		block $found
+			loop $try
+				while q i32.load8_u do
+					q 1 i32.add name streq q q strlen i32.add 1 i32.add name streq i32.or br_if $found
+					q q strlen i32.add 1 i32.add =q
+					q q strlen i32.add 1 i32.add =q
+					inc i
+				end
+				no i32.eqz w i32.load16_u 'no' i32.eq i32.and if
+					1 =no
+					x_opts =q
+					0 =i
+					w 2 i32.add =name
+					br $try
+				end
+			end
+			e_opt =err
+			return
+		end
+		q i32.load8_u =k
+		k 32 i32.or =k
+		c '?' i32.eq c i32.eqz k 'b' i32.ne i32.and i32.or if q i showopt br $w end
+		k 'b' i32.eq if
+			c if e_val =err return end
+			i no i32.eqz setopt
+		else
+			c '=' i32.ne no i32.or if e_val =err return end
+			inc e
+			k 's' i32.eq if i e setopt
+			else
+				e num i32.wrap_i64 =c
+				numok i32.eqz c 0 i32.lt_s i32.or i O_TS i32.eq c i32.eqz i32.and i32.or if e_val =err return end
+				i c setopt
+				i O_WINDOW i32.eq if c =winset end
+			end
+		end
+		br $w
+	end
+end
+global winset mut i32
+
+# with changed 1 only those that aren't as at the start
+func showopts some:i32
+	local q:i32 i:i32 was:i32
+	optv =was
+	some if optinit was optv =was =optv end
+	x_opts =q
+	while q i32.load8_u do
+		some if -> i32 was i 2 i32.shl i32.add i32.load opt i i32.ne else 1 end if q i showopt end
+		q q strlen i32.add 1 i32.add =q
+		q q strlen i32.add 1 i32.add =q
+		inc i
+	end
+end
+
+# Maps: a list of 4 i32s: the next, what's typed, what it stands for, & 0 for a map in command mode, 1 in insert
+# mode, 2 for an abbreviation
+global maps mut i32
+
+func findmap s:i32 kind:i32 -> i32
+	local m:i32
+	maps =m
+	while m do
+		m i32.load offset=12 kind i32.eq if m i32.load offset=4 s streq if m return end end
+		m i32.load =m
+	end
+	0
+end
+
+func delmap m:i32
+	local q:i32
+	maps m i32.eq if m i32.load =maps return end
+	maps =q
+	while q i32.load m i32.ne do q i32.load =q end
+	q m i32.load i32.store
+end
+
+# the text at p up to a blank, or with all up to the end or a |. ^V keeps the next char as it is
+func mapword all:i32 -> i32
+	local b:i32 c:i32
+	buf =b
+	loop $l
+		p i32.load8_u =c
+		c i32.eqz c '|' i32.eq i32.or all i32.eqz c ' ' i32.eq c 9 i32.eq i32.or i32.and i32.or i32.eqz if
+			c 22 i32.eq p i32.load8_u offset=1 0 i32.ne i32.and if inc p p i32.load8_u =c end
+			b c bputc
+			inc p
+			br $l
+		end
+	end
+	b btext
+end
+
+# map & ab, or without anything to stand for lists them
+func domap kind:i32
+	local s:i32 t:i32 m:i32
+	blanks
+	0 mapword =s
+	blanks
+	1 mapword =t
+	t i32.load8_u i32.eqz if
+		maps =m
+		while m do
+			m i32.load offset=12 kind i32.eq if
+				s i32.load8_u i32.eqz s m i32.load offset=4 streq i32.or if
+					m i32.load offset=4 outs 9 putc m i32.load offset=8 outs 10 putc
+				end
+			end
+			m i32.load =m
+		end
+		return
+	end
+	s kind findmap =m
+	m i32.eqz if
+		16 alloc =m
+		m maps i32.store
+		m =maps
+		m s i32.store offset=4
+		m kind i32.store offset=12
+	end
+	m t i32.store offset=8
+end
+
+func dounmap kind:i32
+	local m:i32
+	blanks
+	1 mapword kind findmap =m
+	m if m delmap else e_map =err end
+end

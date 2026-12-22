@@ -404,7 +404,7 @@ function run({ module, wasm, args, env, pid, exec }) {
 			status = val[0];
 			trap();
 		},
-		wait: (id, nohang, res) => blob(res, 'wait', id, nohang !== 0),
+		wait: (id, how, res) => blob(res, 'wait', id, how),
 		poll: (subs, events, n, res) => poll(subs, events, n, res, true),
 		times: (res) => {
 			const e = call('kids');
@@ -419,6 +419,12 @@ function run({ module, wasm, args, env, pid, exec }) {
 		getpid: () => pid,
 		getppid: () => (call('getppid'), val[0]),
 		kill: (id, n) => call('kill', id, n),
+		group: (how) => (call('group', how), val[0]),
+		front: (g) => {
+			call('front', g);
+		},
+		ttyget: (fd, res) => blob(res, 'ttyget', fd),
+		ttyset: (fd, lines, echo, sigs) => call('ttyset', fd, +(lines !== 0), +(echo !== 0), +(sigs !== 0)),
 		signal: (n, how) => (call('signal', n, how), val[0]),
 		sigtake: () => (Atomics.load(sig, 0) ? (call('sigtake'), val[0]) : 0),
 		title: (p, n) => {

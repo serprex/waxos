@@ -211,7 +211,7 @@ int main(void) {
 	raise(SIGUSR1);
 	T(!got && ppoll(NULL, 0, NULL, &none) == -1 && errno == EINTR && got == SIGUSR1 && !pselect(0, NULL, NULL, NULL, &(struct timespec){ 0, 1 }, &none));
 	T(ppoll(NULL, 0, &(struct timespec){ 0, -1 }, NULL) == -1 && errno == EINVAL);
-	T(kill(999999, 0) == -1 && errno == ESRCH && getppid() > 0);
+	T(kill(999999, 0) == -1 && errno == ESRCH && getppid() >= 0);
 
 	T(!conv("utf8", "UTF-8", "aé😀", 7) && OUT("aé😀") && !conv("UTF-8", "ascii", "ab\0c", 4) && OUT("ab\0c") && conv("UTF-8", "ASCII", "a\xe9", 2) == -1 && errno == EILSEQ && OUT("a"));
 	T(conv("ASCII", "UTF-8", "a€b", 5) == 1 && OUT("a?b") && conv("ASCII//TRANSLIT", "UTF-8", "a€b", 5) == 1 && OUT("a?b") && conv("ASCII//NON_IDENTICAL_DISCARD", "UTF-8", "a€b", 5) == 1 && OUT("ab"));

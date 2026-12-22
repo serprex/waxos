@@ -1,0 +1,153 @@
+# ex & vi: edits text files, by commands or on the whole screen
+#   ex [-rR] [-s|-v] [-c command] [-t tag] [-w size] [file ..]
+#   vi [-rR] [-c command] [-t tag] [-w size] [file ..]
+# -c runs a command first, -r takes back what a killed ex saved, or lists what's saved, -R is for only reading,
+# -s is for scripts, -t goes to a tag, -v is vi, -w sets how many lines the window has.
+# First $EXINIT is run, or else ~/.exrc, & then ./.exrc if exrc is set. LINES & COLUMNS are the terminal's size, if set.
+# All of POSIX's commands are there. open is visual. The options that only say things louder do nothing.
+# In vi arrows, home, end, page up & down & delete work too, & ESC leaves a : or / line undone.
+# Text is UTF-8, but nothing keeps it from having other bytes. Files can't have a NUL in a line that's changed.
+# Exits 1 when a script's command failed
+include "../../posix/lib/lines.wa"
+include "../../base/signal.wa"
+include "../lib/term.wa"
+include "../lib/width.wa"
+include "../lib/exset.wa"
+include "../lib/excmd.wa"
+include "../lib/vi.wa"
+
+data spec "rRsvc:t:w:\0"
+data m_uses "usage: ex [-rR] [-s|-v] [-c command] [-t tag] [-w size] [file ..]\0"
+data x_init "EXINIT=\0"
+data x_exrc "/.exrc\0"
+data e_notty "not a terminal\0"
+data e_int "interrupted\0"
+
+# says why a command failed. That ends a script
+func oops
+	flush
+	2 err puts
+	2 newline
+	0 =err
+	0 =intext
+	0 =inglobal
+	inter i32.eqz if 1 =status 1 =quit end
+end
+
+func main
+	local c:i32 cmd:i32 t:i32 rec:i32 w:i32 b:i32
+	init
+	tool strlen =c
+	c 1 i32.gt_s if tool c i32.add 2 i32.sub 'v' 'i' ends =wantvi end
+	optinit
+	while spec getopt :=c -1 i32.ne do
+		c 'r' i32.eq if 1 =rec end
+		c 'R' i32.eq if O_RO 1 setopt end
+		c 's' i32.eq if 1 =silent end
+		c 'v' i32.eq if 1 =wantvi end
+		c 'c' i32.eq if optarg =cmd end
+		c 't' i32.eq if optarg =t end
+		c 'w' i32.eq if optarg num i32.wrap_i64 =w numok i32.eqz w 1 i32.lt_s i32.or if m_uses 0 2 die end end
+	end
+	0 NUMBUF fd_fdstat_get i32.eqz if NUMBUF i32.load8_u 2 i32.eq =inter end
+	silent if 0 =inter end
+	1024 =room
+	room 4 i32.mul alloc =lines
+	buf =new
+	buf =tmp
+	108 alloc =marks
+	288 alloc =regs
+	TMEM alloc =tmem
+	0 reader =stdin
+	O_WINDOW 23 setopt
+	wantvi if
+		0 =tin 1 =tout
+		traw if e_notty 0 1 die end
+		vsize
+		tcook
+	end
+	w if O_WINDOW w setopt w =winset end
+	SIGINT SIG_CATCH signal drop
+	SIGHUP SIG_CATCH signal drop
+	SIGTERM SIG_CATCH signal drop
+	silent i32.eqz if
+		x_init getenv =c
+		c if c docmds else
+			m_home getenv =c
+			c if c x_exrc cat2 readall =c c if c runtext end end
+		end
+		err i32.eqz opt O_EXRC i32.and if x_exrc 1 i32.add readall =c c if c runtext end end
+		err if oops end
+	end
+	optind argc i32.lt_s if
+		buf =b
+		ARGV optind 2 i32.shl i32.add =c
+		b c argc optind i32.sub 2 i32.shl bput
+		b setargs
+	end
+	wantvi =visual
+	rec if
+		argn i32.eqz if
+			opt O_DIR m_ex cat2 m_star cat2 =c
+			m_ls c cat2 shell
+			done
+		end
+		0 argfile recover
+	else t if t 1 gotag
+	else 0 argfile loadfile end end
+	err wantvi i32.eqz i32.and if oops end
+	1 =whole
+	0 =changed
+	rec if 1 =changed end
+	cmd if quit err i32.or i32.eqz if 0 =saved cmd docmds err wantvi i32.eqz i32.and if oops end end end
+	loop $l
+		quit if done end
+		wantvi if
+			traw if e_notty 0 1 die end
+			1 =visual
+			vimode
+			0 =visual
+			0 =wantvi
+			tcook
+			br $l
+		end
+		sigs drop
+		inter opt O_PROMPT i32.and if ':' putc end
+		incmd =c
+		c if
+			0 =saved
+			c docmds
+			err if oops end
+			sigs drop
+			br $l
+		end
+		# a signal, or the end of the input
+		sigs if br $l end
+		inter i32.eqz if changed if e_changed =err oops end done end
+		10 putc
+		changed warned i32.eqz i32.and if 1 =warned e_changed =err oops br $l end
+		done
+	end
+end
+data m_star "*\0"
+export main "_start"
+
+func ends q:i32 a:i32 b:i32 -> i32
+	q i32.load8_u a i32.eq q i32.load8_u offset=1 b i32.eq i32.and
+end
+
+# whether ^C came. A signal to end saves the buffer first
+func sigs -> i32
+	local c:i32 any:i32
+	while sigtake :=c 0 i32.gt_s do
+		c SIGINT i32.eq if 1 =any 0 =intext
+		else
+			changed if preserve end
+			visual if tcook end
+			128 c i32.add =status
+			done
+		end
+	end
+	any inter visual i32.eqz i32.and i32.and if flush 2 e_int puts 2 newline end
+	any
+end

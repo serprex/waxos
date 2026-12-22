@@ -1,0 +1,251 @@
+# jobs, fg & bg. The list of jobs is wash's, see newjob there: each is
+#   0 the pid of its last command, or 0 for none, 4 its process group, 8 its state: 0 it runs, 1 it's done, 2 it's stopped
+#   12 its status, or the signal that stopped it, 20 a number that's higher the later it started or stopped, 24 whether a
+#   change is to be told, 188 its text
+const NJOBS 64
+const J_TEXT 188
+data w_cur "%%\0"
+data j_run "Running\0"
+data j_done "Done\0"
+data j_stop "Stopped\0"
+data j_tstp " (SIGTSTP)\0"
+data j_stp " (SIGSTOP)\0"
+data j_ttin " (SIGTTIN)\0"
+data j_ttou " (SIGTTOU)\0"
+
+# the modes the shell found the terminal in, & whether there's one
+reserve SHMODES 24
+global ontty mut i32
+
+# the current job, or with skip that one the previous: the last that stopped, else the last that started
+func curjob skip:i32 -> i32
+	local n:i32 j:i32 best:i32 k:i32 top:i32
+	for $n n NJOBS do
+		n jobslot =j
+		j i32.load i32.eqz j skip i32.eq i32.or br_if $n
+		# those that are done come last
+		j i32.load offset=20 j i32.load offset=8 :=k 2 i32.eq if -> i32 2 else k i32.eqz end 24 i32.shl i32.add =k
+		k top i32.gt_s if k =top j =best end
+	end
+	best
+end
+
+# where text a is in p, or 0
+func find p:i32 a:i32 -> i32
+	local n:i32
+	a strlen =n
+	while p strlen n i32.ge_u do
+		p a n memeq if p return end
+		inc p
+	end
+	0
+end
+
+# the job that w names: %% %+ % the current one, %- the one before, %text by its start & %?text by what's in it.
+# wash itself does %n
+func jobof w:i32 -> i32
+	local c:i32 n:i32 j:i32
+	w i32.load8_u '%' i32.ne if 0 return end
+	inc w
+	w i32.load8_u =c
+	c i32.eqz c '%' i32.eq i32.or c '+' i32.eq i32.or if 0 curjob return end
+	c '-' i32.eq if
+		0 curjob =n
+		n curjob =j
+		j if -> i32 j else n end return
+	end
+	for $n n NJOBS do
+		n jobslot =j
+		j i32.load i32.eqz br_if $n
+		c '?' i32.eq if j J_TEXT i32.add w 1 i32.add find if j return end
+		else j J_TEXT i32.add w w strlen memeq if j return end end
+	end
+	0
+end
+
+func puttext fd:i32 p:i32 n:i32 fd p n write drop end
+
+# [n] + pid state text
+func showjob fd:i32 j:i32 long:i32
+	local s:i32 k:i32 c:i32
+	fd '[' putch fd j jobnum putnum fd ']' putch fd ' ' putch
+	0 curjob =c
+	j c i32.eq if '+' =k else j c curjob i32.eq if '-' =k else ' ' =k end end
+	fd k putch fd ' ' putch
+	long if fd j i32.load putnum fd ' ' putch end
+	j i32.load offset=12 =s
+	j i32.load offset=8 =k
+	k i32.eqz if fd j_run puts
+	else k 1 i32.eq then
+		fd j_done puts
+		s if fd '(' putch fd s putnum fd ')' putch end
+	else
+		fd j_stop puts
+		s 19 i32.eq if fd j_stp puts end
+		s 20 i32.eq if fd j_tstp puts end
+		s 21 i32.eq if fd j_ttin puts end
+		s 22 i32.eq if fd j_ttou puts end
+	end
+	fd ' ' putch
+	fd j J_TEXT i32.add puts
+	fd newline
+end
+
+func putch fd:i32 c:i32
+	24 c i32.store8
+	fd 24 1 write drop
+end
+
+# says which jobs changed, & forgets those that are done. Gives whether there were any
+func telljobs -> i32
+	local n:i32 j:i32 any:i32
+	reap
+	for $n n NJOBS do
+		n jobslot =j
+		j i32.load 0 i32.ne j i32.load offset=24 0 i32.ne i32.and i32.eqz br_if $n
+		j 0 i32.store offset=24
+		1 =any
+		err j 0 showjob
+		j i32.load offset=8 1 i32.eq if j 0 i32.store end
+	end
+	any
+end
+
+# before the shell waits for a line: with set -b it tells of jobs as they end. gives keys to come from fd 0
+global told mut i32
+func idle
+	local n:i32 any:i32
+	0 =told
+	TMEMORY =tmem
+	loop $l
+		opts O_B i32.and i32.eqz if return end
+		0 =any
+		0 =n
+		for n NJOBS do n jobslot i32.load 0 i32.ne n jobslot i32.load offset=8 1 i32.ne i32.and if 1 =any end end
+		any i32.eqz if return end
+		# waits for something typed, or any command to end
+		T_SUBS 0 96 memory.fill
+		T_SUBS 1 i32.store8 offset=8
+		T_SUBS 0 sfd i32.store offset=16
+		T_SUBS 3 i32.store8 offset=56
+		T_SUBS -1 i32.store offset=64
+		T_SUBS T_EV 2 8 tpoll if return end
+		T_EV i32.load8_u offset=10 3 i32.ne T_EV i32.load16_u offset=8 0 i32.ne i32.or if return end
+		reap
+		0 =any
+		0 =n
+		for n NJOBS do n jobslot i32.load 0 i32.ne n jobslot i32.load offset=24 0 i32.ne i32.and if 1 =any end end
+		any if
+			err newline
+			telljobs drop
+			1 =told
+			err prtext prlen puttext
+		else return end
+		br $l
+	end
+end
+
+# jobs [-l|-p] [job ..]
+func dojobs -> i32
+	local i:i32 a:i32 how:i32 n:i32 st:i32
+	1 =i
+	block $opts
+		loop $l
+			i ba =a
+			a i32.load8_u '-' i32.ne a i32.load8_u offset=1 i32.eqz i32.or br_if $opts
+			inc i
+			a w_dd streq br_if $opts
+			while a i32.load8_u offset=1 do
+				inc a
+				a i32.load8_u =how
+				how 'l' i32.ne how 'p' i32.ne i32.and if i 1 i32.sub ba m_opt badarg return end
+			end
+			br $l
+		end
+	end
+	reap
+	i nargs i32.gt_s if
+		for n NJOBS do n jobslot i32.load if n jobslot how onejob end end
+		0 return
+	end
+	while i nargs i32.le_s do
+		i ba shjobof :=a
+		if a how onejob else i ba m_nojob badarg drop 1 =st end
+		inc i
+	end
+	st
+end
+
+func onejob j:i32 how:i32
+	how 'p' i32.eq if
+		out j i32.load offset=4 :=how if -> i32 how else j i32.load end putnum
+		out newline
+		return
+	end
+	out j how 'l' i32.eq showjob
+	j 0 i32.store offset=24
+	j i32.load offset=8 1 i32.eq if j 0 i32.store end
+end
+
+# the job for arg i of fg or bg, the current one when there's none, or 0 having said so. fg can have one that has just ended
+func argjob i:i32 ended:i32 -> i32
+	local a:i32 j:i32
+	reap
+	i ba =a
+	a i32.load8_u i32.eqz if 0 curjob =j
+	else a i32.load8_u '%' i32.eq then a shjobof =j end
+	j if j i32.load offset=8 1 i32.eq ended i32.eqz i32.and if 0 =j end end
+	j i32.eqz if a i32.load8_u if -> i32 a else w_cur end m_nojob badarg drop end
+	j
+end
+
+func goon j:i32
+	local g:i32
+	j i32.load offset=4 =g
+	j i32.load offset=8 2 i32.eq if
+		j 0 i32.store offset=8
+		j 0 i32.store offset=24
+		g if -> i32 0 g i32.sub else j i32.load end SIGCONT sendsig drop
+	end
+end
+
+func firstarg -> i32
+	1 ba w_dd streq if -> i32 2 else 1 end
+end
+
+# fg [job]
+func dofg -> i32
+	local j:i32 st:i32 g:i32
+	firstarg 1 argjob :=j
+	i32.eqz if 1 return end
+	out j J_TEXT i32.add puts
+	out newline
+	j i32.load offset=4 =g
+	g if g front end
+	j goon
+	j 0 waitjob =st
+	g if
+		infront
+		j i32.load 0 i32.ne st 128 SIGINT i32.add i32.eq i32.or if err newline end
+	end
+	ontty if tin SHMODES i32.load SHMODES i32.load offset=4 SHMODES i32.load offset=8 ttyset drop end
+	st
+end
+
+# bg [job ..]
+func dobg -> i32
+	local i:i32 j:i32 st:i32
+	firstarg =i
+	loop $l
+		i 0 argjob :=j
+		if
+			j goon
+			out '[' putch out j jobnum putnum out ']' putch out ' ' putch
+			out j J_TEXT i32.add puts
+			out newline
+		else 1 =st end
+		inc i
+		i nargs i32.le_s br_if $l
+	end
+	st
+end

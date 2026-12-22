@@ -13,7 +13,9 @@
 # - a trap's action runs once the command that's running ends, or at once in wait & read. An interactive shell
 #   drops the line on INT (^C), & doesn't mind QUIT & TERM. Commands run with & ignore INT & QUIT
 # - $LINENO is the line of the command in the script, or in the function from where its definition starts
-# - ulimit only says unlimited. There's no job control (set -m) or line editing
+# - ulimit only says unlimited
+# - more builtins, line editing & job control (set -m) come from other layers, as plugins. A file /lib/sh/NAME has the name of
+#   one in /lib/sh that has builtin NAME. It's loaded when that's first used, or at the start by an interactive shell
 # How it works: commands are run straight from their text, there's no tree. To find where one ends before it runs
 # (a compound command, or $(..)), it's read once with skip above 0, which runs nothing.
 # waxos has no fork: what must run apart from this shell runs in a new wash -c, whose text starts with our
@@ -22,6 +24,7 @@
 include "../../base/wasi.wa"
 include "../../base/fnmatch.wa"
 include "../../base/signal.wa"
+include "../../base/plug.wa"
 
 import func spawn "waxos" "spawn" argv:i32 len:i32 env:i32 envlen:i32 fds:i32 n:i32 res:i32 -> i32
 import func exec "waxos" "exec" argv:i32 len:i32 env:i32 envlen:i32 fds:i32 n:i32 -> i32
@@ -33,6 +36,8 @@ import func getpid "waxos" "getpid" -> i32
 import func getppid "waxos" "getppid" -> i32
 import func xstat "waxos" "stat" p:i32 n:i32 follow:i32 res:i32 -> i32
 import func umask "waxos" "umask" mask:i32 -> i32
+import func group "waxos" "group" how:i32 -> i32
+import func front "waxos" "front" g:i32
 import func title "waxos" "title" p:i32 n:i32
 import func times "waxos" "times" res:i32 -> i32
 import func textfd "waxos" "textfd" p:i32 n:i32 res:i32 -> i32
@@ -82,6 +87,10 @@ const VLIM 3145720
 const JOBS 3145728
 const JOBSZ 512
 const MAXJOBS 64
+# parts of a job, see newjob
+enum { JS_RUN JS_DONE JS_STOP }
+const JPIDS 28
+const JTEXT 188
 const ALIASES 3211264
 const ALEND 3276790
 const TRAPS 3276800
@@ -111,7 +120,13 @@ const CBUF 8388608
 const CEND 10485752
 # the byte of a word at p was quoted when p + QOFF has 1
 const QOFF 9306112
-const PAGES 170
+# names of the plugins' builtins, the names of those loaded & a path. The plugins themselves go past PAGES
+const PNAMES 11141120
+const PNEND 11145216
+const PFILES 11145216
+const PFEND 11149312
+const PPATH 11149312
+const PAGES 171
 const ENOENT 44
 
 data M_WASH "wash: \0"
@@ -125,6 +140,23 @@ data M_REDIR "redirect wants a file\0"
 data M_FD "bad fd\0"
 data M_MISSING "missing command\0"
 data M_DONE "done \0"
+data M_JOBSW "jobs\0"
+data M_FGW "fg\0"
+data M_BIGJ "-J\0"
+data M_SHDIR "sh/\0"
+data M_WAXLIB "WAXLIB\0"
+data M_WAXBIN "WAXBIN\0"
+data M_UPLIB "/../lib\0"
+data M_LIB "/lib\0"
+data M_NOPLUG "can't load it\0"
+data M_USEEXIT "exit ends it\n\0"
+data P_RUN "builtin\0"
+data P_START "start\0"
+data P_BEFORE "before\0"
+data P_IDLE "idle\0"
+data P_LINE "line\0"
+data P_GOT "got\0"
+data P_JOBOF "jobof\0"
 data M_BRACE "bad ${..}\0"
 data M_ROOT "/\0"
 data M_WASHN "wash\0"
@@ -241,11 +273,14 @@ enum 1 { K_IF K_THEN K_ELIF K_ELSE K_FI K_WHILE K_UNTIL K_DO K_DONE K_FOR K_IN K
 enum 1 { B_BRK B_COLON B_CONT B_DOT B_EVAL B_EXEC B_EXIT B_EXPORT B_RDONLY B_RET B_SET B_SHIFT B_TIMES B_TRAP B_UNSET
 	B_ALIAS B_CD B_CMD B_FALSE B_GETOPTS B_HASH B_KILL B_PWD B_READ B_TRUE B_TYPE B_ULIMIT B_UMASK B_UNALIAS B_WAIT }
 const B_SPECIAL 15
+# a plugin's builtin is this + its place in PNAMES
+const B_PLUG 256
 # what break, continue & return leave to do
 enum { J_NONE J_BREAK J_CONT J_RET }
 # set's options, bits in ONS's order
 const O_A 1
 const O_E 2
+const O_I 4
 const O_M 8
 const O_C 16
 const O_F 32
@@ -396,6 +431,45 @@ global aerr mut i32
 global anoev mut i32
 # file names found for a pattern
 global ngl mut i32
+# whether PNAMES is filled, & where it & PFILES end
+global plooked mut i32
+global pfend mut i32
+# with set -m, the process group of the command in front, once it has one
+global pg mut i32
+# what's started is a command of that, or with 2 one in the background. 0 is one for ourselves, as $(..)
+global fgcmd mut i32
+# where the text of the pipeline that runs starts
+global jfrom mut i32
+# counts jobs that start or stop
+global jseq mut i32
+# the last prompt's text & its length
+global prtext mut i32
+global prlen mut i32
+
+# A plugin that's loaded: its file's name, & the funcs it has, all but run optional
+type p_run func i32 -> i32
+type p_do func
+type p_line func i32 i32 -> i32
+type p_got func i32 i32
+type plug struct {
+	file:i32
+	# runs the builtin with this name, giving its status
+	run:?p_run
+	# the shell is interactive & starts
+	start:?p_do
+	# before a prompt
+	before:?p_do
+	# before waiting for a line to be typed
+	idle:?p_do
+	# reads a line to where, up to that end. Gives its length, or as readline, or -3 when it leaves that to the shell
+	line:?p_line
+	# these commands were read
+	got:?p_got
+	# the job that a text from %.. names, or 0
+	jobof:?p_run
+	next:?plug
+}
+global plugs mut ?plug
 
 # Small things
 
@@ -900,11 +974,14 @@ end
 # builds wash -c's args to run the n bytes of text at p, or with words 1, the words in AV.
 # The text starts with our variables, functions, aliases & options; the args are $0 & ours. Gives their length
 func buildc p:i32 n:i32 words:i32 -> i32
-	local v:i32 k:i32 i:i32
+	local v:i32 k:i32 i:i32 m:i32
+	opts =m
 	CBUF =cp
 	M_WASHN cputs 0 cput
 	M_BIGP cputs shpid numtext cputs 0 cput
 	M_BIGB cputs lastbg numtext cputs 0 cput
+	p n words putjobs
+	opts O_M -1 i32.xor i32.and =opts
 	M_DASHC cputs 0 cput
 	VARS =v
 	while v vend i32.lt_u do
@@ -959,8 +1036,55 @@ func buildc p:i32 n:i32 words:i32 -> i32
 	1 param =v
 	0 =i
 	for i nparams do v cputs 0 cput v v strlen i32.add 1 i32.add =v end
+	m =opts
 	cp CEND i32.gt_u if M_ROOM say CEND =cp end
 	cp CBUF i32.sub
+end
+
+# For $(jobs), jobs | cat & the like: tells the new wash of our jobs, one an arg, numbers with : between & then the text
+func putjobs p:i32 n:i32 words:i32
+	local j:i32 k:i32 i:i32 e:i32
+	words if
+		ci av M_JOBSW streq i32.eqz if return end
+	else
+		p n i32.add 4 i32.sub =e
+		loop $l
+			p e i32.gt_u if return end
+			p M_JOBSW 4 memeq i32.eqz if inc p br $l end
+		end
+	end
+	reap
+	for $j j MAXJOBS do
+		j jobslot =k
+		k i32.load i32.eqz br_if $j
+		M_BIGJ cputs j numtext cputs ':' cput
+		0 =i
+		for i 6 do k i 4 i32.mul i32.add i32.load numtext cputs ':' cput end
+		k JTEXT i32.add cputs
+		0 cput
+	end
+end
+
+# takes one of those in
+func getjob a:i32
+	local j:i32 i:i32
+	a atoi MAXJOBS i32.ge_u if return end
+	a atoi jobslot =j
+	a ':' pastch =a
+	for i 6 do
+		j i 4 i32.mul i32.add a atoi i32.store
+		a ':' pastch =a
+	end
+	a strlen JOBSZ JTEXT i32.sub i32.lt_u if j JTEXT i32.add a a strlen 1 i32.add memory.copy end
+end
+
+# past the first byte c of the text at p
+func pastch p:i32 c:i32 -> i32
+	while p i32.load8_u do
+		p i32.load8_u c i32.eq if p 1 i32.add return end
+		inc p
+	end
+	p
 end
 
 # how long the text at p is up to its =
@@ -1018,8 +1142,30 @@ end
 
 # starts a command with the fds at FDS, its pid at RES; or in our place, when it's for exec. Gives an errno
 func launch argv:i32 len:i32 env:i32 envlen:i32 -> i32
+	local e:i32
 	execing if argv len env envlen FDS 10 exec return end
-	argv len env envlen FDS 10 RES spawn
+	fgcmd if -> i32 jobctl else 0 end i32.eqz if argv len env envlen FDS 10 RES spawn return end
+	# those of one pipeline are a group, & so is each job in the background
+	fgcmd 2 i32.eq if
+		-1 group =e
+		inter if e front end
+	else pg if -> i32 pg else -2 end group drop end
+	argv len env envlen FDS 10 RES spawn =e
+	0 group drop
+	e pg i32.or fgcmd 2 i32.eq i32.or i32.eqz if RES i32.load =pg end
+	e
+end
+
+# whether set -m has jobs run in process groups of their own. Without fg there's no use in that
+func jobctl -> i32
+	opts O_M i32.and i32.eqz if 0 return end
+	M_FGW plugged 0 i32.ne
+end
+
+# the shell is in front again
+func infront
+	0 =pg
+	jobctl if 0 group front end
 end
 
 # starts the args in CBUF, len bytes, with the fds at FDS. Gives the pid, or 0 with sst
@@ -2546,13 +2692,16 @@ end
 
 # runs the n bytes of commands at p in a wash -c, & puts what it writes in the word, less the newlines at its end
 func runout p:i32 n:i32 qu:i32
-	local r:i32 e:i32 q:i32 pid:i32
+	local f0:i32 r:i32 e:i32 q:i32 pid:i32
+	fgcmd =f0
+	0 =fgcmd
 	p n 0 buildc =e
 	RES pipe drop
 	RES i32.load =r
 	fdsfrom
 	FDS RES i32.load offset=4 i32.store offset=12
 	e startc =pid
+	f0 =fgcmd
 	FDS i32.load offset=12 fd_close drop
 	pid i32.eqz if r fd_close drop sst =cst sst =status return end
 	CBUF =q
@@ -2896,7 +3045,206 @@ func trace
 end
 
 func bname w:i32 -> i32
-	BNS w w strlen inlist
+	local k:i32
+	BNS w w strlen inlist :=k
+	if k return end
+	w plugged :=k
+	if -> i32 k B_PLUG i32.add else 0 end
+end
+
+# Plugins
+
+# the path of name n in /lib/sh. On Linux it's in $WAXLIB, else $WAXBIN/../lib
+func plugpath n:i32 -> i32
+	local d:i32
+	PPATH 0 i32.store8
+	M_WAXLIB getv :=d
+	if d addpath
+	else M_WAXBIN getv :=d then d addpath M_UPLIB addpath
+	else M_LIB addpath end
+	M_ROOT addpath
+	M_SHDIR addpath
+	n addpath
+	PPATH
+end
+
+func addpath p:i32
+	local e:i32
+	PPATH PPATH strlen i32.add =e
+	e p strlen i32.add PPATH 4095 i32.add i32.lt_u if e p p strlen 1 i32.add memory.copy end
+end
+
+# which of the plugins' builtins w is, from 1, or 0
+func plugged w:i32 -> i32
+	local fd:i32 n:i32 p:i32 e:i32 k:i32 to:i32
+	plooked i32.eqz if
+		1 =plooked
+		PNAMES =to
+		PFILES =pfend
+		M_QUIET plugpath 2 open :=fd
+		-1 i32.ne if
+			fd DIRBUF DIRLEN i64.const 0 RES fd_readdir i32.eqz if
+				DIRBUF =p
+				p RES i32.load i32.add =e
+				while $w p 24 i32.add e i32.le_u do
+					p i32.load offset=16 =k
+					p 24 i32.add =n
+					n k i32.add =p
+					p e i32.gt_u br_if $w
+					# the plugins themselves have a . in their names
+					n p '.' memchr p i32.ne br_if $w
+					to k i32.add 2 i32.add PNEND i32.gt_u br_if $w
+					to n k memory.copy
+					to k i32.add 1 i32.add =to
+				end
+			end
+			fd fd_close drop
+		end
+	end
+	PNAMES i32.load8_u if -> i32 PNAMES w w strlen inlist else 0 end
+end
+
+# reads the file at path p to the end of memory, a 0 after it. Gives where, with its length at 8, or 0
+func slurpend p:i32 -> i32
+	local at:i32 fd:i32 n:i32
+	p 0 open :=fd
+	-1 i32.eq if 0 return end
+	memory.size 16 i32.shl =at
+	loop $l
+		memory.size 16 i32.shl at n i32.add i32.sub 4096 i32.lt_u if
+			4 memory.grow -1 i32.eq if fd fd_close drop 0 return end
+		end
+		0 at n i32.add i32.store
+		4 memory.size 16 i32.shl at n i32.add i32.sub 1 i32.sub i32.store
+		fd 0 1 8 fd_read i32.eqz if
+			n 8 i32.load i32.add =n
+			8 i32.load br_if $l
+		end
+	end
+	fd fd_close drop
+	at n i32.add 0 i32.store8
+	8 n i32.store
+	at
+end
+
+func pf_run a:i32 -> i32 0 end
+func pf_do end
+func pf_line a:i32 b:i32 -> i32 0 end
+func pf_got a:i32 b:i32 end
+export pf_run
+export pf_do
+export pf_line
+export pf_got
+
+# the plugin that has builtin k of PNAMES, loaded if it wasn't. Null, having said so, when it can't be
+func plugof k:i32 -> ?plug
+	local w:i32 f:i32 at:i32 n:i32 room:i32 h:i32 g:?plug
+	PNAMES k nth =w
+	w plugpath slurpend :=f
+	i32.eqz if w M_NOPLUG say2 ref.null plug return end
+	f f 8 i32.load i32.add '\n' memchr 0 i32.store8
+	plugs =g
+	while g ref.is_null i32.eqz do
+		g.file f streq if g return end
+		g.next =g
+	end
+	pfend f strlen i32.add 1 i32.add PFEND i32.gt_u if ref.null plug return end
+	pfend f f strlen 1 i32.add memory.copy
+	pfend =f
+	f f strlen i32.add 1 i32.add =pfend
+	f plugpath slurpend :=at
+	i32.eqz if f M_NOPLUG say2 ref.null plug return end
+	8 i32.load =n
+	at n plugroom =room
+	at n module_new =h
+	# its data goes where the file was read to
+	at room i32.add memory.size 16 i32.shl i32.gt_u if room 65535 i32.add 16 i32.shr_u memory.grow drop end
+	at 0 n memory.fill
+	h 0 i32.gt_s if h 0 at 0 instantiate =h end
+	h 0 i32.le_s if f M_NOPLUG say2 ref.null plug return end
+	f
+	h P_RUN ref.func pf_run plugfunc ref.cast ?p_run
+	h P_START ref.func pf_do plugfunc ref.cast ?p_do
+	h P_BEFORE ref.func pf_do plugfunc ref.cast ?p_do
+	h P_IDLE ref.func pf_do plugfunc ref.cast ?p_do
+	h P_LINE ref.func pf_line plugfunc ref.cast ?p_line
+	h P_GOT ref.func pf_got plugfunc ref.cast ?p_got
+	h P_JOBOF ref.func pf_run plugfunc ref.cast ?p_run
+	plugs
+	struct.new plug =plugs
+	plugs
+end
+
+# loads all of them & tells them that the shell starts
+func plugstart
+	local k:i32 g:?plug
+	M_QUIET plugged drop
+	1 =k
+	while PNAMES k nth i32.load8_u do
+		k plugof drop
+		inc k
+	end
+	plugs =g
+	while g ref.is_null i32.eqz do
+		g.start ref.is_null i32.eqz if g.start call_ref p_do end
+		g.next =g
+	end
+end
+
+func plugbefore
+	local g:?plug
+	plugs =g
+	while g ref.is_null i32.eqz do
+		g.before ref.is_null i32.eqz if g.before call_ref p_do end
+		g.next =g
+	end
+end
+
+func plugidle
+	local g:?plug
+	plugs =g
+	while g ref.is_null i32.eqz do
+		g.idle ref.is_null i32.eqz if g.idle call_ref p_do end
+		g.next =g
+	end
+end
+
+func plugline p:i32 e:i32 -> i32
+	local g:?plug r:i32
+	plugs =g
+	while g ref.is_null i32.eqz do
+		g.line ref.is_null i32.eqz if
+			p e g.line call_ref p_line :=r
+			-3 i32.ne if r return end
+		end
+		g.next =g
+	end
+	-3
+end
+
+func pluggot p:i32 n:i32
+	local g:?plug
+	plugs =g
+	while g ref.is_null i32.eqz do
+		g.got ref.is_null i32.eqz if p n g.got call_ref p_got end
+		g.next =g
+	end
+end
+
+# the job the text w names: %n, or what a plugin knows. 0 when there's none
+func jobof w:i32 -> i32
+	local j:i32 k:i32 g:?plug
+	w 1 i32.add isnum if
+		w 1 i32.add atoi 1 i32.sub :=j
+		MAXJOBS i32.ge_u if 0 return end
+		j jobslot =j
+		j i32.load if -> i32 j else 0 end return
+	end
+	M_FGW plugged :=k
+	if k plugof =g end
+	g ref.is_null if 0 return end
+	g.jobof ref.is_null if 0 return end
+	w g.jobof call_ref p_run
 end
 
 # Functions: each is its size, its text's length, its name's length, where its body starts in its text
@@ -3095,14 +3443,57 @@ end
 
 # waits for command pid to end. Gives its status
 func waitpid pid:i32 -> i32
+	pid 0 waithow
+end
+
+# waits for command pid of the pipeline in front. How is as wait has it
+func waithow pid:i32 how:i32 -> i32
 	local e:i32
 	loop $l
-		pid 0 RES wait =e
+		pid how RES wait =e
 		# a signal's trap runs after the command
 		e EINTR i32.eq if gotsig drop br $l end
 	end
 	e if 127 return end
 	RES i32.load offset=4
+end
+
+# waits for pid, all there is in front. One that's stopped becomes a job
+func fgwait pid:i32 -> i32
+	PIDS pid i32.store
+	0 1 fgwaits
+end
+
+# waits for the commands in PIDS from m to n, all in front, giving the status of the last or, with pipefail, of the
+# last that failed. When one's stopped they become a job
+func fgwaits m:i32 n:i32 -> i32
+	local st:i32 a:i32 k:i32 j:i32 g:i32
+	pg =g
+	block $done
+		for m n do
+			PIDS m 4 i32.mul i32.add i32.load jobctl 1 i32.shl waithow :=a
+			256 i32.ge_s if
+				a 128 i32.sub =st
+				err newline
+				PIDS n 1 i32.sub 4 i32.mul i32.add i32.load jfrom pend newjob :=j
+				i32.eqz br_if $done
+				j g i32.store offset=4
+				j a 256 i32.sub i32.store offset=12
+				j JS_STOP i32.store offset=8
+				j 1 i32.store offset=24
+				j n m i32.sub i32.store offset=16
+				j JPIDS i32.add PIDS m 4 i32.mul i32.add n m i32.sub 4 i32.mul memory.copy
+				br $done
+			end
+			a =st
+			a if a =k end
+		end
+		opts O_PF i32.and 0 i32.ne st i32.eqz i32.and if k =st end
+		# ^C is for us too: it drops the line
+		g 0 i32.ne inter i32.and st 128 SIGINT i32.add i32.eq i32.and if sigs 1 SIGINT i32.shl i32.or =sigs end
+	end
+	infront
+	st
 end
 
 # sets AV's name=value words as variables. Gives 1 when one can't be
@@ -3211,9 +3602,11 @@ func simple last:i32 -> i32
 		st return
 	end
 	last if lastcmd =execing end
+	1 =fgcmd
 	startcmd =n
+	0 =fgcmd
 	0 =execing
-	n if -> i32 n waitpid else sst end
+	n if -> i32 n fgwait else infront sst end
 end
 
 # ends the shell, after the EXIT trap
@@ -3312,6 +3705,7 @@ func pipeline -> i32
 	-1 =inp
 	blanks
 	live =run
+	run if pos =jfrom end
 	kw K_BANG i32.eq if kwend =pos 1 =bang blanks end
 	block $out
 	loop $stage
@@ -3372,10 +3766,12 @@ func pipeline -> i32
 						fdsfrom
 						# withdocs can leave text on the stack, above what finish needs
 						sp =s1
+						1 =fgcmd
 						s 1 i32.add e 1 i32.sub h0 h1 d0 d1 withdocs 8 i32.load spawnc =pid
+						0 =fgcmd
 						s1 =sp
 						finish
-						pid if pid waitpid =status else sst =status end
+						pid if pid fgwait =status else infront sst =status end
 					else 1 =status end
 				else
 					begin if
@@ -3412,6 +3808,7 @@ func pipeline -> i32
 			addto sp 40
 			inp -1 i32.ne if SFD inp i32.store end
 			pw -1 i32.ne if SFD pw i32.store offset=4 end
+			1 =fgcmd
 			k i32.eqz if
 				mkav
 				trace
@@ -3428,11 +3825,12 @@ func pipeline -> i32
 					finish
 				end
 			end
+			0 =fgcmd
 			SFD s0 40 memory.copy
 			s0 =sp
 			pid if
 				np MAXPIDS i32.lt_s if PIDS np 4 i32.mul i32.add pid i32.store inc np end
-			else sst =st end
+			end
 			pid =last
 			# the commands have their own copies of these now
 			pw -1 i32.ne if pw fd_close drop end
@@ -3445,14 +3843,10 @@ func pipeline -> i32
 	end
 	end
 	run if
-		0 =m
-		for m np do
-			PIDS m 4 i32.mul i32.add i32.load =p
-			p waitpid =a
-			# with pipefail, the last one that failed counts
-			p last i32.eq if a =st else a 0 i32.ne opts O_PF i32.and 0 i32.ne i32.and then a =k end
-		end
-		opts O_PF i32.and 0 i32.ne st i32.eqz i32.and if -> i32 k else st end =status
+		0 np fgwaits =st
+		# the last one couldn't start
+		last i32.eqz if sst =st end
+		st =status
 		bang if status i32.eqz =status end
 	end
 	run bang i32.eqz i32.and =ran
@@ -3501,11 +3895,18 @@ func andor
 			fdsfrom
 			# ^C isn't for it
 			gotsig drop
-			SIGINT SIG_IGN signal =i0
-			SIGQUIT SIG_IGN signal =q0
+			# with set -m it's in a group of its own, so it won't get that
+			jobctl i32.eqz if
+				SIGINT SIG_IGN signal =i0
+				SIGQUIT SIG_IGN signal =q0
+			end
+			2 =fgcmd
 			s pend h0 h1 pnl pdend withdocs 8 i32.load spawnc =pid
-			SIGINT i0 signal drop
-			SIGQUIT q0 signal drop
+			0 =fgcmd
+			jobctl i32.eqz if
+				SIGINT i0 signal drop
+				SIGQUIT q0 signal drop
+			end
 			s0 =sp
 			pid if pid =lastbg pid s pend addjob 0 =status else sst =status end
 			return
@@ -3790,65 +4191,159 @@ func isfndef -> i32
 	p srcend i32.lt_u if -> i32 p i32.load8_u ')' i32.eq else 0 end
 end
 
-# Jobs: each slot is the pid of a background command & its text
+# Jobs: commands started with & & ones that were stopped. A slot is i32s, then the text:
+#   0 the pid of its last command, or 0 when the slot's free. 4 its process group, or 0. 8 JS_ its state
+#   12 its status, or the signal that stopped it. 16 how many of its commands haven't ended. 20 jseq when it started
+#   or stopped. 24 whether that's still to be told. JPIDS the commands that haven't ended. JTEXT the text
 
-# adds a job for pid, whose text is from s to e
-func addjob pid:i32 s:i32 e:i32
-	local n:i32 j:i32 len:i32
+func jobslot n:i32 -> i32
+	JOBS n JOBSZ i32.mul i32.add
+end
+
+# makes a job for pid, whose text is from s to e. Gives its slot, or 0
+func newjob pid:i32 s:i32 e:i32 -> i32
+	local n:i32 j:i32 len:i32 k:i32
 	block $free
-		for n MAXJOBS do
-			JOBS n JOBSZ i32.mul i32.add i32.load i32.eqz br_if $free
+		for n MAXJOBS do n jobslot :=j i32.load i32.eqz br_if $free end
+		# the oldest that ended makes room
+		reap
+		0 =n
+		0 =j
+		for $n n MAXJOBS do
+			n jobslot :=k
+			i32.load offset=8 JS_DONE i32.ne br_if $n
+			j if j i32.load offset=20 k i32.load offset=20 i32.lt_s br_if $n end
+			k =j
 		end
-		M_JOBS say
-		return
+		j i32.eqz if M_JOBS say 0 return end
 	end
-	JOBS n JOBSZ i32.mul i32.add =j
+	j 0 JTEXT memory.fill
+	inc jseq
 	j pid i32.store
+	j 1 i32.store offset=16
+	j jseq i32.store offset=20
+	j pid i32.store offset=28
 	# the text, without the blanks at its end
 	while e s i32.gt_u if -> i32 e 1 i32.sub i32.load8_u 33 i32.lt_u else 0 end do dec e end
-	JOBSZ 5 i32.sub =len
+	JOBSZ JTEXT 1 i32.add i32.sub =len
 	e s i32.sub len i32.lt_u if e s i32.sub =len end
-	j 4 i32.add s len memory.copy
-	j 4 i32.add len i32.add 0 i32.store8
+	j JTEXT i32.add s len memory.copy
+	j JTEXT i32.add len i32.add 0 i32.store8
+	j
+end
+
+# adds a job in the background
+func addjob pid:i32 s:i32 e:i32
+	local j:i32
+	pid s e newjob :=j
+	i32.eqz if return end
+	jobctl if j pid i32.store offset=4 end
 	inter if
 		err M_LB puts
-		err n 1 i32.add putnum
+		err j jobnum putnum
 		err M_RB puts
 		err pid putnum
 		err newline
 	end
 end
 
-# a command ended: if it was a job's, says so
-func jobdone pid:i32 st:i32
-	local n:i32 s:i32
-	for n MAXJOBS do
-		JOBS n JOBSZ i32.mul i32.add =s
-		s i32.load pid i32.eq if
-			s 0 i32.store
-			inter if
-				err M_LB puts
-				err n 1 i32.add putnum
-				err M_RB puts
-				err M_DONE puts
-				err st putnum
-				err M_SP2 puts
-				err s 4 i32.add puts
-				err newline
-			end
-			return
+# the number of the job in slot j
+func jobnum j:i32 -> i32
+	j JOBS i32.sub JOBSZ i32.div_u 1 i32.add
+end
+
+# the job that has command pid, or whose last command that was, or 0
+func jobwith pid:i32 -> i32
+	local n:i32 j:i32 i:i32
+	for $n n MAXJOBS do
+		n jobslot =j
+		j i32.load i32.eqz br_if $n
+		j i32.load pid i32.eq if j return end
+		0 =i
+		for i j i32.load offset=16 do
+			j i 4 i32.mul i32.add i32.load offset=28 pid i32.eq if j return end
 		end
+	end
+	0
+end
+
+# job j's command pid ended with status st, or was stopped
+func jobend j:i32 pid:i32 st:i32
+	local i:i32 k:i32 n:i32
+	st 256 i32.ge_s if
+		j i32.load offset=8 JS_STOP i32.eq if return end
+		inc jseq
+		j JS_STOP i32.store offset=8
+		j st 256 i32.sub i32.store offset=12
+		j jseq i32.store offset=20
+		j 1 i32.store offset=24
+		return
+	end
+	j i32.load pid i32.eq if j st i32.store offset=12 end
+	j i32.load offset=16 =n
+	for i n do
+		j i 4 i32.mul i32.add i32.load offset=28 pid i32.ne if
+			j k 4 i32.mul i32.add j i 4 i32.mul i32.add i32.load offset=28 i32.store offset=28
+			inc k
+		end
+	end
+	j k i32.store offset=16
+	k i32.eqz if j JS_DONE i32.store offset=8 j 1 i32.store offset=24 end
+end
+
+# a command ended or was stopped. If it was a job's that's noted, or with keep 0 forgotten once all of it ended.
+# When no plugin does, says so
+func jobdone pid:i32 st:i32 keep:i32
+	local j:i32
+	pid jobwith :=j
+	i32.eqz if return end
+	j pid st jobend
+	j i32.load offset=8 JS_DONE i32.ne if return end
+	inter plugs ref.is_null i32.and if
+		err M_LB puts
+		err j jobnum putnum
+		err M_RB puts
+		err M_DONE puts
+		err st putnum
+		err M_SP2 puts
+		err j JTEXT i32.add puts
+		err newline
+		0 =keep
+	end
+	keep i32.eqz if j 0 i32.store end
+end
+
+# takes in the commands that have ended or were stopped, without waiting
+func reap
+	loop $l
+		-1 3 RES wait if return end
+		RES i32.load i32.eqz if return end
+		RES i32.load RES i32.load offset=4 1 jobdone
+		br $l
 	end
 end
 
-# takes in the commands that have ended, without waiting
-func reap
+# waits for job j to end, & forgets it. Gives its status, or 128 & the signal that stopped it. With intr, one that came for us
+# ends the wait
+func waitjob j:i32 intr:i32 -> i32
+	local p:i32 e:i32 st:i32
 	loop $l
-		-1 1 RES wait if return end
-		RES i32.load i32.eqz if return end
-		RES i32.load RES i32.load offset=4 jobdone
-		br $l
+		j i32.load offset=8 JS_STOP i32.eq jobctl i32.and if j i32.load offset=12 128 i32.add return end
+		j i32.load offset=16 if
+			j i32.load offset=28 =p
+			p jobctl 1 i32.shl RES wait =e
+			e EINTR i32.eq if
+				gotsig =st
+				st 0 i32.ne intr i32.and if st return end
+				br $l
+			end
+			j p e if -> i32 127 else RES i32.load offset=4 end jobend
+			br $l
+		end
 	end
+	j i32.load offset=12 =st
+	j 0 i32.store
+	st
 end
 
 # Takes in the signals that came. Gives 128 & the first one whose trap is to run, or that ends an interactive
@@ -4168,7 +4663,7 @@ end
 
 # what signal k does in this shell when it has no trap
 func sigdef k:i32 -> i32
-	inter if k SIGINT i32.eq k SIGQUIT i32.eq i32.or k SIGTERM i32.eq i32.or if SIG_CATCH return end end
+	inter if k SIGINT i32.eq k SIGQUIT i32.eq i32.or k SIGTERM i32.eq i32.or k SIGTSTP i32.eq i32.or if SIG_CATCH return end end
 	SIG_DFL
 end
 
@@ -4233,7 +4728,7 @@ end
 
 # kill [-s sig | -sig] pid ..; kill -l [status]. A pid can be %n for a job
 func dokill -> i32
-	local i:i32 a:i32 k:i32 p:i32 st:i32
+	local j:i32 i:i32 a:i32 k:i32 p:i32 st:i32
 	1 =i
 	SIGTERM =k
 	1 ba =a
@@ -4261,16 +4756,27 @@ func dokill -> i32
 	i nargs i32.gt_s if M_KILLW M_WANTPID say2 2 return end
 	for $p i nargs 1 i32.add do
 		i ba =a
-		a i32.load8_u '%' i32.eq a 1 i32.add isnum i32.and if
-			a 1 i32.add atoi 1 i32.sub =p
-			p MAXJOBS i32.lt_u if -> i32 JOBS p JOBSZ i32.mul i32.add i32.load else 0 end :=p
+		0 =j
+		a i32.load8_u '%' i32.eq if
+			a jobof :=j
 			i32.eqz if a M_NOPROC badarg drop 1 =st br $p end
+			# its group, if it has one
+			j i32.load offset=4 =p
+			p if -> i32 0 p i32.sub else j i32.load end =p
 		else
 			a a i32.load8_u '-' i32.eq i32.add =p
 			p isnum i32.eqz if a M_BADNUM badarg drop 1 =st br $p end
 			p a i32.ne if -> i32 0 p atoi i32.sub else p atoi end =p
 		end
 		p k sendsig if a M_NOPROC badarg drop 1 =st end
+		# a job that's stopped has to go on to end
+		j if
+			j i32.load offset=8 JS_STOP i32.eq k SIGTERM i32.eq k SIGHUP i32.eq i32.or k SIGCONT i32.eq i32.or i32.and if
+				p SIGCONT sendsig drop
+				j JS_RUN i32.store offset=8
+				j 0 i32.store offset=24
+			end
+		end
 	end
 	st
 end
@@ -4423,8 +4929,10 @@ func docommand -> i32
 	ci av bname :=b
 	if b builtin =st
 	else
-		startcmd :=pid
-		if -> i32 pid waitpid else sst end =st
+		1 =fgcmd
+		startcmd =pid
+		0 =fgcmd
+		pid if -> i32 pid fgwait else infront sst end =st
 	end
 	p0 =plaincmd
 	st
@@ -4830,23 +5338,36 @@ func wputb fd:i32 c:i32
 end
 
 func dowait -> i32
-	local i:i32 st:i32 p:i32
+	local j:i32 i:i32 st:i32 p:i32
 	nargs i32.eqz if
 		loop $l
 			-1 0 RES wait =st
-			st i32.eqz if RES i32.load RES i32.load offset=4 jobdone br $l end
+			st i32.eqz if RES i32.load RES i32.load offset=4 inter jobdone br $l end
 			st EINTR i32.eq if
 				gotsig :=st
 				if st return end
 				br $l
 			end
 		end
+		inter i32.eqz if JOBS 0 JOBSZ MAXJOBS i32.mul memory.fill end
 		0 return
 	end
 	1 =i
-	for i nargs 1 i32.add do
+	for $i i nargs 1 i32.add do
+		i ba i32.load8_u '%' i32.eq if
+			i ba jobof :=p
+			i32.eqz if 127 =st br $i end
+			p 1 waitjob =st
+			sigs if st return end
+			br $i
+		end
 		i ba isnum i32.eqz if i ba M_BADNUM badarg return end
 		i ba atoi =p
+		# one that ended & was noted
+		p jobwith :=j
+		if
+			j i32.load offset=8 JS_DONE i32.eq if j i32.load offset=12 =st j 0 i32.store br $i end
+		end
 		loop $l
 			p 0 RES wait =st
 			st EINTR i32.eq if
@@ -4857,7 +5378,7 @@ func dowait -> i32
 		end
 		st if 127 =st else
 			RES i32.load offset=4 =st
-			p st jobdone
+			p st 0 jobdone
 		end
 	end
 	st
@@ -4896,6 +5417,12 @@ end
 
 # runs builtin b, giving its status
 func builtin b:i32 -> i32
+	local g:?plug
+	b B_PLUG i32.ge_s if
+		b B_PLUG i32.sub plugof =g
+		g ref.is_null if 127 return end
+		ci av g.run call_ref p_run return
+	end
 	switch b
 	case B_BRK J_BREAK dobreak return
 	case B_CONT J_CONT dobreak return
@@ -4937,10 +5464,21 @@ end
 # reads a line, with its newline, to dst. Gives its length, -1 at the end, or -2 when ^C drops the line
 func readline dst:i32 -> i32
 	local n:i32 c:i32 e:i32
+	inter inpos inlen i32.ge_u i32.and infd ineof i32.or i32.eqz i32.and if
+		dst SRCEND plugline :=n
+		-3 i32.ne if
+			n -1 i32.eq if 1 =ineof end
+			# ^C or another signal
+			n -2 i32.eq if dotraps 0 =bad end
+			n return
+		end
+		0 =n
+	end
 	block $done
 		loop $l
 			inpos inlen i32.ge_u if
 				ineof br_if $done
+				inter if plugidle end
 				0 INBUF i32.store
 				# the commands may read stdin too, so only what's needed is read from it
 				4 infd if -> i32 BUFLEN else 1 end i32.store
@@ -5049,7 +5587,9 @@ func prompt v:i32 d:i32
 		0 =bad
 		0 =skip
 		1 dquote
-		err ws wp ws i32.sub wput
+		ws =prtext
+		wp ws i32.sub =prlen
+		err prtext prlen wput
 		0 =bad
 	end
 	s0 =sp
@@ -5167,7 +5707,12 @@ func main
 			i argc i32.ge_s br_if $opts
 			CBUF i 4 i32.mul i32.add i32.load =a
 			a i32.load8_u =c
-			# from our buildc: the pids for $$ & $!
+			# from our buildc: jobs, & the pids for $$ & $!
+			a i32.load16_u '-J' i32.eq if
+				a 2 i32.add getjob
+				inc i
+				br $l
+			end
 			a i32.load8_u '-' i32.eq a i32.load8_u offset=1 'P' i32.eq a i32.load8_u offset=1 'B' i32.eq i32.or i32.and a 2 i32.add isnum i32.and if
 				a i32.load8_u offset=1 'P' i32.eq if a 2 i32.add atoi =shpid else a 2 i32.add atoi =lastbg end
 				1 =sub
@@ -5233,7 +5778,9 @@ func main
 		SIGINT SIG_CATCH signal drop
 		SIGQUIT SIG_CATCH signal drop
 		SIGTERM SIG_CATCH signal drop
+		SIGTSTP SIG_CATCH signal drop
 		motd
+		plugstart
 		# $ENV names a file to run first
 		M_ENV getv :=p
 		if
@@ -5261,10 +5808,15 @@ func main
 		end
 	end
 	loop $line
-		inter if reap M_PS1 M_PROMPT prompt end
+		inter if reap plugbefore M_PS1 M_PROMPT prompt end
 		SRC readline =n
 		n -2 i32.eq br_if $line
-		n 0 i32.lt_s if status doexit end
+		n 0 i32.lt_s if
+			opts O_I i32.and 0 i32.ne inter i32.and if
+				0 isatty if 0 =ineof err newline err M_USEEXIT puts br $line end
+			end
+			status doexit
+		end
 		block $whole
 			loop $more
 				SRC n complete br_if $whole
@@ -5276,8 +5828,43 @@ func main
 				br $more
 			end
 		end
+		SRC n pluggot
 		SRC n run
 		br $line
 	end
 end
 export main "_start"
+
+# what plugins can use. Add one only when a plugin needs it
+export ba
+export nargs
+export badarg
+export say2
+export out
+export err
+export sfd
+export puts
+export putnum
+export newline
+export write
+export getv
+export numtext
+export opts
+export inter
+export status
+export sigs
+export prtext
+export prlen
+export subrun
+export reap
+export gotsig
+export dotraps
+export jobslot
+export jobnum
+export jobof
+export waitjob
+export spush
+export sp
+export findalias
+export uptoeq
+export infront

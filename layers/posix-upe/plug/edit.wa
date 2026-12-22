@@ -1,0 +1,725 @@
+# Editing the line being typed, with set -o vi: POSIX's subset of vi's commands, over the history.
+# Keys: arrows, home, end & delete work too. The line stays on one row of the terminal: a longer one is shown in part.
+const EMAX 4096
+reserve EB 4096
+# as it was before the last change, & before any on this line
+reserve EUNDO 4096
+reserve EORIG 4096
+# what was deleted or yanked last
+reserve EYANK 4096
+# the new line, while one from the history is shown
+reserve ENEW 4096
+# the last text searched for
+reserve EFIND 256
+# keys of the last change, for ., & of the command now, i32s
+reserve ELAST 1024
+reserve EKEYS 1024
+# the prompt's last line
+reserve EPROMPT 256
+global epn mut i32
+global en mut i32
+global ec mut i32
+global eleft mut i32
+global eun mut i32
+global euc mut i32
+global eon mut i32
+global eyn mut i32
+global enn mut i32
+global elastn mut i32
+global ekeysn mut i32
+# while . runs: the next of its keys, & else -1
+global eplay mut i32
+# where in the history, past its end for the new line
+global ehist mut i32
+global efwd mut i32
+# the last f F t T & its char
+global efk mut i32
+global efc mut i32
+# what a motion gives: where to, & whether the char there counts for d
+global eto mut i32
+global eincl mut i32
+data e_sub "_=$(printf '%s\\n' \0"
+data e_star "*\0"
+data e_paren ")\0"
+data e_us "_\0"
+data e_fcvi "fc -e vi\0"
+
+# 0 for blanks, 1 for what's in names & all past ASCII, 2 for the rest
+func wclass c:i32 -> i32
+	c 33 i32.lt_u if 0 return end
+	c 127 i32.gt_u c '0' i32.sub 10 i32.lt_u i32.or c '_' i32.eq i32.or c 32 i32.or 'a' i32.sub 26 i32.lt_u i32.or if 1 return end
+	2
+end
+
+func eclass i:i32 big:i32 -> i32
+	i en i32.ge_s if 0 return end
+	EB i i32.add i32.load8_u wclass =i
+	big if i 0 i32.ne return end
+	i
+end
+
+# the next & last places a character starts
+func enext i:i32 -> i32
+	i en i32.ge_s if en return end
+	loop $l
+		inc i
+		i en i32.lt_s if EB i i32.add i32.load8_u 192 i32.and 128 i32.eq br_if $l end
+	end
+	i
+end
+func eprev i:i32 -> i32
+	i 0 i32.le_s if 0 return end
+	loop $l
+		dec i
+		i if EB i i32.add i32.load8_u 192 i32.and 128 i32.eq br_if $l end
+	end
+	i
+end
+
+# how many columns the bytes from i to j take
+func ewidth i:i32 j:i32 -> i32
+	local w:i32 c:i32
+	while i j i32.lt_s do
+		EB i i32.add i32.load8_u =c
+		c 192 i32.and 128 i32.ne w i32.add c 32 i32.lt_u c 127 i32.eq i32.or i32.add =w
+		inc i
+	end
+	w
+end
+
+func edraw
+	local room:i32 i:i32 c:i32 w:i32
+	cols 1 i32.sub epn i32.sub =room
+	room 10 i32.lt_s if 10 =room end
+	ec eleft i32.lt_s if ec =eleft end
+	while eleft ec ewidth room i32.ge_s do eleft enext =eleft end
+	'\r' tput
+	EPROMPT epn tputn
+	eleft =i
+	while i en i32.lt_s if -> i32 w room i32.lt_s else 0 end do
+		EB i i32.add i32.load8_u =c
+		c 32 i32.lt_u c 127 i32.eq i32.or if '^' tput c 64 i32.xor tput w 2 i32.add =w
+		else c tput w c 192 i32.and 128 i32.ne i32.add =w end
+		inc i
+	end
+	# the rest of a character
+	while i en i32.lt_s if -> i32 EB i i32.add i32.load8_u 192 i32.and 128 i32.eq else 0 end do EB i i32.add i32.load8_u tput inc i end
+	'K' tesc
+	ec i ewidth =w
+	while w 0 i32.gt_s do 8 tput dec w end
+end
+
+func ebell 7 tput end
+
+func ekey -> i32
+	local k:i32
+	eplay 0 i32.ge_s if
+		eplay elastn i32.lt_s if
+			ELAST eplay 2 i32.shl i32.add i32.load
+			inc eplay
+			return
+		end
+		# what was typed next isn't part of it
+		-1 =eplay
+	end
+	tready i32.eqz if
+		tflush
+		opts O_B i32.and if idle told if edraw tflush end end
+	end
+	-1 tkey =k
+	ekeysn 256 i32.lt_s if EKEYS ekeysn 2 i32.shl i32.add k i32.store inc ekeysn end
+	k
+end
+
+func esave
+	EUNDO EB en memory.copy
+	en =eun
+	ec =euc
+end
+
+func edel a:i32 b:i32
+	b a i32.le_s if return end
+	EB a i32.add EB b i32.add en b i32.sub memory.copy
+	en b i32.sub a i32.add =en
+	a =ec
+end
+
+func eyank a:i32 b:i32
+	EYANK EB a i32.add b a i32.sub memory.copy
+	b a i32.sub =eyn
+end
+
+func eput p:i32 n:i32
+	en n i32.add EMAX 2 i32.sub i32.gt_s if ebell return end
+	EB ec i32.add n i32.add EB ec i32.add en ec i32.sub memory.copy
+	EB ec i32.add p n memory.copy
+	en n i32.add =en
+	ec n i32.add =ec
+end
+
+func eputc c:i32
+	24 c i32.store8
+	24 1 eput
+end
+
+# makes the n bytes at p the line
+func eset p:i32 n:i32
+	n EMAX 2 i32.sub i32.gt_s if EMAX 2 i32.sub =n end
+	EB p n memory.copy
+	n =en
+	0 =ec
+	0 =eleft
+	EORIG EB n memory.copy
+	n =eon
+	esave
+end
+
+# shows command k of the history, or the new line
+func ego k:i32
+	local new:i32
+	hfirst hn i32.add =new
+	k hfirst i32.lt_s k new i32.gt_s i32.or if ebell return end
+	ehist new i32.eq if ENEW EB en memory.copy en =enn end
+	k =ehist
+	k new i32.eq if ENEW enn eset else k hget k hget strlen eset end
+end
+
+# looks for EFIND in the history, back or on
+func esearch back:i32
+	local k:i32 t:i32
+	EFIND i32.load8_u i32.eqz if ebell return end
+	ehist =k
+	loop $l
+		k back if -> i32 -1 else 1 end i32.add =k
+		k hget =t
+		t i32.eqz if ebell return end
+		EFIND i32.load8_u '^' i32.eq if
+			t EFIND 1 i32.add EFIND 1 i32.add strlen memeq i32.eqz br_if $l
+		else t EFIND find i32.eqz br_if $l end
+	end
+	k ego
+end
+
+# reads what to search for, shown after its / or ?. 0 when it's given up
+func easkfind c:i32 -> i32
+	local n:i32 k:i32 i:i32
+	loop $l
+		'\r' tput 'K' tesc c tput
+		0 =i
+		for i n do EFIND i i32.add i32.load8_u tput end
+		ekey =k
+		k '\n' i32.eq if
+			n if EFIND n i32.add 0 i32.store8 end
+			1 return
+		end
+		k 8 i32.eq k 127 i32.eq i32.or if n i32.eqz if 0 return end dec n br $l end
+		k 32 i32.lt_s k 255 i32.gt_s i32.or if 0 return end
+		n 250 i32.lt_s if EFIND n i32.add k i32.store8 inc n end
+		br $l
+	end
+	unreachable
+end
+
+# where command k, a motion, goes n times over: sets eto. 0 when it isn't one or can't
+func emotion k:i32 n:i32 -> i32
+	local big:i32 c:i32 i:i32 m:i32
+	ec =i
+	0 =eincl
+	k ';' i32.eq k ',' i32.eq i32.or if
+		efk i32.eqz if 0 return end
+		# , goes the other way
+		k ',' i32.eq if -> i32 efk 32 i32.xor else efk end =k
+	else k 'f' i32.eq k 'F' i32.eq i32.or k 't' i32.eq i32.or k 'T' i32.eq i32.or then
+		ekey =efc
+		k =efk
+	end
+	k 'f' i32.eq k 't' i32.eq i32.or if
+		for m n do
+			loop $l
+				inc i
+				i en i32.ge_s if 0 return end
+				EB i i32.add i32.load8_u efc i32.ne br_if $l
+			end
+		end
+		k 't' i32.eq if i eprev =i end
+		i =eto
+		1 =eincl
+		1 return
+	end
+	k 'F' i32.eq k 'T' i32.eq i32.or if
+		for m n do
+			loop $l
+				dec i
+				i 0 i32.lt_s if 0 return end
+				EB i i32.add i32.load8_u efc i32.ne br_if $l
+			end
+		end
+		k 'T' i32.eq if i enext =i end
+		i =eto
+		1 return
+	end
+	k '0' i32.eq k KY_HOME i32.eq i32.or if 0 =eto 1 return end
+	k '$' i32.eq k KY_END i32.eq i32.or if en =eto 1 return end
+	k '^' i32.eq if 0 =i while i en i32.lt_s i 0 eclass i32.eqz i32.and do inc i end i =eto 1 return end
+	k '|' i32.eq if 0 =i 1 =m for m n do i enext =i end i =eto 1 return end
+	k 'h' i32.eq k KY_LEFT i32.eq i32.or k 8 i32.eq i32.or k 127 i32.eq i32.or if
+		for m n do i eprev =i end
+		i =eto
+		i ec i32.ne return
+	end
+	k 'l' i32.eq k ' ' i32.eq i32.or k KY_RIGHT i32.eq i32.or if
+		for m n do i enext =i end
+		i =eto
+		i ec i32.ne return
+	end
+	k 32 i32.and i32.eqz =big
+	k 32 i32.or =k
+	k 'w' i32.eq if
+		for m n do
+			i big eclass =c
+			c if while i big eclass c i32.eq do i enext =i end end
+			while i en i32.lt_s i big eclass i32.eqz i32.and do i enext =i end
+		end
+		i =eto
+		i ec i32.ne return
+	end
+	k 'e' i32.eq if
+		for m n do
+			i enext =i
+			while i en i32.lt_s i big eclass i32.eqz i32.and do i enext =i end
+			i big eclass =c
+			while i enext en i32.lt_s i enext big eclass c i32.eq i32.and do i enext =i end
+		end
+		i en i32.ge_s if en eprev =i end
+		i =eto
+		1 =eincl
+		1 return
+	end
+	k 'b' i32.eq if
+		for m n do
+			i eprev =i
+			while i 0 i32.gt_s i big eclass i32.eqz i32.and do i eprev =i end
+			i big eclass =c
+			while i 0 i32.gt_s i eprev big eclass c i32.eq i32.and do i eprev =i end
+		end
+		i =eto
+		i ec i32.ne return
+	end
+	0
+end
+
+# the names that the word at the cursor starts, or matches: all of them for *, what they share for \, & a list for =
+func ematch how:i32
+	local a:i32 b:i32 s0:i32 p:i32 q:i32 n:i32 st:i32 any:i32 one:i32
+	ec =a
+	while a 0 i32.gt_s if -> i32 a 1 i32.sub 1 eclass else 0 end do dec a end
+	ec =b
+	while b 1 eclass do inc b end
+	sp =s0
+	e_sub spush drop
+	dec sp
+	EB b i32.add i32.load8_u =n
+	EB b i32.add 0 i32.store8
+	EB a i32.add =p
+	while p i32.load8_u do p i32.load8_u '*' i32.eq p i32.load8_u '?' i32.eq i32.or p i32.load8_u '[' i32.eq i32.or if 1 =any end inc p end
+	EB a i32.add spush drop
+	EB b i32.add n i32.store8
+	dec sp
+	any i32.eqz if e_star spush drop dec sp end
+	e_paren spush drop
+	status =st
+	s0 s0 strlen 1 subrun
+	st =status
+	s0 =sp
+	e_us getv :=p
+	i32.eqz if ebell return end
+	p i32.load8_u i32.eqz if ebell return end
+	# no name matched: it's as it was
+	p p strlen i32.add =q
+	any i32.eqz if q 1 i32.sub i32.load8_u '*' i32.eq if ebell return end end
+	how '=' i32.eq if
+		13 tput 10 tput
+		while p i32.load8_u do p i32.load8_u :=n '\n' i32.eq if 13 tput end n tput inc p end
+		13 tput 10 tput
+		return
+	end
+	p spush =p
+	p p strlen i32.add =q
+	how '\\' i32.eq if
+		p q '\n' memchr =n
+		n q i32.eq =one
+		n p i32.sub =any
+		n =b
+		# as much as they all start with
+		while b q i32.lt_u do
+			inc b
+			0 =n
+			while n any i32.lt_s if -> i32 b n i32.add i32.load8_u p n i32.add i32.load8_u i32.eq else 0 end do inc n end
+			n =any
+			b q '\n' memchr =b
+		end
+		p any i32.add =q
+		ec =b
+		while b 1 eclass do inc b end
+	else
+		p =n
+		while n q i32.lt_u do n i32.load8_u '\n' i32.eq if n ' ' i32.store8 end inc n end
+	end
+	esave
+	a b edel
+	p q p i32.sub eput
+	how '*' i32.eq if ' ' eputc end
+	one if
+		q 0 i32.store8
+		CWD 1 p q p i32.sub 2 i64.const 2 i64.const 0 0 8 path_open i32.eqz if 8 i32.load fd_close drop '/' eputc
+		else ' ' eputc end
+	end
+	s0 =sp
+end
+
+# reads & does the keys of insert mode. over is R's, which replaces. Gives 0 on ESC, else what line gives, or 1 for a line that's done
+func einsert over:i32 -> i32
+	local k:i32 from:i32 a:i32
+	ec =from
+	loop $l
+		tready i32.eqz eplay 0 i32.lt_s i32.and if edraw end
+		ekey =k
+		k 27 i32.eq if ec from i32.gt_s ec 0 i32.gt_s i32.or if ec eprev =ec end 0 return end
+		k '\n' i32.eq if 1 return end
+		k 0 i32.lt_s k 3 i32.eq i32.or if k return end
+		k 4 i32.eq if en i32.eqz if -1 return end br $l end
+		k 8 i32.eq k 127 i32.eq i32.or if
+			ec if ec =a ec eprev a edel end
+			br $l
+		end
+		k 21 i32.eq if 0 ec edel 0 =from br $l end
+		k 23 i32.eq if
+			ec =a
+			while a 0 i32.gt_s a 1 i32.sub 0 eclass i32.eqz i32.and do dec a end
+			while a 0 i32.gt_s if -> i32 a 1 i32.sub 0 eclass a ec i32.lt_s if -> i32 a else a 1 i32.sub end 0 eclass i32.eq else 0 end do dec a end
+			a ec edel
+			br $l
+		end
+		k KY_UP i32.eq if ehist 1 i32.sub ego en =ec br $l end
+		k KY_DOWN i32.eq if ehist 1 i32.add ego en =ec br $l end
+		k KY_DEL i32.eq if ec ec enext edel br $l end
+		k 255 i32.gt_s if k 1 emotion if eto =ec end br $l end
+		k 22 i32.eq if ekey =k k 255 i32.gt_u br_if $l end
+		over if ec en i32.lt_s if k 192 i32.and 128 i32.ne if ec =a a ec enext edel a =ec end end end
+		k eputc
+		br $l
+	end
+	unreachable
+end
+
+# reads a line to dst, up to lim. -3 leaves it to the shell
+func line dst:i32 lim:i32 -> i32
+	local r:i32
+	opts O_VI i32.and i32.eqz ontty i32.eqz i32.or if -3 return end
+	TMEMORY =tmem
+	0 sfd =tin
+	2 sfd =tout
+	traw if -3 return end
+	prtext prlen i32.add =r
+	r =epn
+	while epn prtext i32.gt_u if -> i32 epn 1 i32.sub i32.load8_u '\n' i32.ne else 0 end do dec epn end
+	r epn i32.sub 255 i32.gt_s if r 255 i32.sub =epn end
+	EPROMPT epn r epn i32.sub memory.copy
+	r epn i32.sub =epn
+	T_NOW 0 20 memory.fill
+	v_cols getv tnumof =cols
+	cols i32.eqz if tin T_NOW ttyget drop T_NOW i32.load offset=16 =cols end
+	cols 20 i32.lt_s if 80 =cols end
+	0 =en 0 =ec 0 =eleft 0 =eun 0 =euc 0 =eon 0 =enn
+	-1 =eplay
+	hfirst hn i32.add =ehist
+	block $end
+		loop $l
+			0 einsert =r
+			r -3 i32.eq if
+				gotsig if -2 =r br $end end
+				br $l
+			end
+			r br_if $end
+			ecommands :=r
+			i32.eqz br_if $l
+		end
+	end
+	r 3 i32.eq if '^' tput 'C' tput sigs 1 SIGINT i32.shl i32.or =sigs -2 =r end
+	r 1 i32.eq if en =ec edraw 13 tput 10 tput end
+	r -1 i32.eq if 13 tput 10 tput end
+	tcook
+	r 1 i32.ne if r return end
+	EB en i32.add '\n' i32.store8
+	inc en
+	en lim dst i32.sub i32.gt_s if lim dst i32.sub =en end
+	dst EB en memory.copy
+	en
+end
+data v_cols "COLUMNS\0"
+
+# command mode. Gives 0 to go on in insert mode, else as einsert
+func ecommands -> i32
+	local k:i32 n:i32 had:i32 r:i32 change:i32 i:i32 a:i32 b:i32 op:i32 m:i32
+	loop $l
+		# the last key typed for a command that changed something ends what . does
+		change if
+			eplay 0 i32.lt_s if
+				# u & . aren't kept
+				ELAST EKEYS ekeysn 2 i32.shl memory.copy
+				ekeysn =elastn
+			end
+			0 =change
+		end
+		-1 =eplay
+		en 0 i32.gt_s ec en i32.ge_s i32.and if en eprev =ec end
+		0 =ekeysn
+		0 =n
+		tready i32.eqz if edraw end
+		ekey =k
+		loop $num
+			k '1' i32.sub 9 i32.lt_u k '0' i32.eq n 0 i32.gt_s i32.and i32.or if
+				n 10 i32.mul k i32.add '0' i32.sub =n
+				ekey =k
+				br $num
+			end
+		end
+		n =had
+		n 1 i32.lt_s if 1 =n end
+		k '.' i32.eq if
+			elastn i32.eqz if ebell br $l end
+			0 =eplay
+			ekey =k
+			0 =i
+			loop $num
+				k '1' i32.sub 9 i32.lt_u k '0' i32.eq i 0 i32.gt_s i32.and i32.or if
+					i 10 i32.mul k i32.add '0' i32.sub =i
+					ekey =k
+					br $num
+				end
+			end
+			had i32.eqz if i 1 i32.gt_s if -> i32 i else 1 end =n end
+		end
+		k '\n' i32.eq if 1 return end
+		k 0 i32.lt_s if
+			k -3 i32.eq if gotsig if -2 return end br $l end
+			k return
+		end
+		k 3 i32.eq if k return end
+		k 4 i32.eq if en i32.eqz if -1 return end ebell br $l end
+		k 27 i32.eq if ebell br $l end
+		k 12 i32.eq if br $l end
+		k '#' i32.eq if
+			esave
+			0 =ec
+			'#' eputc
+			1 return
+		end
+		oneof k { '=' '\\' '*' } if
+			en if ec enext =ec end
+			k ematch
+			k '=' i32.eq if ec eprev =ec br $l end
+			0 return
+		end
+		k '@' i32.eq if
+			ekey =k
+			24 '_' i32.store8
+			24 k i32.store8 offset=1
+			24 2 findalias =a
+			a if a 3 i32.add =a a strlen =i
+				# as if it was typed
+				while i do dec i a i i32.add i32.load8_u tunkey end
+			else ebell end
+			br $l
+		end
+		k 'v' i32.eq if
+			had if
+				e_fcvi strlen =i
+				EB e_fcvi i memory.copy
+				EB i i32.add ' ' i32.store8
+				had numtext =a
+				EB i i32.add 1 i32.add a a strlen memory.copy
+				i 1 i32.add a strlen i32.add =en
+			else
+				en i32.eqz if ebell br $l end
+				EB en hnote
+				e_fcvi strlen =en
+				EB e_fcvi en memory.copy
+			end
+			1 return
+		end
+		# the history
+		k 'k' i32.eq k '-' i32.eq i32.or k KY_UP i32.eq i32.or if ehist n i32.sub ego br $l end
+		k 'j' i32.eq k '+' i32.eq i32.or k KY_DOWN i32.eq i32.or if ehist n i32.add ego br $l end
+		k 'G' i32.eq if had if -> i32 had else hfirst end ego br $l end
+		k '/' i32.eq k '?' i32.eq i32.or if
+			k '/' i32.ne =efwd
+			k easkfind if efwd i32.eqz esearch end
+			br $l
+		end
+		k 'n' i32.eq if efwd i32.eqz esearch br $l end
+		k 'N' i32.eq if efwd esearch br $l end
+		# undo
+		k 'u' i32.eq if
+			ENEWU EB en memory.copy
+			en =i
+			ec =a
+			EB EUNDO eun memory.copy
+			eun =en
+			euc =ec
+			EUNDO ENEWU i memory.copy
+			i =eun
+			a =euc
+			br $l
+		end
+		k 'U' i32.eq if esave EB EORIG eon memory.copy eon =en 0 =ec br $l end
+		# inserts
+		-1 =i
+		k 'i' i32.eq if ec =i end
+		k 'a' i32.eq if ec enext =i end
+		k 'A' i32.eq if en =i end
+		k 'I' i32.eq if '^' 1 emotion drop eto =i end
+		k 'R' i32.eq if ec =i end
+		i 0 i32.ge_s if
+			esave
+			i =ec
+			ec =a
+			k 'R' i32.eq einsert :=r
+			if r return end
+			# n times over
+			k 'R' i32.ne if n 1 i32.sub en eun i32.sub a eagain end
+			1 =change
+			br $l
+		end
+		k 'p' i32.eq k 'P' i32.eq i32.or if
+			eyn i32.eqz if ebell br $l end
+			esave
+			k 'p' i32.eq if ec enext =ec end
+			0 =i
+			for i n do EYANK eyn eput end
+			ec eprev =ec
+			1 =change
+			br $l
+		end
+		k '_' i32.eq if
+			# the last word of the command before, or its nth
+			hfirst hn i32.add 1 i32.sub hget =a
+			a i32.eqz if ebell br $l end
+			0 =m
+			0 =b
+			loop $w
+				while a i32.load8_u if -> i32 a i32.load8_u 33 i32.lt_u else 0 end do inc a end
+				a i32.load8_u had i32.eqz m had i32.lt_s i32.or i32.and if
+					a =b
+					while a i32.load8_u 32 i32.gt_u do inc a end
+					inc m
+					br $w
+				end
+			end
+			b i32.eqz m had i32.lt_s i32.or if ebell br $l end
+			0 =i
+			while b i i32.add i32.load8_u 32 i32.gt_u do inc i end
+			esave
+			ec enext =ec
+			en if ' ' eputc end
+			b i eput
+			0 einsert =r
+			r if r return end
+			1 =change
+			br $l
+		end
+		k '~' i32.eq if
+			en i32.eqz if ebell br $l end
+			esave
+			0 =i
+			for i n do
+				ec en i32.lt_s if
+					EB ec i32.add i32.load8_u =a
+					a 32 i32.or 'a' i32.sub 26 i32.lt_u if EB ec i32.add a 32 i32.xor i32.store8 end
+					ec enext =ec
+				end
+			end
+			1 =change
+			br $l
+		end
+		k 'r' i32.eq if
+			ekey =a
+			a 27 i32.eq a 255 i32.gt_u i32.or en i32.eqz i32.or if ebell br $l end
+			ec =i
+			0 =m
+			for m n do i en i32.ge_s if -1 =i br $l end i enext =i end
+			esave
+			ec =b
+			ec i edel
+			0 =m
+			for m n do a eputc end
+			# the rest of a character past ASCII
+			while a 192 i32.ge_u tready i32.and do ekey eputc a 1 i32.shl 255 i32.and =a a 192 i32.lt_u if 0 =a end end
+			ec eprev =ec
+			1 =change
+			br $l
+		end
+		# operators, & those that stand for one with its motion
+		0 =op
+		k 'd' i32.eq k 'c' i32.eq i32.or k 'y' i32.eq i32.or if k =op
+			0 =i
+			ekey =m
+			loop $num
+				m '1' i32.sub 9 i32.lt_u m '0' i32.eq i 0 i32.gt_s i32.and i32.or if
+					i 10 i32.mul m i32.add '0' i32.sub =i
+					ekey =m
+					br $num
+				end
+			end
+			i if n i i32.mul =n end
+		else k 'x' i32.eq k KY_DEL i32.eq i32.or then 'd' =op 'l' =m
+		else k 'X' i32.eq then 'd' =op 'h' =m
+		else k 'D' i32.eq then 'd' =op '$' =m
+		else k 'C' i32.eq then 'c' =op '$' =m
+		else k 'Y' i32.eq then 'y' =op '$' =m
+		else k 'S' i32.eq then 'c' =op 'c' =m
+		else k 's' i32.eq then 'c' =op 'l' =m
+		end
+		op i32.eqz if
+			k n emotion if eto =ec else ebell end
+			br $l
+		end
+		en i32.eqz op 'c' i32.ne i32.and if ebell br $l end
+		m op i32.eq if 0 =a en =b
+		else
+			# cw doesn't take the blanks after the word
+			op 'c' i32.eq m 32 i32.or 'w' i32.eq i32.and ec m 32 i32.and i32.eqz eclass 0 i32.ne i32.and if m 18 i32.sub =m end
+			# at a word's last char e would go to the next one
+			ec =a
+			m 'e' i32.eq m 'E' i32.eq i32.or k 'c' i32.eq i32.and n 1 i32.eq i32.and if
+				m 32 i32.and i32.eqz =i
+				ec enext i eclass ec i eclass i32.ne if ec =eto 1 =eincl else m n emotion drop end
+			else m n emotion i32.eqz if op 'c' i32.ne en 0 i32.ne i32.and if ebell br $l end ec =eto end end
+			eto =b
+			eincl if b a i32.ge_s if b enext =b end end
+			b a i32.lt_s if a b =a =b end
+		end
+		a b eyank
+		op 'y' i32.eq if m op i32.ne if a =ec end br $l end
+		esave
+		a b edel
+		op 'c' i32.eq if
+			a =ec
+			0 einsert =r
+			r if r return end
+		end
+		1 =change
+		br $l
+	end
+	unreachable
+end
+reserve ENEWU 4096
+
+# puts what was inserted, n bytes at a, in again k times
+func eagain k:i32 n:i32 a:i32
+	k 0 i32.le_s n 0 i32.le_s i32.or if return end
+	ENEWU EB a i32.add n memory.copy
+	a n i32.add =ec
+	while k 0 i32.gt_s do ENEWU n eput dec k end
+	ec eprev =ec
+end
