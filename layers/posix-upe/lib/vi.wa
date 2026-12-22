@@ -267,7 +267,7 @@ func sendrows
 			else 0 end do inc k end
 			# a char's marks come after it
 			k 0 i32.gt_s if dec k end
-			i k tmove
+			i k vmove
 			'K' tesc
 			b bptr k i32.add len k i32.sub tputn
 		end
@@ -279,6 +279,10 @@ end
 func draw
 	local i:i32 r:i32 k:i32 x:i32 j:i32 y:i32
 	cur n i32.gt_s if n =cur end
+	openm if
+		cur =top
+		cur 1 i32.lt_s if -> i32 1 else cur lrows end openrows
+	else 0 openrows end
 	fixtop
 	for i rows do newr i rowbuf bclear end
 	top =i
@@ -303,20 +307,46 @@ func draw
 	cur col -1 lay =x
 	y x cols i32.div_s i32.add :=y
 	k i32.ge_s if k 1 i32.sub =y end
-	y x cols i32.rem_s tmove
+	y x cols i32.rem_s vmove
 end
 
-# forgets what's on the screen
+# forgets what's on the screen, & clears it. In open mode only the rows it has, as the rest is what was written before
 func clear
 	local i:i32
-	for i rows do oldr i rowbuf bclear end
-	'2' tesc 'J' tput
+	for i fullrows do oldr i rowbuf bclear end
+	openm if 0 0 vmove 'J' tesc else '2' tesc 'J' tput end
+end
+
+# open mode is vi with only the current line & the message, at the bottom of the screen
+global openm mut i32
+global opentop mut i32
+global fullrows mut i32
+
+# to row r & column c of the rows we have
+func vmove r:i32 c:i32 opentop r i32.add c tmove end
+
+# makes room for k rows & the message, or with 0 for the whole screen
+func openrows k:i32
+	local was:i32
+	k if -> i32 k 1 i32.add fullrows 1 i32.sub min else fullrows end =k
+	k rows i32.eq if return end
+	rows =was
+	was k i32.lt_s openm i32.and if
+		# what's above moves up
+		was 1 i32.sub 0 vmove
+		while was k i32.lt_s do 10 tput inc was end
+	else openm if clear end end
+	k =rows
+	fullrows k i32.sub =opentop
+	clear
 end
 
 # takes the terminal's size
 func vsize
 	local i:i32
 	v_lines getenv v_cols getenv tsize
+	rows =fullrows
+	0 =opentop
 	rows 2 i32.shl alloc =oldr
 	rows 2 i32.shl alloc =newr
 	buf =msg
@@ -354,7 +384,7 @@ end
 
 # before something else writes to the terminal
 func viout
-	rows 1 i32.sub 0 tmove
+	rows 1 i32.sub 0 vmove
 	'K' tesc
 	10 tput
 	tcook
@@ -372,7 +402,7 @@ func showout
 		end
 	end
 	olen ranout i32.or if
-		ranout i32.eqz if rows 1 i32.sub 0 tmove 'K' tesc 10 tput tflush end
+		ranout i32.eqz if rows 1 i32.sub 0 vmove 'K' tesc 10 tput tflush end
 		tcook
 		flush
 		m_hit outs
@@ -401,8 +431,12 @@ func rawkey ms:i32 -> i32
 	local k:i32
 	kn if dec kn ks kn 2 i32.shl i32.add i32.load return end
 	loop $l
-		ms tkey =k
-		k -3 i32.eq if sigs if 3 return end br $l end
+		ms twait =k
+		k -3 i32.eq if
+			sigs if 3 return end
+			vsize clear draw
+			br $l
+		end
 	end
 	k -1 i32.eq if
 		changed if preserve end
@@ -512,7 +546,7 @@ func vireadln c:i32 -> i32
 			# the end of a long one
 			while msg bwidth cols i32.ge_s do msg bptr msg bptr 1 i32.add msg blen 1 i32.sub memory.copy msg msg blen 1 i32.sub i32.store offset=4 end
 			draw
-			r msg bwidth tmove
+			r msg bwidth vmove
 		end
 		1 =inread
 		-1 key =k
@@ -1848,6 +1882,15 @@ func vimode
 		buf =lastrec
 	end
 	oldr i32.eqz if vsize end
+	fullrows =rows
+	0 =opentop
+	openm if
+		# what's on the screen moves up to make room
+		rows 1 i32.sub 0 vmove
+		10 tput 10 tput
+		2 =rows
+		fullrows 2 i32.sub =opentop
+	end
 	clear
 	olen ranout i32.or if showout end
 	err if err say 0 =err end
@@ -1862,6 +1905,6 @@ func vimode
 		quit if msg bclear end
 		quit i32.eqz wantvi i32.and br_if $l
 	end
-	rows 1 i32.sub 0 tmove
+	rows 1 i32.sub 0 vmove
 	'K' tesc
 end

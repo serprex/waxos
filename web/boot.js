@@ -48,8 +48,11 @@ onmessage = async ({ data: m }) => {
 	} else if (m.line) k.typed(m.line);
 	else if (m.eof) k.typed(null);
 	else if (m.intr) k.interrupt(m.intr);
-	else if (m.size) size = m.size;
-	else if (m.shown) {
+	else if (m.size) {
+		const same = m.size.every((n, i) => n === size[i]);
+		size = m.size;
+		if (!same) k.resized();
+	} else if (m.shown) {
 		waiting -= m.shown;
 		if (waiting <= MOST) k.wrote();
 	}

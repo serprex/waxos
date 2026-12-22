@@ -162,7 +162,7 @@ extern "C" fn kmain(info: u32) -> ! {
 	};
 	let mut argv = alloc::vec!["waxhost"];
 	argv.extend(args.iter().map(|s| s.as_str()));
-	let envp = ["HOME=/", "PATH=/bin", "TERM=vt100", "TMPDIR=/tmp", "LC_ALL=C"];
+	let envp = ["HOME=/", "PATH=/bin", "TERM=vt100", "TMPDIR=/tmp", "LC_ALL=C", "MAIL=/var/mail/root"];
 	let Err(e) = image::run(img, &argv, &envp);
 	kprintln!("waxos: can't run /waxhost: {e}");
 	exit(1)

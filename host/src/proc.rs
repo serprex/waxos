@@ -378,17 +378,20 @@ impl Ctx {
 
 // Signals, with Linux's numbers. In the masks below, signal n is bit n
 pub const NSIG: i32 = 32;
+const HUP: i32 = 1;
 const INT: i32 = 2;
 const QUIT: i32 = 3;
 const KILL: i32 = 9;
+const TERM: i32 = 15;
 const CONT: i32 = 18;
 const STOP: i32 = 19;
 const TSTP: i32 = 20;
 const TTIN: i32 = 21;
+const WINCH: i32 = 28;
 // what each does when it's not caught or ignored: STOP, TSTP, TTIN & TTOU stop the command, CHLD, CONT, URG & WINCH
 // do nothing more, & the rest end it
 const STOPS: u32 = 1 << STOP | 1 << TSTP | 1 << TTIN | 1 << 22;
-const NOTHING: u32 = 1 << 17 | 1 << CONT | 1 << 23 | 1 << 28;
+const NOTHING: u32 = 1 << 17 | 1 << CONT | 1 << 23 | 1 << WINCH;
 
 // What a command's thread waits on, for signals to wake it
 #[derive(Default)]
@@ -773,22 +776,36 @@ pub fn kill(from: &Proc, pid: i32, n: i32) -> bool {
 }
 
 // Has ^C, ^\ & ^Z on the terminal signal the group in front. With none ^C & ^\ go to all commands, & a shell has
-// those it runs in the background ignore them.
+// those it runs in the background ignore them. A change of the terminal's size is a WINCH for the same ones.
+// HUP & TERM for waxhost itself go to all commands first, so an editor can save its text.
 // Called before there are other threads, as they're to leave these signals to the one made here
 pub fn keys() {
 	// SAFETY: set is made by sigemptyset
 	unsafe {
 		let mut set: libc::sigset_t = std::mem::zeroed();
 		libc::sigemptyset(&mut set);
-		libc::sigaddset(&mut set, INT);
-		libc::sigaddset(&mut set, QUIT);
-		libc::sigaddset(&mut set, TSTP);
+		for n in [INT, QUIT, TSTP, WINCH] {
+			libc::sigaddset(&mut set, n);
+		}
+		for n in [HUP, TERM] {
+			// under nohup it stays ignored
+			let mut a: libc::sigaction = std::mem::zeroed();
+			libc::sigaction(n, std::ptr::null(), &mut a);
+			if !waxos() && a.sa_sigaction != libc::SIG_IGN {
+				libc::sigaddset(&mut set, n);
+			}
+		}
 		libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
 		let _ = std::thread::Builder::new().stack_size(64 << 10).spawn(move || {
 			loop {
 				let mut n = 0;
 				if libc::sigwait(&set, &mut n) != 0 {
 					return;
+				}
+				if n == HUP || n == TERM {
+					end_all(n);
+					libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut());
+					libc::raise(n);
 				}
 				let front = FRONT.load(Ordering::Relaxed);
 				if n == TSTP && front == 0 {
@@ -804,6 +821,27 @@ pub fn keys() {
 				}
 			}
 		});
+	}
+}
+
+// Sends n to all commands & gives them 3 seconds to end. The first is last, as waxhost ends with it
+fn end_all(n: i32) {
+	let to: Vec<_> = PROCS.lock().unwrap().values().filter(|p| p.pid != 1).cloned().collect();
+	for p in to {
+		p.signal(n);
+		// one that's stopped has to run to end
+		p.signal(CONT);
+	}
+	let t = std::time::Instant::now();
+	while t.elapsed().as_millis() < 3000 && PROCS.lock().unwrap().keys().any(|p| *p != 1) {
+		std::thread::sleep(std::time::Duration::from_millis(5));
+	}
+	let first = PROCS.lock().unwrap().get(&1).cloned();
+	if let Some(p) = first {
+		p.signal(n);
+		while t.elapsed().as_millis() < 3000 && PROCS.lock().unwrap().contains_key(&1) {
+			std::thread::sleep(std::time::Duration::from_millis(5));
+		}
 	}
 }
 

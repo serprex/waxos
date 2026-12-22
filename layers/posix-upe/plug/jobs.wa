@@ -16,6 +16,35 @@ data j_ttou " (SIGTTOU)\0"
 # the modes the shell found the terminal in, & whether there's one
 reserve SHMODES 24
 global ontty mut i32
+# the modes each job had the terminal in when it stopped, 4 i32s each. The first is the job's number from offset 20, as
+# another job may have its place now
+reserve JMODES 1024
+
+func modesof j:i32 -> i32 JMODES j jobnum 1 i32.sub 4 i32.shl i32.add end
+
+# puts back the shell's modes. A job that was in front & has just stopped keeps its own till fg
+func ourmodes
+	local n:i32 j:i32 q:i32 at:i32
+	ontty i32.eqz if return end
+	# the one that stopped last
+	for $n n NJOBS do
+		n jobslot =j
+		j i32.load i32.eqz j i32.load offset=8 2 i32.ne i32.or j i32.load offset=24 i32.eqz i32.or br_if $n
+		j i32.load offset=20 at i32.gt_s if j i32.load offset=20 =at j =q end
+	end
+	q if q keepmodes end
+	tin SHMODES i32.load SHMODES i32.load offset=4 SHMODES i32.load offset=8 ttyset drop
+end
+
+func keepmodes j:i32
+	local m:i32
+	j modesof =m
+	m i32.load j i32.load offset=20 i32.eq if return end
+	T_NOW 0 24 memory.fill
+	tin T_NOW ttyget if return end
+	m j i32.load offset=20 i32.store
+	m 4 i32.add T_NOW 12 memory.copy
+end
 
 # the current job, or with skip that one the previous: the last that stopped, else the last that started
 func curjob skip:i32 -> i32
@@ -199,10 +228,14 @@ func argjob i:i32 ended:i32 -> i32
 	j
 end
 
-func goon j:i32
-	local g:i32
+# lets j run on, in front or not
+func goon j:i32 front_:i32
+	local g:i32 m:i32
 	j i32.load offset=4 =g
 	j i32.load offset=8 2 i32.eq if
+		j modesof =m
+		front_ m i32.load j i32.load offset=20 i32.eq i32.and if tin m i32.load offset=4 m i32.load offset=8 m i32.load offset=12 ttyset drop end
+		m 0 i32.store
 		j 0 i32.store offset=8
 		j 0 i32.store offset=24
 		g if -> i32 0 g i32.sub else j i32.load end SIGCONT sendsig drop
@@ -222,13 +255,13 @@ func dofg -> i32
 	out newline
 	j i32.load offset=4 =g
 	g if g front end
-	j goon
+	j 1 goon
 	j 0 waitjob =st
 	g if
 		infront
 		j i32.load 0 i32.ne st 128 SIGINT i32.add i32.eq i32.or if err newline end
 	end
-	ontty if tin SHMODES i32.load SHMODES i32.load offset=4 SHMODES i32.load offset=8 ttyset drop end
+	ourmodes
 	st
 end
 
@@ -239,7 +272,7 @@ func dobg -> i32
 	loop $l
 		i 0 argjob :=j
 		if
-			j goon
+			j 0 goon
 			out '[' putch out j jobnum putnum out ']' putch out ' ' putch
 			out j J_TEXT i32.add puts
 			out newline

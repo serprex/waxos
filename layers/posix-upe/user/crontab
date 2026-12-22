@@ -1,0 +1,42 @@
+#!/bin/sh
+# crontab [file]: runs the commands in file, or stdin, at the times it gives, in place of those from before
+# crontab -e: edits them, with $EDITOR or vi. -l lists them, & -r takes them away
+# A line is: minute 0-59, hour 0-23, day 1-31, month 1-12, weekday 0-6 from Sunday, command. Each time is *, or numbers &
+# ranges like 1-5 with commas. When both a day & a weekday are given, either will do. Times are UTC.
+# A % in the command ends it & starts its stdin, where each other % is a new line. \% is a %.
+# What a command writes comes as mail, see mailx. They're in /var/spool/cron/root, which is gone when waxos stops.
+# lib/cron.awk runs them: it starts here & ends once there are none
+say() { echo "crontab: $1" >&2; exit "${2:-1}"; }
+usage() { say 'usage: crontab [file | -e | -l | -r]' 2; }
+how=
+while getopts elr o; do
+	case $o in
+	'?') usage ;;
+	*) [ -z "$how" ] || usage; how=$o ;;
+	esac
+done
+shift $((OPTIND - 1))
+[ $# -le 1 ] || usage
+[ -z "$how" ] || [ $# = 0 ] || usage
+lib=${WAXLIB:-${WAXBIN:+$WAXBIN/../lib}}
+lib=${lib:-/lib}
+dir=${WAXBIN:+$WAXBIN/..}/var/spool/cron
+tab=$dir/root
+new=${TMPDIR:-/tmp}/crontab.$$
+trap 'rm -f "$new"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+case $how in
+l) [ -f "$tab" ] || say 'there is none'; cat "$tab"; exit ;;
+r) [ -f "$tab" ] || say 'there is none'; rm "$tab"; exit ;;
+e)
+	: >"$new"
+	[ ! -f "$tab" ] || cat "$tab" >"$new" || exit 1
+	${EDITOR:-vi} "$new" || say 'the editor failed, so nothing changed'
+	;;
+*) cat -- "${1:--}" >"$new" || exit 1 ;;
+esac
+awk -v check="$new" -f "$lib/cron.awk" || say 'nothing changed'
+mkdir -p "$dir" && cat "$new" >"$tab" || exit 1
+ps -A -o args | grep -q '^awk.*cron\.awk$' || awk -v tab="$tab" -f "$lib/cron.awk" </dev/null >/dev/null 2>&1 &
+exit 0

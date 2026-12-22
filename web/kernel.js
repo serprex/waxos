@@ -31,8 +31,9 @@ const CONT = 18;
 const STOP = 19;
 const TSTP = 20;
 const TTIN = 21;
+const WINCH = 28;
 const STOPS = (1 << STOP) | (1 << TSTP) | (1 << TTIN) | (1 << 22);
-const NOTHING = (1 << 17) | (1 << CONT) | (1 << 23) | (1 << 28);
+const NOTHING = (1 << 17) | (1 << CONT) | (1 << 23) | (1 << WINCH);
 
 // thrown by a call that has to wait
 const WAIT = Symbol('wait');
@@ -75,7 +76,7 @@ export class Kernel {
 			const i = this.fs.find('/etc/waxos/init');
 			args = i ? text(i.buf.subarray(0, i.size)).split(/\s+/).filter(Boolean) : [];
 		}
-		const env = ['HOME=/', 'PATH=/bin', 'TERM=' + term, 'TMPDIR=/tmp', 'LC_ALL=C'];
+		const env = ['HOME=/', 'PATH=/bin', 'TERM=' + term, 'TMPDIR=/tmp', 'LC_ALL=C', 'MAIL=/var/mail/root'];
 		this.npid = 1;
 		this.front = 0;
 		this.setModes([1, 1, 1]);
@@ -130,6 +131,11 @@ export class Kernel {
 			this.stopAll();
 			this.start([], cwd);
 		}, 500);
+	}
+
+	// The terminal has another size: a WINCH for the group in front, or for all when there's none
+	resized() {
+		for (const p of [...this.procs.values()]) if (!this.front || p.group === this.front) this.signal(p, WINCH);
 	}
 
 	stopAll() {

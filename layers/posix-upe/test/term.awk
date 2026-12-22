@@ -42,7 +42,7 @@ function type(s,   o, i, c) {
 		else if (c == "e") o = o "\033"
 		else if (c == "t") o = o "\t"
 		else if (c == "c") {
-			o = o sprintf("%c", index("ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_", substr(s, 1, 1)))
+			o = o sprintf("%c", substr(s, 1, 1) == "?" ? 127 : index("ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_", substr(s, 1, 1)))
 			s = substr(s, 2)
 		} else o = o c
 	}

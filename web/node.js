@@ -54,6 +54,7 @@ if (isMainThread) {
 	if (process.stdin.isTTY) {
 		process.on('SIGINT', () => k.interrupt(2));
 		process.on('SIGTSTP', () => k.interrupt(20));
+		process.stdout.on('resize', () => k.resized());
 	}
 	k.boot(new Uint8Array(tar));
 	// args are strings with a char for each byte

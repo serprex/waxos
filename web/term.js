@@ -35,6 +35,11 @@ export class Term {
 	size(rows, cols) {
 		this.rows = Math.max(rows, 2);
 		this.cols = Math.max(cols, 8);
+		if (!this.grid) return;
+		// what fits stays till the program draws it again
+		this.grid = Array.from({ length: this.rows }, (_, i) => Array.from({ length: this.cols }, (_, k) => this.grid[i]?.[k] ?? blank()));
+		this.r = Math.min(this.r, this.rows - 1);
+		this.c = Math.min(this.c, this.cols - 1);
 	}
 
 	// a program changed the modes. When it no longer takes keys, what it drew stays as plain lines

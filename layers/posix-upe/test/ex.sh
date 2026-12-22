@@ -64,3 +64,5 @@ ok 0 '1 c\n' sh -c 'printf "1s/c/1 c/\np\n" >s; printf "so s\nq!\n" | ex -s h'
 ok 0 '"new" new file\n"new" 1 lines, 2 characters\n' sh -c 'printf "a\nx\n.\nw\nq\n" | ex new'
 ok 0 'saved\n' sh -c 'printf "a\nsaved\n.\npre\nq!\n" | TMPDIR=. EXINIT= ex -s lost; printf "p\nq!\n" | ex -s -r lost'
 bad 1 '' vi g </dev/null
+# preserve says so by mail
+ok 0 'Subject: lost2 was saved\nTo get it back: ex -r lost2\n' sh -c 'export MAIL=$PWD/lostmail; printf "set directory=.\na\nsaved\n.\npre\nq!\n" | EXINIT= ex -s lost2; grep "^Subj\|^To get" lostmail'
