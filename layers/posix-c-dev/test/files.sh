@@ -105,11 +105,6 @@ int main(void) {
 	T(in && fgets(b, 300, in) && !strcmp(b + strlen(b) - 3, "/d\n") && !stat("x", &s));
 	posix_spawn_file_actions_addchdir(&fa, "nosuch");
 	T(posix_spawnp(&p, "sh", &fa, NULL, (char *[]){ "sh", NULL }, environ) == ENOENT && !stat("x", &s));
-	posix_spawnattr_t a;
-	sigset_t m;
-	sigfillset(&m);
-	posix_spawnattr_init(&a);
-	T(!posix_spawnattr_setsigmask(&a, &m) && !posix_spawnattr_setflags(&a, POSIX_SPAWN_SETSIGMASK) && posix_spawnp(&p, "sh", NULL, &a, (char *[]){ "sh", NULL }, environ) == ENOTSUP);
 
 	// a file isn't a terminal
 	struct termios t;

@@ -496,11 +496,12 @@ int system(const char *cmd) {
 	struct sigaction no = { .sa_handler = SIG_IGN }, in, quit;
 	sigset_t chld = 1ull << SIGCHLD, mask;
 	sh[2] = (char *)cmd;
-	int e = posix_spawnp(&pid, "sh", NULL, NULL, sh, environ);
-	if (e) return 127 << 8;
+	sigprocmask(SIG_BLOCK, &chld, &mask);
+	posix_spawnattr_t a = { .flags = POSIX_SPAWN_SETSIGMASK, .mask = mask };
+	int e = posix_spawnp(&pid, "sh", NULL, &a, sh, environ);
+	if (e) { sigprocmask(SIG_SETMASK, &mask, NULL); return 127 << 8; }
 	sigaction(SIGINT, &no, &in);
 	sigaction(SIGQUIT, &no, &quit);
-	sigprocmask(SIG_BLOCK, &chld, &mask);
 	while (waitpid(pid, &st, 0) < 0) if (errno != EINTR) { err = errno; break; }
 	sigaction(SIGINT, &in, NULL);
 	sigaction(SIGQUIT, &quit, NULL);

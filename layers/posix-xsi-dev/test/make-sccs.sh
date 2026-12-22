@@ -32,6 +32,7 @@ printf '#!/bin/sh\necho hi\n' >hi.sh
 ok 0 '' sh -c 'admin -ihi.sh s.hi.sh 2>/dev/null; rm hi.sh; make -s -f mk hi 2>/dev/null'
 ok 0 'hi\n' ./hi
 # a makefile, & PROJECTDIR
+rm -rf x
 printf 'x:\n\t@echo from sccs\n' >makefile
 ok 0 'from sccs\n' sh -c 'admin -imakefile s.makefile 2>/dev/null; rm makefile; make 2>/dev/null | tail -n 1'
 rm -f makefile s.makefile src.txt

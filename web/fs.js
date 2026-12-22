@@ -1,9 +1,12 @@
 // A file system in memory, as kernel/src/fs.rs has it. Filled from a ustar archive; nothing is saved.
 // Names & paths are strings with one char for each byte. Errors are thrown as WASI errno numbers
 
+export const EACCES = 2;
+export const EAGAIN = 6;
 export const EBADF = 8;
 export const EBUSY = 10;
 export const ECHILD = 12;
+export const EDEADLK = 16;
 export const EEXIST = 20;
 export const EFAULT = 21;
 export const EFBIG = 22;
@@ -17,6 +20,7 @@ export const ENOSPC = 51;
 export const ENOTDIR = 54;
 export const ENOTEMPTY = 55;
 export const ENOTSUP = 58;
+export const ENXIO = 60;
 export const EPERM = 63;
 export const EPIPE = 64;
 export const ERANGE = 68;
@@ -147,6 +151,17 @@ export class Fs {
 		} catch {
 			return null;
 		}
+	}
+
+	// Where dir i is now
+	pathOf(i) {
+		let s = '';
+		for (; i !== this.root; i = i.parent) {
+			// one that was removed has no name
+			if (i.nlink === 0) throw ENOENT;
+			for (const [name, c] of i.parent.val) if (c === i) s = '/' + name + s;
+		}
+		return s || '/';
 	}
 
 	isDir(path) {

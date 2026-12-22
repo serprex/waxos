@@ -144,7 +144,8 @@ function run({ module, wasm, args, env, pid, exec }) {
 		Atomics.store(ctl, 0, 0);
 		const [u, s] = times();
 		post({ op, args, cpu: u + s });
-		Atomics.wait(ctl, 0, 0);
+		// the notify of the last call can come late & wake this one, so look whether it was answered
+		while (!Atomics.load(ctl, 0)) Atomics.wait(ctl, 0, 0);
 		const d = performance.now() - t;
 		if (ctl[3]) idle += d;
 		else sys += d;
@@ -339,10 +340,12 @@ function run({ module, wasm, args, env, pid, exec }) {
 			// all rights
 			const b = new Uint8Array(24).fill(255, 8);
 			b[0] = val[0];
+			call('flags', fd);
+			b[2] = val[0];
 			put(p, b);
 			return 0;
 		},
-		fd_fdstat_set_flags: () => 0,
+		fd_fdstat_set_flags: (fd, flags) => call('setflags', fd, flags),
 		fd_filestat_get: (fd, p) => blob(p, 'fdfilestat', fd),
 		path_filestat_get: (d, flags, p, n, res) => blob(res, 'filestat', d, str(p, n), (flags & 1) !== 0),
 		fd_prestat_get: (fd, p) => {
@@ -358,9 +361,9 @@ function run({ module, wasm, args, env, pid, exec }) {
 			if (!e) put(p, result().subarray(0, n));
 			return e || (ctl[2] ? 0 : EBADF);
 		},
-		// rights: 2 read, 64 write. fdflags 1 is append
+		// rights: 2 read, 64 write. fdflags 1 is append, & 4 is for a fifo not to wait
 		path_open: (d, _df, p, n, of, rights, _ri, ff, res) =>
-			num32(res, 'open', d, str(p, n), of, (rights & 2n) !== 0n, (rights & 64n) !== 0n, (ff & 1) !== 0),
+			num32(res, 'open', d, str(p, n), of, (rights & 2n) !== 0n, (rights & 64n) !== 0n, (ff & 1) !== 0, (ff & 4) !== 0),
 		fd_readdir: (fd, buf, len, cookie, res) => sized(buf, res, 'readdir', fd, len >>> 0, Number(cookie)),
 		path_create_directory: (d, p, n) => call('mkdir', d, str(p, n)),
 		path_unlink_file: (d, p, n) => call('remove', d, str(p, n), false),
@@ -404,7 +407,11 @@ function run({ module, wasm, args, env, pid, exec }) {
 			status = val[0];
 			trap();
 		},
-		wait: (id, how, res) => blob(res, 'wait', id, how),
+		wait: (id, how, res) => {
+			const e = call('wait', id, how);
+			if (!e) put(res, result().subarray(0, how & 4 ? 12 : 8));
+			return e;
+		},
 		poll: (subs, events, n, res) => poll(subs, events, n, res, true),
 		times: (res) => {
 			const e = call('kids');
@@ -416,6 +423,7 @@ function run({ module, wasm, args, env, pid, exec }) {
 		textfd: (p, n, res) => num32(res, 'textfd', get(p, n)),
 		chdir: (p, n) => call('chdir', str(p, n)),
 		getcwd: (p, n, res) => sized(p, res, 'getcwd', n),
+		fdpath: (fd, p, n, res) => sized(p, res, 'fdpath', fd, n >>> 0),
 		getpid: () => pid,
 		getppid: () => (call('getppid'), val[0]),
 		kill: (id, n) => call('kill', id, n),
@@ -423,10 +431,25 @@ function run({ module, wasm, args, env, pid, exec }) {
 		front: (g) => {
 			call('front', g);
 		},
+		pgrp: (id, res) => blob(res, 'pgrp', id),
+		setpgid: (id, g) => call('setpgid', id, g),
+		setsid: () => call('setsid'),
+		ttymay: (fd) => call('ttymay', fd),
+		ttysize: (fd, rows, cols) => call('ttysize', fd, rows, cols),
 		ttyget: (fd, res) => blob(res, 'ttyget', fd),
-		ttyset: (fd, lines, echo, sigs) => call('ttyset', fd, +(lines !== 0), +(echo !== 0), +(sigs !== 0)),
+		ttyset: (fd, p) => call('ttyset', fd, get(p, 36)),
 		signal: (n, how) => (call('signal', n, how), val[0]),
 		sigtake: () => (Atomics.load(sig, 0) ? (call('sigtake'), val[0]) : 0),
+		sigfrom: (n, res) => blob(res, 'sigfrom', n),
+		hold: (mask, kids) => (call('hold', mask, kids !== 0), val[0]),
+		timer: (id, n, at, every, res) => {
+			// from now on, as clock 1 is this worker's own
+			const left = at > 0n ? Math.max(Number(at) / 1e6 - clock(1), 1e-6) : at ? null : 0;
+			const e = call('timer', id, n, left, Number(every) / 1e6);
+			if (e) return e;
+			for (const [i, v] of [...new Float64Array(result().slice().buffer)].entries()) put64(res + 8 * i, Math.round(v * 1e6));
+			return 0;
+		},
 		title: (p, n) => {
 			call('title', words(p, n));
 		},
@@ -505,6 +528,20 @@ function run({ module, wasm, args, env, pid, exec }) {
 		fstat: (fd, res) => blob(res, 'fstat', fd),
 		chmod: (p, n, mode) => call('chmod', str(p, n), mode),
 		chown: (p, n, uid, gid, follow) => call('chown', str(p, n), uid, gid, follow !== 0),
+		fdchmod: (fd, mode) => call('fdchmod', fd, mode),
+		fdchown: (fd, uid, gid) => call('fdchown', fd, uid, gid),
+		lock: (fd, how, p) => {
+			const v = new DataView(get(p, 24).buffer);
+			const e = call('lock', fd, how, v.getInt32(0, true), Number(v.getBigUint64(8, true)), Number(v.getBigUint64(16, true)));
+			if (e || how & 3) return e;
+			const [what, id, from, n] = new Float64Array(result().slice().buffer);
+			put32(p, what);
+			if (what === 2) return 0;
+			put32(p + 4, id);
+			put64(p + 8, from);
+			put64(p + 16, n);
+			return 0;
+		},
 		umask: (mask) => (call('umask', mask), val[0]),
 		mkfifo: (p, n, mode) => call('mknod', str(p, n), (mode & 0o7777) | 0o010000, 0),
 		mknod: (p, n, mode, rdev) => call('mknod', str(p, n), mode, Number(rdev)),

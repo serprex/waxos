@@ -1,7 +1,6 @@
 // Signals. The host keeps those we catch until they're asked for, so handlers run when a call that can wait ends,
-// or one from here. A loop that makes no such calls sees its handler late. The host doesn't say who sent one:
-// si_pid is only there for those we send ourselves.
-// The mask is only known here, so a program started by exec or spawn has an empty one.
+// or one from here. A loop that makes no such calls sees its handler late.
+// The host has the mask too, for programs we start, but we catch those that are held, so they can be waited for.
 // setjmp's side is in the compiler, see gen.c
 #include "wax.h"
 #include <signal.h>
@@ -17,8 +16,12 @@ enum { NSIG = 32 };
 #define NEVER (BIT(SIGKILL) | BIT(SIGSTOP)) // can't be caught or held
 static struct sigaction acts[NSIG];
 static sigset_t mask, pending;
-static unsigned mine, known;        // pending ones we sent ourselves, & those we asked the host about
-static unsigned char told[NSIG];    // what the host does with each: 0 the default, 1 nothing, 2 keeps it for us
+typedef struct { int pid, code, status, over; } Why; // as sigfrom in host/src/wasi.rs
+static Why why[NSIG];
+static unsigned known;              // those we asked the host about
+static unsigned char told[NSIG];    // what the host does with each: signal's how in host/src/wasi.rs
+int __over[TIMERS];
+union sigval __sigval[TIMERS];
 static unsigned ran;                // counts the handlers that ran
 
 static int bad(int s) {
@@ -29,27 +32,56 @@ static int bad(int s) {
 
 // Gets those the host kept
 static void pull(void) {
-	for (int s; (s = __wax_sigtake()); ) { pending |= BIT(s); mine &= ~(1u << s); }
+	for (int s; (s = __wax_sigtake()); ) {
+		Why y, *w = &why[s];
+		__wax_sigfrom(s, &y.pid);
+		if (!(pending & BIT(s))) *w = y;
+		else if (y.code == SI_TIMER && w->code == SI_TIMER && w->status == y.status) w->over += y.over + 1;
+		pending |= BIT(s);
+	}
+}
+// s is no longer pending, but handled
+static void take(int s) {
+	pending &= ~BIT(s);
+	if (why[s].code == SI_TIMER) __over[why[s].status] = why[s].over;
 }
 static int came(int e, int again);
+static void begin(void);
 static void tell(int s) {
+	begin();
 	if (NEVER & BIT(s)) return;
 	if (!(known & 1u << s)) {
 		// a program can be started with some ignored. Asking changes it, so that's put back
 		known |= 1u << s;
 		told[s] = __wax_signal(s, 2);
-		if (told[s] != 2) __wax_signal(s, told[s]);
+		if (told[s] < 2) __wax_signal(s, told[s]);
 		if (told[s] == 1) acts[s].sa_handler = SIG_IGN;
 	}
 	int how = acts[s].sa_handler == SIG_IGN ? 1 : acts[s].sa_handler != SIG_DFL || mask & BIT(s) ? 2 : 0;
 	if (how == 2) __came = came;
+	if (how == 2 && s == SIGCHLD && acts[s].sa_flags & SA_NOCLDSTOP) how = 3;
 	if (how != told[s]) __wax_signal(s, told[s] = how);
+}
+
+// Takes over those that were held when we started
+static void begin(void) {
+	static int begun;
+	if (begun) return;
+	begun = 1;
+	unsigned m = mask = (unsigned)__wax_hold(-1, 0);
+	for (int s = 1; s < NSIG; s++) if (m >> s & 1) tell(s);
+	__wax_hold(m, 0);
+}
+static siginfo_t info(int s) {
+	siginfo_t i = { .si_signo = s, .si_code = why[s].code, .si_pid = why[s].pid };
+	if (i.si_code == SI_TIMER) i.si_value = __sigval[why[s].status];
+	else if (s == SIGCHLD) i.si_status = why[s].status;
+	return i;
 }
 
 // Gives 0 when no handler ran, 1 when one did, & 2 when it isn't one to go on waiting after
 static int deliver(int s) {
 	struct sigaction a = acts[s];
-	int own = mine >> s & 1;
 	if (a.sa_handler == SIG_IGN) return 0;
 	if (a.sa_handler == SIG_DFL) {
 		// the host has the default, which may end or stop us
@@ -62,7 +94,7 @@ static int deliver(int s) {
 	sigprocmask(SIG_BLOCK, &held, NULL);
 	ran++;
 	if (a.sa_flags & SA_SIGINFO) {
-		siginfo_t i = { .si_signo = s, .si_code = SI_USER, .si_pid = own ? getpid() : 0 };
+		siginfo_t i = info(s);
 		a.sa_sigaction(s, &i, NULL);
 	} else a.sa_handler(s);
 	sigprocmask(SIG_SETMASK, &was, NULL);
@@ -70,10 +102,11 @@ static int deliver(int s) {
 }
 static int check(void) {
 	int r = 0;
+	begin();
 	pull();
 	for (int s = 1; s < NSIG; s++) {
 		if (!(pending & ~mask & BIT(s))) continue;
-		pending &= ~BIT(s);
+		take(s);
 		int k = deliver(s);
 		if (k > r) r = k;
 	}
@@ -83,14 +116,15 @@ static int check(void) {
 // when they all have SA_RESTART
 static int came(int e, int again) {
 	int r = check();
+	for (int s = 1; again < 0 && s < NSIG; s++) if (pending & BIT(s)) { pending &= ~BIT(s); __wax_kill(getpid(), s); }
 	return e == EINTR && (!r || (again && r == 1));
 }
 
 int raise(int s) {
 	if (bad(s)) return -1;
 	tell(s);
+	if (!(pending & BIT(s))) why[s] = (Why){ getpid() };
 	pending |= BIT(s);
-	mine |= 1u << s;
 	check();
 	return 0;
 }
@@ -126,6 +160,7 @@ int sigaddset(sigset_t *m, int s) { if (bad(s)) return -1; *m |= BIT(s); return 
 int sigdelset(sigset_t *m, int s) { if (bad(s)) return -1; *m &= ~BIT(s); return 0; }
 int sigismember(const sigset_t *m, int s) { return bad(s) ? -1 : (int)(*m >> s & 1); }
 int sigprocmask(int how, const sigset_t *restrict m, sigset_t *restrict old) {
+	begin();
 	sigset_t was = mask, new = mask;
 	if (m) {
 		if (how == SIG_BLOCK) new |= *m;
@@ -136,6 +171,7 @@ int sigprocmask(int how, const sigset_t *restrict m, sigset_t *restrict old) {
 		pull();
 		mask = new & ~NEVER;
 		for (int s = 1; s < NSIG; s++) if ((was ^ mask) & BIT(s)) tell(s);
+		if (was != mask) __wax_hold((unsigned)mask, 0);
 		check();
 	}
 	if (old) *old = was;
@@ -176,8 +212,8 @@ int sigtimedwait(const sigset_t *restrict set, siginfo_t *restrict i, const stru
 		pull();
 		for (int s = 1; s < NSIG; s++) {
 			if (!(pending & *set & BIT(s))) continue;
-			pending &= ~BIT(s);
-			if (i) *i = (siginfo_t){ .si_signo = s, .si_code = SI_USER, .si_pid = mine >> s & 1 ? getpid() : 0 };
+			take(s);
+			if (i) *i = info(s);
 			return s;
 		}
 		unsigned was = ran;

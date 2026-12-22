@@ -15,6 +15,9 @@ let running = false;
 const screen = new Term();
 // the terminal's modes: whole lines, echo & signals
 let modes = [1, 1, 1];
+// its characters by number, 0 for one that's off, & their places. They're in the order of ttyget in wasi.rs
+let chars = [4, 0, 127, 3, 21, 1, 28, 17, 19, 26, 0];
+const [EOF, EOL, ERASE, INTR, KILL, QUIT, SUSP] = [0, 1, 2, 3, 4, 6, 9];
 
 // Adds text to the output & draws what changed
 function show(s) {
@@ -42,9 +45,10 @@ function show(s) {
 	if (end) term.scrollTop = term.scrollHeight;
 }
 
-function setModes(m) {
+function setModes(m, c) {
 	flush();
 	modes = m;
+	chars = c;
 	// the editable span stays, to have the focus & a phone's keyboard, but the cursor is drawn
 	if (!m[0]) set('');
 	input.classList.toggle('raw', !m[0]);
@@ -157,44 +161,63 @@ const KEYS = {
 	Enter: '\n', Backspace: '\x7f', Tab: '\t', Escape: '\x1b', ArrowUp: '\x1b[A', ArrowDown: '\x1b[B', ArrowRight: '\x1b[C', ArrowLeft: '\x1b[D',
 	Home: '\x1b[H', End: '\x1b[F', Insert: '\x1b[2~', Delete: '\x1b[3~', PageUp: '\x1b[5~', PageDown: '\x1b[6~',
 };
-// the keys that send a signal, when the modes say so
-const SIGNALS = { '\x03': 2, '\x1c': 3, '\x1a': 20 };
+// what key e sends with ctrl, if anything
+function ctrl(e) {
+	if (!e.ctrlKey || e.altKey || e.metaKey) return '';
+	if (e.shiftKey ? !/^[\^_]$/.test(e.key) : !/^[a-z[\]\\^_]$/i.test(e.key)) return '';
+	return String.fromCharCode(e.key.toUpperCase().charCodeAt(0) & 31);
+}
+
+// whether s, what a key sends, is the character at place i
+const is = (s, i) => !!chars[i] && s === String.fromCharCode(chars[i]);
+
+// the signal s is for, when the modes say so, or 0
+const signalOf = (s) => (modes[2] ? (is(s, INTR) && 2) || (is(s, QUIT) && 3) || (is(s, SUSP) && 20) || 0 : 0);
+
+// what a key sends that isn't text
+const typed = (e) => KEYS[e.key] ?? ctrl(e);
+// the same, but text too
+const byte = (e) => typed(e) || (e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey ? e.key : '');
 
 // a key for a program that takes each
 function rawKey(e) {
-	let s = KEYS[e.key];
-	if (e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && /^[a-z[\]\\]$/i.test(e.key)) {
-		// with text selected, ^C is copy
-		if (e.key === 'c' && !getSelection().isCollapsed) return;
-		s = String.fromCharCode(e.key.toUpperCase().charCodeAt(0) & 31);
-	} else if (e.ctrlKey && (e.key === '^' || e.key === '_')) s = String.fromCharCode(e.key.charCodeAt(0) & 31);
-	if (!s) return;
+	const n = signalOf(byte(e));
+	const s = typed(e);
+	// with text selected, ^C is copy
+	if ((!s && !n) || (s === '\x03' && !getSelection().isCollapsed)) return;
 	e.preventDefault();
-	if (modes[2] && SIGNALS[s]) {
-		if (running) kernel.postMessage({ intr: SIGNALS[s] });
-	} else keys(s);
+	if (!n) keys(s);
+	else if (running) kernel.postMessage({ intr: n });
 }
+
+// how a control character looks
+const caret = (s) => (s < ' ' || s === '\x7f' ? '^' + String.fromCharCode(s.charCodeAt(0) ^ 64) : s);
 
 input.addEventListener('keydown', (e) => {
 	if (e.isComposing) return;
 	if (!modes[0]) return rawKey(e);
 	const many = input.textContent.includes('\n');
-	if (e.ctrlKey && !e.altKey && !e.metaKey) {
-		const k = e.key.toLowerCase();
-		// with text selected, ^C is copy
-		if ((k === 'c' && !e.shiftKey && getSelection().isCollapsed) || (k === 'z' && !input.textContent) || k === '\\') {
-			show(`${input.textContent}^${k.toUpperCase()}\n`);
-			set('');
-			at = history.length;
-			if (running) kernel.postMessage({ intr: { c: 2, z: 20, '\\': 3 }[k] });
-		} else if (k === 'd') {
-			if (!input.textContent && running) kernel.postMessage({ eof: true });
-		} else if (k === 'l') {
-			// keeps the line with the prompt
-			out.data = '';
-		} else if (k === 'u') set('');
-		else return;
-	} else if (e.key === 'ArrowUp' && !many) {
+	const s = byte(e);
+	const n = signalOf(s);
+	// with text selected, ^C is copy. With text typed, ^Z is undo
+	if (n && (s !== '\x03' || getSelection().isCollapsed) && (s !== '\x1a' || !input.textContent)) {
+		show(`${input.textContent}${caret(s)}\n`);
+		set('');
+		at = history.length;
+		if (running) kernel.postMessage({ intr: n });
+	} else if (n) return;
+	else if (is(s, EOF)) {
+		if (!input.textContent && running) kernel.postMessage({ eof: true });
+	} else if (is(s, KILL)) set('');
+	else if (is(s, EOL)) {
+		const line = input.textContent + s;
+		set('');
+		show(line.slice(0, -1) + caret(s));
+		if (running) kernel.postMessage({ line: new TextEncoder().encode(line) });
+	} else if (is(s, ERASE) && e.key !== 'Backspace') set([...input.textContent].slice(0, -1).join(''));
+	// keeps the line with the prompt
+	else if (s === '\x0c') out.data = '';
+	else if (e.key === 'ArrowUp' && !many) {
 		if (!at) return;
 		if (at === history.length) draft = input.textContent;
 		set(history[--at]);
@@ -266,7 +289,7 @@ async function main() {
 		if (m.out) {
 			queue.push(m.out);
 			timer ||= setTimeout(flush, 16);
-		} else if (m.modes) setModes(m.modes);
+		} else if (m.modes) setModes(m.modes, m.chars);
 		else if (m.exit !== undefined) {
 			setModes([1, 1, 1]);
 			running = false;

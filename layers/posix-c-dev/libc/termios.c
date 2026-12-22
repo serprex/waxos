@@ -1,36 +1,51 @@
-// The terminal. The host only has ICANON, ECHO & ISIG: IEXTEN & IXON go with the first, & all else stays as it is.
+// The terminal. The host has ICANON, ECHO, ISIG, TOSTOP & c_cc: IEXTEN & IXON go with the first, & all else stays as it is.
 // tcsetattr leaves out what can't change, as POSIX has it, so tcgetattr tells what was done
 #include "wax.h"
 #include <poll.h>
+#include <string.h>
 #include <termios.h>
 #include <unistd.h>
 
 #define FD(h, fd) int h = __fd(fd); if (h < 0) { errno = EBADF; return -1; }
 
+// as ttyget in host/src/wasi.rs has it
+typedef struct { int lines, echo, sigs, rows, cols, tostop; cc_t cc[NCCS + 1]; } Modes;
+
 int tcgetattr(int fd, struct termios *t) {
 	FD(h, fd);
-	int m[5];
-	if (__ret(__wax_ttyget(h, m))) return -1;
+	Modes m;
+	if (__ret(__wax_ttyget(h, &m))) return -1;
 	*t = (struct termios){
-		ICRNL | (m[0] ? IXON : 0), OPOST, CS8 | CREAD | HUPCL,
-		(m[0] ? ICANON | IEXTEN | ECHOE | ECHOK : 0) | (m[1] ? ECHO : 0) | (m[2] ? ISIG : 0),
-		{ [VEOF] = 4, [VERASE] = 127, [VINTR] = 3, [VKILL] = 21, [VMIN] = 1, [VQUIT] = 28, [VSTART] = 17, [VSTOP] = 19, [VSUSP] = 26 },
-		B38400, B38400
+		ICRNL | (m.lines ? IXON : 0), OPOST, CS8 | CREAD | HUPCL,
+		(m.lines ? ICANON | IEXTEN | ECHOE | ECHOK : 0) | (m.echo ? ECHO : 0) | (m.sigs ? ISIG : 0) | (m.tostop ? TOSTOP : 0),
+		{ 0 }, B38400, B38400
 	};
+	memcpy(t->c_cc, m.cc, NCCS);
 	return 0;
 }
 int tcsetattr(int fd, int when, const struct termios *t) {
 	FD(h, fd);
 	if (when != TCSANOW && when != TCSADRAIN && when != TCSAFLUSH) { errno = EINVAL; return -1; }
 	if (when == TCSAFLUSH && tcflush(fd, TCIFLUSH)) return -1;
-	return __ret(__wax_ttyset(h, (t->c_lflag & ICANON) != 0, (t->c_lflag & ECHO) != 0, (t->c_lflag & ISIG) != 0));
+	int e, l = t->c_lflag;
+	Modes m = { l & ICANON, l & ECHO, l & ISIG, 0, 0, l & TOSTOP };
+	memcpy(m.cc, t->c_cc, NCCS);
+	WAIT(e, 1, __wax_ttyset(h, &m));
+	return __ret(e);
 }
 int tcgetwinsize(int fd, struct winsize *w) {
 	FD(h, fd);
-	int m[5];
-	if (__ret(__wax_ttyget(h, m))) return -1;
-	*w = (struct winsize){ m[3], m[4] };
+	Modes m;
+	if (__ret(__wax_ttyget(h, &m))) return -1;
+	*w = (struct winsize){ m.rows, m.cols };
 	return 0;
+}
+
+int tcsetwinsize(int fd, const struct winsize *w) {
+	FD(h, fd);
+	int e;
+	WAIT(e, 1, __wax_ttysize(h, w->ws_row, w->ws_col));
+	return __ret(e);
 }
 
 // What's written goes out at once
@@ -38,20 +53,36 @@ static int none(int fd, int ok) {
 	if (!isatty(fd)) return -1;
 	return __ret(ok ? 0 : EINVAL);
 }
-int tcdrain(int fd) { return none(fd, 1); }
-int tcsendbreak(int fd, int n) { (void)n; return none(fd, 1); }
-int tcflow(int fd, int how) { return none(fd, how >= TCOOFF && how <= TCION); }
+// The same for those that stop us when we aren't in front, by TTOU
+static int may(int fd, int ok) {
+	int e;
+	if (none(fd, ok)) return -1;
+	WAIT(e, 1, __wax_ttymay(__fd(fd)));
+	return __ret(e);
+}
+int tcdrain(int fd) { return may(fd, 1); }
+int tcsendbreak(int fd, int n) { (void)n; return may(fd, 1); }
+int tcflow(int fd, int how) { return may(fd, how >= TCOOFF && how <= TCION); }
 int tcflush(int fd, int which) {
-	if (none(fd, which >= TCIFLUSH && which <= TCIOFLUSH)) return -1;
+	if (may(fd, which >= TCIFLUSH && which <= TCIOFLUSH)) return -1;
 	struct pollfd p = { fd, POLLIN };
 	char b[256];
 	// drops what was typed
 	while (which != TCOFLUSH && poll(&p, 1, 0) == 1 && p.revents & POLLIN && read(fd, b, sizeof b) > 0) ;
 	return 0;
 }
-pid_t tcgetsid(int fd) { return none(fd, 1) ? -1 : getsid(0); }
+// The first session has the terminal. Puts at g our group, session & the group in front
+static int ours(int fd, int *g) {
+	if (none(fd, 1)) return -1;
+	return __ret(__wax_pgrp(0, g) || g[1] != 1 ? ENOTTY : 0);
+}
+pid_t tcgetsid(int fd) { int g[3]; return ours(fd, g) ? -1 : g[1]; }
+// With none in front all may read, so it's as if we were
+pid_t tcgetpgrp(int fd) { int g[3]; return ours(fd, g) ? -1 : g[2] ? g[2] : g[0]; }
 int tcsetpgrp(int fd, pid_t g) {
-	if (none(fd, g > 0)) return -1;
+	int m[3];
+	if (none(fd, g > 0) || ours(fd, m) || may(fd, 1)) return -1;
+	if (g != m[0] && __wax_kill(-g, 0)) return __ret(EPERM);
 	__wax_front(g);
 	return 0;
 }

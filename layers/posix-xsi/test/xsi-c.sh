@@ -226,6 +226,9 @@ static void procs(void) {
 	T(!posix_spawnp(&p, "sleep", NULL, NULL, (char *[]){ "sleep", "9", NULL }, environ));
 	T(!waitid(P_ALL, 0, &i, WEXITED | WNOHANG) && !i.si_pid && !i.si_signo && !kill(p, SIGTERM) && !waitid(P_ALL, 0, &i, WEXITED) && i.si_pid == p);
 	T(getsid(0) > 0 && getsid(getpid()) == getsid(0) && getsid(99999) == -1 && errno == ESRCH);
+	int lk = open("lk", O_RDWR | O_CREAT, 0644), dd = open(".", O_RDONLY);
+	T(!lockf(lk, F_LOCK, 0) && !lockf(lk, F_TLOCK, 5) && !lockf(lk, F_TEST, 0) && !lockf(lk, F_ULOCK, 0) && lockf(lk, 9, 0) == -1 && errno == EINVAL);
+	T(!mknodat(dd, "nod", S_IFIFO | 0600, 0) && !unlink("nod") && !unlink("lk") && !close(lk) && !close(dd));
 	T(killpg(99999, 0) == -1 && errno == ESRCH);
 	struct rusage r;
 	T(!getrusage(RUSAGE_SELF, &r) && r.ru_utime.tv_sec * 1000000 + r.ru_utime.tv_usec > 0 && !getrusage(RUSAGE_CHILDREN, &r) && getrusage(9, &r) == -1 && errno == EINVAL);

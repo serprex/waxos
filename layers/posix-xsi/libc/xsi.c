@@ -1,5 +1,6 @@
 // The small ones: calls to the system, mostly
 #include "../../posix-c-dev/libc/wax.h"
+#include <fcntl.h>
 #include <limits.h>
 #include <signal.h>
 #include <stdlib.h>
@@ -63,6 +64,17 @@ int mknod(const char *p, mode_t m, dev_t d) {
 	// there's no way to make the others
 	errno = EINVAL;
 	return -1;
+}
+int mknodat(int dir, const char *p, mode_t m, dev_t d) {
+	char b[PATH_MAX];
+	return (p = __at(dir, p, b)) ? mknod(p, m, d) : -1;
+}
+int lockf(int fd, int how, off_t n) {
+	struct flock l = { how == F_ULOCK ? F_UNLCK : F_WRLCK, SEEK_CUR, 0, n };
+	if (how < F_ULOCK || how > F_TEST) { errno = EINVAL; return -1; }
+	if (how != F_TEST) return fcntl(fd, how == F_LOCK ? F_SETLKW : F_SETLK, &l);
+	if (fcntl(fd, F_GETLK, &l)) return -1;
+	return __ret(l.l_type == F_UNLCK ? 0 : EAGAIN);
 }
 int killpg(pid_t g, int s) {
 	if (g <= 1) { errno = EINVAL; return -1; }

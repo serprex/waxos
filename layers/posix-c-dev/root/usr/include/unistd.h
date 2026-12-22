@@ -11,11 +11,14 @@
 #define _POSIX_CHOWN_RESTRICTED 1
 #define _POSIX_CPUTIME 202405L
 #define _POSIX_FSYNC 202405L
+#define _POSIX_JOB_CONTROL 1
 #define _POSIX_MONOTONIC_CLOCK 202405L
 #define _POSIX_NO_TRUNC 1
 #define _POSIX_REGEXP 1
 #define _POSIX_SAVED_IDS 1
 #define _POSIX_SHELL 1
+#define _POSIX_SPAWN 202405L
+#define _POSIX_TIMERS 202405L
 #define _POSIX_TIMESTAMP_RESOLUTION 1
 #define _POSIX_VDISABLE 0
 #define _POSIX_V7_ILP32_OFFBIG 1
@@ -202,7 +205,8 @@
 #define _CS_V8_ENV 33
 extern char **environ, *optarg;
 extern int optind, opterr, optopt;
-int access(const char *, int), chdir(const char *), chown(const char *, uid_t, gid_t), lchown(const char *, uid_t, gid_t), close(int), posix_close(int, int);
+int access(const char *, int), faccessat(int, const char *, int, int), chdir(const char *), fchdir(int), chown(const char *, uid_t, gid_t), lchown(const char *, uid_t, gid_t), close(int), posix_close(int, int);
+int fchown(int, uid_t, gid_t), fchownat(int, const char *, uid_t, gid_t, int);
 int dup(int), dup2(int, int), dup3(int, int, int), pipe(int *), pipe2(int *, int);
 int execl(const char *, const char *, ...), execle(const char *, const char *, ...), execlp(const char *, const char *, ...), execv(const char *, char *const *);
 int execve(const char *, char *const *, char *const *), execvp(const char *, char *const *);
@@ -211,20 +215,26 @@ int ftruncate(int, off_t), truncate(const char *, off_t), fsync(int), fdatasync(
 int link(const char *, const char *), rmdir(const char *), symlink(const char *, const char *), unlink(const char *);
 int linkat(int, const char *, int, const char *, int), symlinkat(const char *, int, const char *), unlinkat(int, const char *, int);
 ssize_t readlink(const char *restrict, char *restrict, size_t), readlinkat(int, const char *restrict, char *restrict, size_t);
-pid_t fork(void), getpid(void), getppid(void), getpgid(pid_t), getpgrp(void), getsid(pid_t);
+pid_t fork(void), getpid(void), getppid(void), getpgid(pid_t), getpgrp(void), getsid(pid_t), setsid(void), tcgetpgrp(int);
 uid_t getuid(void), geteuid(void);
 gid_t getgid(void), getegid(void);
-int setuid(uid_t), seteuid(uid_t), setgid(gid_t), setegid(gid_t), getgroups(int, gid_t *);
+int setpgid(pid_t, pid_t), setuid(uid_t), seteuid(uid_t), setgid(gid_t), setegid(gid_t), getgroups(int, gid_t *);
 char *getcwd(char *, size_t), *getlogin(void), *ttyname(int);
 int getlogin_r(char *, size_t), ttyname_r(int, char *, size_t), gethostname(char *, size_t), tcsetpgrp(int, pid_t);
 off_t lseek(int, off_t, int);
 ssize_t read(int, void *, size_t), write(int, const void *, size_t), pread(int, void *, size_t, off_t), pwrite(int, const void *, size_t, off_t);
 int pause(void);
+unsigned alarm(unsigned);
 unsigned sleep(unsigned);
 long sysconf(int), pathconf(const char *, int), fpathconf(int, int);
 size_t confstr(int, char *, size_t);
 int getentropy(void *, size_t);
 #ifdef _XOPEN_SOURCE
+#define F_ULOCK 0
+#define F_LOCK 1
+#define F_TLOCK 2
+#define F_TEST 3
+int lockf(int, int, off_t);
 long gethostid(void);
 int getresuid(uid_t *restrict, uid_t *restrict, uid_t *restrict), getresgid(gid_t *restrict, gid_t *restrict, gid_t *restrict);
 void swab(const void *restrict, void *restrict, ssize_t), sync(void);

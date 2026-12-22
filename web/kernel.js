@@ -5,7 +5,7 @@
 // one that can't be done yet is tried again when what it waits for changes
 import {
 	Fs, now, newPipe, random, bytes, text, DEV, FIFO, CHR, DIR, REG, LNK,
-	EBADF, ECHILD, EEXIST, EINTR, EINVAL, EIO, EISDIR, ENOENT, ENOSPC, ENOTDIR, ENOTSUP, ENOTTY, EPERM, EPIPE, ERANGE, ESPIPE, ESRCH,
+	EACCES, EAGAIN, EBADF, ECHILD, EDEADLK, EEXIST, EINTR, EINVAL, EIO, EISDIR, ENOENT, ENOSPC, ENOTDIR, ENOTSUP, ENOTTY, ENXIO, EPERM, EPIPE, ERANGE, ESPIPE, ESRCH,
 } from './fs.js';
 
 // spawn's fds are less than this
@@ -27,13 +27,29 @@ const IDLE = 3;
 // do nothing if they aren't caught
 const INT = 2;
 const KILL = 9;
+const HUP = 1;
+const CHLD = 17;
 const CONT = 18;
 const STOP = 19;
 const TSTP = 20;
 const TTIN = 21;
+const TTOU = 22;
 const WINCH = 28;
-const STOPS = (1 << STOP) | (1 << TSTP) | (1 << TTIN) | (1 << 22);
-const NOTHING = (1 << 17) | (1 << CONT) | (1 << 23) | (1 << WINCH);
+const STOPS = (1 << STOP) | (1 << TSTP) | (1 << TTIN) | (1 << TTOU);
+const NOTHING = (1 << CHLD) | (1 << CONT) | (1 << 23) | (1 << WINCH);
+
+// Why a signal came, as Why in proc.rs. Codes are Linux's
+const why = (pid = 0, code = 0, status = 0, over = 0) => ({ pid, code, status, over });
+const EXITED = 1;
+const KILLED = 2;
+const STOPPED = 5;
+const CONTINUED = 6;
+const TIMER = -2;
+
+// the terminal's characters at first, in ttyget's order, & where two of them are
+const CHARS = new Uint8Array([4, 0, 127, 3, 21, 1, 28, 17, 19, 26, 0, 0]);
+const MIN = 5;
+const TIME = 10;
 
 // thrown by a call that has to wait
 const WAIT = Symbol('wait');
@@ -46,7 +62,8 @@ export class Kernel {
 	//   full()                      whether the console has too much to show yet. Call wrote() once it hasn't
 	//   want()                      called when a program waits for input
 	//   exit(status)                called when the first process ends
-	//   modes(modes)                called when a program changes the terminal's: [lines, echo, signals], see ttyget in wasi.rs
+	//   modes(modes, chars)         called when a program changes the terminal's: [lines, echo, signals], & its characters,
+	//                               as CHARS has them. See ttyget in wasi.rs
 	//   size()                      the terminal's rows & columns, if it can tell
 	constructor(host) {
 		this.host = host;
@@ -58,8 +75,15 @@ export class Kernel {
 		this.input = [];
 		this.ended = false;
 		this.modes = [1, 1, 1];
+		this.chars = CHARS;
+		// whether only the group in front may write
+		this.tostop = 0;
+		// when a key was last typed
+		this.last = 0;
 		// the process group keys signal, or 0 for all
 		this.front = 0;
+		// the size a program said it has
+		this.size = null;
 		this.ttyWait = new Set();
 		this.outWait = new Set();
 	}
@@ -76,21 +100,23 @@ export class Kernel {
 			const i = this.fs.find('/etc/waxos/init');
 			args = i ? text(i.buf.subarray(0, i.size)).split(/\s+/).filter(Boolean) : [];
 		}
+		const dir = this.fs.lookup(cwd);
 		const env = ['HOME=/', 'PATH=/bin', 'TERM=' + term, 'TMPDIR=/tmp', 'LC_ALL=C', 'MAIL=/var/mail/root'];
 		this.npid = 1;
 		this.front = 0;
-		this.setModes([1, 1, 1]);
-		if (!args.length || !this.command(args[0], cwd)) {
+		this.setModes([1, 1, 1], CHARS, 0);
+		if (!args.length || !this.command(args[0], dir)) {
 			this.host.write(2, bytes(`${args[0] ?? 'waxos'}: not found\n`));
 			this.host.exit(127);
 			return;
 		}
-		this.spawn(null, args, env, cwd, 0o022, [0, 1, 2].map((n) => ({ t: 'con', n, r: !n || !!this.host.tty, w: n > 0 })));
+		this.spawn(null, args, env, dir, 0o022, [0, 1, 2].map((n) => ({ t: 'con', n, r: !n || !!this.host.tty, w: n > 0 })));
 	}
 
 	// Input from the console; null is end of file
 	typed(b) {
 		this.input.push(b ?? new Uint8Array(0));
+		this.last = performance.now();
 		this.wake(this.ttyWait);
 	}
 
@@ -103,12 +129,14 @@ export class Kernel {
 		this.wake(this.outWait);
 	}
 
-	setModes(m) {
+	setModes(m, chars, tostop) {
 		this.modes = m;
-		this.host.modes?.(m);
+		this.chars = chars;
+		this.tostop = tostop;
+		this.host.modes?.(m, chars);
 	}
 
-	// ^C, ^\ or ^Z sends signal n to the group in front. With none ^C goes to all. When the first process doesn't deal with it, that one isn't ended, as there'd
+	// ^C, ^\ or ^Z sends signal n to the group in front. With none ^C goes to all in its session. When the first process doesn't deal with it, that one isn't ended, as there'd
 	// be nothing left. If it then doesn't ask for input soon, it's in a loop, & is started again
 	interrupt(n = INT) {
 		const sh = this.procs.get(1);
@@ -120,12 +148,12 @@ export class Kernel {
 		}
 		if (n !== INT) return;
 		this.input = [];
-		for (const p of [...this.procs.values()]) if (p !== sh || (sh.caught | sh.ignored) & (1 << INT)) this.signal(p, INT);
+		for (const p of [...this.procs.values()]) if (p.session === 1 && (p !== sh || (sh.caught | sh.ignored) & (1 << INT))) this.signal(p, INT);
 		if ((sh.caught | sh.ignored) & (1 << INT)) return;
 		clearTimeout(this.restart);
 		this.restart = setTimeout(() => {
 			if (this.procs.get(1) !== sh || this.ttyWait.has(sh)) return;
-			const cwd = this.fs.isDir(sh.cwd) ? sh.cwd : '/';
+			const cwd = sh.cwd.nlink ? this.fs.pathOf(sh.cwd) : '/';
 			sh.parent = { gone: true };
 			this.stop(sh, 130);
 			this.stopAll();
@@ -135,20 +163,26 @@ export class Kernel {
 
 	// The terminal has another size: a WINCH for the group in front, or for all when there's none
 	resized() {
-		for (const p of [...this.procs.values()]) if (!this.front || p.group === this.front) this.signal(p, WINCH);
+		this.size = null;
+		this.winch();
+	}
+
+	winch() {
+		for (const p of [...this.procs.values()]) if (this.front ? p.group === this.front : p.session === 1) this.signal(p, WINCH);
 	}
 
 	stopAll() {
 		for (const p of [...this.procs.values()]) if (p.pid !== 1) this.stop(p, 130);
 	}
 
-	stop(p, status) {
+	// Ends p: with this status, or by signal sig
+	stop(p, status, sig = 0) {
 		if (p.w) {
 			p.w.kill();
 			// it may have sent more
 			p.w.p = p.w = null;
 		}
-		this.exited(p, status, [0, 0]);
+		this.exited(p, status, [0, 0], sig);
 	}
 
 	worker() {
@@ -227,6 +261,11 @@ export class Kernel {
 
 	// Makes p's call wait until wake(q) for one of the queues qs, or until ms went by
 	wait(p, qs, ms = Infinity) {
+		// a signal that came since its last call
+		if (p.pending & p.caught && !qs.includes(this.outWait)) {
+			this.undo(p);
+			throw EINTR;
+		}
 		p.w.ctl[3] = 1;
 		p.waits = true;
 		p.on = qs;
@@ -236,7 +275,14 @@ export class Kernel {
 		throw WAIT;
 	}
 
+	// p's call ends with EINTR. A fifo that waited for its other end was open already
+	undo(p) {
+		if (p.call.op === 'open' && p.st) this.sys_close(p, p.st.fd);
+	}
+
 	unwait(p) {
+		// the lock it waits for
+		p.want = null;
 		for (const q of p.on) q.delete(p);
 		p.waits = false;
 		p.on = [];
@@ -253,9 +299,9 @@ export class Kernel {
 
 	// ---- processes
 
-	// The program file for a command name, as find in wasi.rs
+	// The program file for a command name, as find in wasi.rs. cwd is the current dir's inode
 	command(name, cwd) {
-		const path = name.includes('/') ? join(cwd, name) : '/bin/' + name;
+		const path = name.includes('/') ? this.from(cwd, name) : '/bin/' + name;
 		for (const p of [path, path + '.wasm']) {
 			const i = this.fs.find(p);
 			if (i?.kind === REG) return [p, i];
@@ -299,18 +345,21 @@ export class Kernel {
 	// Starts a process. files has what's open at each of its fds
 	spawn(parent, args, env, cwd, umask, files) {
 		const { why, status, ...prog } = this.load(args, cwd);
-		const p = { pid: this.npid++, parent, args: prog.args, env, cwd, umask, fds: [], live: new Set(), done: new Map(), kids: [0, 0], ended: new Set(), on: [], w: null };
-		// signals: masks of those it ignores, as its parent does, catches & has to deal with
-		// its process group, & that of those it starts, as group in wasi.rs
-		const kids = parent?.group_ ?? -1;
-		Object.assign(p, { group: kids > 0 ? kids : kids ? p.pid : parent.group, group_: 0 });
+		const p = { pid: this.npid++, parent, args: prog.args, env, cwd, umask, fds: [], live: new Map(), done: new Map(), kids: [0, 0], ended: new Set(), on: [], w: null };
+		// its process group & session, & the group of those it starts, as group in wasi.rs
+		const kids = parent?.group_ ?? -3;
+		Object.assign(p, { group: kids > 0 ? kids : kids ? p.pid : parent.group, group_: 0, session: kids === -3 ? p.pid : parent.session });
 		if (kids === -2) this.front = p.pid;
-		Object.assign(p, { ignored: parent?.ignored ?? 0, caught: 0, pending: 0, stopped: false, stopsig: 0, resume: null });
+		// signals: masks of those it ignores, as its parent does, catches & has to deal with. held is those that wait while
+		// they aren't caught, & kidheld that of those it starts. why has the last of each
+		const held = parent?.kidheld ?? 0;
+		Object.assign(p, { ignored: parent?.ignored ?? 0, caught: 0, pending: 0, held, kidheld: held, nostop: false, why: [], stopped: false, stopsig: 0, resume: null });
+		p.timers = new Map();
 		// for proc: when it started, its CPU time in ns at its last call, & whether it has run since then
 		Object.assign(p, { start: now(), cpu: 0, busy: true, since: performance.now() });
 		this.setFds(p, files);
 		this.procs.set(p.pid, p);
-		parent?.live.add(p.pid);
+		parent?.live.set(p.pid, p);
 		if (why) {
 			this.say(p, why + '\n');
 			// the parent has to hear of the pid first
@@ -326,20 +375,35 @@ export class Kernel {
 		return p.pid;
 	}
 
-	// A process ended: t is its CPU time in ns, user & system
-	exited(p, status, t) {
-		if (!this.procs.delete(p.pid)) return;
+	// A process ended, by signal sig if that's not 0. t is its CPU time in ns, user & system
+	exited(p, status, t, sig = 0) {
+		if (!this.procs.has(p.pid)) return;
+		// the groups that may have no one to look after them now
+		const groups = new Set([...this.procs.values()].filter((o) => (o === p || o.parent === p) && this.linked(o)).map((o) => o.group));
+		this.procs.delete(p.pid);
 		this.unwait(p);
 		p.gone = true;
-		for (const e of p.fds) if (e) this.release(e.f);
+		for (const g of groups) {
+			const all = this.group(g);
+			if (this.orphaned(g) && all.some((o) => o.stopped)) for (const o of all) (this.signal(o, HUP), this.signal(o, CONT));
+		}
+		for (const e of p.fds) {
+			if (!e) continue;
+			this.unlock(p, e.f);
+			this.release(e.f);
+		}
 		p.fds = [];
+		for (const id of p.timers.keys()) this.stopTimer(p, id);
 		const par = p.parent;
 		if (!par) {
 			this.stopAll();
 			this.host.exit(status);
 		} else if (!par.gone) {
-			par.done.set(p.pid, [status, t[0] + p.kids[0], t[1] + p.kids[1]]);
+			par.done.set(p.pid, [status, t[0] + p.kids[0], t[1] + p.kids[1], sig]);
+			// so it asks for the signal, also when this ends its wait
+			if (par.w && par.caught & (1 << CHLD)) Atomics.store(par.w.sig, 0, 1);
 			this.wake(par.ended);
+			this.signal(par, CHLD, sig ? why(p.pid, KILLED, sig) : why(p.pid, EXITED, status));
 		}
 	}
 
@@ -357,7 +421,7 @@ export class Kernel {
 
 	// ---- open files. An f is shared by each fd that has it, with refs counting those. t is
 	// con, file, pipe or dir. All but dirs have r & w, for whether it can be read & written. The console
-	// has n, a file i, pos & append, a pipe p & a dir path or pre. A fd has given if our parent gave it
+	// has n, a file i, pos & append, a pipe p & a dir i or pre. nb is O_NONBLOCK. A fd has given if our parent gave it
 
 	// the pipe behind f, if there is one
 	pipeOf(f) {
@@ -376,6 +440,7 @@ export class Kernel {
 
 	release(f) {
 		if (--f.refs) return;
+		if (f.i?.locks) this.free(f.i, f);
 		const p = this.pipeOf(f);
 		if (!p) return;
 		if (f.r) p.readers--;
@@ -418,8 +483,9 @@ export class Kernel {
 		this.wake(q.wait);
 	}
 
-	readPipe(p, q, n) {
+	readPipe(p, q, n, nb) {
 		if (!q.size) {
+			if (q.writers && n && nb) throw EAGAIN;
 			if (q.writers && n) this.wait(p, [q.wait]);
 			return new Uint8Array(0);
 		}
@@ -439,19 +505,65 @@ export class Kernel {
 		return out;
 	}
 
-	readTty(p, n) {
+	group(g) {
+		return [...this.procs.values()].filter((o) => o.group === g);
+	}
+
+	// Whether p has a parent that can look after its group: one in its session but another group
+	linked(p) {
+		const q = p.parent;
+		return !!q && !q.gone && q.session === p.session && q.group !== p.group;
+	}
+
+	// Whether none in group g has such a parent, so if one stopped nobody would have it go on
+	orphaned(g) {
+		return !this.group(g).some((o) => this.linked(o));
+	}
+
+	// Returns when p may use the terminal now. If it isn't in the group in front, its own group gets signal n: TTIN to
+	// read it, or TTOU to change it, & with TOSTOP to write
+	behind(p, n) {
+		if (!this.front || p.group === this.front || p.session !== 1 || !this.host.tty) return;
+		const b = 1 << n;
+		if ((p.ignored | p.held) & b) {
+			if (n === TTOU) return;
+			throw EIO;
+		}
+		if (this.orphaned(p.group)) throw EIO;
+		for (const o of this.group(p.group)) this.signal(o, n);
+		if (p.caught & b) throw EINTR;
+		// it's asked again once it goes on
+		if (p.stopped) p.resume = () => this.call(p);
+		throw WAIT;
+	}
+
+	// how many bytes of input there are
+	have() {
+		return this.input.reduce((n, b) => n + b.length, 0);
+	}
+
+	// How many ms a read of up to n keys, from time since, still waits. With no MIN it waits for a key till TIME is up. With
+	// one, TIME counts from the last key, once there is one
+	keysLeft(n, since) {
+		const min = this.chars[MIN];
+		const time = this.chars[TIME] * 100;
+		const have = this.have();
+		if (have >= Math.max(1, Math.min(min, n)) || (!min && !time)) return 0;
+		if (!time || (min && !have)) return Infinity;
+		return (min ? Math.max(since, this.last) : since) + time - performance.now();
+	}
+
+	readTty(p, n, nb) {
 		if (!n) return new Uint8Array(0);
-		if (this.front && p.group !== this.front && this.host.tty) {
-			if (p.ignored & (1 << TTIN)) throw EIO;
-			if (p.caught & (1 << TTIN)) {
-				this.signal(p, TTIN);
-				throw EINTR;
-			}
-			// it's asked again once it goes on
-			p.pending |= 1 << TTIN;
-			this.act(p);
-			if (p.stopped) p.resume = () => this.call(p);
-			throw WAIT;
+		this.behind(p, TTIN);
+		if (!this.modes[0] && !this.ended) {
+			p.st ??= performance.now();
+			const left = this.keysLeft(n, p.st);
+			if (left > 0 || !this.have()) this.host.want();
+			if (left > 0) {
+				if (!nb) this.wait(p, [this.ttyWait], left);
+				if (!this.have()) throw EAGAIN;
+			} else if (!this.have()) return new Uint8Array(0);
 		}
 		// each key is an input of its own when it's not a line at a time
 		while (!this.modes[0] && this.input.length > 1 && this.input[0].length < n) {
@@ -461,6 +573,7 @@ export class Kernel {
 		if (!b) {
 			if (this.ended) return new Uint8Array(0);
 			this.host.want();
+			if (nb) throw EAGAIN;
 			this.wait(p, [this.ttyWait]);
 		}
 		if (n >= b.length) return this.input.shift();
@@ -475,12 +588,12 @@ export class Kernel {
 		if (!f.r) throw EBADF;
 		if (off < 0) throw EINVAL;
 		n = Math.min(n, DATA);
-		if (f.t === 'con') return this.readTty(p, n);
+		if (f.t === 'con') return this.readTty(p, n, f.nb);
 		const q = this.pipeOf(f);
-		if (q) return this.readPipe(p, q, n);
+		if (q) return this.readPipe(p, q, n, f.nb);
 		const i = f.i;
 		if (i.kind === CHR) {
-			if (i.val === DEV.tty) return this.readTty(p, n);
+			if (i.val === DEV.tty) return this.readTty(p, n, f.nb);
 			const b = new Uint8Array(i.val === DEV.null ? 0 : n);
 			return i.val === DEV.random ? random(b) : b;
 		}
@@ -498,7 +611,11 @@ export class Kernel {
 		if (!f.w) throw EBADF;
 		if (off < 0) throw EINVAL;
 		if (f.t === 'con' || (f.i?.kind === CHR && f.i.val === DEV.tty)) {
-			if (this.host.full?.()) this.wait(p, [this.outWait]);
+			if (this.tostop) this.behind(p, TTOU);
+			if (this.host.full?.()) {
+				if (f.nb) throw EAGAIN;
+				this.wait(p, [this.outWait]);
+			}
 			this.host.write(f.n ?? 1, b);
 			return b.length;
 		}
@@ -509,6 +626,8 @@ export class Kernel {
 			while (p.st < b.length) {
 				if (!q.readers) throw EPIPE;
 				const room = PIPE_SIZE - q.size;
+				if (f.nb && !p.st && room < Math.min(b.length, 4096)) throw EAGAIN;
+				if ((f.nb || (p.st && p.pending & p.caught)) && room <= 0) return p.st;
 				if (room <= 0) this.wait(p, [q.wait]);
 				const part = b.subarray(p.st, p.st + room);
 				p.st += part.length;
@@ -520,7 +639,7 @@ export class Kernel {
 			if (f.i.val === DEV.full) throw ENOSPC;
 			return b.length;
 		}
-		const at = f.append ? f.i.size : off ?? f.pos;
+		const at = off ?? (f.append ? f.i.size : f.pos);
 		this.fs.write(f.i, b, at);
 		if (off === null) f.pos = at + b.length;
 		return b.length;
@@ -550,7 +669,8 @@ export class Kernel {
 			return null;
 		}
 		if (f.t !== 'con' && !(f.i.kind === CHR && f.i.val === DEV.tty)) return [0, 0];
-		if (write ? !this.host.full?.() : this.input.length || this.ended) return [0, 0];
+		const keys = this.chars[TIME] ? 1 : Math.max(1, this.chars[MIN]);
+		if (write ? !this.host.full?.() : this.ended || (this.modes[0] ? this.input.length : this.have() >= keys)) return [0, 0];
 		if (!write) this.host.want();
 		on.push(write ? this.outWait : this.ttyWait);
 		return null;
@@ -567,8 +687,8 @@ export class Kernel {
 			try {
 				let r = [0, 0];
 				if (type < 3) r = this.ready(p, id, type === 2, on);
-				else if (id < 0 ? !p.done.size : !p.done.has(id)) {
-					if (id < 0 ? !p.live.size : !p.live.has(id)) throw ECHILD;
+				else if (!this.children(p, id).some((o) => p.done.has(o.pid))) {
+					if (!this.children(p, id).length) throw ECHILD;
 					on.push(p.ended);
 					r = null;
 				}
@@ -586,7 +706,6 @@ export class Kernel {
 	sys_sync(p, fd) {
 		const { f } = this.fd(p, fd);
 		if (f.t !== 'file' && f.t !== 'dir') throw EINVAL;
-		if (f.t === 'dir') this.fs.lookup(this.dirPath(p, f));
 	}
 
 	sys_renumber(p, from, to) {
@@ -595,13 +714,93 @@ export class Kernel {
 		if (from === to) return;
 		p.fds[to] = e;
 		p.fds[from] = null;
+		this.unlock(p, old.f);
 		this.release(old.f);
 	}
 
 	sys_close(p, fd) {
 		const e = this.fd(p, fd);
 		p.fds[fd] = null;
+		this.unlock(p, e.f);
 		this.release(e.f);
+	}
+
+	// as fd_fdstat_set_flags in wasi.rs
+	sys_setflags(p, fd, flags) {
+		const { f } = this.fd(p, fd);
+		if (f.t === 'dir') return;
+		f.nb = (flags & 4) !== 0;
+		if (f.i?.kind === REG) f.append = (flags & 1) !== 0;
+	}
+
+	sys_flags(p, fd) {
+		const { f } = this.fd(p, fd);
+		return (f.append ? 1 : 0) | (f.nb ? 4 : 0);
+	}
+
+	// ---- locks, as locks.rs has them. A file's are in its inode: { by, write, from, to }, by being a process or an open file
+
+	// takes away all of an owner's
+	free(i, by) {
+		if (!i.locks) return;
+		i.locks = i.locks.filter((o) => o.by !== by);
+		this.wakeLater(i.lockWait);
+	}
+
+	// p closed f, so it has no more locks on that file
+	unlock(p, f) {
+		if (f.i) this.free(f.i, p);
+	}
+
+	// once the call that's being done is answered
+	wakeLater(q) {
+		if (q.size) queueMicrotask(() => this.wake(q));
+	}
+
+	// those in the way of w, a lock by w.by on w.i
+	clashes(w) {
+		return w.i.locks.filter((o) => o.by !== w.by && (o.write || w.write) && o.from < w.to && w.from < o.to);
+	}
+
+	// Whether one that's in the way of w waits for p, maybe through others, as want in locks.rs
+	stuck(p, w, seen = new Set()) {
+		return this.clashes(w).some(({ by }) => {
+			if (!by.pid || seen.has(by)) return false;
+			seen.add(by);
+			return by === p || (by.want && this.stuck(p, by.want, seen));
+		});
+	}
+
+	// Gives the first that's in the way as what, pid, from & how many
+	sys_lock(p, fd, how, what, from, n) {
+		const { f } = this.fd(p, fd);
+		const i = f.i;
+		if (i?.kind !== REG) throw EINVAL;
+		i.locks ??= [];
+		i.lockWait ??= new Set();
+		const by = how & 4 ? f : p;
+		const to = n ? from + n : Infinity;
+		const w = { i, by, write: what === 1, from, to };
+		const first = what === 2 ? null : this.clashes(w).sort((a, b) => a.from - b.from)[0];
+		if (!(how & 3)) {
+			const r = first ? [+first.write, first.by.pid ?? -1, first.from, first.to === Infinity ? 0 : first.to - first.from] : [2, 0, 0, 0];
+			return new Uint8Array(new Float64Array(r).buffer);
+		}
+		if (first) {
+			if ((how & 3) === 1) throw EAGAIN;
+			if (by === p) {
+				if (this.stuck(p, w)) throw EDEADLK;
+				p.want = w;
+			}
+			this.wait(p, [i.lockWait]);
+		}
+		i.locks = i.locks.flatMap((o) => {
+			if (o.by !== by || o.from >= to || from >= o.to) return [o];
+			// what sticks out on either side stays
+			return [{ ...o, to: from }, { ...o, from: to }].filter((o) => o.from < o.to);
+		});
+		if (what !== 2) i.locks.push(w);
+		this.wakeLater(i.lockWait);
 	}
 
 	// WASI's file type for a fd. A char device means a terminal
@@ -620,12 +819,17 @@ export class Kernel {
 	// ---- paths
 
 	dirPath(p, f) {
-		return f.pre ? (f.pre === '.' ? p.cwd : f.pre) : f.path;
+		return f.pre === '/' ? '/' : this.fs.pathOf(f.pre ? p.cwd : f.i);
+	}
+
+	// The whole path for name from dir i
+	from(i, name) {
+		return name.startsWith('/') ? name : join(this.fs.pathOf(i), name);
 	}
 
 	// The whole path for name from dir fd d. With d null it's from the current dir
 	path(p, d, name) {
-		if (d === null) return join(p.cwd, name);
+		if (d === null) return this.from(p.cwd, name);
 		const e = this.fd(p, d);
 		if (e.f.t !== 'dir') throw ENOTDIR;
 		return join(this.dirPath(p, e.f), name);
@@ -634,7 +838,7 @@ export class Kernel {
 	// what's open in fd, or null for the console & pipes
 	inodeOf(p, fd) {
 		const { f } = this.fd(p, fd);
-		if (f.t === 'dir') return this.fs.lookup(this.dirPath(p, f));
+		if (f.pre) return f.pre === '.' ? p.cwd : this.fs.root;
 		return f.i ?? null;
 	}
 
@@ -674,8 +878,8 @@ export class Kernel {
 		return this.putstat(this.inodeOf(p, fd));
 	}
 
-	// path_open: oflags 1 create, 2 directory, 4 excl, 8 trunc
-	sys_open(p, d, name, of, read, write, append) {
+	// path_open: oflags 1 create, 2 directory, 4 excl, 8 trunc. With nb calls don't wait
+	sys_open(p, d, name, of, read, write, append, nb) {
 		// st is set when this waits for the other end of a fifo: our fd & how often that end was opened
 		if (p.st) {
 			const q = p.fds[p.st.fd].f.i.val;
@@ -684,8 +888,9 @@ export class Kernel {
 		}
 		const path = this.path(p, d, name);
 		if (of & 2 || (!(of & 1) && this.fs.isDir(path))) {
-			if (!this.fs.isDir(path)) throw this.fs.lookup(path) && ENOTDIR;
-			return this.add(p, { t: 'dir', path });
+			const i = this.fs.lookup(path);
+			this.fs.dir(i);
+			return this.add(p, { t: 'dir', i });
 		}
 		const w = write || (of & 9) !== 0 || append;
 		const r = read || !w;
@@ -703,11 +908,12 @@ export class Kernel {
 		if (i.kind === DIR) throw EISDIR;
 		if (i.kind === REG && of & 8 && i.size) this.fs.resize(i, 0);
 		const q = i.kind === FIFO ? i.val : null;
-		const fd = this.add(p, { t: 'file', i, pos: 0, append, r, w });
+		if (q && nb && !r && !q.readers) throw ENXIO;
+		const fd = this.add(p, { t: 'file', i, pos: 0, append, r, w, nb });
 		if (q) {
 			this.wake(q.wait);
 			// opening one end of a fifo waits for the other
-			if (!(r && w) && !(r ? q.writers : q.readers)) {
+			if (!nb && !(r && w) && !(r ? q.writers : q.readers)) {
 				const key = r ? 'wopens' : 'ropens';
 				p.st = { fd, key, n: q[key] };
 				this.wait(p, [q.wait]);
@@ -794,13 +1000,34 @@ export class Kernel {
 	}
 
 	sys_chmod(p, name, mode) {
-		const i = this.fs.lookup(this.path(p, null, name));
+		this.setMode(this.fs.lookup(this.path(p, null, name)), mode);
+	}
+
+	sys_fdchmod(p, fd, mode) {
+		this.setMode(this.changeable(p, fd), mode);
+	}
+
+	// the inode behind fd, when it has one to change
+	changeable(p, fd) {
+		const i = this.inodeOf(p, fd);
+		if (!i) throw EINVAL;
+		return i;
+	}
+
+	setMode(i, mode) {
 		i.mode = mode & 0o7777;
 		i.ctime = now();
 	}
 
 	sys_chown(p, name, uid, gid, follow) {
-		const i = this.fs.lookup(this.path(p, null, name), follow);
+		this.setOwner(this.fs.lookup(this.path(p, null, name), follow), uid, gid);
+	}
+
+	sys_fdchown(p, fd, uid, gid) {
+		this.setOwner(this.changeable(p, fd), uid, gid);
+	}
+
+	setOwner(i, uid, gid) {
 		if (uid >= 0) i.uid = uid;
 		if (gid >= 0) i.gid = gid;
 		i.ctime = now();
@@ -830,20 +1057,23 @@ export class Kernel {
 	}
 
 	sys_chdir(p, name) {
-		// . & .. are taken out by the text alone, so cd .. goes back out of a symlink
-		const parts = [];
-		for (const c of join(p.cwd, name).split('/')) {
-			if (c === '..') parts.pop();
-			else if (c && c !== '.') parts.push(c);
-		}
-		const path = '/' + parts.join('/');
-		this.fs.dir(this.fs.lookup(path));
-		p.cwd = path;
+		const i = this.fs.lookup(this.path(p, null, name));
+		this.fs.dir(i);
+		p.cwd = i;
 	}
 
 	sys_getcwd(p, len) {
-		if (p.cwd.length > len) throw ERANGE;
-		return bytes(p.cwd);
+		const d = this.fs.pathOf(p.cwd);
+		if (d.length > len) throw ERANGE;
+		return bytes(d);
+	}
+
+	sys_fdpath(p, fd, len) {
+		const { f } = this.fd(p, fd);
+		if (f.t !== 'dir') throw ENOTDIR;
+		const d = this.dirPath(p, f);
+		if (d.length > len) throw ERANGE;
+		return bytes(d);
 	}
 
 	// ---- what the shell needs
@@ -870,14 +1100,14 @@ export class Kernel {
 			if (to < 0 || to >= MAXFD) throw EBADF;
 			const f = from === -1 ? null : this.fd(p, from).f;
 			// it gets preopened dirs of its own
-			files[to] = f?.pre ? { t: 'dir', path: this.dirPath(p, f) } : f;
+			files[to] = f?.pre ? { t: 'dir', i: this.inodeOf(p, from) } : f;
 		}
 		// 0 to 2 are never free, or the next file opened would be taken for stdout.
 		// Closed ones read as end of file, & can't be written to
 		for (let i = 0; i < 3; i++) files[i] ??= pipeEnd(newPipe(), !i);
 		if (!args.length || !this.command(args[0], p.cwd)) throw ENOENT;
 		// a relative path is from our current dir
-		if (args[0].includes('/')) args[0] = join(p.cwd, args[0]);
+		if (args[0].includes('/')) args[0] = this.from(p.cwd, args[0]);
 		return files;
 	}
 
@@ -890,11 +1120,16 @@ export class Kernel {
 	// Runs a program in p's place, & in its worker once the old one has stopped. Gives -1, or the
 	// status to exit with when it can't run
 	sys_exec(p, args, env, list) {
+		const old = p.fds;
 		this.setFds(p, this.prepare(p, args, list));
+		// locks on files it no longer has go
+		for (const e of old) if (e?.f.i && !p.fds.some((n) => n?.f.i === e.f.i)) this.unlock(p, e.f);
 		const { why, status, ...prog } = this.load(args, p.cwd);
 		p.args = prog.args;
 		p.env = env ?? p.env;
 		p.caught = 0;
+		p.pending &= ~NOTHING;
+		for (const id of p.timers.keys()) if (id) this.stopTimer(p, id);
 		p.w.sig[0] = 0;
 		if (why) {
 			this.say(p, why + '\n');
@@ -904,35 +1139,40 @@ export class Kernel {
 		return -1;
 	}
 
-	// Gives a pid & its status as i32s. how is as in wasi.rs
+	// Those p started & hasn't waited for that pid means, as wait in wasi.rs has it
+	children(p, pid) {
+		return [...p.live.values()].filter((o) => pid === -1 || (pid > 0 ? o.pid === pid : o.group === (pid ? -pid : p.group)));
+	}
+
+	// Gives a pid, its status & signal as i32s. how is as in wasi.rs
 	sys_wait(p, pid, how) {
-		const hit = pid < 0 ? Math.min(...p.done.keys()) : pid;
+		const kids = this.children(p, pid);
+		const hit = how & 32 ? 0 : kids.find((o) => p.done.has(o.pid))?.pid;
 		const d = p.done.get(hit);
 		if (d) {
-			p.done.delete(hit);
-			p.live.delete(hit);
-			p.kids[0] += d[1];
-			p.kids[1] += d[2];
-			return new Uint8Array(new Int32Array([hit, d[0]]).buffer);
-		}
-		if (pid < 0 ? !p.live.size : !p.live.has(pid)) throw ECHILD;
-		if (how & 2) {
-			for (const id of p.live) {
-				const o = this.procs.get(id);
-				if (!o?.stopsig || (pid >= 0 && id !== pid)) continue;
-				const r = new Uint8Array(new Int32Array([id, 256 + o.stopsig]).buffer);
-				o.stopsig = 0;
-				return r;
+			if (!(how & 16)) {
+				p.done.delete(hit);
+				p.live.delete(hit);
+				p.kids[0] += d[1];
+				p.kids[1] += d[2];
 			}
+			return new Uint8Array(new Int32Array([hit, d[0], d[3]]).buffer);
 		}
-		if (how & 1) return new Uint8Array(8);
+		if (!kids.length) throw ECHILD;
+		const o = kids.find((o) => o.stopsig && !p.done.has(o.pid) && how & (o.stopsig === CONT ? 8 : 2));
+		if (o) {
+			const r = new Uint8Array(new Int32Array([o.pid, 256 + o.stopsig, -o.stopsig]).buffer);
+			if (!(how & 16)) o.stopsig = 0;
+			return r;
+		}
+		if (how & 1) return new Uint8Array(12);
 		this.wait(p, [p.ended]);
 	}
 
 	// ---- signals
 
-	// Sends signal n to p
-	signal(p, n) {
+	// Sends signal n to p. y is why
+	signal(p, n, y = why()) {
 		const b = 1 << n;
 		if (n === CONT) p.pending &= ~STOPS;
 		else if (b & STOPS) p.pending &= ~(1 << CONT);
@@ -940,6 +1180,9 @@ export class Kernel {
 			if (n === CONT) this.go(p);
 			return;
 		}
+		const last = p.why[n];
+		if (!(p.pending & b)) p.why[n] = y;
+		else if (y.code === TIMER && last.code === TIMER && last.status === y.status) last.over += 1 + y.over;
 		p.pending |= b;
 		if (n === CONT) this.go(p);
 		else this.act(p);
@@ -947,8 +1190,11 @@ export class Kernel {
 
 	// Has a stopped process go on
 	go(p) {
-		p.stopped = false;
-		p.stopsig = 0;
+		if (p.stopped) {
+			p.stopped = false;
+			p.stopsig = CONT;
+			this.moved(p, CONTINUED, CONT);
+		}
 		this.act(p);
 		// what it did while it was stopped waited for this
 		const f = p.resume;
@@ -956,29 +1202,45 @@ export class Kernel {
 		if (p.w) f?.();
 	}
 
+	// p stopped or went on, by signal n. Its parent may wait for that. Told later, as p may be in the middle of a call
+	moved(p, code, n) {
+		const par = p.parent;
+		queueMicrotask(() => {
+			if (!par || par.gone) return;
+			this.wake(par.ended);
+			if (!par.nostop) this.signal(par, CHLD, why(p.pid, code, n));
+		});
+	}
+
 	// Does what the signals that came to p do. Caught ones wait for sigtake, & end the call it waits in
 	act(p) {
 		if (!this.procs.has(p.pid)) return;
-		if (p.pending & (1 << KILL)) return this.stop(p, 128 + KILL);
-		if (p.pending & STOPS & ~p.caught) {
-			const b = p.pending & STOPS & ~p.caught;
-			p.stopsig = 31 - Math.clz32(b & -b);
-			p.pending &= ~STOPS | p.caught;
+		if (p.pending & (1 << KILL)) return this.stop(p, 128 + KILL, KILL);
+		const keep = p.caught | p.held;
+		if (p.pending & STOPS & ~keep) {
+			const b = p.pending & STOPS & ~keep;
+			const sig = (p.stopsig = 31 - Math.clz32(b & -b));
+			p.pending &= ~STOPS | keep;
 			p.stopped = true;
-			// its parent may wait for that. Later, as p may be in the middle of a call
-			if (p.parent && !p.parent.gone) queueMicrotask(() => this.wake(p.parent.ended));
+			this.moved(p, STOPPED, sig);
 		}
 		if (p.stopped) return;
-		const end = p.pending & ~p.caught;
-		if (end) return this.stop(p, 128 + 31 - Math.clz32(end & -end));
-		if (!p.pending || !p.w) return;
+		const end = p.pending & ~keep;
+		if (end) {
+			const n = 31 - Math.clz32(end & -end);
+			return this.stop(p, 128 + n, n);
+		}
+		if (!(p.pending & p.caught) || !p.w) return;
 		Atomics.store(p.w.sig, 0, 1);
 		// what's shown on the console isn't cut short
 		if (!p.waits || p.on.includes(this.outWait)) return;
 		this.unwait(p);
 		// part of a write may be done
 		if (p.call.op === 'write' && p.st) this.answer(p, 0, p.st);
-		else this.answer(p, EINTR);
+		else {
+			this.undo(p);
+			this.answer(p, EINTR);
+		}
 	}
 
 	// Whether p is the one with pid top or one it started, or one those started, while the ones between still run
@@ -992,12 +1254,30 @@ export class Kernel {
 		if (n < 0 || n > 31) throw EINVAL;
 		const to = [...this.procs.values()].filter((o) => (pid === -1 ? o.pid !== 1 && o !== p : pid > 0 ? o.pid === pid : (pid && o.group === -pid) || this.under(o, pid ? -pid : p.pid)));
 		if (!to.length) throw ESRCH;
-		if (n) for (const o of to) if (!o.gone) this.signal(o, n);
+		if (n) for (const o of to) if (!o.gone) this.signal(o, n, why(p.pid));
 	}
 
 	sys_group(p, how) {
-		p.group_ = Math.max(how, -2);
+		p.group_ = Math.max(how, -3);
 		return p.group;
+	}
+
+	sys_pgrp(p, pid) {
+		const o = pid ? this.procs.get(pid) : p;
+		if (!o) throw ESRCH;
+		return new Uint8Array(new Int32Array([o.group, o.session, this.front]).buffer);
+	}
+
+	sys_setpgid(p, pid, g) {
+		if (pid && pid !== p.pid) throw p.live.has(pid) ? EACCES : ESRCH;
+		const there = [...this.procs.values()].some((o) => o.group === g && o.session === p.session);
+		if (p.session === p.pid || (g !== p.pid && !there)) throw EPERM;
+		p.group = g;
+	}
+
+	sys_setsid(p) {
+		for (const o of this.procs.values()) if (o.group === p.pid) throw EPERM;
+		p.group = p.session = p.pid;
 	}
 
 	sys_front(p, g) {
@@ -1013,22 +1293,37 @@ export class Kernel {
 
 	sys_ttyget(p, fd) {
 		this.tty(p, fd);
-		return new Uint8Array(new Int32Array([...this.modes, ...(this.host.size?.() ?? [0, 0])]).buffer);
+		const m = new Int32Array([...this.modes, ...(this.size ?? this.host.size?.() ?? [0, 0]), this.tostop]);
+		return new Uint8Array([...new Uint8Array(m.buffer), ...this.chars]);
 	}
 
-	sys_ttyset(p, fd, ...m) {
+	sys_ttymay(p, fd) {
 		this.tty(p, fd);
-		this.setModes(m);
+		this.behind(p, TTOU);
 	}
 
-	// Sets what signal n does: 0 the default, 1 nothing, 2 it's caught. Gives what it did, or -1
+	sys_ttyset(p, fd, b) {
+		this.sys_ttymay(p, fd);
+		const m = [...new Int32Array(b.slice(0, 24).buffer)].map((v) => +(v !== 0));
+		this.setModes(m.slice(0, 3), b.slice(24, 36), m[5]);
+	}
+
+	sys_ttysize(p, fd, rows, cols) {
+		this.sys_ttymay(p, fd);
+		const old = this.size ?? this.host.size?.() ?? [0, 0];
+		this.size = [rows & 0xffff, cols & 0xffff];
+		if (String(old) !== String(this.size)) this.winch();
+	}
+
+	// Sets what signal n does: 0 the default, 1 nothing, 2 it's caught, 3 the same but not when one stops or goes on. Gives what it did, or -1
 	sys_signal(p, n, how) {
-		if (n < 1 || n > 31 || how < 0 || how > 2) return -1;
+		if (n < 1 || n > 31 || how < 0 || how > 3) return -1;
 		const b = 1 << n;
-		const old = p.ignored & b ? 1 : p.caught & b ? 2 : 0;
+		const old = p.ignored & b ? 1 : p.caught & b ? (n === CHLD && p.nostop ? 3 : 2) : 0;
 		if (n === KILL || n === STOP) return old;
 		p.ignored = how === 1 ? p.ignored | b : p.ignored & ~b;
-		p.caught = how === 2 ? p.caught | b : p.caught & ~b;
+		p.caught = how >= 2 ? p.caught | b : p.caught & ~b;
+		if (n === CHLD) p.nostop = how === 3;
 		if (how === 1 || (!how && b & NOTHING)) p.pending &= ~b;
 		this.act(p);
 		return old;
@@ -1041,6 +1336,57 @@ export class Kernel {
 		p.pending &= ~b;
 		if (!(p.pending & p.caught)) p.w.sig[0] = 0;
 		return b && 31 - Math.clz32(b);
+	}
+
+	sys_sigfrom(p, n) {
+		if (n < 1 || n > 31) throw EINVAL;
+		const y = p.why[n] ?? why();
+		return new Uint8Array(new Int32Array([y.pid, y.code, y.status, y.over]).buffer);
+	}
+
+	// as hold in wasi.rs
+	sys_hold(p, mask, kids) {
+		const old = p.held;
+		p.kidheld = mask & ~(1 | (1 << KILL) | (1 << STOP));
+		if (!kids) {
+			p.held = p.kidheld;
+			this.act(p);
+		}
+		return old;
+	}
+
+	// as timer in wasi.rs, but at is ms from now, 0 to stop it & null to change nothing. every is ms too. Gives both, in ms
+	sys_timer(p, id, sig, at, every) {
+		if (id < 0 || id > 63 || sig < 0 || sig > 31 || every < 0) throw EINVAL;
+		const t = p.timers.get(id);
+		const old = t ? [Math.max(t.at - performance.now(), 1e-6), t.every] : [0, 0];
+		if (at !== null) this.stopTimer(p, id);
+		if (at) this.startTimer(p, id, { sig, at: performance.now() + at, every: every && Math.max(every, 1) });
+		return new Uint8Array(new Float64Array(old).buffer);
+	}
+
+	stopTimer(p, id) {
+		clearTimeout(p.timers.get(id)?.on);
+		p.timers.delete(id);
+	}
+
+	startTimer(p, id, t) {
+		p.timers.set(id, t);
+		const wait = () => {
+			// a longer time than setTimeout takes is waited for in parts
+			t.on = setTimeout(up, Math.min(Math.max(Math.ceil(t.at - performance.now()), 0), 2 ** 31 - 1));
+		};
+		const up = () => {
+			const late = performance.now() - t.at;
+			if (late < 0) return wait();
+			const over = t.every && Math.floor(late / t.every);
+			t.at += (over + 1) * t.every;
+			if (t.every) wait();
+			else p.timers.delete(id);
+			// 0 is alarm's
+			if (t.sig) this.signal(p, t.sig, id ? why(p.pid, TIMER, id, over) : why());
+		};
+		wait();
 	}
 
 	ppid(p) {
@@ -1075,12 +1421,12 @@ export class Kernel {
 		if (!o) throw ESRCH;
 		const all = [];
 		const add = (i, how, fd) => i && all.push(...u64s(1, i.ino, pair(how.charCodeAt(0), fd)));
-		add(this.fs.find(o.cwd), 'c', 0);
+		add(o.cwd, 'c', 0);
 		add(this.fs.find('/'), 'r', 0);
 		o.fds.forEach((e, n) => {
 			const f = e?.f;
 			if (f?.t === 'file') add(f.i, 'f', n);
-			else if (f?.t === 'dir' && !f.pre) add(this.fs.find(f.path), 'f', n);
+			else if (f?.t === 'dir' && !f.pre) add(f.i, 'f', n);
 			else if (f?.t === 'con') add(this.fs.find('/dev/console'), 'f', n);
 		});
 		return new Uint8Array(all).subarray(0, DATA);

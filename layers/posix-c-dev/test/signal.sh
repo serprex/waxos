@@ -146,7 +146,7 @@ int main(int argc, char **argv) {
 	T(!posix_spawnattr_setsigdefault(&at, &set) && !posix_spawnattr_setflags(&at, POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETPGROUP));
 	T(!posix_spawn(&p, "./t", NULL, &at, (char *[]){ "t", "x", NULL }, environ) && waitpid(p, &st, 0) == p);
 	sigaction(SIGTERM, NULL, &a);
-	T(a.sa_handler == SIG_IGN && posix_spawnattr_setflags(&at, POSIX_SPAWN_SETSID) == EINVAL);
+	T(a.sa_handler == SIG_IGN && posix_spawnattr_setflags(&at, 0x4000) == EINVAL);
 
 	// one in a group of its own, stopped & started again
 	T(!posix_spawnattr_setflags(&at, POSIX_SPAWN_SETPGROUP) && !posix_spawnp(&p, "sleep", NULL, &at, (char *[]){ "sleep", "0.3", NULL }, environ));
@@ -157,7 +157,7 @@ int main(int argc, char **argv) {
 	T(!waitid(P_PID, p, &i, WEXITED | WSTOPPED) && i.si_code == CLD_STOPPED && i.si_status == SIGSTOP && i.si_pid == p);
 	kill(p, SIGKILL);
 	kill(p, SIGCONT);
-	T(!waitid(P_PID, p, &i, WEXITED) && i.si_code == CLD_EXITED);
+	T(!waitid(P_PID, p, &i, WEXITED) && i.si_code == CLD_KILLED && i.si_status == SIGKILL);
 
 	T(!sig2str(SIGTERM, b) && !strcmp(b, "TERM") && sig2str(0, b) && sig2str(999, b));
 	T(!str2sig("WINCH", &s) && s == SIGWINCH && !str2sig("9", &s) && s == 9 && str2sig("SIGTERM", &s) && str2sig("9x", &s) && str2sig("", &s) && str2sig("0", &s));

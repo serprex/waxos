@@ -78,7 +78,7 @@ struct winsize { unsigned short ws_row, ws_col; };
 #define TCION 3
 speed_t cfgetispeed(const struct termios *), cfgetospeed(const struct termios *);
 int cfsetispeed(struct termios *, speed_t), cfsetospeed(struct termios *, speed_t);
-int tcgetattr(int, struct termios *), tcsetattr(int, int, const struct termios *), tcgetwinsize(int, struct winsize *);
+int tcgetattr(int, struct termios *), tcsetattr(int, int, const struct termios *), tcgetwinsize(int, struct winsize *), tcsetwinsize(int, const struct winsize *);
 int tcdrain(int), tcflow(int, int), tcflush(int, int), tcsendbreak(int, int);
 pid_t tcgetsid(int);
 #endif

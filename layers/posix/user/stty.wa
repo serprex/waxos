@@ -1,0 +1,329 @@
+# stty [-a | -g], stty operand ..: shows or sets the modes of the terminal on stdin.
+# waxos's terminal has icanon, echo, isig, tostop, the control characters, min, time & its size to set. iexten, ixon, echoe &
+# echok go with icanon, & all else stays as it is: asking for what it has is fine, & for anything else gives status 1, once
+# the rest is done. raw & cooked are there
+include "../lib/io.wa"
+
+import func ttyget "waxos" "ttyget" fd:i32 res:i32 -> i32
+import func ttyset "waxos" "ttyset" fd:i32 p:i32 -> i32
+import func ttysize "waxos" "ttysize" fd:i32 rows:i32 cols:i32 -> i32
+
+# each flag's kind, then its name. Kinds: n off, y on, l icanon, f goes with that, e echo, s isig, t tostop
+data flags "ycread\0yhupcl\0nparenb\0nparodd\0ncstopb\0nclocal\0yicrnl\0fixon\0nignbrk\0nbrkint\0nignpar\0nparmrk\0ninpck\0nistrip\0ninlcr\0nigncr\0nixany\0nixoff\0yopost\0sisig\0licanon\0fiexten\0eecho\0fechoe\0fechok\0nechonl\0nnoflsh\0ttostop\0\0"
+# other names for some of those
+data same "yhup\0nparity\0nevenp\0noddp\0\0"
+# the control characters, min & time, each after A & its place in CHARS
+data chars "Dintr\0Gquit\0Cerase\0Ekill\0Aeof\0Beol\0Hstart\0Istop\0Jsusp\0Fmin\0Ktime\0\0"
+data w_a "-a\0"
+data w_g "-g\0"
+data w_dd "--\0"
+data w_sane "sane\0"
+data w_raw "raw\0"
+data w_cooked "cooked\0"
+data w_nl "nl\0"
+data w_ek "ek\0"
+data w_rows "rows\0"
+data w_cols "cols\0"
+data w_size "size\0"
+data w_ispeed "ispeed\0"
+data w_ospeed "ospeed\0"
+data w_undef "undef\0"
+data m_undef "<undef>\0"
+data w_cs8 "cs8\0"
+data m_speed "speed 38400 baud;\0"
+data m_stdin "stdin\0"
+data m_notty "stdin is not a terminal\0"
+data m_unknown "unknown operand: \0"
+data m_cant "this terminal can't do \0"
+data m_after "a value is wanted after \0"
+
+# as ttyget has them: icanon, echo, isig, rows, columns, tostop & a byte for each character
+reserve MODES 36
+macro CHARS { MODES 24 i32.add }
+const NCHARS 11
+const MIN 5
+const TIME 10
+global resize mut i32
+# the number an operand has
+global nv mut i64
+
+func state k:i32 -> i32
+	k 'n' i32.eq if 0 return end
+	k 'e' i32.eq if MODES i32.load offset=4 return end
+	k 's' i32.eq if MODES i32.load offset=8 return end
+	k 't' i32.eq if MODES i32.load offset=20 return end
+	k 'y' i32.eq if 1 return end
+	MODES i32.load
+end
+
+func modes l:i32 e:i32 s:i32
+	MODES l i32.store
+	MODES e i32.store offset=4
+	MODES s i32.store offset=8
+end
+
+# what character i is at first
+func usual i:i32 -> i32
+	i 0 i32.eq if 4 return end
+	i 2 i32.eq if 127 return end
+	i 3 i32.eq if 3 return end
+	i 4 i32.eq if 21 return end
+	i MIN i32.eq if 1 return end
+	i 6 i32.eq if 28 return end
+	i 7 i32.eq if 17 return end
+	i 8 i32.eq if 19 return end
+	i 9 i32.eq if 26 return end
+	0
+end
+
+func reset i:i32 CHARS i i32.add i usual i32.store8 end
+
+func after p:i32 -> i32 p p strlen i32.add 1 i32.add end
+
+# the kind of flag p in table t, or 0
+func kind t:i32 p:i32 -> i32
+	while t i32.load8_u do
+		t 1 i32.add p streq if t i32.load8_u return end
+		t after =t
+	end
+	0
+end
+
+func cant p:i32 v:i32
+	m_cant warn
+	2 p puts
+	v if 2 32 pute 2 v puts end
+	2 newline
+	1 =status
+end
+
+func pute fd:i32 c:i32
+	NUMBUF c i32.store8
+	fd NUMBUF 1 write drop
+end
+
+# the flags, or with diff only those that aren't as they were at first
+func showflags diff:i32
+	local t:i32 k:i32 n:i32
+	flags =t
+	while t i32.load8_u do
+		t i32.load8_u =k
+		diff i32.eqz k 't' i32.eq if -> i32 k state else k state i32.eqz k 'n' i32.ne i32.and end i32.or if
+			n if ' ' putc end
+			k state i32.eqz if '-' putc end
+			t 1 i32.add outs
+			inc n
+		end
+		t after =t
+	end
+	n if '\n' putc end
+end
+
+func isnum i:i32 -> i32 i MIN i32.eq i TIME i32.eq i32.or end
+
+# the characters, min & time, or with diff only those that aren't as they were at first
+func showchars diff:i32
+	local t:i32 i:i32 c:i32 n:i32
+	chars =t
+	while t i32.load8_u do
+		t i32.load8_u 'A' i32.sub =i
+		CHARS i i32.add i32.load8_u =c
+		diff i32.eqz c i usual i32.ne i32.or if
+			n if ' ' putc end
+			t 1 i32.add outs
+			' ' putc '=' putc ' ' putc
+			i isnum if c i64.extend_i32_u outnum
+			else c i32.eqz if m_undef outs
+			else c 32 i32.lt_u c 127 i32.eq i32.or if '^' putc c 64 i32.xor putc
+			else c putc end end end
+			';' putc
+			inc n
+		end
+		t after =t
+	end
+	n if '\n' putc end
+end
+
+func showall
+	m_speed outs
+	' ' putc w_rows outs ' ' putc MODES i32.load offset=12 i64.extend_i32_u outnum ';' putc
+	' ' putc w_cols outs ' ' putc MODES i32.load offset=16 i64.extend_i32_u outnum ';' putc
+	'\n' putc
+	0 showchars
+	w_cs8 outs ' ' putc
+	0 showflags
+end
+
+# the digit c is for, or more than 15
+func digit c:i32 -> i32
+	c '0' i32.sub 10 i32.lt_u if c '0' i32.sub return end
+	c 'a' i32.sub 6 i32.lt_u if c 87 i32.sub return end
+	99
+end
+
+# -g writes g, icanon, echo, isig & tostop, then each character as two digits
+func save
+	local i:i32 c:i32
+	'g' putc
+	for i 3 do MODES i 2 i32.shl i32.add i32.load '0' i32.add putc end
+	MODES i32.load offset=20 '0' i32.add putc
+	0 =i
+	for i NCHARS do
+		CHARS i i32.add i32.load8_u =c
+		c 4 i32.shr_u hexc
+		c 15 i32.and hexc
+	end
+	'\n' putc
+end
+
+func hexc c:i32
+	c c 10 i32.lt_u if -> i32 '0' else 87 end i32.add putc
+end
+
+# takes what -g wrote. 0 when p isn't that
+func saved p:i32 -> i32
+	local i:i32
+	p i32.load8_u 'g' i32.ne p strlen NCHARS 2 i32.mul 5 i32.add i32.ne i32.or if 0 return end
+	inc p
+	for i NCHARS 2 i32.mul 4 i32.add do
+		p i i32.add i32.load8_u digit i 4 i32.lt_u if -> i32 1 else 15 end i32.gt_u if 0 return end
+	end
+	p i32.load8_u digit p i32.load8_u offset=1 digit p i32.load8_u offset=2 digit modes
+	MODES p i32.load8_u offset=3 digit i32.store offset=20
+	p 4 i32.add =p
+	0 =i
+	for i NCHARS do
+		CHARS i i32.add p i32.load8_u digit 4 i32.shl p i32.load8_u offset=1 digit i32.or i32.store8
+		p 2 i32.add =p
+	end
+	1
+end
+
+# the character p means, or -1: itself, ^ & a letter in either case, or undef or ^- for none
+func charof p:i32 -> i32
+	local c:i32
+	p w_undef streq if 0 return end
+	p i32.load8_u i32.eqz if -1 return end
+	p i32.load8_u offset=1 =c
+	c i32.eqz if p i32.load8_u return end
+	p i32.load8_u '^' i32.ne p i32.load8_u offset=2 i32.or if -1 return end
+	c '-' i32.eq if 0 return end
+	c '?' i32.eq if 127 return end
+	c upper 64 i32.sub =c
+	c 1 i32.sub 31 i32.lt_u if c return end
+	-1
+end
+
+func upper c:i32 -> i32
+	c 'a' i32.sub 26 i32.lt_u if c 32 i32.sub return end
+	c
+end
+
+# notes what operand p asks for. v is the one after it, or 0. Gives whether it took that one too
+func operand p:i32 v:i32 -> i32
+	local on:i32 q:i32 k:i32 t:i32
+	p saved if 0 return end
+	p w_sane streq if
+		1 1 1 modes
+		MODES 0 i32.store offset=20
+		for k NCHARS do k reset end
+		0 return
+	end
+	p w_raw streq if 0 MODES i32.load offset=4 0 modes MIN reset TIME reset 0 return end
+	p w_cooked streq if 1 MODES i32.load offset=4 1 modes 0 return end
+	p w_ek streq if 2 reset 4 reset 0 return end
+	p w_cs8 streq if 0 return end
+	p w_size streq if 0 return end
+	1 =on
+	p =q
+	p i32.load8_u '-' i32.eq if 0 =on inc q end
+	q w_raw streq if 1 MODES i32.load offset=4 1 modes 0 return end
+	# the terminal gives a new line for enter
+	q w_nl streq if on if p 0 cant end 0 return end
+	flags q kind =k
+	k i32.eqz if same q kind =k end
+	k if
+		k 'l' i32.eq if MODES on i32.store 0 return end
+		k 'e' i32.eq if MODES on i32.store offset=4 0 return end
+		k 's' i32.eq if MODES on i32.store offset=8 0 return end
+		k 't' i32.eq if MODES on i32.store offset=20 0 return end
+		# those that go with icanon are looked at once all are known
+		k 'f' i32.ne if k state on i32.ne if p 0 cant end end
+		0 return
+	end
+	p num =nv
+	numok if nv i64.const 38400 i64.ne if p 0 cant end 0 return end
+	# cs5 to cs7
+	p i32.load16_u 'cs' i32.eq p i32.load8_u offset=2 '5' i32.sub 3 i32.lt_u i32.and p strlen 3 i32.eq i32.and if p 0 cant 0 return end
+	p w_rows streq p w_cols streq i32.or if
+		p v wanted
+		v needed =nv
+		nv i64.const 65535 i64.gt_u if m_badnum v 2 die end
+		MODES p w_rows streq if -> i32 12 else 16 end i32.add nv i32.wrap_i64 i32.store
+		1 =resize
+		1 return
+	end
+	p w_ispeed streq p w_ospeed streq i32.or if p v i64.const 38400 fixed 1 return end
+	chars p kind =k
+	k if
+		k 'A' i32.sub =k
+		p v wanted
+		k isnum if
+			v needed =nv
+			nv i64.const 255 i64.gt_u if m_badnum v 2 die end
+			nv i32.wrap_i64 =t
+		else v charof =t end
+		t 0 i32.lt_s if p v cant else CHARS k i32.add t i32.store8 end
+		1 return
+	end
+	m_unknown p 2 die
+	0
+end
+
+func wanted p:i32 v:i32
+	v i32.eqz if m_after p 2 die end
+end
+
+# a number that can only be n
+func fixed p:i32 v:i32 n:i64
+	p v wanted
+	v needed n i64.ne if p v cant end
+end
+
+func main
+	local i:i32 e:i32 p:i32 k:i32 on:i32 size:i32
+	init
+	0 MODES ttyget if m_notty 0 1 die end
+	1 =i
+	argc 1 i32.gt_s if
+		1 arg =p
+		p w_a streq p w_g streq i32.or if
+			argc 2 i32.gt_s if m_extra 0 2 die end
+			p w_a streq if showall else save end
+			done
+		end
+		p w_dd streq if inc i end
+	end
+	i argc i32.ge_s if m_speed outs '\n' putc 1 showflags 1 showchars done end
+	i =k
+	while i argc i32.lt_s do
+		i arg w_size streq if 1 =size end
+		i arg i 1 i32.add argc i32.lt_s if -> i32 i 1 i32.add arg else 0 end operand i 1 i32.add i32.add =i
+	end
+	# those that go with icanon
+	while k argc i32.lt_s do
+		k arg =p
+		p i32.load8_u '-' i32.ne =on
+		flags p on i32.eqz i32.add kind 'f' i32.eq if MODES i32.load on i32.ne if p 0 cant end end
+		inc k
+	end
+	0 MODES ttyset :=e
+	if m_stdin e fail done end
+	resize if
+		0 MODES i32.load offset=12 MODES i32.load offset=16 ttysize :=e
+		if m_stdin e fail end
+	end
+	size if MODES i32.load offset=12 i64.extend_i32_u outnum ' ' putc MODES i32.load offset=16 i64.extend_i32_u outnum '\n' putc end
+	done
+end
+export main "_start"

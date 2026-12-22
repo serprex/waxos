@@ -29,8 +29,10 @@ WASI(fd_pread)(int, const Iovec *, int, long long, int *);
 WASI(fd_seek)(int, long long, int, long long *);
 WASI(fd_close)(int);
 WASI(fd_fdstat_get)(int, void *);
+WASI(fd_fdstat_set_flags)(int, int);
 WASI(fd_prestat_get)(int, void *);
 WASI(fd_readdir)(int, void *, int, long long, int *);
+WASI(fd_filestat_get)(int, void *);
 WASI(fd_filestat_set_size)(int, long long);
 WASI(fd_filestat_set_times)(int, long long, long long, int);
 WASI(fd_sync)(int);
@@ -42,14 +44,23 @@ WASI(path_rename)(int, const char *, int, int, const char *, int);
 WASI(path_link)(int, int, const char *, int, int, const char *, int);
 WASI(path_symlink)(const char *, int, int, const char *, int);
 WASI(path_readlink)(int, const char *, int, char *, int, int *);
+WASI(path_filestat_get)(int, int, const char *, int, void *);
 WASI(path_filestat_set_times)(int, int, const char *, int, long long, long long, int);
 WAX(kill)(int, int);
 WAX(signal)(int, int);
 WAX(sigtake)(void);
+WAX(sigfrom)(int, int *);
+WAX(hold)(int, int);
+WAX(timer)(int, int, long long, long long, long long *);
 WAX(group)(int);
+WAX(pgrp)(int, int *);
+WAX(setpgid)(int, int);
+WAX(setsid)(void);
 static _Import("waxos", "front") void __wax_front(int);
-WAX(ttyget)(int, int *);
-WAX(ttyset)(int, int, int, int);
+WAX(ttyget)(int, void *);
+WAX(ttyset)(int, const void *);
+WAX(ttysize)(int, int, int);
+WAX(ttymay)(int);
 WAX(getppid)(void);
 WAX(spawn)(const char *, int, const char *, int, const int *, int, int *);
 WAX(exec)(const char *, int, const char *, int, const int *, int);
@@ -58,11 +69,15 @@ WAX(times)(unsigned long long *);
 WAX(pipe)(int *);
 WAX(chdir)(const char *, int);
 WAX(getcwd)(char *, int, int *);
+WAX(fdpath)(int, char *, int, int *);
 WAX(getpid)(void);
 WAX(stat)(const char *, int, int, void *);
 WAX(fstat)(int, void *);
 WAX(chmod)(const char *, int, int);
 WAX(chown)(const char *, int, int, int, int);
+WAX(fdchmod)(int, int);
+WAX(fdchown)(int, int, int);
+WAX(lock)(int, int, void *);
 WAX(umask)(int);
 WAX(statvfs)(const char *, int, unsigned long long *);
 WAX(mkfifo)(const char *, int, int);
@@ -70,7 +85,7 @@ WAX(mkfifo)(const char *, int, int);
 extern void (*__flushall)(void);   // stdio's, once it's used
 extern void (*__atexits)(void);
 // Runs the handlers of signals that came, once there are any. e is what a call that can wait gave. Gives whether to make
-// it again. again: SA_RESTART counts for this call
+// it again. again: SA_RESTART counts for this call, or with -1 the host gets back those that are held, for exec
 extern int (*__came)(int e, int again);
 #define WAIT(e, again, call) do e = call; while (__came && __came(e, again))
 // ppoll's & pselect's mask. Gives whether a handler ran, so there's no wait
@@ -79,6 +94,10 @@ int __ret(int e);                  // 0, or -1 with errno set
 int __fd(int fd);                  // the host's number for fd, or -1
 int __newfd(int host, int from, int flags); // ours for a new host fd
 int __cwd(void);                   // the fd paths are from
+// p from dir as a path the host's own calls can take, in b, of PATH_MAX, if it has to be made. NULL with errno set
+const char *__at(int dir, const char *p, char *b);
+enum { TIMERS = 33 };              // timers of timer_create by number. 0 is alarm's
+extern int __over[];               // how often each went by unseen, as of its last signal
 long long __now(int clock);
 int __rw(int fd, const Iovec *v, int n, int *got, int out); // read & write. Gives an errno
 extern int __dirat[];              // where posix_getdents is, by the host's number for a dir

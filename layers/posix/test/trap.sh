@@ -34,3 +34,7 @@ ok 0 'same\n' sh -c 'sh -c "echo \$PPID" >trap.p; [ $(cat trap.p) = $$ ] && echo
 ok 0 '0\n' sh -c 'a=$PPID; (exit $((a - PPID))); echo $?'
 # variables whose names start with letters like c or a don't make others read only or exported in ( )
 ok 0 '2\nunset\n' sh -c 'cx=5; x=1; aFOO=1; FOO=2; (x=2; echo $x; sh -c "echo \${FOO-unset}")'
+# CHLD comes when one we started ends, as echo does too, but those its trap starts don't have it run again
+ok 0 'c\na\n' timeout 5 sh -c 'trap "sleep 0; echo c" CHLD; sleep 0.1; trap - CHLD; echo a'
+ok 0 'c\n3\nc\n' timeout 5 sh -c 'trap "echo c" CHLD; (exit 3) & wait $!; echo $?'
+ok 0 'c\n' timeout 5 sh -c 'trap "/bin/echo c; exit" CHLD; sleep 0.1 & while :; do :; done'

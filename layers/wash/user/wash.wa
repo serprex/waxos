@@ -44,6 +44,7 @@ import func textfd "waxos" "textfd" p:i32 n:i32 res:i32 -> i32
 import func environ_sizes_get "wasi_snapshot_preview1" "environ_sizes_get" n:i32 size:i32 -> i32
 import func environ_get "wasi_snapshot_preview1" "environ_get" p:i32 buf:i32 -> i32
 import func fd_fdstat_get "wasi_snapshot_preview1" "fd_fdstat_get" fd:i32 res:i32 -> i32
+import func fd_fdstat_set_flags "wasi_snapshot_preview1" "fd_fdstat_set_flags" fd:i32 flags:i32 -> i32
 
 # Memory, past what wasi.wa uses. 64 a call's results, 160 a stat's, 4096 to 8192 texts
 dataspan 4096 8192
@@ -417,6 +418,8 @@ global leaving mut i32
 global oneshot mut i32
 # signals that came & whose traps haven't run yet: signal n is bit n
 global sigs mut i32
+# in CHLD's trap. Commands that end then don't count, or those it runs would have it run for ever
+global inchld mut i32
 # the command being started takes our place
 global execing mut i32
 # exec's redirects are to stay
@@ -1164,8 +1167,18 @@ end
 
 # the shell is in front again
 func infront
+	local i:i32 f:i32
 	0 =pg
 	jobctl if 0 group front end
+	# a command may have left them so reads don't wait, which would look like the end of the text
+	inter if
+		for i 3 do
+			i STAT fd_fdstat_get i32.eqz if
+				STAT i32.load16_u offset=2 =f
+				f 4 i32.and if i f 4 i32.xor fd_fdstat_set_flags drop end
+			end
+		end
+	end
 end
 
 # starts the args in CBUF, len bytes, with the fds at FDS. Gives the pid, or 0 with sst
@@ -4352,7 +4365,9 @@ func gotsig -> i32
 	local k:i32
 	while sigtake :=k do
 		# without a trap QUIT & TERM do nothing. sigdef says who gets here without one
-		TRAPS k TRAPSZ i32.mul i32.add i32.load8_u k SIGINT i32.eq i32.or if sigs 1 k i32.shl i32.or =sigs end
+		TRAPS k TRAPSZ i32.mul i32.add i32.load8_u k SIGINT i32.eq i32.or if
+			inchld k SIGCHLD i32.eq i32.and i32.eqz if sigs 1 k i32.shl i32.or =sigs end
+		end
 	end
 	sigs if -> i32 sigs i32.ctz 128 i32.add else 0 end
 end
@@ -4372,7 +4387,9 @@ func dotraps
 			0 =jump
 			sp =s0
 			s 1 i32.add spush =s
+			k SIGCHLD i32.eq if 1 =inchld end
 			s if s s strlen lcmd lineat subrun end
+			k SIGCHLD i32.eq if gotsig drop 0 =inchld end
 			s0 =sp
 			# a break or return in it counts, else what was under way goes on
 			jump i32.eqz if j0 =jump j1 =jumpn end
@@ -5639,6 +5656,21 @@ func isatty fd:i32 -> i32
 	STAT i32.load8_u 2 i32.eq
 end
 
+# whether PWD as it was given, at p, is where we are. It can have symlinks in it, but no . or ..
+func ispwd p:i32 -> i32
+	local dev:i64 ino:i64
+	p i32.eqz if 0 return end
+	p i32.load8_u '/' i32.ne p strlen DIRLEN i32.ge_u i32.or if 0 return end
+	DIRBUF p p strlen 1 i32.add memory.copy
+	DIRBUF canon
+	DIRBUF p streq i32.eqz if 0 return end
+	M_DOT 1 1 STAT xstat if 0 return end
+	STAT i64.load =dev
+	STAT i64.load offset=8 =ino
+	p p strlen 1 STAT xstat if 0 return end
+	STAT i64.load dev i64.eq STAT i64.load offset=8 ino i64.eq i32.and
+end
+
 # the environment becomes our variables, & PWD & the like are set
 func getenv
 	local n:i32 q:i32 i:i32 len:i32
@@ -5661,7 +5693,7 @@ func getenv
 	M_IFS M_DEFIFS setv
 	M_IFS M_IFS strlen findvar :=q
 	if q 0 i32.store8 end
-	M_PWD cwdtext setv
+	M_PWD getv ispwd i32.eqz if M_PWD cwdtext setv end
 	M_PPID getppid numtext setv
 	M_OPTIND M_ONE setv
 	1 =optlast

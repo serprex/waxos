@@ -240,7 +240,10 @@ ok 0 'unlimited\n' sh -c ulimit
 # as files
 filt='wc -l'
 ok 0 '1\n' env pwd -P
+
 filt=
+# PWD can have a symlink in it, & a sh started there keeps it, but not one that's wrong
+ok 0 '/pw.l\n/pw.d\n/pw.d\n' sh -c 'mkdir pw.d; ln -s pw.d pw.l; cd pw.l; for d in "$PWD" /tmp "$PWD/."; do PWD=$d sh -c pwd; done | sed "s,.*/,/,"; cd ..; rm -r pw.d pw.l'
 ok 0 'x\n' command echo x
 # where commands come from
 printf 'echo "$0 $# $1"\n' >shf

@@ -5,7 +5,8 @@
 // The waxos module adds what WASI lacks: spawn, wait, pipe & chdir for a shell, & making
 // modules at run time, for compilers & language runtimes
 use crate::Exit;
-use crate::proc::{Ctx, Fd, Kids, Open, Seen};
+use crate::locks::{self, Lock, Owner};
+use crate::proc::{Ctx, Dir, Ended, Fd, Kids, Open, Seen};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};
@@ -14,6 +15,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
 use wasmtime::{AsContextMut, Caller, Engine, Extern, ExternType, Func, Global, GlobalType, Instance, Linker, Memory, Module, Mutability, Result, Store, Val, ValType};
 
@@ -23,8 +25,8 @@ const MAXFD: i32 = 1024;
 struct Wasi {
 	args: Vec<OsString>,
 	env: Vec<OsString>,
-	// the current dir, always a whole path
-	cwd: PathBuf,
+	// the current dir
+	cwd: Arc<Dir>,
 	// the permission bits new files leave out
 	umask: u32,
 	entry: crate::proc::Entry,
@@ -61,7 +63,7 @@ impl Limit {
 			return false;
 		}
 		self.held = held;
-		self.of.size.store(held, std::sync::atomic::Ordering::Relaxed);
+		self.of.size.store(held, Ordering::Relaxed);
 		true
 	}
 }
@@ -88,9 +90,11 @@ enum Obj {
 const SYSTEM: [&str; 3] = ["wasi_snapshot_preview1", "waxos", "math"];
 
 // WASI errno values
+const EACCES: i32 = 2;
 const EAGAIN: i32 = 6;
 const EBADF: i32 = 8;
 const ECHILD: i32 = 12;
+const EDEADLK: i32 = 16;
 const ENOENT: i32 = 44;
 const EINTR: i32 = 27;
 const EINVAL: i32 = 28;
@@ -100,6 +104,8 @@ const EIO: i32 = 29;
 const ENOTDIR: i32 = 54;
 const ENOTSUP: i32 = 58;
 const ENOTTY: i32 = 59;
+const EPERM: i32 = 63;
+const ERANGE: i32 = 68;
 const ESPIPE: i32 = 70;
 
 fn errno(e: &std::io::Error) -> i32 {
@@ -108,10 +114,12 @@ fn errno(e: &std::io::Error) -> i32 {
 	}
 	// Linux errno to WASI errno
 	match e.raw_os_error().unwrap_or(0) {
-		1 => 63,
+		1 => EPERM,
 		2 => 44,
+		6 => 60,
+		11 => EAGAIN,
 		9 => EBADF,
-		13 => 2,
+		13 => EACCES,
 		17 => 20,
 		20 => ENOTDIR,
 		21 => 31,
@@ -135,9 +143,14 @@ fn errno(e: &std::io::Error) -> i32 {
 fn signals(c: &mut Caller<Wasi>) -> Result<bool> {
 	let p = &c.data().entry.0;
 	if let Some(n) = p.look() {
-		return Err(Exit(128 + n).into());
+		return Err(Exit(by(n)).into());
 	}
 	Ok(p.interrupted())
+}
+
+// Ended by signal n
+fn by(n: i32) -> Ended {
+	Ended(128 + n, n)
 }
 
 fn eintr(e: &std::io::Error) -> bool {
@@ -299,7 +312,7 @@ fn path(c: &mut Caller<Wasi>, dir: i32, p: i32, n: i32) -> Result<std::result::R
 	let name = OsString::from_vec(bytes(c, p, n)?);
 	Ok(match c.data().fds.get(dir as usize) {
 		Some(Some(Fd::Pre(base))) => Ok(pre(c.data(), base).join(name)),
-		Some(Some(Fd::Dir(base))) => Ok(base.join(name)),
+		Some(Some(Fd::Dir(base))) => Ok(base.path().join(name)),
 		Some(Some(_)) => Err(ENOTDIR),
 		_ => Err(EBADF),
 	})
@@ -307,23 +320,7 @@ fn path(c: &mut Caller<Wasi>, dir: i32, p: i32, n: i32) -> Result<std::result::R
 
 // A preopened dir's path: "." is the current dir
 fn pre(w: &Wasi, d: &str) -> PathBuf {
-	if d == "." { w.cwd.clone() } else { PathBuf::from(d) }
-}
-
-// p made whole from dir, with . & .. taken out by the text alone
-fn absolute(dir: &std::path::Path, p: &OsStr) -> PathBuf {
-	use std::path::Component;
-	let mut r = PathBuf::from("/");
-	for c in dir.join(p).components() {
-		match c {
-			Component::ParentDir => {
-				r.pop();
-			}
-			Component::Normal(n) => r.push(n),
-			_ => {}
-		}
-	}
-	r
+	if d == "." { w.cwd.path() } else { PathBuf::from(d) }
 }
 
 // A list of strings as args_get & environ_get give them: pointers, then the text
@@ -427,7 +424,7 @@ fn filestat(c: &mut Caller<Wasi>, p: i32, m: &std::fs::Metadata) -> Result<i32> 
 }
 
 // The time in ns: clock 0 is since 1970, the others since the first call
-fn clock(id: i32) -> u64 {
+pub fn clock(id: i32) -> u64 {
 	if id == 0 {
 		std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64)
 	} else {
@@ -539,9 +536,9 @@ fn poll(c: &mut Caller<Wasi>, subs: i32, events: i32, n: i32, res: i32, kids: bo
 				}
 				Src::Child(p) => {
 					ours = true;
-					if if *p < 0 { !w.kids.done.is_empty() } else { w.kids.done.contains_key(p) } {
+					if w.kids.find(*p, 0).any(|k| w.kids.done.contains_key(&k.pid)) {
 						Some((0, 0, false))
-					} else if if *p < 0 { w.kids.live.is_empty() } else { !w.kids.live.contains(p) } {
+					} else if w.kids.find(*p, 0).next().is_none() {
 						Some((ECHILD, 0, false))
 					} else {
 						None
@@ -639,7 +636,7 @@ fn linker(engine: &Engine) -> Result<Linker<Wasi>> {
 		let a = c.data().env.clone();
 		strings(&mut c, &a, p, b)
 	})?;
-	l.func_wrap(m, "proc_exit", |_: Caller<Wasi>, code: i32| -> Result<()> { Err(Exit(code).into()) })?;
+	l.func_wrap(m, "proc_exit", |_: Caller<Wasi>, code: i32| -> Result<()> { Err(Exit(Ended(code, 0)).into()) })?;
 	l.func_wrap(m, "sched_yield", || 0)?;
 	l.func_wrap(m, "clock_time_get", |mut c: Caller<Wasi>, id: i32, _prec: i64, p: i32| {
 		let t = clock(id);
@@ -723,14 +720,14 @@ fn linker(engine: &Engine) -> Result<Linker<Wasi>> {
 		};
 		gather(&mut c, iv, n, res, |_, b, done| {
 			let f = f.lock().unwrap();
-			Some(crate::proc::all(b, |b, at| f.write_at(b, (off as u64).wrapping_add((done + at) as u64))))
+			Some(crate::proc::all(b, |b, at| crate::proc::write_at(&f, b, (off as u64).wrapping_add((done + at) as u64))))
 		})
 	})?;
 	let sync: [(&str, fn(&File) -> std::io::Result<()>); 2] = [("fd_sync", File::sync_all), ("fd_datasync", File::sync_data)];
 	for (name, f) in sync {
 		l.func_wrap(m, name, move |c: Caller<Wasi>, fd: i32| match c.data().fds.get(fd as usize) {
 			Some(Some(Fd::File(d))) => f(&d.lock().unwrap()).map_or_else(|e| errno(&e), |_| 0),
-			Some(Some(Fd::Dir(d))) => File::open(d).and_then(|d| f(&d)).map_or_else(|e| errno(&e), |_| 0),
+			Some(Some(Fd::Dir(d))) => f(&d.file).map_or_else(|e| errno(&e), |_| 0),
 			Some(Some(Fd::Pre(d))) => File::open(pre(c.data(), d)).and_then(|d| f(&d)).map_or_else(|e| errno(&e), |_| 0),
 			Some(Some(_)) => EINVAL,
 			_ => EBADF,
@@ -745,8 +742,10 @@ fn linker(engine: &Engine) -> Result<Linker<Wasi>> {
 			return EBADF;
 		}
 		if from != to {
-			fds[to] = fds[from].take();
+			let new = fds[from].take();
+			let old = std::mem::replace(&mut fds[to], new);
 			w.given.remove(&to);
+			unlock(w, old);
 			if w.given.remove(&from) {
 				w.given.insert(to);
 			}
@@ -759,7 +758,8 @@ fn linker(engine: &Engine) -> Result<Linker<Wasi>> {
 		let w = c.data_mut();
 		match w.fds.get_mut(fd as usize) {
 			Some(f @ Some(_)) => {
-				*f = None;
+				let old = f.take();
+				unlock(w, old);
 				w.given.remove(&(fd as usize));
 				show(w, fd as usize);
 				0
@@ -784,16 +784,27 @@ fn linker(engine: &Engine) -> Result<Linker<Wasi>> {
 		};
 		let mut b = [0u8; 24];
 		b[0] = ft;
+		if let Some(Some(f)) = c.data().fds.get(fd as usize) {
+			b[2] = f.is_append() as u8 | (f.is_nonblock() as u8) << 2;
+		}
 		// all rights
 		b[8..24].fill(0xff);
 		put(&mut c, p, &b)?;
 		Ok(0)
 	})?;
-	l.func_wrap(m, "fd_fdstat_set_flags", |_: Caller<Wasi>, _: i32, _: i32| 0)?;
+	// flag 1 has writes go to the end of a file, & 4 is for calls that don't wait. Those not there are turned off
+	l.func_wrap(m, "fd_fdstat_set_flags", |c: Caller<Wasi>, fd: i32, flags: i32| match c.data().fds.get(fd as usize) {
+		Some(Some(f)) => {
+			f.append(flags & 1 != 0);
+			f.nonblock(flags & 4 != 0);
+			0
+		}
+		_ => EBADF,
+	})?;
 	l.func_wrap(m, "fd_filestat_get", |mut c: Caller<Wasi>, fd: i32, p: i32| {
 		let r = match c.data().fds.get(fd as usize) {
 			Some(Some(Fd::File(f))) => f.lock().unwrap().metadata(),
-			Some(Some(Fd::Dir(d))) => std::fs::metadata(d),
+			Some(Some(Fd::Dir(d))) => d.file.metadata(),
 			Some(Some(Fd::Pre(d))) => std::fs::metadata(pre(c.data(), d)),
 			Some(Some(_)) => {
 				let mut b = [0u8; 64];
@@ -845,10 +856,10 @@ fn linker(engine: &Engine) -> Result<Linker<Wasi>> {
 				Ok(p) => p,
 				Err(e) => return Ok(e),
 			};
-			// oflags: 1 create, 2 directory, 4 excl, 8 trunc. fdflags 1 append. rights 2 read, 64 write
+			// oflags: 1 create, 2 directory, 4 excl, 8 trunc. fdflags 1 append, 4 calls don't wait. rights 2 read, 64 write
 			let fd = if of & 2 != 0 || (of & 1 == 0 && path.is_dir()) {
-				match std::fs::read_dir(&path) {
-					Ok(_) => Fd::Dir(path),
+				match Dir::open(&path) {
+					Ok(d) => Fd::Dir(d),
 					Err(e) => return Ok(errno(&e)),
 				}
 			} else {
@@ -857,6 +868,7 @@ fn linker(engine: &Engine) -> Result<Linker<Wasi>> {
 				// opening a fifo waits for its other end, & std would go on waiting after a signal
 				if std::fs::metadata(&path).is_ok_and(|m| m.file_type().is_fifo()) && of & 5 != 5 {
 					let how = if !w { libc::O_RDONLY } else if rights & 2 != 0 { libc::O_RDWR } else { libc::O_WRONLY };
+					let how = how | if ff & 4 != 0 { libc::O_NONBLOCK } else { 0 };
 					let name = cpath(&path);
 					let f = loop {
 						let r = {
@@ -877,7 +889,7 @@ fn linker(engine: &Engine) -> Result<Linker<Wasi>> {
 							Err(e) => return Ok(errno(&e)),
 						}
 					};
-					let i = add_fd(c.data_mut(), Fd::File(Open::new(f)));
+					let i = add_fd(c.data_mut(), Fd::File(Open::new(f, ff & 4 != 0)));
 					put32(&mut c, res, i as u32)?;
 					return Ok(0);
 				}
@@ -891,7 +903,7 @@ fn linker(engine: &Engine) -> Result<Linker<Wasi>> {
 					.mode(0o666 & !c.data().umask)
 					.open(&path);
 				match r {
-					Ok(f) => Fd::File(Open::new(f)),
+					Ok(f) => Fd::File(Open::new(f, ff & 4 != 0)),
 					Err(e) => return Ok(errno(&e)),
 				}
 			};
@@ -902,7 +914,7 @@ fn linker(engine: &Engine) -> Result<Linker<Wasi>> {
 	)?;
 	l.func_wrap(m, "fd_readdir", |mut c: Caller<Wasi>, fd: i32, buf: i32, len: i32, cookie: i64, res: i32| {
 		let dir = match c.data().fds.get(fd as usize) {
-			Some(Some(Fd::Dir(d))) => d.clone(),
+			Some(Some(Fd::Dir(d))) => d.path(),
 			Some(Some(Fd::Pre(d))) => pre(c.data(), d),
 			Some(Some(_)) => return Ok(ENOTDIR),
 			_ => return Ok(EBADF),
@@ -1010,7 +1022,7 @@ fn linker(engine: &Engine) -> Result<Linker<Wasi>> {
 	l.func_wrap(m, "fd_filestat_set_times", |c: Caller<Wasi>, fd: i32, at: i64, mt: i64, fst: i32| {
 		Ok(match c.data().fds.get(fd as usize) {
 			Some(Some(Fd::File(f))) => set_times(Some(&f.lock().unwrap()), None, true, at, mt, fst),
-			Some(Some(Fd::Dir(d))) => set_times(None, Some(d), true, at, mt, fst),
+			Some(Some(Fd::Dir(d))) => set_times(Some(&d.file), None, true, at, mt, fst),
 			Some(Some(_)) => EINVAL,
 			_ => EBADF,
 		})
@@ -1035,6 +1047,42 @@ fn show(w: &Wasi, i: usize) {
 		Some(s) => seen.insert(i, s),
 		None => seen.remove(&i),
 	};
+}
+
+// What tells the file that f is from others, for its locks. EINVAL when it can't have any
+fn file_id(f: &Fd) -> std::result::Result<locks::Id, i32> {
+	use std::os::unix::fs::MetadataExt;
+	let m = match f {
+		Fd::File(f) => f.meta(),
+		Fd::Std(n) => crate::proc::std_meta(*n),
+		_ => return Err(EINVAL),
+	};
+	match m {
+		Ok(m) if m.is_file() => Ok((m.dev(), m.ino())),
+		Ok(_) => Err(EINVAL),
+		Err(e) => Err(errno(&e)),
+	}
+}
+
+// The program closed f, so it has no more locks on that file
+fn unlock(w: &Wasi, f: Option<Fd>) {
+	if locks::any() && let Some(Ok(id)) = f.as_ref().map(file_id) {
+		locks::free(Owner::Proc(w.entry.0.pid), Some(id));
+	}
+}
+
+// Asks to change the terminal, as ttymay says
+fn may(c: &mut Caller<Wasi>) -> Result<i32> {
+	loop {
+		match crate::proc::behind(crate::proc::TTOU) {
+			Err(e) if eintr(&e) => {
+				if signals(c)? {
+					return Ok(EINTR);
+				}
+			}
+			r => return Ok(r.map_or_else(|e| errno(&e), |_| 0)),
+		}
+	}
 }
 
 // Puts fd in the lowest free slot, giving its number
@@ -1076,7 +1124,7 @@ fn kid_fds(w: &Wasi, list: &[i32]) -> Option<Vec<Option<Fd>>> {
 			-1 => None,
 			n => Some(match w.fds.get(n as usize)?.as_ref()? {
 				// it gets preopened dirs of its own
-				Fd::Pre(d) => Fd::Dir(pre(w, d)),
+				Fd::Pre(d) => Fd::Dir(Dir::open(&pre(w, d)).ok()?),
 				f => f.clone(),
 			}),
 		};
@@ -1095,6 +1143,11 @@ fn kid_fds(w: &Wasi, list: &[i32]) -> Option<Vec<Option<Fd>>> {
 }
 
 // What a program starts with: its args, environment & fds
+// where c_cc has what ttyget gives, in its order
+const CHARS: [usize; 11] = [
+	libc::VEOF, libc::VEOL, libc::VERASE, libc::VINTR, libc::VKILL, libc::VMIN, libc::VQUIT, libc::VSTART, libc::VSTOP, libc::VSUSP, libc::VTIME,
+];
+
 type Start = (Vec<OsString>, Vec<OsString>, Vec<Option<Fd>>);
 
 // Reads the args spawn & exec share. The inner error is an errno
@@ -1112,7 +1165,7 @@ fn prepare(c: &mut Caller<Wasi>, argv: i32, len: i32, env: i32, envlen: i32, fds
 	}
 	// a relative path is from our current dir, not waxhost's
 	if argv[0].as_bytes().contains(&b'/') {
-		argv[0] = w.cwd.join(&argv[0]).into_os_string();
+		argv[0] = w.cwd.path().join(&argv[0]).into_os_string();
 	}
 	Ok(Ok((argv, env, fds)))
 }
@@ -1131,17 +1184,20 @@ fn waxos(l: &mut Linker<Wasi>) -> Result<()> {
 		};
 		let w = c.data_mut();
 		let me = &w.entry.0;
-		let entry = crate::proc::Entry::new(Some(me), me.kids.load(std::sync::atomic::Ordering::Relaxed));
+		let entry = crate::proc::Entry::new(Some(me), me.kids.load(Ordering::Relaxed));
 		let pid = entry.0.pid;
+		let parent = me.clone();
+		let child = entry.0.clone();
 		let tx = w.kids.tx.clone();
 		let cx = Ctx { env, cwd: w.cwd.clone(), entry, umask: w.umask, fds, kids: Kids::new() };
-		if crate::proc::spawn(argv, cx, move |code, t| {
-			let _ = tx.send((pid, code, t));
-			crate::proc::changed();
+		if crate::proc::spawn(argv, cx, move |how, t| {
+			parent.lost(pid, how, || {
+				let _ = tx.send((pid, how, t));
+			});
 		}).is_err() {
 			return Ok(EAGAIN);
 		}
-		w.kids.live.insert(pid);
+		w.kids.live.insert(pid, child);
 		put32(&mut c, res, pid as u32)?;
 		Ok(0)
 	})?;
@@ -1151,35 +1207,50 @@ fn waxos(l: &mut Linker<Wasi>) -> Result<()> {
 		match prepare(&mut c, argv, len, env, envlen, fds, n)? {
 			Ok(s) => {
 				c.data_mut().next = Some(s);
-				Err(Exit(0).into())
+				Err(Exit(Ended(0, 0)).into())
 			}
 			Err(e) => Ok(e),
 		}
 	})?;
-	// wait(pid, how, res): waits for that command to end, or any with pid -1.
+	// wait(pid, how, res): waits for that command to end, any we started with pid -1, those in our process group with 0, or
+	// those in group -pid with less.
 	// Puts its pid at res & its status at res+4. how is bits: with 1 it doesn't wait, & when none has ended the
-	// pid is 0. With 2 one that was stopped counts too, & its status is 256 + the signal's number.
+	// pid is 0. With 2 one that was stopped counts too, & its status is 256 + the signal's number. With 8 so does one that
+	// went on again, with 256 + CONT's. With 4 there's an i32 at res+8: the signal that ended it, less than 0 for one that
+	// stopped it or had it go on, or 0 when it exited. With 16 the same can be told again by a later wait. With 32 those
+	// that ended don't count.
 	// ECHILD when there's none to wait for, EINTR when a signal we catch came first
 	l.func_wrap(m, "wait", |mut c: Caller<Wasi>, pid: i32, how: i32, res: i32| {
+		let mut looked = false;
+		let ours = c.data().entry.0.group.load(Ordering::Relaxed);
 		loop {
 			let watch = crate::proc::Watch::new();
 			let w = &mut c.data_mut().kids;
 			w.reap();
-			let hit = if pid < 0 { w.done.keys().next().copied() } else { w.done.contains_key(&pid).then_some(pid) };
-			if let Some(p) = hit {
-				let (st, t) = w.done.remove(&p).unwrap();
-				crate::proc::add_kids(t);
-				w.live.remove(&p);
+			let hit = w.find(pid, ours).filter(|_| how & 32 == 0).find_map(|p| w.done.get(&p.pid).map(|d| (p.pid, *d)));
+			if let Some((p, (st, t))) = hit {
+				if how & 16 == 0 {
+					w.done.remove(&p);
+					w.live.remove(&p);
+					crate::proc::add_kids(t);
+				}
 				put32(&mut c, res, p as u32)?;
-				put32(&mut c, res + 4, st as u32)?;
+				put32(&mut c, res + 4, st.0 as u32)?;
+				if how & 4 != 0 {
+					put32(&mut c, res + 8, st.1 as u32)?;
+				}
 				return Ok(0);
 			}
-			if if pid < 0 { w.live.is_empty() } else { !w.live.contains(&pid) } {
+			if w.find(pid, ours).next().is_none() {
 				return Ok(ECHILD);
 			}
-			if how & 2 != 0 && let Some((p, sig)) = crate::proc::stopped(&w.live, pid) {
+			let moved = [(2, false), (8, true)].into_iter().filter(|b| how & b.0 != 0).find_map(|b| w.moved(pid, ours, b.1, how & 16 != 0));
+			if let Some((p, sig)) = moved {
 				put32(&mut c, res, p as u32)?;
 				put32(&mut c, res + 4, 256 + sig as u32)?;
+				if how & 4 != 0 {
+					put32(&mut c, res + 8, -sig as u32)?;
+				}
 				return Ok(0);
 			}
 			if how & 1 != 0 {
@@ -1187,6 +1258,12 @@ fn waxos(l: &mut Linker<Wasi>) -> Result<()> {
 				return Ok(0);
 			}
 			if c.data().entry.0.interrupted() {
+				// when it's CHLD, the one that ended is given first
+				if !looked {
+					looked = true;
+					drop(c.data().entry.0.why.lock().unwrap());
+					continue;
+				}
 				if signals(&mut c)? {
 					return Ok(EINTR);
 				}
@@ -1225,31 +1302,52 @@ fn waxos(l: &mut Linker<Wasi>) -> Result<()> {
 	// chdir(path, len): changes this program's current dir. A relative path is from the one now
 	l.func_wrap(m, "chdir", |mut c: Caller<Wasi>, p: i32, n: i32| {
 		let b = bytes(&mut c, p, n)?;
-		let d = absolute(&c.data().cwd, OsStr::from_bytes(&b));
-		Ok(match std::fs::metadata(&d) {
-			Ok(md) if md.is_dir() => {
-				*c.data().entry.0.cwd.lock().unwrap() = d.clone();
+		Ok(match Dir::place(&c.data().cwd.path().join(OsStr::from_bytes(&b))) {
+			Ok(d) => {
+				*c.data().entry.0.cwd.lock().unwrap() = Arc::downgrade(&d);
 				c.data_mut().cwd = d;
 				0
 			}
-			Ok(_) => ENOTDIR,
 			Err(e) => errno(&e),
 		})
 	})?;
-	// getcwd(buf, len, res): puts the current dir at buf & its length at res. ERANGE when it's longer than len
+	// getcwd(buf, len, res): puts where the current dir is now at buf, with no symlinks, & its length at res. ERANGE when
+	// it's longer than len, ENOENT when it was removed
 	l.func_wrap(m, "getcwd", |mut c: Caller<Wasi>, p: i32, n: i32, res: i32| {
-		let d = c.data().cwd.as_os_str().as_bytes().to_vec();
-		if d.len() > n as usize {
-			return Ok(68);
+		let d = match c.data().cwd.name() {
+			Ok(d) => d.into_os_string().into_vec(),
+			Err(e) => return Ok(errno(&e)),
+		};
+		if d.len() > n as u32 as usize {
+			return Ok(ERANGE);
 		}
 		put(&mut c, p, &d)?;
+		put32(&mut c, res, d.len() as u32)?;
+		Ok(0)
+	})?;
+	// fdpath(fd, buf, len, res): the same for the dir open at fd
+	l.func_wrap(m, "fdpath", |mut c: Caller<Wasi>, fd: i32, p: i32, n: i32, res: i32| {
+		let d = match c.data().fds.get(fd as usize) {
+			Some(Some(Fd::Dir(d))) => match d.name() {
+				Ok(d) => d,
+				Err(e) => return Ok(errno(&e)),
+			},
+			Some(Some(Fd::Pre(d))) => pre(c.data(), d),
+			Some(Some(_)) => return Ok(ENOTDIR),
+			_ => return Ok(EBADF),
+		};
+		let d = d.as_os_str().as_bytes();
+		if d.len() > n as u32 as usize {
+			return Ok(ERANGE);
+		}
+		put(&mut c, p, d)?;
 		put32(&mut c, res, d.len() as u32)?;
 		Ok(0)
 	})?;
 	// getpid(): this program's pid
 	l.func_wrap(m, "getpid", |c: Caller<Wasi>| c.data().entry.0.pid)?;
 	// getppid(): that of the program that started it, 1 once that has ended, or 0 for the first
-	l.func_wrap(m, "getppid", |c: Caller<Wasi>| c.data().entry.0.ppid.load(std::sync::atomic::Ordering::Relaxed))?;
+	l.func_wrap(m, "getppid", |c: Caller<Wasi>| c.data().entry.0.ppid.load(Ordering::Relaxed))?;
 	// kill(pid, sig): sends a signal, by Linux's numbers. 0 only looks whether pid is there. pid 0 is this program & all
 	// it started, & those started, -1 all but this one & the first, & less than that -pid, its process group & all it
 	// started. ESRCH when there's none
@@ -1263,17 +1361,47 @@ fn waxos(l: &mut Linker<Wasi>) -> Result<()> {
 		Ok(if found { 0 } else { ESRCH })
 	})?;
 	// group(how): the process group of the programs we start from now on: 0 is ours, -1 a new one for each, with its pid
-	// as its number, -2 the same & it's put in front, & more than 0 is that one. Gives our own group
+	// as its number, -2 the same & it's put in front, -3 the same & it has a new session, & more than 0 is that one.
+	// Gives our own group
 	l.func_wrap(m, "group", |c: Caller<Wasi>, how: i32| {
 		let p = &c.data().entry.0;
-		p.kids.store(how.max(crate::proc::NEW_FRONT), std::sync::atomic::Ordering::Relaxed);
-		p.group
+		p.kids.store(how.max(crate::proc::NEW_SESSION), Ordering::Relaxed);
+		p.group.load(Ordering::Relaxed)
 	})?;
-	// front(group): the group that ^C, ^\ & ^Z signal, & that may read the terminal. With 0, as at the start, the first
-	// two go to all programs, & ^Z does nothing
+	// pgrp(pid, res): puts i32s at res: the process group of the program with this pid, or ours with 0, its session, &
+	// the group in front, or 0. ESRCH when there's none
+	l.func_wrap(m, "pgrp", |mut c: Caller<Wasi>, pid: i32, res: i32| {
+		let p = match pid {
+			0 => c.data().entry.0.clone(),
+			_ => match crate::proc::after(pid).filter(|p| p.pid == pid) {
+				Some(p) => p,
+				None => return Ok(ESRCH),
+			},
+		};
+		for (i, v) in [p.group.load(Ordering::Relaxed), p.session.load(Ordering::Relaxed), crate::proc::front()].into_iter().enumerate() {
+			put32(&mut c, res + 4 * i as i32, v as u32)?;
+		}
+		Ok(0)
+	})?;
+	// setpgid(pid, group): with pid 0 or our own, goes to that group: a new one with our pid as its number, or one there is in
+	// our session, else EPERM. Those we started run their program already, so they give EACCES. ESRCH for others
+	l.func_wrap(m, "setpgid", |c: Caller<Wasi>, pid: i32, g: i32| {
+		let w = c.data();
+		if pid != 0 && pid != w.entry.0.pid {
+			return if w.kids.live.contains_key(&pid) { EACCES } else { ESRCH };
+		}
+		if crate::proc::set_group(&w.entry.0, g) { 0 } else { EPERM }
+	})?;
+	// setsid(): goes to a new session & group, with our pid as their number. Keys on the terminal don't signal those that
+	// aren't in the first one. EPERM when there's a group with that number
+	l.func_wrap(m, "setsid", |c: Caller<Wasi>| if crate::proc::new_session(&c.data().entry.0) { 0 } else { EPERM })?;
+	// front(group): the group that ^C, ^\ & ^Z signal, & that may use the terminal. With 0, as at the start, the first
+	// two go to all programs, & ^Z does nothing. A shell takes the front back with this, so it isn't stopped as ttymay has it
 	l.func_wrap(m, "front", |_: Caller<Wasi>, g: i32| crate::proc::set_front(g.max(0)))?;
-	// ttyget(fd, res): the terminal's modes, as i32s at res: 1 when it gives whole lines, 1 when it echoes, 1 when ^C, ^\ &
-	// ^Z signal, then its rows & columns, 0 when it can't tell. ENOTTY when fd isn't a terminal
+	// ttyget(fd, res): the terminal's modes, 36 bytes at res. As i32s: 1 when it gives whole lines, 1 when it echoes, 1 when
+	// ^C, ^\ & ^Z signal, its rows & columns, 0 when it can't tell, & 1 when programs that aren't in front can't write
+	// (TOSTOP). Then a byte for each of EOF, EOL, ERASE, INTR, KILL, MIN, QUIT, START, STOP, SUSP & TIME, as termios.h has
+	// them, & one more. 0 is for a character that's off. ENOTTY when fd isn't a terminal
 	l.func_wrap(m, "ttyget", |mut c: Caller<Wasi>, fd: i32, res: i32| {
 		crate::proc::flush();
 		let Some(n) = tty(c.data(), fd) else { return Ok(ENOTTY) };
@@ -1289,39 +1417,65 @@ fn waxos(l: &mut Linker<Wasi>) -> Result<()> {
 			return Ok(ENOTTY);
 		}
 		let on = |b| (t.c_lflag & b != 0) as u32;
-		for (i, v) in [on(libc::ICANON), on(libc::ECHO), on(libc::ISIG), w.ws_row as u32, w.ws_col as u32].into_iter().enumerate() {
-			put32(&mut c, res + 4 * i as i32, v)?;
+		let mut b = Vec::new();
+		for v in [on(libc::ICANON), on(libc::ECHO), on(libc::ISIG), w.ws_row as u32, w.ws_col as u32, on(libc::TOSTOP)] {
+			b.extend(v.to_le_bytes());
 		}
+		b.extend(CHARS.map(|i| t.c_cc[i]));
+		b.push(0);
+		put(&mut c, res, &b)?;
 		Ok(0)
 	})?;
-	// ttyset(fd, lines, echo, signals): sets the first three of those. Without lines each key can be read as it's typed
-	l.func_wrap(m, "ttyset", |c: Caller<Wasi>, fd: i32, lines: i32, echo: i32, sigs: i32| {
+	// ttymay(fd): asks before a change to the terminal. When our group isn't in front this sends it TTOU, which stops us, & asks
+	// again after. 0 when we're in front, or ignore or hold TTOU. EIO when no one could have our group go on. EINTR when
+	// it's caught
+	l.func_wrap(m, "ttymay", |mut c: Caller<Wasi>, fd: i32| if tty(c.data(), fd).is_some() { may(&mut c) } else { Ok(ENOTTY) })?;
+	// ttyset(fd, p): sets those, but for the size, after what ttymay does. Without lines each key can be read as it's typed:
+	// a read waits for MIN of them, or TIME tenths of a second
+	l.func_wrap(m, "ttyset", |mut c: Caller<Wasi>, fd: i32, p: i32| {
 		crate::proc::flush();
-		let Some(n) = tty(c.data(), fd) else { return ENOTTY };
+		let b = bytes(&mut c, p, 36)?;
+		let is = |i: usize| b[4 * i..4 * i + 4] != [0; 4];
+		let Some(n) = tty(c.data(), fd) else { return Ok(ENOTTY) };
+		let e = may(&mut c)?;
+		if e != 0 {
+			return Ok(e);
+		}
 		// SAFETY: t is written before it's read
 		unsafe {
 			let mut t: libc::termios = std::mem::zeroed();
 			if libc::tcgetattr(n, &mut t) != 0 {
-				return ENOTTY;
+				return Ok(ENOTTY);
 			}
 			let mut set = |b: libc::tcflag_t, on: bool| if on { t.c_lflag |= b } else { t.c_lflag &= !b };
 			// IEXTEN has ^V, & IXON ^S & ^Q
-			set(libc::ICANON | libc::IEXTEN, lines != 0);
-			set(libc::ECHO, echo != 0);
-			set(libc::ISIG, sigs != 0);
-			if lines != 0 { t.c_iflag |= libc::IXON } else { t.c_iflag &= !libc::IXON }
-			if lines == 0 {
-				t.c_cc[libc::VMIN] = 1;
-				t.c_cc[libc::VTIME] = 0;
+			set(libc::ICANON | libc::IEXTEN, is(0));
+			set(libc::ECHO, is(1));
+			set(libc::ISIG, is(2));
+			set(libc::TOSTOP, is(5));
+			if is(0) { t.c_iflag |= libc::IXON } else { t.c_iflag &= !libc::IXON }
+			for (i, v) in CHARS.into_iter().zip(&b[24..]) {
+				t.c_cc[i] = *v;
 			}
-			libc_errno(libc::tcsetattr(n, libc::TCSADRAIN, &t))
+			Ok(libc_errno(libc::tcsetattr(n, libc::TCSADRAIN, &t)))
 		}
 	})?;
+	// ttysize(fd, rows, columns): sets the terminal's size, after what ttymay does
+	l.func_wrap(m, "ttysize", |mut c: Caller<Wasi>, fd: i32, rows: i32, cols: i32| {
+		let Some(n) = tty(c.data(), fd) else { return Ok(ENOTTY) };
+		let e = may(&mut c)?;
+		if e != 0 {
+			return Ok(e);
+		}
+		let w = libc::winsize { ws_row: rows as u16, ws_col: cols as u16, ws_xpixel: 0, ws_ypixel: 0 };
+		// SAFETY: it only reads w
+		Ok(libc_errno(unsafe { libc::ioctl(n, libc::TIOCSWINSZ, &w) }))
+	})?;
 	// signal(sig, how): what a signal does from now on: 0 the default, 1 nothing, 2 it's kept for sigtake, & ends a call
-	// that waits with EINTR. Gives what it did before, or -1 for a bad one. Programs we start or
-	// exec ignore what we do, & have the default for the rest
+	// that waits with EINTR. 3 is 2, but CHLD then only comes for programs that end, not those that stop or go on. Gives what
+	// it did before, or -1 for a bad one. Programs we start or exec ignore what we do, & have the default for the rest
 	l.func_wrap(m, "signal", |mut c: Caller<Wasi>, sig: i32, how: i32| {
-		if !(1..crate::proc::NSIG).contains(&sig) || !(0..3).contains(&how) {
+		if !(1..crate::proc::NSIG).contains(&sig) || !(0..4).contains(&how) {
 			return Ok(-1);
 		}
 		let old = c.data().entry.0.set(sig, how);
@@ -1330,6 +1484,41 @@ fn waxos(l: &mut Linker<Wasi>) -> Result<()> {
 	})?;
 	// sigtake(): the next signal that came & is caught, or 0
 	l.func_wrap(m, "sigtake", |c: Caller<Wasi>| c.data().entry.0.take())?;
+	// sigfrom(sig, res): why that signal last came. At res as i32s: who sent it, or 0, siginfo_t's code, by Linux's numbers,
+	// the status of a program that ended or the timer's number, & how often the timer went by before it was taken
+	l.func_wrap(m, "sigfrom", |mut c: Caller<Wasi>, sig: i32, res: i32| {
+		if !(1..crate::proc::NSIG).contains(&sig) {
+			return Ok(EINVAL);
+		}
+		let y = c.data().entry.0.why.lock().unwrap()[sig as usize];
+		for (i, v) in [y.pid, y.code, y.status, y.over].into_iter().enumerate() {
+			put32(&mut c, res + 4 * i as i32, v as u32)?;
+		}
+		Ok(0)
+	})?;
+	// hold(mask, kids): the signals that wait, where signal n is bit n, but those we catch come to sigtake all the same.
+	// Programs we start or exec begin with the same mask. With kids not 0 it's only for those. Gives our own from before
+	l.func_wrap(m, "hold", |mut c: Caller<Wasi>, mask: i32, kids: i32| {
+		let old = c.data().entry.0.hold(mask as u32, kids != 0);
+		signals(&mut c)?;
+		Ok(old as i32)
+	})?;
+	// timer(id, sig, at, every, res): has signal sig come at `at` ns on clock 1 & then each `every` ns, or once with 0.
+	// at 0 stops it, & -1 changes nothing. sig can be 0 for none. id is less than 64. exec only leaves timer 0. At res as
+	// u64s: how many ns it had left, 0 when it was off, & its every
+	l.func_wrap(m, "timer", |mut c: Caller<Wasi>, id: i32, sig: i32, at: i64, every: i64, res: i32| {
+		if !(0..64).contains(&id) || !(0..crate::proc::NSIG).contains(&sig) || every < 0 {
+			return Ok(EINVAL);
+		}
+		match crate::proc::timer(&c.data().entry.0, id, sig, at, every as u64) {
+			Ok(old) => {
+				put64(&mut c, res, old[0])?;
+				put64(&mut c, res + 8, old[1])?;
+				Ok(0)
+			}
+			Err(_) => Ok(EAGAIN),
+		}
+	})?;
 	// title(ptr, len): what proc gives as our args from now on, words each ending in a 0
 	l.func_wrap(m, "title", |mut c: Caller<Wasi>, p: i32, n: i32| -> Result<()> {
 		let w = words(&bytes(&mut c, p, n)?);
@@ -1348,12 +1537,12 @@ fn waxos(l: &mut Linker<Wasi>) -> Result<()> {
 			args.extend(a.as_bytes());
 			args.push(0);
 		}
-		let ppid = p.ppid.load(std::sync::atomic::Ordering::Relaxed);
+		let ppid = p.ppid.load(Ordering::Relaxed);
 		let mut b = Vec::new();
 		for v in [p.pid as u32, ppid as u32, state as u32, args.len() as u32] {
 			b.extend(v.to_le_bytes());
 		}
-		for v in [p.start, cpu, p.size.load(std::sync::atomic::Ordering::Relaxed) as u64] {
+		for v in [p.start, cpu, p.size.load(Ordering::Relaxed) as u64] {
 			b.extend(v.to_le_bytes());
 		}
 		b.extend(args);
@@ -1374,9 +1563,9 @@ fn waxos(l: &mut Linker<Wasi>) -> Result<()> {
 			b.extend((how as u32).to_le_bytes());
 			b.extend((fd as u32).to_le_bytes());
 		};
-		let cwd = p.cwd.lock().unwrap().clone();
-		for (d, how) in [(cwd.as_path(), b'c'), (std::path::Path::new("/"), b'r')] {
-			if let Ok(m) = std::fs::metadata(d) {
+		let cwd = p.cwd.lock().unwrap().upgrade();
+		for (m, how) in [(cwd.and_then(|d| d.file.metadata().ok()), b'c'), (std::fs::metadata("/").ok(), b'r')] {
+			if let Some(m) = m {
 				add(m, how, 0);
 			}
 		}
@@ -1482,7 +1671,8 @@ fn waxos(l: &mut Linker<Wasi>) -> Result<()> {
 // The path text at (p, n), as a path from the current dir
 fn wpath(c: &mut Caller<Wasi>, p: i32, n: i32) -> Result<PathBuf> {
 	let a = OsString::from_vec(bytes(c, p, n)?);
-	Ok(c.data().cwd.join(a))
+	let a = PathBuf::from(a);
+	Ok(if a.is_absolute() { a } else { c.data().cwd.path().join(a) })
 }
 
 // waxos.stat's 80 bytes: dev u64, ino u64, mode u32, nlink u32, uid u32, gid u32, size u64,
@@ -1523,7 +1713,7 @@ fn waxos_fs(l: &mut Linker<Wasi>) -> Result<()> {
 	l.func_wrap(m, "fstat", |mut c: Caller<Wasi>, fd: i32, res: i32| {
 		let r = match c.data().fds.get(fd as usize) {
 			Some(Some(Fd::File(f))) => f.lock().unwrap().metadata(),
-			Some(Some(Fd::Dir(d))) => std::fs::metadata(d),
+			Some(Some(Fd::Dir(d))) => d.file.metadata(),
 			Some(Some(Fd::Pre(d))) => std::fs::metadata(pre(c.data(), d)),
 			Some(Some(Fd::Std(n))) => crate::proc::std_meta(*n),
 			Some(Some(Fd::PipeR(_) | Fd::PipeW(_))) => {
@@ -1552,6 +1742,91 @@ fn waxos_fs(l: &mut Linker<Wasi>) -> Result<()> {
 		let (u, g) = ((uid >= 0).then_some(uid as u32), (gid >= 0).then_some(gid as u32));
 		let r = if follow != 0 { std::os::unix::fs::chown(a, u, g) } else { std::os::unix::fs::lchown(a, u, g) };
 		Ok(r.map_or_else(|e| errno(&e), |_| 0))
+	})?;
+	// fdchmod(fd, mode) & fdchown(fd, uid, gid): the same for an open file. EINVAL for a pipe
+	l.func_wrap(m, "fdchmod", |c: Caller<Wasi>, fd: i32, mode: i32| {
+		use std::os::unix::fs::PermissionsExt;
+		let to = std::fs::Permissions::from_mode(mode as u32 & 0o7777);
+		let r = match c.data().fds.get(fd as usize) {
+			Some(Some(Fd::File(f))) => f.lock().unwrap().set_permissions(to),
+			Some(Some(Fd::Dir(d))) => d.file.set_permissions(to),
+			Some(Some(Fd::Pre(d))) => std::fs::set_permissions(pre(c.data(), d), to),
+			Some(Some(Fd::Std(n))) => crate::proc::std_file(*n).set_permissions(to),
+			Some(Some(_)) => return EINVAL,
+			_ => return EBADF,
+		};
+		r.map_or_else(|e| errno(&e), |_| 0)
+	})?;
+	l.func_wrap(m, "fdchown", |c: Caller<Wasi>, fd: i32, uid: i32, gid: i32| {
+		use std::os::unix::fs::{chown, fchown};
+		let (u, g) = ((uid >= 0).then_some(uid as u32), (gid >= 0).then_some(gid as u32));
+		let r = match c.data().fds.get(fd as usize) {
+			Some(Some(Fd::File(f))) => fchown(&*f.lock().unwrap(), u, g),
+			Some(Some(Fd::Dir(d))) => fchown(&d.file, u, g),
+			Some(Some(Fd::Pre(d))) => chown(pre(c.data(), d), u, g),
+			Some(Some(Fd::Std(n))) => fchown(&*crate::proc::std_file(*n), u, g),
+			Some(Some(_)) => return EINVAL,
+			_ => return EBADF,
+		};
+		r.map_or_else(|e| errno(&e), |_| 0)
+	})?;
+	// lock(fd, how, p): locks part of a file against others that do so. At p: what i32 (0 to read, 1 to write, 2 to
+	// unlock), pid i32, & the first byte & how many as u64s, 0 for all that follow. how 0 puts there the first lock that's
+	// in the way, or a what of 2, 1 sets it or gives EAGAIN, & 2 waits, or gives EDEADLK
+	// when those in the way wait for us. The program has the lock until it closes any
+	// fd of the file, or with 4 more the open file has, & the pid is -1
+	l.func_wrap(m, "lock", |mut c: Caller<Wasi>, fd: i32, how: i32, p: i32| {
+		let b = bytes(&mut c, p, 24)?;
+		let u64_at = |i: usize| u64::from_le_bytes(b[i..i + 8].try_into().unwrap());
+		let (from, n) = (u64_at(8), u64_at(16));
+		let w = c.data();
+		let Some(Some(f)) = w.fds.get(fd as usize) else { return Ok(EBADF) };
+		let file = match file_id(f) {
+			Ok(id) => id,
+			Err(e) => return Ok(e),
+		};
+		let by = match f {
+			_ if how & 4 == 0 => Owner::Proc(w.entry.0.pid),
+			Fd::File(f) => Owner::Open(Arc::as_ptr(f) as usize),
+			_ => Owner::Open(0),
+		};
+		let l = Lock { file, by, write: b[0] == 1, from, to: if n == 0 { u64::MAX } else { from.saturating_add(n) } };
+		if how & 3 == 0 {
+			let Some(o) = locks::clash(&l) else {
+				put32(&mut c, p, 2)?;
+				return Ok(0);
+			};
+			put32(&mut c, p, o.write as u32)?;
+			put32(&mut c, p + 4, if let Owner::Proc(n) = o.by { n } else { -1 } as u32)?;
+			put64(&mut c, p + 8, o.from)?;
+			put64(&mut c, p + 16, if o.to == u64::MAX { 0 } else { o.to - o.from })?;
+			return Ok(0);
+		}
+		let mut want = None;
+		loop {
+			let watch = crate::proc::Watch::new();
+			if locks::set(l, b[0] == 2) {
+				return Ok(0);
+			}
+			if how & 3 == 1 {
+				return Ok(EAGAIN);
+			}
+			if let Owner::Proc(pid) = by && want.is_none() {
+				want = locks::want(l, pid);
+				if want.is_none() {
+					return Ok(EDEADLK);
+				}
+				// it may have been let go before we were known to wait
+				continue;
+			}
+			if c.data().entry.0.interrupted() {
+				if signals(&mut c)? {
+					return Ok(EINTR);
+				}
+				continue;
+			}
+			watch.wait(None);
+		}
 	})?;
 	// umask(mask): sets the bits new files leave out, giving the old ones. Each command has its own,
 	// which starts as that of the command that ran it
@@ -1709,10 +1984,10 @@ fn link(mut s: impl AsContextMut<Data = Wasi>, module: &Module, rt: Option<Insta
 // The program file for a command name: $WAXBIN/NAME or NAME.wasm.
 // A path with a / is tried as is (from dir cwd), then with .wasm
 // With $WAXBIN set, /bin/NAME is $WAXBIN/NAME, so #!/bin/awk scripts run on Linux too
-pub fn find(name: &OsStr, cwd: &std::path::Path) -> Option<PathBuf> {
+pub fn find(name: &OsStr, cwd: &Dir) -> Option<PathBuf> {
 	let p = match name.as_bytes().strip_prefix(b"/bin/") {
 		Some(n) if std::env::var_os("WAXBIN").is_some() => crate::bin().join(OsStr::from_bytes(n)),
-		_ if name.as_bytes().contains(&b'/') => cwd.join(name),
+		_ if name.as_bytes().contains(&b'/') => cwd.path().join(name),
 		_ => crate::bin().join(name),
 	};
 	if p.is_file() {
@@ -1740,9 +2015,9 @@ fn script(file: &PathBuf, text: &[u8], args: &[OsString]) -> Option<Vec<OsString
 	Some(v)
 }
 
-// How a program ended: with this status, or by exec, with what to run in its place
+// How a program ended: for good, or by exec, with what to run in its place
 pub enum End {
-	Exit(i32),
+	Exit(Ended),
 	Exec(Vec<OsString>, Ctx),
 }
 
@@ -1753,7 +2028,7 @@ pub fn run(engine: &Engine, file: &PathBuf, args: &[OsString], cx: Ctx) -> Resul
 		// a script's interpreter can't be a script, so this ends
 		let Some(f) = find(&args[0], &cx.cwd).filter(|f| std::fs::read(f).is_ok_and(|t| !t.starts_with(b"#!"))) else {
 			crate::proc::say(&cx.fds, &format!("{}: bad interpreter {}", file.display(), args[0].display()));
-			return Ok(End::Exit(126));
+			return Ok(End::Exit(Ended(126, 0)));
 		};
 		return run(engine, &f, &args, cx);
 	}
@@ -1761,7 +2036,7 @@ pub fn run(engine: &Engine, file: &PathBuf, args: &[OsString], cx: Ctx) -> Resul
 		Ok(m) => m,
 		Err(e) => {
 			crate::proc::say(&cx.fds, &format!("{}: {e:?}", args[0].display()));
-			return Ok(End::Exit(1));
+			return Ok(End::Exit(Ended(1, 0)));
 		}
 	};
 	cx.entry.0.uncatch();
@@ -1782,7 +2057,7 @@ pub fn run(engine: &Engine, file: &PathBuf, args: &[OsString], cx: Ctx) -> Resul
 		cur: None,
 		limit,
 	};
-	*wasi.entry.0.cwd.lock().unwrap() = wasi.cwd.clone();
+	*wasi.entry.0.cwd.lock().unwrap() = Arc::downgrade(&wasi.cwd);
 	wasi.entry.0.seen.lock().unwrap().clear();
 	for i in 0..wasi.fds.len() {
 		show(&wasi, i);
@@ -1795,12 +2070,12 @@ pub fn run(engine: &Engine, file: &PathBuf, args: &[OsString], cx: Ctx) -> Resul
 	// at each tick, see proc.rs
 	store.set_epoch_deadline(1);
 	store.epoch_deadline_callback(|_| match crate::proc::ticked() {
-		Some(n) => Err(Exit(128 + n).into()),
+		Some(n) => Err(Exit(by(n)).into()),
 		None => Ok(wasmtime::UpdateDeadline::Continue(1)),
 	});
 	// one may have come before that
 	if let Some(n) = crate::proc::ticked() {
-		return Ok(End::Exit(128 + n));
+		return Ok(End::Exit(by(n)));
 	}
 	let r = link(&mut store, &module, None, None, (0, 0))
 		.and_then(|i| {
@@ -1812,15 +2087,23 @@ pub fn run(engine: &Engine, file: &PathBuf, args: &[OsString], cx: Ctx) -> Resul
 	if store.data().next.is_some() {
 		let w = store.into_data();
 		let (args, env, fds) = w.next.unwrap();
+		if locks::any() {
+			// those of files it no longer has go
+			let id = |f: &Option<Fd>| f.as_ref().and_then(|f| file_id(f).ok());
+			let left: Vec<_> = fds.iter().filter_map(id).collect();
+			for f in w.fds.iter().filter_map(id).filter(|f| !left.contains(f)) {
+				locks::free(Owner::Proc(w.entry.0.pid), Some(f));
+			}
+		}
 		return Ok(End::Exec(args, Ctx { env, cwd: w.cwd, entry: w.entry, umask: w.umask, fds, kids: w.kids }));
 	}
 	let code = match r {
-		Ok(()) => 0,
+		Ok(()) => Ended(0, 0),
 		Err(e) => match e.downcast_ref::<Exit>() {
 			Some(Exit(c)) => *c,
 			None => {
 				crate::proc::say(&store.data().fds, &format!("{}: {e:?}", args[0].display()));
-				1
+				Ended(1, 0)
 			}
 		},
 	};

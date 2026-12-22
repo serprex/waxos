@@ -4,18 +4,21 @@
 #   tcook             puts the modes back as they were
 #   tsize l c         sets rows & cols. l & c are LINES & COLUMNS, or 0
 #   tkey ms -> i32    the next key: a byte, or one of KY_. -1 at the end of file, -2 when ms went by, -3 on a signal
+#   tedit k -> i32    that key, or 127 or 21 when stty made it the erase or kill character. For keys typed into text
 #   tput, tputs, tputn, tnum & tmove write to the terminal, once tflush is called
 import func ttyget "waxos" "ttyget" fd:i32 res:i32 -> i32
-import func ttyset "waxos" "ttyset" fd:i32 lines:i32 echo:i32 sigs:i32 -> i32
+import func ttyset "waxos" "ttyset" fd:i32 p:i32 -> i32
 import func tpoll "waxos" "poll" subs:i32 events:i32 n:i32 res:i32 -> i32
 
 enum 256 { KY_UP KY_DOWN KY_RIGHT KY_LEFT KY_HOME KY_END KY_PGUP KY_PGDN KY_DEL KY_INS KY_AT }
 
 const TMEM 9216
 global tmem mut i32
+# the modes as they were, & as we want or find them now, as ttyget has them
+const TMODES 36
 macro T_WAS { tmem }
-macro T_NOW { tmem 24 i32.add }
-macro T_SUBS { tmem 48 i32.add }
+macro T_NOW { tmem 40 i32.add }
+macro T_SUBS { tmem 80 i32.add }
 macro T_EV { tmem 144 i32.add }
 macro T_IN { tmem 256 i32.add }
 # keys to give again, last first
@@ -66,10 +69,20 @@ end
 # ESC [ c
 func tesc c:i32 27 tput '[' tput c tput end
 
+# has the terminal give each key, with all else as in T_WAS
+func tkeys -> i32
+	T_NOW T_WAS TMODES memory.copy
+	T_NOW 0 12 memory.fill
+	# MIN & TIME
+	T_NOW 1 i32.store8 offset=29
+	T_NOW 0 i32.store8 offset=34
+	tin T_NOW ttyset
+end
+
 func traw -> i32
 	traws if 0 return end
 	tin T_WAS ttyget if 1 return end
-	tin 0 0 0 ttyset if 1 return end
+	tkeys if 1 return end
 	1 =traws
 	0
 end
@@ -78,7 +91,15 @@ func tcook
 	tflush
 	traws i32.eqz if return end
 	0 =traws
-	tin T_WAS i32.load T_WAS i32.load offset=4 T_WAS i32.load offset=8 ttyset drop
+	tin T_WAS ttyset drop
+end
+
+# key k, typed into text: 127 for the erase character & 21 for the kill one, as stty set them
+func tedit k:i32 -> i32
+	k i32.eqz if k return end
+	k T_WAS i32.load8_u offset=26 i32.eq if 127 return end
+	k T_WAS i32.load8_u offset=28 i32.eq if 21 return end
+	k
 end
 
 func tnumof p:i32 -> i32

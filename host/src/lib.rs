@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 use wasmtime::{Config, Engine, Result};
 
+pub mod locks;
 pub mod proc;
 pub mod wasi;
 
@@ -12,12 +13,12 @@ pub fn bin() -> PathBuf {
 	std::env::var_os("WAXBIN").map_or_else(|| PathBuf::from("/bin"), PathBuf::from)
 }
 
-// An error that stops wasm to end the program with this status, for proc_exit
+// An error that stops wasm to end the program: with this status, for proc_exit, or by a signal
 #[derive(Debug)]
-pub struct Exit(pub i32);
+pub struct Exit(pub proc::Ended);
 impl std::fmt::Display for Exit {
 	fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-		write!(f, "exit {}", self.0)
+		write!(f, "exit {}", self.0.0)
 	}
 }
 impl std::error::Error for Exit {}
@@ -66,7 +67,7 @@ pub fn run(args: Vec<OsString>) -> i32 {
 	if args.is_empty() {
 		match std::fs::read_to_string("/etc/waxos/init") {
 			Ok(s) if s.split_whitespace().next().is_some() => {
-				command(s.split_whitespace().map(OsString::from).collect(), proc::Ctx::first())
+				command(s.split_whitespace().map(OsString::from).collect(), proc::Ctx::first()).0
 			}
 			_ => {
 				eprintln!("waxhost: no command in /etc/waxos/init");
@@ -74,23 +75,23 @@ pub fn run(args: Vec<OsString>) -> i32 {
 			}
 		}
 	} else {
-		command(args, proc::Ctx::first())
+		command(args, proc::Ctx::first()).0
 	}
 }
 
 // Runs one command on this thread, & those that take its place with exec. Its fds are closed once it ends
-pub fn command(mut args: Vec<OsString>, mut cx: proc::Ctx) -> i32 {
+pub fn command(mut args: Vec<OsString>, mut cx: proc::Ctx) -> proc::Ended {
 	loop {
 		let Some(file) = wasi::find(&args[0], &cx.cwd) else {
 			proc::say(&cx.fds, &format!("{}: not found", args[0].display()));
-			return 127;
+			return proc::Ended(127, 0);
 		};
 		match wasi::run(ENGINE.get().unwrap(), &file, &args, cx) {
-			Ok(wasi::End::Exit(code)) => return code,
+			Ok(wasi::End::Exit(how)) => return how,
 			Ok(wasi::End::Exec(a, c)) => (args, cx) = (a, c),
 			Err(e) => {
 				eprintln!("{}: {e:?}", args[0].display());
-				return 1;
+				return proc::Ended(1, 0);
 			}
 		}
 	}

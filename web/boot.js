@@ -1,6 +1,6 @@
 // The worker that runs the kernel for the page, with the layer named after the ? in its URL. From the page it gets
 // { start }, { size: [rows, cols] }, { line: bytes }, or keys, { eof }, { intr: signal } & { shown: bytes }, & gives
-// { out: bytes }, { modes: [lines, echo, signals] } & { exit: status }
+// { out: bytes }, { modes: [lines, echo, signals], chars } & { exit: status }
 import { Kernel } from './kernel.js';
 
 // how much output can wait to be shown before programs wait too
@@ -22,7 +22,7 @@ const k = new Kernel({
 	},
 	full: () => waiting > MOST,
 	want() {},
-	modes: (modes) => postMessage({ modes }),
+	modes: (modes, chars) => postMessage({ modes, chars }),
 	size: () => size,
 	exit: (status) => postMessage({ exit: status }),
 });

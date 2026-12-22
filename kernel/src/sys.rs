@@ -82,6 +82,8 @@ struct Regs {
 }
 
 const ENOSYS: isize = 38;
+const ENXIO: isize = 6;
+const EAGAIN: isize = 11;
 const EINTR: isize = 4;
 const EBADF: isize = 9;
 const ENOMEM: isize = 12;
@@ -95,12 +97,15 @@ const ERANGE: isize = 34;
 const AT_FDCWD: isize = -100;
 // a write this small to a fifo goes in whole
 const PIPE_BUF: usize = 4096;
+const O_NONBLOCK: usize = 0x800;
+const O_APPEND: usize = 0x400;
 
 enum Fd {
 	Con,
 	// a device in /dev, but not the tty, which opens as Con
 	Dev { dev: Dev, ino: usize },
-	File { ino: usize, pos: usize, append: bool, r: bool, w: bool },
+	// nb is O_NONBLOCK, which only does something for a fifo
+	File { ino: usize, pos: usize, append: bool, r: bool, w: bool, nb: bool },
 	Dir { ino: usize, pos: usize },
 }
 
@@ -229,6 +234,8 @@ pub struct Call {
 	a: [usize; 6],
 	// when poll gives up
 	until: u64,
+	// when a read began
+	since: u64,
 	// a fifo just opened, waiting for its other end: the fd, inode, whether that's a writer, & opens before
 	opened: Option<(usize, usize, bool, Option<usize>)>,
 }
@@ -237,7 +244,8 @@ pub struct Call {
 pub fn ask(nr: usize, a: [usize; 6]) -> Result<usize, isize> {
 	let ms = a[2] as i32;
 	let until = if nr != 7 || ms < 0 { u64::MAX } else { time::mono_ns() + ms as u64 * 1_000_000 };
-	let mut c = Call { nr, a, until, opened: None };
+	let since = if matches!(nr, 0 | 17 | 19) { time::mono_ns() } else { 0 };
+	let mut c = Call { nr, a, until, since, opened: None };
 	let res = loop {
 		let r = if crate::cores::me() == 0 { unsafe { turn(&mut c) } } else { task::ask(&mut c) };
 		match r {
@@ -271,14 +279,15 @@ pub unsafe fn turn(c: &mut Call) -> Option<Result<usize, isize>> {
 		return (s.ends(ino, write) > 0 || opens != seen).then_some(Ok(fd));
 	}
 	if matches!(nr, 0 | 17 | 19) {
-		// the console waits for a line
-		if s.is_con(a[0]) && !unsafe { (*core::ptr::addr_of_mut!(serial::TTY)).poll() } {
+		// the console waits for a line, or keys. For readv we don't look how much it asks for
+		let n = if nr == 19 { usize::MAX } else { a[2] };
+		if s.is_con(a[0]) && !unsafe { (*core::ptr::addr_of_mut!(serial::TTY)).ready(n, c.since) } {
 			return None;
 		}
 		// a fifo waits for something written, or for no writers
 		if let Some(ino) = s.fifo_fd(a[0]) {
 			if s.fifo_waits(ino) {
-				return None;
+				return s.nonblock(a[0]).then_some(Err(EAGAIN));
 			}
 		}
 	}
@@ -287,7 +296,7 @@ pub unsafe fn turn(c: &mut Call) -> Option<Result<usize, isize>> {
 		if let Some(ino) = s.fifo_fd(a[0]) {
 			let n = if nr == 20 { 1 } else { a[2].min(PIPE_BUF) };
 			if s.ends(ino, false) > 0 && s.fifo(ino).is_some_and(|f| FIFO_SIZE - f.buf.len() < n) {
-				return None;
+				return s.nonblock(a[0]).then_some(Err(EAGAIN));
 			}
 		}
 	}
@@ -311,6 +320,13 @@ pub unsafe fn turn(c: &mut Call) -> Option<Result<usize, isize>> {
 	s.sweep();
 	if let (2 | 257, Ok(fd)) = (nr, res) {
 		if let Some((ino, write)) = s.fifo_alone(fd) {
+			if s.nonblock(fd) {
+				if write {
+					return Some(res);
+				}
+				s.close(fd);
+				return Some(Err(ENXIO));
+			}
 			c.opened = Some((fd, ino, write, s.fifo(ino).map(|f| f.opens[write as usize])));
 			return None;
 		}
@@ -451,7 +467,7 @@ impl Sys {
 			Fd::Con => Ok(None),
 			Fd::Dev { .. } => Err(EINVAL),
 			Fd::Dir { .. } => Err(EISDIR),
-			&mut Fd::File { ino, pos, append, r, w } => Ok(Some((ino, pos, append, r, w))),
+			&mut Fd::File { ino, pos, append, r, w, .. } => Ok(Some((ino, pos, append, r, w))),
 		}
 	}
 
@@ -522,7 +538,7 @@ impl Sys {
 			}
 			_ => return Err(EISDIR),
 		};
-		let p = if append { data.len() } else { at.unwrap_or(pos) };
+		let p = at.unwrap_or(if append { data.len() } else { pos });
 		let n = data.write(p, b)?;
 		if at.is_none() {
 			self.setpos(fd, p + n);
@@ -534,7 +550,7 @@ impl Sys {
 		const O_CREAT: usize = 0x40;
 		const O_EXCL: usize = 0x80;
 		const O_TRUNC: usize = 0x200;
-		const O_APPEND: usize = 0x400;
+		let nb = flags & O_NONBLOCK != 0;
 		const O_DIRECTORY: usize = 0x10000;
 		const O_NOFOLLOW: usize = 0x20000;
 		if path == b"/dev/stdin" || path == b"/dev/stdout" || path == b"/dev/stderr" {
@@ -557,7 +573,7 @@ impl Sys {
 			Node::Fifo(f) => {
 				f.opens[0] += (acc != 1) as usize;
 				f.opens[1] += (acc != 0) as usize;
-				Fd::File { ino, pos: 0, append: false, r: acc != 1, w: acc != 0 }
+				Fd::File { ino, pos: 0, append: false, r: acc != 1, w: acc != 0, nb }
 			}
 			Node::Dev(Dev::Tty) => Fd::Con,
 			&mut Node::Dev(dev) => Fd::Dev { dev, ino },
@@ -569,7 +585,7 @@ impl Sys {
 					i.mtime = t;
 					i.ctime = t;
 				}
-				Fd::File { ino, pos: 0, append: flags & O_APPEND != 0, r: acc != 1, w: acc != 0 }
+				Fd::File { ino, pos: 0, append: flags & O_APPEND != 0, r: acc != 1, w: acc != 0, nb }
 			}
 		};
 		Ok(self.newfd(f, 0))
@@ -791,15 +807,21 @@ impl Sys {
 						0x5401 => {
 							put(a[2], [0u8; 60]);
 							put(a[2] + 12, (*core::ptr::addr_of!(serial::TTY)).modes);
+							put(a[2] + 17, (*core::ptr::addr_of!(serial::TTY)).chars);
 							Ok(0)
 						}
 						0x5402..=0x5404 => {
-							(*core::ptr::addr_of_mut!(serial::TTY)).set(((a[2] + 12) as *const u32).read_unaligned());
+							(*core::ptr::addr_of_mut!(serial::TTY)).set(((a[2] + 12) as *const u32).read_unaligned(), *((a[2] + 17) as *const [u8; 12]));
 							Ok(0)
 						}
-						// TIOCGWINSZ: a serial line can't tell
+						// TIOCGWINSZ: a serial line can't tell, but a program may have
 						0x5413 => {
-							put(a[2], [0u16; 4]);
+							put(a[2], (*core::ptr::addr_of!(serial::TTY)).size);
+							Ok(0)
+						}
+						// TIOCSWINSZ
+						0x5414 => {
+							(*core::ptr::addr_of_mut!(serial::TTY)).resize((a[2] as *const [u16; 4]).read_unaligned());
 							Ok(0)
 						}
 						_ => Err(ENOTTY),
@@ -864,8 +886,19 @@ impl Sys {
 						let f = self.dupfd(a[0])?;
 						Ok(self.newfd(f, a[2]))
 					}
-					1 | 2 | 4 => self.fd(a[0]).map(|_| 0),
-					3 => self.fd(a[0]).map(|f| if matches!(f, Fd::Dir { .. }) { 0o200000 } else { 2 }),
+					4 => {
+						if let Fd::File { nb, append, .. } = self.fd(a[0])? {
+							*nb = a[2] & O_NONBLOCK != 0;
+							*append = a[2] & O_APPEND != 0;
+						}
+						Ok(0)
+					}
+					1 | 2 => self.fd(a[0]).map(|_| 0),
+					3 => self.fd(a[0]).map(|f| match f {
+						Fd::Dir { .. } => 0o200000,
+						Fd::File { nb, append, .. } => 2 | if *nb { O_NONBLOCK } else { 0 } | if *append { O_APPEND } else { 0 },
+						_ => 2,
+					}),
 					_ => Err(EINVAL),
 				},
 				74 | 75 => Ok(0),
@@ -1076,6 +1109,10 @@ impl Sys {
 		matches!(self.fs.node(ino), Node::Fifo(_)).then_some(ino)
 	}
 
+	fn nonblock(&mut self, fd: usize) -> bool {
+		matches!(self.fd(fd), Ok(Fd::File { nb: true, .. }))
+	}
+
 	fn fifo(&mut self, ino: usize) -> Option<&mut Fifo> {
 		match self.fs.nodes.get_mut(ino)?.as_mut()?.node {
 			Node::Fifo(ref mut f) => Some(f),
@@ -1113,7 +1150,40 @@ impl Sys {
 		}
 	}
 
+	// Where the dir open at fd is now
+	fn dir_path(&mut self, fd: usize) -> Result<Vec<u8>, isize> {
+		let Fd::Dir { mut ino, .. } = *self.fd(fd)? else { return Err(ENOENT) };
+		let mut names = Vec::new();
+		loop {
+			let up = self.fs.inode(ino).parent;
+			if up == ino {
+				break;
+			}
+			let Node::Dir(d) = self.fs.node(up) else { return Err(ENOTDIR) };
+			// one that was removed has no name
+			names.push(d.iter().find(|(_, i)| **i == ino).ok_or(ENOENT)?.0.clone());
+			ino = up;
+		}
+		let mut s = Vec::new();
+		for n in names.iter().rev() {
+			s.push(b'/');
+			s.extend_from_slice(n);
+		}
+		if s.is_empty() {
+			s.push(b'/');
+		}
+		Ok(s)
+	}
+
 	fn readlink(&mut self, dirfd: usize, path: &[u8], out: &mut [u8]) -> Result<usize, isize> {
+		// the only part of /proc there is
+		if let Some(n) = path.strip_prefix(b"/proc/self/fd/") {
+			let fd = core::str::from_utf8(n).ok().and_then(|n| n.parse().ok()).ok_or(ENOENT)?;
+			let p = self.dir_path(fd)?;
+			let n = p.len().min(out.len());
+			out[..n].copy_from_slice(&p[..n]);
+			return Ok(n);
+		}
 		let ino = self.at(dirfd, path, false)?;
 		let Node::Link(t) = self.fs.node(ino) else { return Err(EINVAL) };
 		let n = t.len().min(out.len());
@@ -1220,7 +1290,7 @@ impl Sys {
 		Ok(match self.fd(fd)? {
 			Fd::Con => Fd::Con,
 			&mut Fd::Dev { dev, ino } => Fd::Dev { dev, ino },
-			&mut Fd::File { ino, pos, append, r, w } => Fd::File { ino, pos, append, r, w },
+			&mut Fd::File { ino, pos, append, r, w, nb } => Fd::File { ino, pos, append, r, w, nb },
 			&mut Fd::Dir { ino, pos } => Fd::Dir { ino, pos },
 		})
 	}

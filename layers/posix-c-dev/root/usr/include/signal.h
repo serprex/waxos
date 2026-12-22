@@ -75,6 +75,11 @@ typedef unsigned long long sigset_t;
 #define CLD_CONTINUED 6
 union sigval { int sival_int; void *sival_ptr; };
 typedef struct { int si_signo, si_code, si_errno; pid_t si_pid; uid_t si_uid; void *si_addr; int si_status; union sigval si_value; } siginfo_t;
+// there are no threads, so timer_create has no SIGEV_THREAD
+#define SIGEV_SIGNAL 0
+#define SIGEV_NONE 1
+#define SIGEV_THREAD 2
+struct sigevent { int sigev_notify, sigev_signo; union sigval sigev_value; void (*sigev_notify_function)(union sigval); void *sigev_notify_attributes; };
 struct sigaction {
 	union { void (*sa_handler)(int); void (*sa_sigaction)(int, siginfo_t *, void *); };
 	sigset_t sa_mask;
