@@ -1,0 +1,2226 @@
+# Compiles wasm to machine code. This part is the same for each kind of CPU. The funcs that start with m_ are what isn't:
+# those are in x86.wa, or in risc.wa with arm.wa or riscv.wa.
+# `room n` gives where to put a module of n bytes, then `compile m n base` checks it & makes its code.
+# base is where in the code area the code will be. What it gives is the address of OUT, see there.
+# A bad module ends in `unreachable`, with bad = 1 & err the address of why. bad = 2 is for what isn't done yet:
+# threads, 64 bit addresses, more than one memory, & for ARM & RISC-V what's in nogc.wa.
+#
+# One pass: a func is checked & its code written as it's read. k0 has to be able to build this, so it has no GC types or floats.
+
+dataspan 0x1000 0x8000
+memory ram 64
+export ram "memory"
+export room
+export apart
+export compile
+export bad
+export err
+export at
+export extra
+
+# Reasons to leave
+enum 1 { RETURN HOST TICK STACK MEMORY TRAP }
+# Traps, in the order of interp's
+enum { T_UNREACHABLE T_ZERO T_OVERFLOW T_CONVERT T_MEMORY T_TABLE T_ARRAY T_UNDEFINED T_UNINIT T_SIGNATURE T_NULL T_NULLI31 T_CAST NTRAPS }
+# What m_help asks the runtime to do. Those up to INITELEM are Misc's in interp
+enum { MEMINIT DATADROP MEMCOPY MEMFILL TABINIT ELEMDROP TABCOPY TABSIZE TABFILL ARRNEW ARRZERO ARRFIXED ARRDATA ARRELEM ARRFILL ARRCOPY INITDATA INITELEM
+	NEWSTRUCT THROW THROWREF TABGROW }
+
+# A type is 16 bits. A number's is its byte in wasm. A ref has REF, NONNULL when it can't be null, & a heap type in the bits below:
+# a type's index, or ABS + its byte in wasm. ABS by itself is for any, in code nothing gets to
+const REF 0x8000
+const NONNULL 0x4000
+const ABS 0x3f00
+enum 0x3f69 { H_EXN H_ARRAY H_STRUCT H_I31 H_EQ H_ANY H_EXTERN H_FUNC H_NONE H_NOEXTERN H_NOFUNC H_NOEXN }
+const I32 0x7f
+const I64 0x7e
+const F32 0x7d
+const F64 0x7c
+const V128 0x7b
+const FUNCREF 0xbf70
+const EXTERNREF 0xbf6f
+# only in structs & arrays
+const I8 0x78
+const I16 0x77
+
+# Wasm's stack while compiling: 16 bytes for each value, up from STK
+const E_TYPE 0	# i16, or 0 when it can be any. After an op that never ends
+const E_SLOT 2	# i16, its own slot in the frame
+const E_SRC 4	# where it is, one of these
+enum { SLOT LOC CON REG CMP }	# its own slot, a local's, a constant, a register, the compare in PX & PY
+const E_VAL 8	# i64: the local's slot, which register, or the constant's bits. A v128's are at this address
+# Open blocks go down from CTLEND
+const C_NP 0	# params: how many, & where their types are
+const C_PP 4
+const C_NR 8
+const C_RP 12
+const C_KIND 16
+const C_DEAD 20	# nothing gets here
+const C_ANY 24	# & since a branch in it: its stack has whatever is asked of it
+const C_BASE 28	# where its values start in STK
+const C_LINKS 32	# jumps to its end, a list through their targets
+const C_LOOP 36	# where a loop starts, or the jump to an if's else
+const C_CASES 40	# jumps of a br_table that have to move values first
+const C_SET 44	# how many of SETS there were before it
+const C_ONE 48	# its result's type, when it has no list
+const C_SCOPE 52	# the scope around a try
+const CTLSZ 56
+enum { BLOCK LOOP IF ELSE BODY TRY }
+const STK 0x10000
+const CTLEND 0x110000
+const LTYPES 0x110000	# 2 bytes for each local's type
+const NLOCALS 50000
+const LSLOTS 0x130000	# & for its slot
+const LSET 0x150000	# a byte: whether it has a value. A ref that can't be null has none at first
+const SETS 0x160000	# 2 bytes for each local that got its first value, as that's forgotten where the block ends
+const WANTS 0x180000	# types of what an op takes
+const HEAP 0x190000	# the module goes here, then what take gives
+# A type of the module. Lists have 2 bytes for each type
+const T_NP 0	# a func's params, or the types a struct.new takes: how many & where
+const T_PP 4
+const T_NR 8	# its results, or a struct's size
+const T_RP 12	# & where, or a struct's or array's fields
+const T_KIND 16
+const T_SUP 20	# its supertype's index + 1
+const T_FINAL 24
+const T_SAME 28	# the first type that's the same
+const T_GROUP 32	# for the first in a group: how many it has, & the next group's with the same hash, + 1
+const T_NEXT 36
+const TYPESZ 40
+enum { FUNC STRUCT ARRAY }
+# a field
+const F_TYPE 0
+const F_MUT 2
+const F_AT 4	# where it is in the object
+
+# What a compile gives, all i32: for each kind, how many & where they are
+reserve OUT 128
+const O_CODE 0	# length, address
+const O_TYPES 8	# see T_NP
+const O_IMPORTS 16	# module: address & length, name: the same, kind, index
+const O_FUNCS 24	# type, start, then what's only for us: calls to it, whether ref.func can have it
+const O_TABLES 32	# type, min, whether there's a max, max
+const O_MEMS 40	# min, whether there's a max, max
+const O_GLOBALS 48	# type, whether it can be set, its init
+const O_EXPORTS 56	# name: address & length, kind, index
+const O_ELEMS 64	# 0 active 1 passive 2 declared, table, offset, how many, whether they're inits, where they are, type
+const O_DATAS 72	# whether it's passive, offset, address, length
+const O_SCOPES 80	# func, its frame's slots, the scope around it or -1, its catches: how far into the code, or 0. The funcs' come first, then each try's
+const O_START 88	# whether there's one, & its func
+const O_NIMP 96	# how many of the funcs, tables, memories & globals are imported
+const O_TAGS 112	# type
+
+global bad:i32
+global err:i32
+global at:i32	# where in the module it was
+global pc:i32	# what's read, & its end
+global pe:i32
+global brk:i32	# what's taken so far
+global o:i32	# where code goes
+global code:i32	# where it starts, & its place
+global base:i32
+global konst:i32	# a constant expression, not a func
+global vglob:i32	# the module's first global that's a v128. Those after it aren't at a multiple of 8 from its number
+global gpart:i32	# 8 for a global_ that wants the high half of one
+global sp:i32	# the top of wasm's stack
+global ct:i32	# the innermost block
+global dead:i32	# as C_DEAD of it. Code is written then too, but op drops it
+global nlocs:i32	# slots of its locals
+global nlocals:i32	# & how many there are
+global most:i32	# slots of the frame
+global used:i32	# a bit for each register with a value
+global lazy:i32	# how many values are LOC
+global memok:i32	# whether memory's address & length are in their registers
+global me:i32	# which scope this is: a func, not counting imported ones, or a try
+global extra:i32	# whether it has what nogc.wa's CPUs don't do
+global nset:i32	# how many are in SETS
+global nwant:i32	# & in WANTS
+global tmax:i32	# types that can be named: all, or in their section those up to the end of this group
+reserve buckets 1024	# groups by their hash
+reserve OWN 128	# which value is in a register
+reserve NOTHING 16	# what's popped where the stack has whatever is asked
+reserve inittype 8
+reserve skips 8	# jumps past code that's only for one branch
+reserve skips2 8
+
+# A compare is done when it's known what for, as a branch on it is one op. Till then what it compares is here
+reserve PX 16
+reserve PY 16
+global p_k:i32	# which one: 0 to 9 are eq ne lt_s lt_u gt_s gt_u le_s le_u ge_s ge_u
+global p_w:i32	# 1 for 64 bits
+data opposite "\x01\x00\x08\x09\x06\x07\x04\x05\x02\x03"
+
+data e_end "unexpected end\0"
+data e_magic "magic header not detected\0"
+data e_version "unknown binary version\0"
+data e_leb "integer representation too long\0"
+data e_big "integer too large\0"
+data e_length "length out of bounds\0"
+data e_sect "malformed section id\0"
+data e_order "unexpected content after last section\0"
+data e_size "section size mismatch\0"
+data e_utf8 "malformed UTF-8 encoding\0"
+data e_malformed "malformed type, limits, kind or flags\0"
+data e_unknown "unknown type, func, table, memory, global, local, label or segment\0"
+data e_limit "size minimum must not be greater than maximum\0"
+data e_pages "memory size must be at most 65536 pages (4GiB)\0"
+data e_twice "duplicate export name\0"
+data e_start "start function\0"
+data e_counts "function and code section have inconsistent lengths\0"
+data e_datas "data count and data section have inconsistent lengths\0"
+data e_type "type mismatch\0"
+data e_left "type mismatch: values remaining on the stack at end of block\0"
+data e_empty "type mismatch: nothing on the stack\0"
+data e_const "constant expression required\0"
+data e_fixed "global is immutable\0"
+data e_align "alignment must not be larger than natural\0"
+data e_offset "offset out of range\0"
+data e_locals "too many locals\0"
+data e_deep "too many values or blocks\0"
+data e_else "else without if\0"
+data e_op "illegal opcode\0"
+data e_arity "invalid result arity\0"
+data e_lane "invalid lane index\0"
+data e_declared "undeclared function reference\0"
+data e_super "type doesn't match its supertype\0"
+data e_kind "that's another kind of type\0"
+data e_unset "uninitialized local\0"
+data e_packed "packed & unpacked fields differ\0"
+data e_todo "not done yet\0"
+data e_room "no room\0"
+data e_ends "operators remaining after end of function\0"
+
+func fail why:i32
+	1 =bad
+	why =err
+	pc =at
+	unreachable
+end
+func todo
+	2 =bad
+	e_todo =err
+	pc =at
+	unreachable
+end
+macro check why { if @why fail end }
+# What's not done for all CPUs. A CPU's gc says which of these it does
+const EXN 1	# exceptions, & ops on segments & whole tables: those that only need m_help
+const GC 2	# all else in gc.wa
+func gated what:i32
+	1 =extra
+	gc what & ! if todo end
+end
+
+# Memory
+
+func needs end_:i32
+	local n:i32
+	end_ memory.size 16 << - =n
+	n 0 >s
+	if
+		# more than asked, so it's not often
+		n 0x10ffff + 16 >>u memory.grow -1 == check e_room
+	end
+end
+# n bytes, all 0
+func take:i32 n:i32
+	local a:i32
+	brk =a
+	n 0x10000000 >u check e_room
+	a n + 7 + -8 & =brk
+	brk needs
+	a 0 n memory.fill
+	a
+end
+func room:i32 n:i32
+	n 0x40000000 >u check e_room
+	HEAP n + 7 + -8 & =brk
+	brk needs
+	HEAP
+end
+
+# Reading
+
+func byte:i32
+	pc pe >=u check e_end
+	pc 1 + =pc
+	pc 1 - i32.load8_u
+end
+func peek:i32
+	pc pe >=u check e_end
+	pc i32.load8_u
+end
+# a LEB number of n bits
+func leb:i64 n:i32 signed:i32
+	local c:i32 s:i32 v:i64
+	loop $l
+		byte =c
+		v c 0x7f & i64.extend_i32_u s i64.extend_i32_u i64.shl i64.or =v
+		s 7 + =s
+		c 0x80 &
+		if
+			s n >=u check e_leb
+			br $l
+		end
+	end
+	s n >u
+	if # what doesn't fit has to be 0, or the sign
+		n s - 7 + =n
+		signed
+		if c 25 << 25 >>s n 1 - >>s 1 + 1 >u check e_big
+		else c n >>u check e_big end
+	end
+	signed s 64 <u &
+	if
+		64 s - =s
+		v s i64.extend_i32_u i64.shl s i64.extend_i32_u i64.shr_s =v
+	end
+	v
+end
+func num:i32
+	32 0 leb i32.wrap_i64
+end
+# how many of something come, each a byte or more
+func many:i32
+	local n:i32
+	num =n
+	n pe pc - >u check e_length
+	n
+end
+# goes past n bytes
+func skip n:i32
+	n pe pc - >u check e_length
+	pc n + =pc
+end
+# goes past a name, giving how long it is
+func name:i32
+	local n:i32 c:i32 k:i32 last:i32 v:i32
+	num =n
+	pc =last
+	n skip
+	last n + =last
+	pc n - =k
+	while k last <u do
+		k i32.load8_u =c
+		k 1 + =k
+		c 0x80 >=u
+		if
+			# how many bytes follow, & the least they can stand for
+			0
+			c 0xc2 >=u + c 0xe0 >=u + c 0xf0 >=u + =v
+			v ! c 0xf4 >u | check e_utf8
+			last k - v <u check e_utf8
+			c 0x3f v >>u & =c
+			v 1 - =v
+			0 =cnt
+			loop $l
+				k i32.load8_u 0xc0 & 0x80 != check e_utf8
+				c 6 << k i32.load8_u 0x3f & | =c
+				k 1 + =k
+				cnt 1 + =cnt
+				v if v 1 - =v br $l end
+			end
+			cnt 2 == c 0x800 <u & check e_utf8
+			cnt 3 == c 0x10000 <u & check e_utf8
+			c 11 >>u 0x1b == c 0x10ffff >u | check e_utf8
+		end
+	end
+	n
+end
+global cnt:i32
+
+# What a compile gives
+
+func count:i32 kind:i32
+	OUT kind + i32.load
+end
+# item i of a kind, each of n bytes
+func item:i32 kind:i32 i:i32 n:i32
+	i kind count >=u check e_unknown
+	OUT kind + i32.load offset=4 i n * +
+end
+# room for n more items of sz bytes, after those there are. Only imports come before
+func more kind:i32 n:i32 sz:i32
+	local a:i32 have:i32
+	kind count =have
+	n have + sz * take =a
+	have if a OUT kind + i32.load offset=4 have sz * memory.copy end
+	OUT kind + a i32.store offset=4
+end
+# the next item, counting it
+func add:i32 kind:i32 sz:i32
+	local i:i32
+	kind count =i
+	OUT kind + i 1 + i32.store
+	kind i sz item
+end
+func raw:i32 i:i32
+	O_TYPES i TYPESZ item
+end
+func same:i32 i:i32
+	i raw i32.load offset=(T_SAME)
+end
+func type:i32 i:i32
+	i same raw
+end
+func fun:i32 i:i32
+	O_FUNCS i 16 item
+end
+
+# Writing code
+
+func db v:i32
+	o v i32.store8
+	o 1 + =o
+end
+func dd v:i32
+	o v i32.store
+	o 4 + =o
+end
+# the place code at a has
+func place:i32 a:i32
+	a code - base + 0x80000000 |
+end
+
+# Types
+
+func topof:i32 h:i32
+	h ABS <u if h raw i32.load offset=(T_KIND) if:i32 H_ANY else H_FUNC end return end
+	h H_FUNC == h H_NOFUNC == | if H_FUNC return end
+	h H_EXTERN == h H_NOEXTERN == | if H_EXTERN return end
+	h H_EXN == h H_NOEXN == | if H_EXN return end
+	H_ANY
+end
+# whether heap type a is a b
+func isheap:i32 a:i32 b:i32
+	local k:i32
+	a b == a ABS == | if 1 return end
+	b ABS == if 0 return end
+	a ABS <u
+	if
+		b ABS <u
+		if
+			while a raw i32.load offset=(T_SUP) :=a do
+				a 1 - =a
+				a b == if 1 return end
+			end
+			0 return
+		end
+		a raw i32.load offset=(T_KIND) =k
+		k FUNC == if b H_FUNC == return end
+		b k STRUCT == if:i32 H_STRUCT else H_ARRAY end == b H_EQ == | b H_ANY == |
+		return
+	end
+	a H_NONE == if b topof H_ANY == return end
+	a H_NOFUNC == if b topof H_FUNC == return end
+	a H_NOEXTERN == if b H_EXTERN == return end
+	a H_NOEXN == if b H_EXN == return end
+	a H_EQ == if b H_ANY == return end
+	oneof a { H_I31 H_STRUCT H_ARRAY } if b H_EQ == b H_ANY == | return end
+	0
+end
+func heapof:i32 t:i32
+	t (NONNULL 1 -) &
+end
+# whether type a is a b. 0 is any
+func isa:i32 a:i32 b:i32
+	a b == a ! | b ! | if 1 return end
+	a b & REF & ! if 0 return end
+	b NONNULL & if a NONNULL & ! if 0 return end end
+	a heapof b heapof isheap
+end
+# a ref to type i, that can be null
+func refto:i32 i:i32
+	i same =i
+	i ABS >=u if todo end
+	i REF |
+end
+macro wantref t { @t if @t REF <u check e_type end }
+# whether a local of type t has a value at first
+func defaults:i32 t:i32
+	t (REF NONNULL |) & (REF NONNULL |) !=
+end
+func unpack:i32 t:i32
+	t I8 == t I16 == | if I32 return end
+	t
+end
+func want t:i32
+	WANTS nwant 1 << + t i32.store16
+	nwant 1 + =nwant
+end
+
+# Values
+
+# 1 for a type of 64 bits
+func wide:i32 t:i32
+	t I32 != t F32 != &
+end
+# how many slots a type takes
+func width:i32 t:i32
+	t V128 == 1 +
+end
+func widths:i32 n:i32 types:i32
+	local s:i32
+	while n do
+		n 1 - =n
+		s types n 1 << + i32.load16_u width + =s
+	end
+	s
+end
+func slot:i32 e:i32
+	e i32.load16_u offset=(E_SLOT)
+end
+# the slot of a value at e, after those before it
+func slotat:i32 e:i32
+	e STK == if nlocs return end
+	e 16 - slot e 16 - i32.load16_u width +
+end
+# a constant's bits, with the sign of one of 32 bits above it
+func con:i64 e:i32
+	e i32.load16_u wide if e i64.load offset=(E_VAL) return end
+	e i64.load32_s offset=(E_VAL)
+end
+func reg:i32 e:i32
+	e i32.load offset=(E_VAL)
+end
+func free e:i32
+	e i32.load offset=(E_SRC) REG ==
+	if used 1 e reg << -1 ^ & =used end
+end
+# e is in register r from now
+func hold e:i32 r:i32
+	e REG i32.store offset=(E_SRC)
+	e r i64.extend_i32_u i64.store offset=(E_VAL)
+	used 1 r << | =used
+	r 2 << OWN + e i32.store
+end
+# copies a value that's not on the stack any more
+func keepas e:i32 to:i32
+	to e i64.load i64.store
+	to e i64.load offset=8 i64.store offset=8
+	e i32.load offset=(E_SRC) REG == if e reg 2 << OWN + to i32.store end
+end
+# puts what's in register r in its slot
+func spill r:i32
+	local e:i32
+	r 2 << OWN + i32.load =e
+	e i32.load16_u V128 == if r e slot vstore else r e slot m_store end
+	e free
+	e SLOT i32.store offset=(E_SRC)
+end
+# the same for all that's on the stack, but not what an op has popped
+func spillall
+	local k:i32 e:i32
+	used =k
+	while k do
+		k i32.ctz 2 << OWN + i32.load =e
+		e STK >=u e sp <u & if k i32.ctz spill end
+		k k 1 - & =k
+	end
+end
+# a register of these that's free, or made so
+func grabof:i32 any_:i32
+	local r:i32 k:i32 v:i32
+	any_ used -1 ^ & =r
+	r if r i32.ctz return end
+	any_ =k
+	-1 =v
+	while k do
+		k i32.ctz 2 << OWN + i32.load v <u
+		if
+			k i32.ctz =r
+			r 2 << OWN + i32.load =v
+		end
+		k k 1 - & =k
+	end
+	r spill
+	r
+end
+func grab:i32
+	pool grabof
+end
+# a register for the result of an op that takes e: e's own, or another
+func dst:i32 e:i32
+	e i32.load offset=(E_SRC) REG == if e reg return end
+	grab
+end
+func put e:i32 s:i32
+	o 64 + needs
+	e i32.load offset=(E_SRC) SLOT == e slot s == & if return end
+	e i32.load16_u V128 == if e s vput else e s m_put end
+end
+# has e in its own slot
+func home e:i32
+	e e slot put
+	e free
+	e i32.load offset=(E_SRC) LOC == if lazy 1 - =lazy end
+	e SLOT i32.store offset=(E_SRC)
+end
+# the same for the top n
+func homes n:i32
+	local e:i32
+	sp n 4 << - =e
+	while e sp <u do
+		e i32.load offset=(E_SRC) if e home end
+		e 16 + =e
+	end
+end
+# has nothing in registers or in locals, for code that's got to in more than one way
+func settle
+	local e:i32
+	spillall
+	sp =e
+	while lazy do
+		e 16 - =e
+		e i32.load offset=(E_SRC) LOC == if e home end
+	end
+end
+
+func push t:i32 src:i32 v:i64
+	local e:i32 s:i32
+	sp =e
+	e 80 + ct >=u check e_deep
+	e slotat =s
+	s 0xffff >=u check e_locals
+	e t s 16 << | i32.store
+	e src i32.store offset=(E_SRC)
+	e v i64.store offset=(E_VAL)
+	src LOC == if lazy 1 + =lazy end
+	s t width + =s
+	s most >u if s =most end
+	e 16 + =sp
+end
+func pushr t:i32 r:i32
+	t SLOT i64.const 0 push
+	sp 16 - r hold
+end
+# takes the top value. It can be read till the next push. Its register isn't free till then either
+func pop:i32 t:i32
+	local e:i32 have:i32
+	sp ct i32.load offset=(C_BASE) ==
+	if
+		ct i32.load offset=(C_ANY) ! check e_empty
+		NOTHING t i32.store
+		NOTHING SLOT i32.store offset=(E_SRC)
+		NOTHING return
+	end
+	sp 16 - =e
+	e =sp
+	e i32.load16_u =have
+	have t isa ! check e_type
+	e i32.load offset=(E_SRC) LOC == if lazy 1 - =lazy end
+	e
+end
+# puts a value back that was popped, as a t. s & v are where it was
+func back t:i32 s:i32 v:i64
+	s REG == if t v i32.wrap_i64 pushr else t s v push end
+end
+# the top value, which has to be a t. It stays. Where the stack has whatever is asked, it's there after
+func topv:i32 t:i32
+	local e:i32
+	t pop =e
+	e NOTHING ==
+	if
+		0 SLOT i64.const 0 push
+		sp 16 - return
+	end
+	e i32.load offset=(E_SRC) LOC == if lazy 1 + =lazy end
+	e 16 + =sp
+	e
+end
+# the same for any ref
+func topref:i32
+	local e:i32 t:i32
+	0 topv =e
+	e i32.load16_u =t
+	wantref t
+	t ! if e (REF NONNULL | ABS |) i32.store16 end
+	e
+end
+func drops n:i32 types:i32
+	while n do
+		n 1 - =n
+		types n 1 << + i32.load16_u pop free
+	end
+end
+func pushes n:i32 types:i32
+	while n do
+		types i32.load16_u SLOT i64.const 0 push
+		types 2 + =types
+		n 1 - =n
+	end
+end
+# whether the top values are of these types. Where the stack has whatever is asked, not all have to be there
+func fits n:i32 types:i32
+	local e:i32
+	n 0xffff >u check e_empty
+	sp =e
+	while n do
+		e ct i32.load offset=(C_BASE) ==
+		if
+			ct i32.load offset=(C_ANY) ! check e_empty
+			return
+		end
+		e 16 - =e
+		n 1 - =n
+		e i32.load16_u types n 1 << + i32.load16_u isa ! check e_type
+	end
+end
+# the same, & then they're there with these types
+func tops n:i32 types:i32
+	local e:i32
+	n types fits
+	ct i32.load offset=(C_ANY)
+	if
+		n types drops
+		n types pushes
+		return
+	end
+	sp =e
+	while n do
+		n 1 - =n
+		e 16 - =e
+		e types n 1 << + i32.load16_u i32.store16
+	end
+end
+# takes the top values, once they're in their slots & all else is safe. Gives the first one's slot
+func inplace:i32 n:i32 types:i32
+	n types tops
+	n homes
+	spillall
+	n types drops
+	sp slotat
+end
+# the same for those in WANTS
+func wanted:i32
+	nwant WANTS inplace
+	0 =nwant
+end
+# after a jump away: nothing gets to what follows
+func gone
+	ct 1 i32.store offset=(C_DEAD)
+	ct 1 i32.store offset=(C_ANY)
+	1 =dead
+	ct i32.load offset=(C_BASE) =sp
+	0 =used
+	0 =lazy
+end
+
+# Blocks
+
+func open kind:i32 np:i32 pp:i32 nr:i32 rp:i32
+	local c:i32
+	kind BODY != if np pp drops end
+	ct CTLSZ - =c
+	c sp 80 + <=u check e_deep
+	c 0 CTLSZ memory.fill
+	c np i32.store offset=(C_NP)
+	c pp i32.store offset=(C_PP)
+	c nr i32.store offset=(C_NR)
+	c rp i32.store offset=(C_RP)
+	c kind i32.store offset=(C_KIND)
+	c dead i32.store offset=(C_DEAD)
+	c sp i32.store offset=(C_BASE)
+	c nset i32.store offset=(C_SET)
+	c b_one i32.store offset=(C_ONE)
+	c =ct
+	kind BODY != if np pp pushes end
+end
+# locals that got their first value in block c have none after it
+func unset c:i32
+	while nset c i32.load offset=(C_SET) >u do
+		nset 1 - =nset
+		LSET SETS nset 1 << + i32.load16_u + 0 i32.store8
+	end
+end
+global b_np:i32	# a block's type
+global b_pp:i32
+global b_nr:i32
+global b_rp:i32
+global b_one:i32
+func gateheap h:i32
+	h H_FUNC == h H_EXTERN == | if return end
+	h H_EXN == h H_NOEXN == | if:i32 EXN else GC end gated
+end
+# as the low bits of a ref's type
+func heaptype:i32
+	local v:i64 i:i32
+	33 1 leb =v
+	v i32.wrap_i64 =i
+	v i64.const 0 i64.lt_s
+	if
+		v i64.const -23 i64.lt_s v i64.const -12 i64.gt_s | check e_malformed
+		i 0x7f & ABS | =i
+		i gateheap
+		i return
+	end
+	i tmax >=u check e_unknown
+	GC gated
+	# later ones of a group aren't there yet
+	i O_TYPES count <u if i same =i end
+	i ABS >=u if todo end
+	i
+end
+func valtype:i32
+	local c:i32
+	byte =c
+	c I32 == c I64 == | c F32 == | c F64 == | if c return end
+	c V128 == if c return end
+	c 0x63 == if REF heaptype | return end
+	c 0x64 == if (REF NONNULL |) heaptype | return end
+	c 0x69 <u c 0x74 >u | check e_malformed
+	c (REF ABS |) | =c
+	c heapof gateheap
+	c
+end
+func reftype:i32
+	local t:i32
+	valtype =t
+	t REF <u check e_malformed
+	t
+end
+func blocktype
+	local c:i32 v:i64 t:i32
+	peek =c
+	0 =b_np
+	0 =b_nr
+	c 0x40 == if pc 1 + =pc return end
+	c 0xc0 & 0x40 ==
+	if
+		# in the block that's about to open
+		ct (CTLSZ C_ONE -) - =b_rp
+		1 =b_nr
+		valtype =b_one
+		return
+	end
+	33 1 leb =v
+	v i64.const 0 i64.lt_s check e_malformed
+	v i32.wrap_i64 type =t
+	t i32.load offset=(T_KIND) check e_kind
+	t i32.load =b_np
+	t i32.load offset=4 =b_pp
+	t i32.load offset=8 =b_nr
+	t i32.load offset=12 =b_rp
+end
+func label:i32
+	local n:i32
+	num =n
+	n CTLEND ct - CTLSZ /u >=u check e_unknown
+	ct n CTLSZ * +
+end
+# what a br to c takes: how many, & their types
+func arity:i32 c:i32
+	c c i32.load offset=(C_KIND) LOOP == if:i32 0 else 8 end + i32.load
+end
+func takes:i32 c:i32
+	c c i32.load offset=(C_KIND) LOOP == if:i32 0 else 8 end + i32.load offset=4
+end
+# the slot of the first value c takes
+func dest:i32 c:i32
+	c i32.load offset=(C_KIND) BODY == if 0 return end
+	c i32.load offset=(C_BASE) slotat
+end
+# whether a br to c has to move values, when they're in their own slots
+func moves:i32 c:i32
+	c arity 0 != sp c arity 4 << - slot c dest != &
+end
+# jumps to c with the top values. They don't move
+func jumps c:i32
+	c i32.load offset=(C_KIND) BODY == if 0 m_return m_go return end
+	c i32.load offset=(C_KIND) LOOP == if 0 c i32.load offset=(C_LOOP) m_go return end
+	c C_LINKS + 0 m_go
+end
+# jumps to c when what's in PX & PY says so
+func jumpif c:i32
+	c i32.load offset=(C_KIND) BODY == if 0 m_return m_if return end
+	c i32.load offset=(C_KIND) LOOP == if 0 c i32.load offset=(C_LOOP) m_if return end
+	c C_LINKS + 0 m_if
+end
+# br to c. The values stay as they are, as far as we know
+func br_ c:i32
+	local n:i32 e:i32 s:i32
+	c arity =n
+	c dest =s
+	n 1 ==
+	if sp 16 - s put
+	else
+		n homes
+		c moves
+		if
+			sp n 4 << - =e
+			while e sp <u do
+				e s put
+				s e i32.load16_u width + =s
+				e 16 + =e
+			end
+		end
+	end
+	c jumps
+end
+# has the top values fit for br_ c, in code that's not always run
+func ready c:i32
+	c arity c takes tops
+	c arity 1 >u if c arity homes end
+end
+# makes e, which is popped, the compare that's in PX & PY: whether it isn't 0
+func cond e:i32
+	e i32.load offset=(E_SRC) CMP == if return end
+	e PX keepas
+	I32 iszero
+	1 =p_k
+end
+func iszero t:i32
+	PY t i32.store
+	PY CON i32.store offset=(E_SRC)
+	PY i64.const 0 i64.store offset=(E_VAL)
+	0 =p_k
+	t wide =p_w
+end
+func compared
+	PX free
+	PY free
+end
+func opposed
+	opposite p_k + i32.load8_u =p_k
+end
+# does the compare on top, if there's one, as the next op can't
+func flags
+	local e:i32 r:i32
+	sp 16 - =e
+	sp ct i32.load offset=(C_BASE) == if return end
+	e i32.load offset=(E_SRC) CMP != if return end
+	grab =r
+	r m_set
+	compared
+	e r hold
+end
+
+func end_
+	local c:i32 k:i32 n:i32
+	ct =c
+	c i32.load offset=(C_KIND) =k
+	c i32.load offset=(C_NR) =n
+	n c i32.load offset=(C_RP) tops
+	sp n 4 << - c i32.load offset=(C_BASE) != check e_left
+	k IF ==
+	if # with no else, its params are its results
+		c i32.load n != check e_type
+		0 =k
+		while k n <u do
+			c i32.load offset=(C_PP) k 1 << + i32.load16_u c i32.load offset=(C_RP) k 1 << + i32.load16_u isa ! check e_type
+			k 1 + =k
+		end
+		IF =k
+	end
+	k BODY == if dead ! if c br_ end
+	else
+		n homes
+		spillall
+	end
+	k IF == if c i32.load offset=(C_LOOP) o m_patch end
+	c i32.load offset=(C_LINKS) o m_patch
+	c unset
+	k TRY == if c i32.load offset=(C_SCOPE) =me end
+	c i32.load offset=(C_BASE) =sp
+	c CTLSZ + =ct
+	0 =memok
+	k BODY == if return end
+	ct i32.load offset=(C_DEAD) =dead
+	n c i32.load offset=(C_RP) pushes
+end
+func else_
+	local c:i32
+	ct =c
+	c i32.load offset=(C_KIND) IF != check e_else
+	c i32.load offset=(C_NR) c i32.load offset=(C_RP) tops
+	sp c i32.load offset=(C_NR) 4 << - c i32.load offset=(C_BASE) != check e_left
+	dead ! if c br_ end
+	c i32.load offset=(C_LOOP) o m_patch
+	c ELSE i32.store offset=(C_KIND)
+	c unset
+	gone
+	c CTLSZ + i32.load offset=(C_DEAD) =dead
+	c dead i32.store offset=(C_DEAD)
+	c 0 i32.store offset=(C_ANY)
+	0 =memok
+	c i32.load c i32.load offset=(C_PP) pushes
+end
+
+func brtable
+	local n:i32 i:i32 p:i32 q:i32 c:i32 k:i32
+	many =n
+	I32 pop PX keepas
+	pc =p
+	while i n <=u do
+		label =c
+		i ! if c arity =k end
+		c arity k != check e_type
+		c arity c takes fits
+		i 1 + =i
+	end
+	pc =q
+	# where nothing gets, they may not be on the stack yet
+	k c takes tops
+	k homes
+	PX n m_table
+	PX free
+	p =pc
+	0 =i
+	while i n <=u do
+		o 64 + needs
+		label =c
+		c moves if c C_CASES + 0 m_go else c jumps end
+		i 1 + =i
+	end
+	# the code for those that move values
+	p =pc
+	0 =i
+	while i n <=u do
+		label =c
+		c i32.load offset=(C_CASES)
+		if
+			o 1024 + needs
+			c i32.load offset=(C_CASES) o m_patch
+			c 0 i32.store offset=(C_CASES)
+			c br_
+		end
+		i 1 + =i
+	end
+	q =pc
+	gone
+end
+
+# Numbers
+
+# k is which one, from i32.add on
+func arith t:i32 k:i32
+	local x:i32 y:i32 z:i32 r:i32
+	t pop =y
+	t pop =x
+	oneof k { 0 2 7 8 9 } x i32.load offset=(E_SRC) CON == &
+	if
+		x =z
+		y =x
+		z =y
+	end
+	x dst =r
+	k t wide r x y m_arith
+	x free
+	y free
+	t r pushr
+end
+func compare t:i32 k:i32
+	t pop PY keepas
+	t pop PX keepas
+	k =p_k
+	t wide =p_w
+	I32 CMP i64.const 0 push
+end
+func eqz t:i32
+	local e:i32
+	t pop =e
+	e i32.load offset=(E_SRC) CMP ==
+	if opposed
+	else
+		e PX keepas
+		t iszero
+	end
+	I32 CMP i64.const 0 push
+end
+# the same bits as another type
+func retype from:i32 to:i32
+	local e:i32 s:i32 v:i64
+	from pop =e
+	e i32.load offset=(E_SRC) =s
+	e i64.load offset=(E_VAL) =v
+	s REG ==
+	if
+		e free
+		to v i32.wrap_i64 pushr
+		from I64 == to I32 == & if v i32.wrap_i64 m_wrap end
+	else to s v push end
+end
+# The other ops, in groups: the first & last one, how many values they take, their type, the result's
+data sigs
+	"\x5b\x60\x02\x7d\x7f" "\x61\x66\x02\x7c\x7f" "\x67\x69\x01\x7f\x7f" "\x6d\x70\x02\x7f\x7f" "\x79\x7b\x01\x7e\x7e" "\x7f\x82\x02\x7e\x7e"
+	"\x8b\x91\x01\x7d\x7d" "\x92\x98\x02\x7d\x7d" "\x99\x9f\x01\x7c\x7c" "\xa0\xa6\x02\x7c\x7c"
+	"\xa8\xa9\x01\x7d\x7f" "\xaa\xab\x01\x7c\x7f" "\xac\xad\x01\x7f\x7e" "\xae\xaf\x01\x7d\x7e" "\xb0\xb1\x01\x7c\x7e"
+	"\xb2\xb3\x01\x7f\x7d" "\xb4\xb5\x01\x7e\x7d" "\xb6\xb6\x01\x7c\x7d" "\xb7\xb8\x01\x7f\x7c" "\xb9\xba\x01\x7e\x7c" "\xbb\xbb\x01\x7d\x7c"
+	"\xc0\xc1\x01\x7f\x7f" "\xc2\xc4\x01\x7e\x7e"
+	# those after 0xfc, from i32.trunc_sat_f32_s on, are 0xf0 & up
+	"\xf0\xf1\x01\x7d\x7f" "\xf2\xf3\x01\x7c\x7f" "\xf4\xf5\x01\x7d\x7e" "\xf6\xf7\x01\x7c\x7e" "\xff\xff"
+func other k:i32
+	local s:i32 x:i32 y:i32 r:i32
+	sigs =s
+	while s i32.load8_u offset=1 k <u do s 5 + =s end
+	k s i32.load8_u <u k 0xff == | check e_op
+	s i32.load8_u offset=2 2 == if s i32.load8_u offset=3 pop =y end
+	s i32.load8_u offset=3 pop =x
+	x dst =r
+	k r x y m_num
+	x free
+	y if y free end
+	s i32.load8_u offset=4 r pushr
+end
+func number c:i32
+	local t:i32 k:i32
+	c 0x45 == if I32 eqz return end
+	c 0x50 == if I64 eqz return end
+	c 0x5b <u
+	if
+		c 0x50 <u if I32 c 0x46 - compare else I64 c 0x51 - compare end
+		return
+	end
+	c 0xa7 == if I64 I32 retype return end
+	c 0xbc == if F32 I32 retype return end
+	c 0xbd == if F64 I64 retype return end
+	c 0xbe == if I32 F32 retype return end
+	c 0xbf == if I64 F64 retype return end
+	I32 =t
+	c 0x6a - =k
+	c 0x7c >=u if I64 =t c 0x7c - =k end
+	k 2 <=u k 7 >=u k 14 <=u & | if t k arith else c other end
+end
+
+# Memory
+
+func havemem i:i32
+	O_MEMS i 12 item drop
+	i if todo end
+end
+# an op's alignment & offset
+func memarg:i64 log:i32
+	local a:i32 m:i32 v:i64
+	num =a
+	a 0x40 & if a 0x40 ^ =a num =m end
+	a 0x3f >u check e_malformed
+	64 0 leb =v
+	m havemem
+	a log >u check e_align
+	v i64.const 32 i64.shr_u i64.eqz ! check e_offset
+	v
+end
+# the size's log & the type of each load & store
+data loads
+	"\x02\x7f\x03\x7e\x02\x7d\x03\x7c\x00\x7f\x00\x7f\x01\x7f\x01\x7f\x00\x7e\x00\x7e\x01\x7e\x01\x7e\x02\x7e\x02\x7e"
+	"\x02\x7f\x03\x7e\x02\x7d\x03\x7c\x00\x7f\x01\x7f\x00\x7e\x01\x7e\x02\x7e"
+func access c:i32
+	local d:i32 log:i32 t:i32 v:i32 e:i32 r:i32 off:i64
+	c 0x28 - 1 << loads + =d
+	d i32.load8_u =log
+	d i32.load8_u offset=1 =t
+	log memarg =off
+	c 0x36 <u
+	if
+		I32 pop =e
+		e dst =r
+		c r e off 1 log << m_read
+		e free
+		t r pushr
+	else
+		t pop =v
+		I32 pop =e
+		c e v off 1 log << m_write
+		e free
+		v free
+	end
+end
+func bulk copy:i32
+	local s:i32
+	byte if todo end
+	copy if byte if todo end end
+	0 havemem
+	I32 want I32 want I32 want
+	wanted =s
+	copy if s m_copy else s m_fill end
+end
+func memgrow
+	local e:i32
+	byte if todo end
+	0 havemem
+	I32 pop =e
+	spillall
+	e sp slotat m_grow
+	e free
+	I32 SLOT i64.const 0 push
+end
+func memsize
+	local r:i32
+	byte if todo end
+	0 havemem
+	grab =r
+	r m_size
+	I32 r pushr
+end
+
+# Calls
+
+# has the args of a func of type t in their slots, & all else safe. Gives the first one's slot
+func args:i32 t:i32
+	t i32.load t i32.load offset=(T_PP) inplace
+end
+func results t:i32
+	t i32.load offset=(T_NR) t i32.load offset=(T_RP) pushes
+end
+func functype:i32
+	local i:i32
+	num =i
+	i type i32.load offset=(T_KIND) check e_kind
+	i
+end
+global far:i32
+# n is 1 to have calls between a module's own funcs go through Core's list, as those from elsewhere do. It's for when some are left
+# to the interpreter
+func apart n:i32
+	n =far
+end
+func call_
+	local f:i32 t:i32 a:i32 i:i32
+	num =i
+	i fun =f
+	f i32.load type =t
+	t args =a
+	i O_NIMP count <u far |
+	if a i m_callother
+	else a f 8 + f i32.load offset=4 m_call end
+	t results
+end
+# where the code of a place is now
+func where:i32 p:i32
+	p 0x7fffffff & base - code +
+end
+func callind
+	local t:i32 n:i32 k:i32 e:i32 a:i32
+	functype =n
+	n type =t
+	num =k
+	O_TABLES k 16 item i32.load FUNCREF isa ! check e_type
+	I32 pop =e
+	# it can be read still: args only change what's under it
+	t args =a
+	a e k n m_callind
+	e free
+	t results
+end
+
+# Refs & tables
+
+func table:i32
+	local t:i32
+	num =tabn
+	O_TABLES tabn 16 item =t
+	t i32.load
+end
+global tabn:i32
+func tabget
+	local e:i32 t:i32 r:i32
+	table =t
+	I32 pop =e
+	e dst =r
+	r e tabn m_tabget
+	e free
+	t r pushr
+end
+func tabset
+	local e:i32 v:i32
+	table pop =v
+	I32 pop =e
+	e v tabn m_tabset
+	e free
+	v free
+end
+func tabsize
+	local r:i32
+	table drop
+	grab =r
+	r tabn m_tabsize
+	I32 r pushr
+end
+func reffunc
+	local i:i32 r:i32
+	num =i
+	i fun i32.load offset=12 ! check e_declared
+	grab =r
+	r i m_func
+	i functo r pushr
+end
+# the type of a ref to func i
+func functo:i32 i:i32
+	i fun i32.load refto NONNULL |
+end
+
+# Locals & globals
+
+# gives which local, & has its slot in lslot
+func local_:i32
+	local i:i32
+	num =i
+	i nlocals >=u check e_unknown
+	LSLOTS i 1 << + i32.load16_u =lslot
+	i
+end
+global lslot:i32
+# the local in slot l is about to change, so what's on the stack from it gets its value now
+func keep l:i32
+	local e:i32 left:i32
+	lazy =left
+	sp =e
+	while left do
+		e 16 - =e
+		e i32.load offset=(E_SRC) LOC ==
+		if
+			left 1 - =left
+			e i32.load offset=(E_VAL) l == if e home end
+		end
+	end
+end
+func setlocal tee:i32
+	local l:i32 t:i32 e:i32 s:i32 v:i64
+	local_ =l
+	LTYPES l 1 << + i32.load16_u =t
+	LSET l + i32.load8_u !
+	if
+		LSET l + 1 i32.store8
+		SETS nset 1 << + l i32.store16
+		nset 1 + =nset
+	end
+	lslot =l
+	t pop =e
+	e i32.load offset=(E_SRC) =s
+	e i64.load offset=(E_VAL) =v
+	s LOC == e i32.load offset=(E_VAL) l == & !
+	if
+		l keep
+		e l put
+	end
+	e free
+	tee
+	if
+		s REG == if t v i32.wrap_i64 pushr
+		else s CON == then t CON v push
+		else t LOC l i64.extend_i32_u push end
+	end
+end
+func getglobal
+	local i:i32 g:i32 r:i32
+	num =i
+	O_GLOBALS i 12 item =g
+	konst
+	if
+		g i32.load offset=4 check e_const
+		g i32.load SLOT i64.const 0 push
+		return
+	end
+	g i32.load V128 == if i vecget return end
+	grab =r
+	r i m_getglobal
+	g i32.load r pushr
+end
+func setglobal
+	local i:i32 g:i32 e:i32
+	num =i
+	O_GLOBALS i 12 item =g
+	g i32.load offset=4 ! check e_fixed
+	g i32.load pop =e
+	g i32.load V128 == if e i vecset else e i m_setglobal end
+	e free
+end
+
+func select_ t:i32
+	local k:i32 x:i32 y:i32 r:i32
+	I32 pop cond
+	t pop =y
+	t pop =x
+	t !
+	if
+		x i32.load16_u =t
+		y i32.load16_u =r
+		t ! if r =t end
+		r t != r 0 != & check e_type
+		t REF & check e_type
+	end
+	t V128 ==
+	if
+		x y vecselect
+		compared
+		return
+	end
+	x dst =r
+	r x y m_select
+	x free
+	y free
+	compared
+	t r pushr
+end
+
+# Vectors
+
+# What each op after 0xfd takes: l loads, s stores, L & S the same for one lane, c a constant, h shuffle, p a number for all lanes,
+# g gets a lane, r replaces one. 1, 2 & 3 take that many vectors, n a vector & a number, t gives an i32 of one
+data vkinds
+	"lllllllllllsch2pppppp" "ggrggrgrgrgrgr" # 0x00, 0x15
+	"222222222222222222222222222222222222222222" "122223t" # 0x23, 0x4d
+	"LLLLSSSSll11" # 0x54
+	"111tt221111nnn22222211222212" "1111" # 0x60, 0x7c
+	"112tt221111nnn222222122222 22222" # 0x80
+	"11 tt  1111nnn2  2   222222 2222" # 0xa0
+	"11 tt  1111nnn2  2   22222222222" # 0xc0
+	"11 12222222211 12222222211111111" # 0xe0
+	"21111333333332222223" # 0x100, the relaxed ones
+# what they load or store, as the size's log: from 0 on, & from 0x54 on
+data vlogs 4 3 3 3 3 3 3 0 1 2 3 4
+data vlanelogs 0 1 2 3 0 1 2 3 2 3
+data vsplats I32 I32 I32 I64 F32 F64
+# lanes & their type, from 0x15 on
+data vlanes 16 I32 16 I32 16 I32 8 I32 8 I32 8 I32 4 I32 4 I32 2 I64 2 I64 4 F32 4 F32 2 F64 2 F64
+
+func lane:i32 n:i32
+	local l:i32
+	byte :=l
+	n >=u check e_lane
+	l
+end
+func vecmem k:i32 how:i32
+	local log:i32 off:i64 n:i32
+	k 0x54 >=u if:i32 vlanelogs k + 0x54 - else vlogs k + end i32.load8_u =log
+	log memarg =off
+	how 'L' == how 'S' == | if 16 log >>u lane =n end
+	k how log off n vecaccess
+end
+func vector
+	local k:i32 how:i32 n:i32 z:i32 t:i32
+	num =k
+	konst if k 12 != check e_const end
+	k 0x113 >u check e_op
+	vkinds k + i32.load8_u =how
+	how ' ' == check e_op
+	switch how
+	case 'l' case 's' case 'L' case 'S'
+		k how vecmem
+		return
+	case 'c'
+		V128 CON pc i64.extend_i32_u push
+		16 skip
+		return
+	case 'h'
+		pc =n
+		16 skip
+		while z 16 <u do
+			n z + i32.load8_u 31 >u check e_lane
+			z 1 + =z
+		end
+	case 'p'
+		vsplats k + 15 - i32.load8_u =t
+	case 'g' case 'r'
+		vlanes k 0x15 - 1 << + =z
+		z i32.load8_u lane =n
+		z i32.load8_u offset=1 =t
+	end
+	k how t n vecop
+end
+
+func prefixed
+	local k:i32
+	num =k
+	k 8 <u if k 0xf0 + other return end
+	k 10 == if 1 bulk return end
+	k 11 == if 0 bulk return end
+	k 16 == if tabsize return end
+	k 17 >u check e_op
+	EXN gated
+	k segments
+end
+func constop:i32 c:i32
+	c 0x0b == c 0x23 == | c 0x41 >=u c 0x44 <=u & | c 0xd0 == | c 0xd2 == | c 0xfd == |
+	c 0x6a >=u c 0x6c <=u & | c 0x7c >=u c 0x7e <=u & | c 0xfb == |
+end
+func op1 c:i32
+	local d:i32 e:i32 n:i32
+	konst if c constop ! check e_const end
+	c 0x45 >=u c 0xc4 <=u & if c number return end
+	c 0x28 >=u c 0x3e <=u & if c access return end
+	switch c
+	case 0x00
+		T_UNREACHABLE m_trap
+		gone
+		return
+	case 0x01 return
+	case 0x02
+		blocktype
+		settle
+		b_np homes
+		BLOCK b_np b_pp b_nr b_rp open
+		return
+	case 0x03
+		blocktype
+		settle
+		b_np homes
+		LOOP b_np b_pp b_nr b_rp open
+		ct o i32.store offset=(C_LOOP)
+		m_tick
+		0 =memok
+		return
+	case 0x04
+		blocktype
+		I32 pop cond
+		settle
+		b_np homes
+		IF b_np b_pp b_nr b_rp open
+		opposed
+		ct C_LOOP + 0 m_if
+		compared
+		return
+	case 0x05 else_ return
+	case 0x0b end_ return
+	case 0x0c
+		label =d
+		d arity d takes tops
+		d br_
+		gone
+		return
+	case 0x0d
+		label =d
+		I32 pop cond
+		d arity d takes tops
+		d arity homes
+		d moves
+		if
+			skips 0 i32.store
+			opposed
+			skips 0 m_if
+			d br_
+			skips i32.load o m_patch
+		else d jumpif end
+		compared
+		return
+	case 0x0e brtable return
+	case 0x0f
+		CTLEND CTLSZ - =d
+		d arity d takes tops
+		d br_
+		gone
+		return
+	case 0x10 call_ return
+	case 0x11 callind return
+	case 0x1a 0 pop free return
+	case 0x1b 0 select_ return
+	case 0x1c
+		num 1 != check e_arity
+		valtype select_
+		return
+	case 0x20
+		local_ =d
+		LSET d + i32.load8_u ! check e_unset
+		LTYPES d 1 << + i32.load16_u LOC lslot i64.extend_i32_u push
+		return
+	case 0x21 0 setlocal return
+	case 0x22 1 setlocal return
+	case 0x23 getglobal return
+	case 0x24 setglobal return
+	case 0x25 tabget return
+	case 0x26 tabset return
+	case 0x3f memsize return
+	case 0x40 memgrow return
+	case 0x41 I32 CON 32 1 leb push return
+	case 0x42 I64 CON 64 1 leb push return
+	case 0x43
+		pc =d
+		4 skip
+		F32 CON d i64.load32_u push
+		return
+	case 0x44
+		pc =d
+		8 skip
+		F64 CON d i64.load push
+		return
+	end
+	c 0xd0 ==
+	if heaptype REF | CON i64.const 0 push
+	else c 0xd1 == then
+		topref drop
+		0 pop PX keepas
+		FUNCREF iszero
+		I32 CMP i64.const 0 push
+	else c 0xd2 == then
+		konst if num =d d fun 1 i32.store offset=12 d functo SLOT i64.const 0 push
+		else reffunc end
+	else c 0xfc == then prefixed
+	else c 0xfd == then vector
+	else c 0xfe == then todo
+	else
+		c 0xfb != c 0x08 != & c 0x0a != & c 0x1f != & c 0x12 <u c 0x15 >u | & c 0xd3 <u c 0xd6 >u | & check e_op
+		oneof c { 0x08 0x0a 0x1f } if:i32 EXN else GC end gated
+		c opgc
+	end
+end
+func op
+	local c:i32 was:i32 from:i32
+	o 2048 + needs
+	byte =c
+	c 0x04 == c 0x0d == | c 0x45 == | c 0x1b == | ! if flags end
+	dead =was
+	o =from
+	c op1
+	# there's no code for what nothing gets to
+	was dead & if from =o end
+end
+# A constant expression that gives a t. Its bytes are kept, for who makes the instance to work out
+func init:i32 t:i32
+	local from:i32 was:i32
+	pc =from
+	o =was
+	brk 64 + =o	# written to, but not used
+	1 =konst
+	STK =sp
+	CTLEND =ct
+	0 =dead
+	inittype t i32.store16
+	BODY 0 0 1 inittype open
+	loop $l
+		o 4096 + needs
+		byte =t
+		t 0x0b != if t op1 br $l end
+	end
+	1 inittype tops
+	sp STK 16 + != check e_left
+	CTLEND =ct
+	0 =used
+	0 =lazy
+	0 =konst
+	was =o
+	from
+end
+
+# Funcs
+
+# adds n locals of type t
+func locals n:i32 t:i32
+	while n do
+		LTYPES nlocals 1 << + t i32.store16
+		LSET nlocals + t defaults i32.store8
+		LSLOTS nlocals 1 << + nlocs i32.store16
+		nlocals 1 + =nlocals
+		nlocs t width + =nlocs
+		n 1 - =n
+	end
+end
+func body i:i32
+	local f:i32 t:i32 np:i32 n:i32 k:i32 size:i32 last:i32 s:i32 tries:i32
+	i =me
+	O_SCOPES count =tries
+	0 =nset
+	i O_NIMP count + fun =f
+	f i32.load type =t
+	pe =last
+	num =size
+	size skip
+	pc =pe
+	pc size - =pc
+	t i32.load =np
+	np NLOCALS >u check e_locals
+	0 =nlocs
+	0 =nlocals
+	while n np <u do
+		1 t i32.load offset=(T_PP) n 1 << + i32.load16_u locals
+		n 1 + =n
+	end
+	LSET 1 np memory.fill
+	nlocs =np
+	many =n
+	while n do
+		num =k
+		k i64.extend_i32_u nlocals i64.extend_i32_u i64.add i64.const NLOCALS i64.gt_u check e_locals
+		k valtype locals
+		n 1 - =n
+	end
+	nlocs 0xffff >u check e_locals
+	nlocs =most
+	STK =sp
+	CTLEND =ct
+	0 =dead
+	0 =used
+	0 =lazy
+	0 =memok
+	o 4096 + needs
+	f np m_enter i32.store offset=4
+	BODY 0 0 t i32.load offset=(T_NR) t i32.load offset=(T_RP) open
+	while ct CTLEND <u do op end
+	pc pe != check e_ends
+	last =pe
+	0 =dead
+	0 =used
+	0 =lazy
+	# its results are in its slots too
+	t i32.load offset=(T_NR) t i32.load offset=(T_RP) widths =k
+	k most >u if k =most end
+	most 0xffff >u check e_locals
+	O_SCOPES i 16 item =s
+	s -1 i32.store offset=8
+	loop $l
+		s i i32.store
+		s most i32.store offset=4
+		tries O_SCOPES count <u
+		if
+			O_SCOPES tries 16 item =s
+			tries 1 + =tries
+			br $l
+		end
+	end
+
+	o 4096 + needs
+	m_leave
+end
+
+# Sections
+
+# limits, as min, whether there's a max, & max
+func limits a:i32
+	local c:i32 min:i32 max:i32
+	byte =c
+	c 7 >u check e_malformed
+	c 1 >u if todo end
+	num =min
+	c if num =max min max >u check e_limit end
+	a min i32.store
+	a c i32.store offset=4
+	a max i32.store offset=8
+end
+func memtype
+	local m:i32
+	O_MEMS 12 add =m
+	m limits
+	m i32.load 65536 >u m i32.load offset=8 65536 >u | check e_pages
+end
+func tabtype:i32
+	local t:i32 c:i32
+	reftype =c
+	O_TABLES 16 add =t
+	t c i32.store
+	t 4 + limits
+	c
+end
+func table_
+	local t:i32
+	peek 0x40 ==
+	if
+		GC gated
+		pc 1 + =pc
+		byte check e_malformed
+		tabtype =t
+		# it can't be named in its own init, but that has no ops for tables
+		t init drop
+	else tabtype defaults ! check e_type end
+end
+func tagtype
+	local t:i32
+	EXN gated
+	byte check e_malformed
+	functype =t
+	t type i32.load offset=(T_NR) check e_arity
+	O_TAGS 4 add t i32.store
+end
+func globtype:i32
+	local g:i32 t:i32 m:i32
+	valtype =t
+	byte =m
+	m 1 >u check e_malformed
+	t V128 == if O_GLOBALS count vglob <u if O_GLOBALS count =vglob end end
+	O_GLOBALS 12 add =g
+	g t i32.store
+	g m i32.store offset=4
+	g
+end
+func addfunc
+	local t:i32
+	functype =t
+	O_FUNCS 16 add t i32.store
+end
+# reads types to a list, with how many & where it is going to t
+func typelist t:i32
+	local n:i32 a:i32
+	many =n
+	n 1 << take =a
+	t n i32.store
+	t a i32.store offset=4
+	while n do
+		a valtype i32.store16
+		a 2 + =a
+		n 1 - =n
+	end
+end
+# log2 of a type's size in an object
+func sizelog:i32 t:i32
+	t I8 == if 0 return end
+	t I16 == if 1 return end
+	t I64 == t F64 == | if 3 return end
+	t V128 == if 4 return end
+	2
+end
+func fields t:i32 n:i32
+	local a:i32 p:i32 c:i32 at_:i32 log:i32
+	t n i32.store
+	n 1 << take =p
+	n 3 << take =a
+	t p i32.store offset=(T_PP)
+	t a i32.store offset=(T_RP)
+	8 =at_
+	while n do
+		peek =c
+		c I8 == c I16 == | if pc 1 + =pc else valtype =c end
+		a c i32.store16
+		p c unpack i32.store16
+		c sizelog =log
+		1 log 3 <u if:i32 log else 3 end << 1 - =c
+		at_ c + c -1 ^ & =at_
+		a at_ i32.store offset=(F_AT)
+		at_ 1 log << + =at_
+		byte =c
+		c 1 >u check e_malformed
+		a c i32.store16 offset=(F_MUT)
+		a 8 + =a
+		p 2 + =p
+		n 1 - =n
+	end
+	t at_ i32.store offset=(T_NR)
+end
+func type_
+	local t:i32 c:i32 i:i32
+	O_TYPES count =i
+	O_TYPES TYPESZ add =t
+	t i i32.store offset=(T_SAME)
+	t 1 i32.store offset=(T_FINAL)
+	peek =c
+	c 0x4f == c 0x50 == |
+	if
+		GC gated
+		pc 1 + =pc
+		t c 0x4f == i32.store offset=(T_FINAL)
+		many =c
+		c 1 >u check e_malformed
+		c
+		if
+			num =c
+			c i >=u check e_unknown
+			t c same 1 + i32.store offset=(T_SUP)
+		end
+	end
+	byte =c
+	c 0x60 ==
+	if
+		t typelist
+		t T_NR + typelist
+		return
+	end
+	c 0x5e != c 0x5f != & check e_malformed
+	GC gated
+	t c 0x5e == if:i32 ARRAY else STRUCT end i32.store offset=(T_KIND)
+	c 0x5e == if 1 =c
+	else
+		many =c
+		c 10000 >u check e_malformed
+	end
+	t c fields
+end
+# type t as it is to a group of n from type i on: one of theirs is given by where it is in it
+func rel:i32 t:i32 i:i32 n:i32
+	local h:i32
+	t heapof =h
+	t REF <u h ABS >=u | if t return end
+	h i - n <u if t h - h i - + 0x10000 + return end
+	t
+end
+func relsup:i32 s:i32 i:i32 n:i32
+	s if s 1 - i - n <u if s i - 0x40000000 + return end end
+	s
+end
+# whether the lists at a & b, of k with sz bytes each, are the same
+func samelist:i32 a:i32 b:i32 k:i32 sz:i32 i:i32 j:i32 n:i32
+	while k do
+		a i32.load16_u i n rel b i32.load16_u j n rel != if 0 return end
+		sz 8 == if a i32.load16_u offset=(F_MUT) b i32.load16_u offset=(F_MUT) != if 0 return end end
+		a sz + =a
+		b sz + =b
+		k 1 - =k
+	end
+	1
+end
+# whether the n types from i & from j on are the same
+func samegroup:i32 i:i32 j:i32 n:i32
+	local k:i32 a:i32 b:i32
+	while k n <u do
+		i k + raw =a
+		j k + raw =b
+		a i32.load b i32.load !=
+		a i32.load offset=(T_NR) b i32.load offset=(T_NR) != |
+		a i32.load offset=(T_KIND) b i32.load offset=(T_KIND) != |
+		a i32.load offset=(T_FINAL) b i32.load offset=(T_FINAL) != |
+		a i32.load offset=(T_SUP) i n relsup b i32.load offset=(T_SUP) j n relsup != |
+		if 0 return end
+		a i32.load offset=(T_KIND)
+		if a i32.load offset=(T_RP) b i32.load offset=(T_RP) a i32.load 8 i j n samelist ! if 0 return end
+		else
+			a i32.load offset=(T_PP) b i32.load offset=(T_PP) a i32.load 2 i j n samelist ! if 0 return end
+			a i32.load offset=(T_RP) b i32.load offset=(T_RP) a i32.load offset=(T_NR) 2 i j n samelist ! if 0 return end
+		end
+		k 1 + =k
+	end
+	1
+end
+func hashlist:i32 h:i32 a:i32 k:i32 i:i32 n:i32
+	while k do
+		h 33 * a i32.load16_u i n rel ^ =h
+		a 2 + =a
+		k 1 - =k
+	end
+	h
+end
+# finds an earlier group that's the same as the n from i on
+func known i:i32 n:i32
+	local h:i32 k:i32 t:i32 j:i32
+	n =h
+	while k n <u do
+		i k + raw =t
+		h 33 * t i32.load offset=(T_KIND) ^ 33 * t i32.load offset=(T_NR) ^ =h
+		h t i32.load offset=(T_PP) t i32.load i n hashlist =h
+		t i32.load offset=(T_KIND) ! if h t i32.load offset=(T_RP) t i32.load offset=(T_NR) i n hashlist =h end
+		k 1 + =k
+	end
+	h h 8 >>u ^ h 16 >>u ^ 255 & 2 << buckets + =h
+	h i32.load =j
+	while j do
+		j 1 - =j
+		j raw =t
+		t i32.load offset=(T_GROUP) n == if:i32 i j n samegroup else 0 end
+		if
+			0 =k
+			while k n <u do
+				i k + raw j k + i32.store offset=(T_SAME)
+				k 1 + =k
+			end
+			return
+		end
+		t i32.load offset=(T_NEXT) =j
+	end
+	i raw =t
+	t n i32.store offset=(T_GROUP)
+	t h i32.load i32.store offset=(T_NEXT)
+	h i 1 + i32.store
+end
+# whether field a can be where b is
+func isfield:i32 a:i32 b:i32
+	local t:i32 u:i32
+	a i32.load16_u offset=(F_MUT) b i32.load16_u offset=(F_MUT) != if 0 return end
+	a i32.load16_u =t
+	b i32.load16_u =u
+	t u isa a i32.load16_u offset=(F_MUT) ! u t isa | &
+end
+func supok:i32 t:i32
+	local s:i32 k:i32 n:i32
+	t i32.load offset=(T_SUP) =k
+	k ! if 1 return end
+	k 1 - type =s
+	s i32.load offset=(T_FINAL) if 0 return end
+	s i32.load offset=(T_KIND) =k
+	k t i32.load offset=(T_KIND) != if 0 return end
+	s i32.load =n
+	k
+	if
+		t i32.load n <u if 0 return end
+		while n do
+			n 1 - =n
+			t i32.load offset=(T_RP) n 3 << + s i32.load offset=(T_RP) n 3 << + isfield ! if 0 return end
+		end
+	else
+		t i32.load n != t i32.load offset=(T_NR) s i32.load offset=(T_NR) != | if 0 return end
+		while n do
+			n 1 - =n
+			s i32.load offset=(T_PP) n 1 << + i32.load16_u t i32.load offset=(T_PP) n 1 << + i32.load16_u isa ! if 0 return end
+		end
+		s i32.load offset=(T_NR) =n
+		while n do
+			n 1 - =n
+			t i32.load offset=(T_RP) n 1 << + i32.load16_u s i32.load offset=(T_RP) n 1 << + i32.load16_u isa ! if 0 return end
+		end
+	end
+	1
+end
+func group
+	local n:i32 i:i32 k:i32
+	1 =n
+	peek 0x4e == if GC gated pc 1 + =pc many =n end
+	O_TYPES count =i
+	i n + =tmax
+	while k n <u do type_ k 1 + =k end
+	n if i n known end
+	0 =k
+	while k n <u do
+		i k + type supok ! check e_super
+		k 1 + =k
+	end
+end
+func import_
+	local a:i32 n:i32 k:i32
+	O_IMPORTS 24 add =a
+	name =n
+	a pc n - i32.store
+	a n i32.store offset=4
+	name =n
+	a pc n - i32.store offset=8
+	a n i32.store offset=12
+	byte =k
+	a k i32.store offset=16
+	k 4 >u check e_malformed
+	k ! if a O_FUNCS count i32.store offset=20 addfunc return end
+	k 1 == if a O_TABLES count i32.store offset=20 tabtype drop return end
+	k 4 == if a O_TAGS count i32.store offset=20 tagtype return end
+	k 2 == if a O_MEMS count i32.store offset=20 memtype return end
+	a O_GLOBALS count i32.store offset=20
+	globtype drop
+end
+func export_
+	local a:i32 n:i32 k:i32 i:i32 b:i32
+	O_EXPORTS 16 add =a
+	name =n
+	a pc n - i32.store
+	a n i32.store offset=4
+	byte =k
+	k 4 >u check e_malformed
+	num =i
+	a k i32.store offset=8
+	a i i32.store offset=12
+	i k 4 == if:i32 O_TAGS else O_FUNCS k 3 << + end count >=u check e_unknown
+	k ! if i fun 1 i32.store offset=12 end
+	a hash
+end
+global names:i32
+global mask:i32
+func hash a:i32
+	local h:i32 i:i32 n:i32 b:i32
+	a i32.load offset=4 =n
+	5381 =h
+	while i n <u do
+		h 33 * a i32.load i + i32.load8_u ^ =h
+		i 1 + =i
+	end
+	loop $l
+		h mask & =h
+		names h 2 << + i32.load =b
+		b
+		if
+			b i32.load offset=4 n ==
+			if
+				0 =i
+				while i n <u if:i32 a i32.load i + i32.load8_u b i32.load i + i32.load8_u == else 0 end do i 1 + =i end
+				i n == check e_twice
+			end
+			h 1 + =h
+			br $l
+		end
+	end
+	names h 2 << + a i32.store
+end
+func elem_
+	local a:i32 f:i32 t:i32 n:i32 k:i32 ty:i32
+	num =f
+	f 7 >u check e_malformed
+	O_ELEMS 28 add =a
+	f 3 & 2 == if num =t end
+	f 1 & if f 2 & if:i32 2 else 1 end =k end
+	a k i32.store
+	a t i32.store offset=4
+	k !
+	if
+		O_TABLES t 16 item drop
+		a I32 init i32.store offset=8
+	end
+	f 4 & if:i32 FUNCREF else (FUNCREF NONNULL |) end =ty
+	f 3 &
+	if
+		f 4 & if reftype =ty
+		else byte check e_malformed end
+	end
+	k ! if ty O_TABLES t 16 item i32.load isa ! check e_type end
+	a ty i32.store offset=24
+	many =n
+	a n i32.store offset=12
+	a f 4 & 2 >>u i32.store offset=16
+	a pc i32.store offset=20
+	while n do
+		f 4 & if ty init drop else num fun 1 i32.store offset=12 end
+		n 1 - =n
+	end
+end
+func data_
+	local a:i32 f:i32 n:i32
+	num =f
+	f 2 >u check e_malformed
+	O_DATAS 16 add =a
+	f 2 == if num havemem end
+	a f 1 & i32.store
+	f 1 & ! if 0 havemem a I32 init i32.store offset=4 end
+	num =n
+	a pc i32.store offset=8
+	a n i32.store offset=12
+	n skip
+end
+# The order sections come in, by id
+data order "\x00\x01\x02\x03\x04\x05\x07\x08\x09\x0a\x0c\x0d\x0b\x06"
+global ndatas:i32
+
+func section id:i32
+	local n:i32 g:i32 i:i32
+	id 8 ==
+	if
+		num =i
+		i fun i32.load type =g
+		g i32.load g i32.load offset=8 | check e_start
+		OUT 1 i32.store offset=(O_START)
+		OUT i i32.store offset=(O_START 4 +)
+		return
+	end
+	id 12 == if num =ndatas return end
+	many =n
+	id 13 ==
+	if
+		O_TAGS n 4 more
+		while n do tagtype n 1 - =n end
+		return
+	end
+	switch $s id
+	case 1
+		# each takes 2 bytes or more
+		O_TYPES pe pc - 1 >>u 1 + TYPESZ more
+		while n do group n 1 - =n end
+		br $s
+	case 2
+		O_IMPORTS n 24 more
+		O_FUNCS n 16 more
+		O_TABLES n 16 more
+		O_MEMS n 12 more
+		O_GLOBALS n 12 more
+		O_TAGS n 4 more
+		while n do import_ n 1 - =n end
+		OUT O_FUNCS count i32.store offset=(O_NIMP)
+		OUT O_TABLES count i32.store offset=(O_NIMP 4 +)
+		OUT O_MEMS count i32.store offset=(O_NIMP 8 +)
+		OUT O_GLOBALS count i32.store offset=(O_NIMP 12 +)
+		br $s
+	case 3
+		O_FUNCS n 16 more
+		while n do addfunc n 1 - =n end
+		br $s
+	case 4
+		O_TABLES n 16 more
+		while n do table_ n 1 - =n end
+		br $s
+	case 5
+		O_MEMS n 12 more
+		while n do memtype n 1 - =n end
+		br $s
+	case 6
+		O_GLOBALS n 12 more
+		while n do
+			globtype =g
+			# it can't use itself
+			OUT O_GLOBALS count 1 - i32.store offset=(O_GLOBALS)
+			g g i32.load init i32.store offset=8
+			OUT O_GLOBALS count 1 + i32.store offset=(O_GLOBALS)
+			n 1 - =n
+		end
+		br $s
+	case 7
+		O_EXPORTS n 16 more
+		1 32 n i32.clz - 1 + << =mask
+		mask 2 << take =names
+		mask 1 - =mask
+		while n do export_ n 1 - =n end
+		br $s
+	case 9
+		O_ELEMS n 28 more
+		while n do elem_ n 1 - =n end
+		br $s
+	case 10
+		O_FUNCS count O_NIMP count - n != check e_counts
+		n =bodies
+		# & one for each try there could be
+		pc =i
+		n =g
+		while i pe <u do
+			i i32.load8_u 0x1f == if g 1 + =g end
+			i 1 + =i
+		end
+		0 =i
+		O_SCOPES g 16 more
+		OUT n i32.store offset=(O_SCOPES)
+		# code goes last, so there's room for more of it
+		brk =code
+		code =o
+		o 1024 + needs
+		m_start
+		while i n <u do i body i 1 + =i end
+		vecend
+		OUT o code - i32.store
+		OUT code i32.store offset=4
+		O_NIMP count =i
+		while i O_FUNCS count <u do
+			i fun =g
+			g i32.load offset=8 g i32.load offset=4 where m_patch
+			i 1 + =i
+		end
+		o 15 + -8 & =brk
+		br $s
+	case 11
+		O_DATAS n 16 more
+		while n do data_ n 1 - =n end
+		br $s
+	end
+end
+global bodies:i32
+
+func compile:i32 m:i32 n:i32 base_:i32
+	local last:i32 id:i32 size:i32 all:i32 k:i32
+	0 =bad
+	0 =bodies
+	0 =konst
+	0 =me
+	0 =extra
+	0 =nwant
+	0 =nset
+	0 =tmax
+	buckets 0 1024 memory.fill
+	-1 =ndatas
+	-1 =vglob
+	base_ =base
+	OUT 0 128 memory.fill
+	m_init
+	vecstart
+	m =pc
+	m n + =all
+	all =pe
+	n 4 <u check e_end
+	pc i32.load 0x6d736100 != check e_magic
+	n 8 <u check e_end
+	pc i32.load offset=4 1 != check e_version
+	pc 8 + =pc
+	while pc all <u do
+		byte =id
+		num =size
+		size skip
+		pc =pe
+		pc size - =pc
+		id 13 >u check e_sect
+		id
+		if
+			order id + i32.load8_u =k
+			k last <=u check e_order
+			k =last
+			id section
+			pc pe != check e_size
+		else name drop end
+		pe =pc
+		all =pe
+	end
+	O_FUNCS count O_NIMP count - bodies != check e_counts
+	ndatas -1 != ndatas O_DATAS count != & check e_datas
+	OUT
+end

@@ -1,0 +1,539 @@
+# Exceptions, structs & arrays, refs with types, tail calls, & the ops on segments & whole tables. What a kind of CPU has to do
+# for them is in x86-gc.wa, or nogc.wa for those that don't yet.
+#
+# Much of it is left to the runtime: m_help leaves with which op it is, the slot of its first arg, & two numbers. An op that
+# makes something has what it gives in that slot after. When there's no room for that yet, it's done again from where it left.
+
+# has the runtime do op k. Its args were popped, & are in slots from a on
+func help k:i32 a:i32 x:i32 y:i32
+	k a x y m_help
+end
+func pushs t:i32
+	t SLOT i64.const 0 push
+end
+func segment:i32
+	local i:i32
+	num =i
+	ndatas -1 == check e_datas
+	i ndatas >=u check e_unknown
+	i
+end
+global elemty:i32
+func elems:i32
+	local i:i32
+	num =i
+	O_ELEMS i 28 item i32.load offset=24 =elemty
+	i
+end
+# op k after 0xfc
+func segments k:i32
+	local x:i32 y:i32 t:i32
+	switch k
+	case 8	# memory.init
+		segment =x
+		num havemem
+		I32 want I32 want I32 want
+		MEMINIT wanted x 0 help
+		return
+	case 9
+		segment =x
+		DATADROP wanted x 0 help
+		return
+	case 12	# table.init
+		elems =x
+		elemty table isa ! check e_type
+		tabn =y
+		I32 want I32 want I32 want
+		TABINIT wanted x y help
+		return
+	case 13
+		elems =x
+		ELEMDROP wanted x 0 help
+		return
+	case 14	# table.copy
+		table =t
+		tabn =x
+		table t isa ! check e_type
+		I32 want I32 want I32 want
+		TABCOPY wanted x tabn help
+		return
+	case 15	# table.grow
+		table want I32 want
+		TABGROW wanted tabn 0 help
+		I32 pushs
+		return
+	case 17	# table.fill
+		table =t
+		I32 want t want I32 want
+		TABFILL wanted tabn 0 help
+		return
+	end
+end
+
+# Calls
+
+# a func that's called last gives what we do
+func tailok t:i32
+	local c:i32 n:i32
+	CTLEND CTLSZ - =c
+	t i32.load offset=(T_NR) =n
+	n c i32.load offset=(C_NR) != check e_type
+	while n do
+		n 1 - =n
+		t i32.load offset=(T_RP) n 1 << + i32.load16_u c i32.load offset=(C_RP) n 1 << + i32.load16_u isa ! check e_type
+	end
+end
+# goes to the func m_pick.. found, which has type t & its args at a. The host's come back, so what they give is returned
+func tail t:i32 a:i32
+	skips 0 i32.store
+	a skips m_tailhost
+	t results
+	CTLEND CTLSZ - br_
+	skips i32.load o m_patch
+	a t i32.load t i32.load offset=(T_PP) widths m_tail
+	gone
+end
+func calls c:i32
+	local n:i32 t:i32 k:i32 e:i32 a:i32 f:i32
+	c 0x12 ==
+	if
+		num =n
+		n fun =f
+		f i32.load type =t
+		t tailok
+		t args =a
+		n O_NIMP count <u far |
+		if
+			n m_pick
+			t a tail
+		else
+			a t i32.load t i32.load offset=(T_PP) widths f 8 + f i32.load offset=4 m_tailown
+			gone
+		end
+		return
+	end
+	functype =n
+	n type =t
+	c 0x13 ==
+	if
+		num =k
+		O_TABLES k 16 item i32.load FUNCREF isa ! check e_type
+		I32 pop =e
+		t tailok
+		t args =a
+		e k n m_pickind
+		e free
+		t a tail
+		return
+	end
+	n refto pop =e
+	c 0x15 == if t tailok end
+	t args =a
+	e m_pickref
+	e free
+	c 0x15 == if t a tail
+	else
+		a m_callpicked
+		t results
+	end
+end
+
+# Exceptions
+
+func throw_
+	local i:i32
+	num =i
+	THROW O_TAGS i 4 item i32.load type args i 0 help
+	gone
+end
+# whether the label a catch goes to takes what it gives. Gives which one
+func catch_:i32 k:i32 tag:i32
+	local d:i32 n:i32 i:i32 t:i32
+	k 2 <u if O_TAGS tag 4 item i32.load type =t t i32.load =n end
+	label =d
+	n k 1 & + d arity != check e_type
+	while i n <u do
+		t i32.load offset=(T_PP) i 1 << + i32.load16_u d takes i 1 << + i32.load16_u isa ! check e_type
+		i 1 + =i
+	end
+	k 1 & if (REF NONNULL | H_EXN |) d takes n 1 << + i32.load16_u isa ! check e_type end
+	d
+end
+# The runtime goes to a catch at a place of its own, with what it gives already where the label wants it. Those places come before
+# the try's code, after a list of 4 numbers for each: its tag or -1, that slot, whether the exception itself goes last, & the place
+func try_
+	local n:i32 p:i32 i:i32 k:i32 tag:i32 d:i32 at_:i32 s:i32
+	blocktype
+	many =n
+	pc =p
+	while i n <u do
+		byte =k
+		k 3 >u check e_malformed
+		k 2 <u if num =tag end
+		k tag catch_ drop
+		i 1 + =i
+	end
+	settle
+	b_np homes
+	dead !
+	if
+		o n 128 * + 256 + needs
+		skips 0 i32.store
+		skips 0 m_go
+		o =at_
+		n dd
+		o n 4 << + =o
+		p =pc
+		0 =i
+		while i n <u do
+			at_ 4 + i 4 << + =s
+			byte =k
+			s k 2 <u if:i32 num else -1 end :=tag i32.store
+			k tag catch_ =d
+			s d dest i32.store offset=4
+			s k 1 & i32.store offset=8
+			me dd
+			s o place i32.store offset=12
+			d jumps
+			i 1 + =i
+		end
+		skips i32.load o m_patch
+	end
+	O_SCOPES 16 add =s
+	s me i32.store offset=8
+	at_ if s at_ code - i32.store offset=12 end
+	TRY b_np b_pp b_nr b_rp open
+	ct me i32.store offset=(C_SCOPE)
+	O_SCOPES count 1 - =me
+end
+
+# Refs
+
+# the type of the top value is t now
+func settop t:i32
+	sp 16 - t i32.store16
+end
+func brnull
+	local d:i32 e:i32 t:i32 s:i32 v:i64
+	label =d
+	topref =e
+	e i32.load16_u =t
+	e i32.load offset=(E_SRC) =s
+	e i64.load offset=(E_VAL) =v
+	0 pop =e
+	d ready
+	skips 0 i32.store
+	skips e 0 m_ifnull
+	d br_
+	skips i32.load o m_patch
+	t NONNULL | s v back
+end
+func brnonnull
+	local d:i32 e:i32 t:i32
+	label =d
+	topref =e
+	e e i32.load16_u NONNULL | i32.store16
+	d arity ! check e_type
+	d takes d arity 1 - 1 << + i32.load16_u REF & ! check e_type
+	d ready
+	skips 0 i32.store
+	skips sp 16 - 1 m_ifnull
+	d br_
+	skips i32.load o m_patch
+	0 pop free
+end
+# a cast has to stay in its hierarchy
+func casts:i32 null:i32
+	local e:i32 h:i32 t:i32
+	heaptype =h
+	topref =e
+	e i32.load16_u heapof =t
+	t ABS != if t topof h topof != check e_type end
+	null if:i32 REF else (REF NONNULL |) end h |
+end
+func brcast fail_:i32
+	local f:i32 d:i32 from:i32 to:i32 rest:i32 e:i32 was:i32
+	byte =f
+	f 3 >u check e_malformed
+	label =d
+	heaptype f 1 & if:i32 REF else (REF NONNULL |) end | =from
+	heaptype f 2 & if:i32 REF else (REF NONNULL |) end | =to
+	to from isa ! check e_type
+	from topv =e
+	e i32.load16_u =was
+	was ! if (REF NONNULL | ABS |) =was end
+	# what it is when it isn't a `to`: not null, if that is one. NONNULL is bit 14
+	from f 1 >>u 1 & 14 << | =rest
+	d arity ! check e_type
+	fail_ if:i32 rest else to end settop
+	d ready
+	skips 0 i32.store
+	skips2 0 i32.store
+	was sp 16 - to skips m_isa
+	fail_
+	if
+		skips2 0 m_go
+		skips i32.load o m_patch
+		d br_
+		skips2 i32.load o m_patch
+	else
+		d br_
+		skips i32.load o m_patch
+	end
+	fail_ if:i32 to else rest end settop
+end
+
+# Structs & arrays
+
+global gt:i32	# the type an op names
+func struct_:i32
+	local t:i32
+	num =gt
+	gt type =t
+	t i32.load offset=(T_KIND) STRUCT != check e_kind
+	t
+end
+# gives its element, a field
+func array_:i32
+	local t:i32
+	num =gt
+	gt type =t
+	t i32.load offset=(T_KIND) ARRAY != check e_kind
+	t i32.load offset=(T_RP)
+end
+func canset f:i32
+	f i32.load16_u offset=(F_MUT) ! check e_fixed
+end
+# how 0 is for what isn't packed
+func packed f:i32 how:i32
+	f i32.load16_u unpack f i32.load16_u != how ! == check e_packed
+end
+# has the runtime make an array of what's in WANTS
+func newarray k:i32 x:i32
+	k wanted gt x help
+	gt refto NONNULL | pushs
+end
+func structnew zero:i32
+	local t:i32 n:i32 i:i32 r:i32
+	struct_ =t
+	t i32.load =n
+	zero
+	if
+		while i n <u do
+			t i32.load offset=(T_PP) i 1 << + i32.load16_u defaults ! check e_type
+			i 1 + =i
+		end
+		0 =n
+	else n t i32.load offset=(T_PP) tops end
+	grab =r
+	r gt t zero n m_new
+	n t i32.load offset=(T_PP) drops
+	gt refto NONNULL | r pushr
+end
+# a v128 goes by slots, as not all have registers for it
+func getfield k:i32
+	local f:i32 t:i32 e:i32 r:i32
+	struct_ i32.load offset=(T_RP) =f
+	num =t
+	t gt type i32.load >=u check e_unknown
+	f t 3 << + =f
+	f k 2 - packed
+	f i32.load16_u =t
+	gt refto pop =e
+	t V128 ==
+	if
+		e sp slotat f i32.load offset=(F_AT) m_getwide
+		e free
+		V128 pushs
+		return
+	end
+	e dst =r
+	r e t k 3 == f i32.load offset=(F_AT) m_getfield
+	e free
+	t unpack r pushr
+end
+func setfield
+	local f:i32 i:i32 e:i32 v:i32
+	struct_ i32.load offset=(T_RP) =f
+	num =i
+	i gt type i32.load >=u check e_unknown
+	f i 3 << + =f
+	f canset
+	f i32.load16_u unpack pop =v
+	gt refto pop =e
+	e v f i32.load16_u f i32.load offset=(F_AT) m_setfield
+	v free
+	e free
+end
+func getitem k:i32
+	local f:i32 t:i32 e:i32 i:i32 r:i32
+	array_ =f
+	f k 11 - packed
+	f i32.load16_u =t
+	I32 pop =i
+	gt refto pop =e
+	t V128 ==
+	if
+		e i sp slotat m_getitemwide
+		i free
+		e free
+		V128 pushs
+		return
+	end
+	e dst =r
+	r e i t k 12 == m_getitem
+	i free
+	e free
+	t unpack r pushr
+end
+func setitem
+	local f:i32 v:i32 e:i32 i:i32
+	array_ =f
+	f canset
+	f i32.load16_u unpack pop =v
+	I32 pop =i
+	gt refto pop =e
+	e i v f i32.load16_u m_setitem
+	v free
+	i free
+	e free
+end
+func len_
+	local e:i32 r:i32
+	(REF H_ARRAY |) pop =e
+	e dst =r
+	r e m_len
+	e free
+	I32 r pushr
+end
+func isnumeric f:i32
+	f i32.load16_u REF & check e_type
+end
+
+func gcop
+	local k:i32 f:i32 n:i32 e:i32 t:i32 r:i32
+	num =k
+	k 30 >u check e_op
+	konst if k 1 >u k 6 <u & k 8 >u k 26 <u & | k 28 >u | check e_const end
+	switch k
+	case 0 0 structnew return
+	case 1 1 structnew return
+	case 2 case 3 case 4 k getfield return
+	case 5 setfield return
+	case 6 case 7
+		array_ i32.load16_u unpack =t
+		k 6 == if t want else t defaults ! check e_type end
+		I32 want
+		k 6 == if:i32 ARRNEW else ARRZERO end 0 newarray
+		return
+	case 8	# array.new_fixed
+		array_ i32.load16_u unpack =t
+		num =n
+		n 10000 >u check e_malformed
+		while f n <u do t want f 1 + =f end
+		ARRFIXED n newarray
+		return
+	case 9 case 18
+		array_ =f
+		f isnumeric
+		k 18 == if f canset gt refto want I32 want end
+		segment =n
+		I32 want I32 want
+		k 9 == if ARRDATA n newarray else INITDATA wanted gt n help end
+		return
+	case 10 case 19
+		array_ =f
+		elems =n
+		elemty f i32.load16_u isa ! check e_type
+		k 19 == if f canset gt refto want I32 want end
+		I32 want I32 want
+		k 10 == if ARRELEM n newarray else INITELEM wanted gt n help end
+		return
+	case 11 case 12 case 13 k getitem return
+	case 14 setitem return
+	case 15 len_ return
+	case 16
+		array_ =f
+		f canset
+		gt refto want I32 want f i32.load16_u unpack want I32 want
+		ARRFILL wanted gt 0 help
+		return
+	case 17
+		array_ =f
+		f canset
+		f i32.load16_u =t
+		gt =n
+		gt refto want I32 want
+		array_ i32.load16_u =f
+		f t isa ! check e_type
+		gt refto want I32 want I32 want
+		ARRCOPY wanted n 0 help
+		return
+	case 20 case 21
+		k 21 == casts =t
+		0 pop =e
+		grab =r
+		skips 0 i32.store
+		r 0 m_num32
+		e i32.load16_u e t skips m_isa
+		r 1 m_num32
+		skips i32.load o m_patch
+		e free
+		I32 r pushr
+		return
+	case 22 case 23
+		k 23 == casts =t
+		sp 16 - =e
+		e i32.load16_u e t 0 m_isa
+		t settop
+		return
+	case 24 case 25
+		k 25 == brcast
+		return
+	case 26 case 27
+		topref =e
+		e i32.load16_u =t
+		t k 26 == if:i32 (REF H_EXTERN |) else (REF H_ANY |) end isa ! check e_type
+		t NONNULL & k 26 == if:i32 (REF H_ANY |) else (REF H_EXTERN |) end | settop
+		return
+	case 28
+		I32 pop =e
+		e dst =r
+		r e m_i31
+		e free
+		(REF NONNULL | H_I31 |) r pushr
+		return
+	case 29 case 30
+		(REF H_I31 |) pop =e
+		e dst =r
+		r e k 29 == m_fromi31
+		e free
+		I32 r pushr
+		return
+	end
+end
+
+func opgc c:i32
+	local e:i32
+	switch c
+	case 0x08 throw_ return
+	case 0x0a
+		(REF H_EXN |) want
+		THROWREF wanted 0 0 help
+		gone
+		return
+	case 0x12 case 0x13 case 0x14 case 0x15 c calls return
+	case 0x1f try_ return
+	end
+	switch c
+	case 0xd3 (REF H_EQ |) 0 compare return
+	case 0xd4
+		topref =e
+		e m_nonnull
+		e e i32.load16_u NONNULL | i32.store16
+		return
+	case 0xd5 brnull return
+	case 0xd6 brnonnull return
+	case 0xfb gcop return
+	end
+end

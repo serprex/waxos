@@ -1,0 +1,582 @@
+# What risc.wa needs from a kind of CPU, for ARM64
+#
+# x9 to x15 & x19 to x23 hold values of wasm's stack. x0 to x8, x30, v0 & v1 are for one op. x18 is the platform's, x24 is for the GC's heap.
+# The top half of a register with an i32 or f32 can be anything, so ops on those are the 32 bit ones.
+
+const T0 0
+const T1 1
+const T2 2
+const T3 3
+const T4 4
+const T5 5
+const FAR 8
+const ML 25
+const MB 26
+const INST 27
+const CTX 28
+const FP 29
+const LINK 30
+const SP 31	# in ops with a number & as an address
+const ZERO 31	# in the others
+const GO 4
+global pool:i32 fixed = 0xf8fe00 end	# those that hold values
+
+# Opcodes, for ins. Those of ints are for 32 bits, w makes them 64
+const ADD 0x0b000000
+const ADDU 0x0b204000	# m is a u32
+const SUB 0x4b000000
+const SUBS 0x6b000000	# sets flags. With ZERO as its result it's a compare
+const SUBSU 0x6b204000	# m is a u32
+const SUBSS 0x6b20c000	# m is an i32
+const AND 0x0a000000
+const ORR 0x2a000000
+const EOR 0x4a000000
+const MUL 0x1b007c00
+const MSUB 0x1b008000	# d = another - n * m
+const SDIV 0x1ac00c00
+const UDIV 0x1ac00800
+const LSL 0x1ac02000
+const LSR 0x1ac02400
+const ASR 0x1ac02800
+const ROR 0x1ac02c00
+const CSEL 0x1a800000	# n if a condition, else m
+const CSINC 0x1a800400	# m + 1
+const RBIT 0x5ac00000	# bits the other way round
+const CLZ 0x5ac01000
+# with a number of 12 bits, for insi
+const ADDI 0x11000000
+const ADDSI 0x31000000
+const SUBI 0x51000000
+const SUBSI 0x71000000
+# with 2 of 6 bits, for bits
+const ANDI 0x12000000
+const ORRI 0x32000000
+const EORI 0x52000000
+const SBFM 0x13000000	# moves a run of bits, with its sign above it
+const BFM 0x33000000	# leaves the others as they are
+const UBFM 0x53000000	# makes them 0
+const EXTR 0x13800000
+# with one of 16
+const MOVN 0x12800000	# all but those are 1s
+const MOVZ 0x52800000	# 0s
+const MOVK 0x72800000	# as they were
+# Jumps
+const B 0x14000000
+const BCOND 0x54000000	# + a condition
+const CBZ 0x34000000
+const CBNZ 0x35000000
+const BR 0xd61f0000
+const RET 0xd65f0000
+const ADR 0x10000000
+# Loads & stores of 32 bits, & 64 with w
+const LDR 0xb9400000
+const STR 0xb9000000
+const LDRF 0xbd400000
+const BYREG 0x206800	# at n + m
+const LDUR 0x38000000	# at n + a number, of any size, that comes from loads_
+const LDP 0xa9400000	# 2 registers of 64
+const STP 0xa9000000
+# Floats. They're for f32, F makes it f64
+const F 0x400000
+const FADD 0x1e202800
+const FSUB 0x1e203800
+const FMUL 0x1e200800
+const FDIV 0x1e201800
+const FMIN 0x1e205800
+const FMAX 0x1e204800
+const FCMP 0x1e202000	# sets V for a NaN
+const FABS 0x1e20c000
+const FNEG 0x1e214000
+const FSQRT 0x1e21c000
+const FRINTN 0x1e244000	# nearest
+const FRINTP 0x1e24c000	# up
+const FRINTM 0x1e254000	# down
+const FRINTZ 0x1e25c000	# toward 0
+const STOD 0x1e22c000	# f32 to f64
+const DTOS 0x1e624000
+const FROMX 0x1e260000	# the bits of a float
+const TOX 0x1e270000
+const FROMINT 0x1e220000
+const TOINT 0x1e380000	# toward 0. A NaN is 0, & what doesn't fit the nearest that does
+const UNSIGNED 0x10000	# for those 2
+const CNT 0x0e205800	# 1s in each byte
+const ADDV 0x0e31b800	# adds up the bytes
+
+# Conditions, as ARM numbers them
+enum { IFE IFNE IFHS IFLO IFMI IFPL IFVS IFVC IFHI IFLS IFGE IFLT IFGT IFLE }
+
+include "risc.wa"
+
+# an instruction with a result & 2 sources. w is 1 for 64 bits
+func ins w:i32 op:i32 d:i32 n:i32 m:i32
+	op w 31 << | m 16 << | n 5 << | d | dd
+end
+# d = n op v
+func insi w:i32 op:i32 d:i32 n:i32 v:i32
+	w op v 10 << | d n 0 ins
+end
+# the bit ones: n turned right by r, & s, the last bit that's used
+func bits w:i32 op:i32 d:i32 n:i32 r:i32 s:i32
+	w op w 22 << | s 10 << | d n r ins
+end
+# how far d is, for those that reach 1 MiB
+func dist:i32 d:i32
+	d 2 >>u 0x7ffff & 5 <<
+end
+# has code at a jump to `to`, or call it. That reaches 128 MiB
+func jumpat a:i32 to:i32 calls:i32
+	to a - 0x8000000 + 0x10000000 >=u check e_room
+	a to a - 2 >>u 0x3ffffff & B | calls 31 << | i32.store
+end
+func jumpr r:i32
+	0 BR 0 r 0 ins
+end
+func ret
+	0 RET 0 LINK 0 ins
+end
+# jumps as c says: a BCOND, CBZ or CBNZ with no target yet. As they only reach 1 MiB, they may have to jump past a longer one
+func jumpc c:i32 list:i32 a:i32
+	a 0 != a o - 0x100000 + 0x200000 <u &
+	if c a o - dist | dd return end
+	c c 0x7e000000 & CBZ == if:i32 (CBZ CBNZ ^) else 1 end ^ 8 dist | dd
+	list a m_go
+end
+data conds IFE IFNE IFLT IFLO IFGT IFHI IFLE IFLS IFGE IFHS
+# what jumps when c is so for registers a & b, all 64 bits
+func when:i32 c:i32 a:i32 b:i32
+	b ZERO == c 2 <u & if 1 31 << CBZ | c 24 << | a | return end
+	1 SUBS ZERO a b ins
+	conds c + i32.load8_u BCOND |
+end
+func branch c:i32 a:i32 b:i32 list:i32 to:i32
+	c a b when list to jumpc
+end
+# the same, to where land gets what this gives
+func hop:i32 c:i32 a:i32 b:i32
+	c a b when dd
+	o 4 -
+end
+# by the flags
+func hopif:i32 c:i32
+	BCOND c | dd
+	o 4 -
+end
+func land from:i32
+	from from i32.load o from - dist | i32.store
+end
+# traps when the flags say c
+func trap c:i32 k:i32
+	BCOND c | TRAPS k 2 << + 0 jumpc
+end
+
+# r = v. As few movz, movn & movk as it takes
+func movi w:i32 r:i32 v:i64
+	local k:i32 h:i32 n:i32 fill:i32 op:i32 end_:i32
+	32 w << =end_
+	while k end_ <u do
+		v k i64.extend_i32_u i64.shr_u i32.wrap_i64 0xffff & =h
+		n h ! + h 0xffff == - =n
+		k 16 + =k
+	end
+	MOVZ =op
+	n 0 <s if 0xffff =fill MOVN =op end
+	0 =k
+	while k end_ <u do
+		v k i64.extend_i32_u i64.shr_u i32.wrap_i64 0xffff & =h
+		h fill !=
+		if
+			op MOVK != if h fill ^ =h end
+			w op k 17 << | h 5 << | r 0 0 ins
+			MOVK =op
+		end
+		k 16 + =k
+	end
+	op MOVK != if w op r 0 0 ins end
+end
+# the same, always 2 instructions
+func mov32 r:i32 v:i32
+	0 MOVZ v 0xffff & 5 << | r 0 0 ins
+	0 MOVK 16 17 << | v 16 >>u 5 << | r 0 0 ins
+end
+func mov w:i32 d:i32 n:i32
+	w ORR d ZERO n ins
+end
+# d = n + v
+func adds d:i32 n:i32 v:i32
+	v 4096 <u if 1 ADDI d n v insi return end
+	0 v - 4096 <u if 1 SUBI d n 0 v - insi return end
+	1 FAR v i64.extend_i32_s movi
+	d n FAR 0 index
+end
+func sub d:i32 n:i32 m:i32
+	1 SUB d n m ins
+end
+# d = n + (m << s)
+func index d:i32 n:i32 m:i32 s:i32
+	1 ADD s 10 << | d n m ins
+end
+# d = the low half of n, + v
+func zadd d:i32 n:i32 v:i64
+	v i64.eqz if 0 d n mov return end
+	1 FAR v movi
+	1 ADDU d FAR n ins
+end
+func shri d:i32 n:i32 s:i32
+	1 UBFM d n s 63 bits
+end
+# op on r & [n + d], d being a multiple of its size
+func mem op:i32 r:i32 n:i32 d:i32
+	local s:i32
+	op 30 >>u =s
+	d s >>u 4096 <u if 0 op r n d s >>u insi return end
+	0 FAR d i64.extend_i32_u movi
+	0 op 0x1000000 ^ BYREG | r n FAR ins
+end
+func ld w:i32 r:i32 n:i32 d:i32
+	LDR w 30 << | r n d mem
+end
+func ldu r:i32 n:i32 d:i32
+	LDR r n d mem
+end
+func st w:i32 r:i32 n:i32 d:i32
+	STR w 30 << | r n d mem
+end
+func ldf w:i32 r:i32 n:i32 d:i32
+	LDRF w 30 << | r n d mem
+end
+func tofloat w:i32 d:i32 n:i32
+	w TOX w 22 << | d n 0 ins
+end
+func fromfloat w:i32 d:i32 n:i32
+	w FROMX w 22 << | d n 0 ins
+end
+# for each load & store the log of its size, then 0 to store, 1 to load, 2 & 3 to load with its sign, to 64 bits & 32
+data loads_
+	2 1 3 1 2 1 3 1 0 3 0 1 1 3 1 1 0 2 0 1 1 2 1 1 2 2 2 1
+	2 0 3 0 2 0 3 0 0 0 1 0 0 0 1 0 2 0
+# op c on r & [n + d], d being from -8 to 0
+func access_ c:i32 r:i32 n:i32 d:i32
+	c 1 << (loads_ 0x50 -) + =c
+	0 LDUR c i32.load8_u 30 << | c i32.load8_u offset=1 22 << | d 0x1ff & 12 << | r n 0 ins
+end
+
+# all that C's funcs keep, on the stack
+func kept op:i32
+	local r:i32
+	19 =r
+	while r 31 <u do
+		# registers r & r + 1
+		1 op r 19 - 15 << | r 1 + 10 << | r SP 0 ins
+		r 2 + =r
+	end
+end
+func save
+	1 SUBI SP SP 96 insi
+	STP kept
+end
+func restore
+	LDP kept
+	1 ADDI SP SP 96 insi
+end
+func m_start
+	stubs
+end
+
+# Compares
+
+# does the compare, giving the BCOND for it with no target. When z, it may be a CBZ or CBNZ with no flags set
+func flagged:i32 z:i32
+	local r:i32 v:i64
+	PX T0 inreg =r
+	PY i32.load offset=(E_SRC) CON ==
+	if
+		PY con =v
+		z p_k 2 <u & v i64.eqz & if CBZ p_w 31 << | p_k 24 << | r | return end
+		v i64.const 4096 i64.lt_u
+		if p_w SUBSI ZERO r v i32.wrap_i64 insi
+		else i64.const 0 v i64.sub i64.const 4096 i64.lt_u then p_w ADDSI ZERO r 0 v i32.wrap_i64 - insi
+		else
+			p_w T1 v movi
+			p_w SUBS ZERO r T1 ins
+		end
+	else p_w SUBS ZERO r PY T1 inreg ins end
+	conds p_k + i32.load8_u BCOND |
+end
+func m_if list:i32 a:i32
+	1 flagged list a jumpc
+end
+# r = whether the flags say c
+func cset r:i32 c:i32
+	0 CSINC c 1 ^ 12 << | r ZERO ZERO ins
+end
+func m_set r:i32
+	r 0 flagged 15 & cset
+end
+# r = the compare ? x : y
+func m_select r:i32 x:i32 y:i32
+	local w:i32 c:i32
+	x i32.load16_u y i32.load16_u | wide =w
+	r x load
+	y T2 inreg =y
+	0 flagged 15 & =c
+	w CSEL c 12 << | r r y ins
+end
+# jumps to one of the n + 1 m_go after this, by the value e. The last is for all from n on
+func m_table e:i32 n:i32
+	T0 e T0 inreg i64.const 0 zadd
+	T1 n mov32
+	1 SUBS ZERO T0 T1 ins
+	1 CSEL IFLO 12 << | T0 T0 T1 ins
+	0 ADR 12 dist | T1 0 0 ins	# 12 from here
+	T1 T1 T0 2 index
+	T1 jumpr
+	o n GO * + 1024 + needs
+end
+# r had an i64, & now it's an i32
+func m_wrap r:i32 end
+
+# Numbers
+
+# n & a number v whose bits are one run of 1s, which may go round the end. Gives 0 when they aren't
+func logic:i32 w:i32 op:i32 d:i32 n:i32 v:i64
+	local size:i32 low:i32 ones:i32 x:i64
+	32 w << =size
+	w ! if v i64.const 0xffffffff i64.and =v end
+	v i64.eqz if 0 return end
+	v i64.popcnt i32.wrap_i64 =ones
+	ones size == if 0 return end
+	# is it a run, or are the 0s one?
+	v =x
+	x x i64.ctz i64.shr_u =x
+	x x i64.const 1 i64.add i64.and i64.eqz
+	if v i64.ctz i32.wrap_i64 =low
+	else
+		v i64.const -1 i64.xor =x
+		w ! if x i64.const 0xffffffff i64.and =x end
+		x i64.ctz i32.wrap_i64 =low
+		x x i64.ctz i64.shr_u =x
+		x x i64.const 1 i64.add i64.and i64.eqz ! if 0 return end
+		low size + ones - =low
+	end
+	w op d n size low - size 1 - & ones 1 - bits
+	1
+end
+func arithop:i32 k:i32
+	switch k
+	case 0 ADD return
+	case 1 SUB return
+	case 2 MUL return
+	case 7 AND return
+	case 8 ORR return
+	case 9 EOR return
+	case 10 LSL return
+	case 11 ASR return
+	case 12 LSR return
+	end
+	ROR	# to the left too, by the size less that
+end
+func m_arith k:i32 w:i32 r:i32 x:i32 y:i32
+	local v:i64 c:i32 n:i32 m:i32 last:i32
+	x T0 inreg =n
+	y i32.load offset=(E_SRC) CON ==
+	if
+		y con =v
+		v i32.wrap_i64 =c
+		32 w << 1 - =last
+		k 2 <u
+		if
+			k if i64.const 0 v i64.sub =v 0 c - =c end
+			v i64.const 4096 i64.lt_u if w ADDI r n c insi return end
+			i64.const 0 v i64.sub i64.const 4096 i64.lt_u if w SUBI r n 0 c - insi return end
+			w T1 v movi
+			w ADD r n T1 ins
+			return
+		end
+		k 7 >=u k 9 <=u &
+		if w k 7 == if:i32 ANDI else k 8 == then:i32 ORRI else EORI end r n v logic if return end end
+		k 9 >u
+		if
+			c last & =c
+			k 10 == if w UBFM r n 0 c - last & last c - bits return end
+			k 11 == if w SBFM r n c last bits return end
+			k 12 == if w UBFM r n c last bits return end
+			k 13 == if 0 c - last & =c end
+			w EXTR w 22 << | c 10 << | r n n ins
+			return
+		end
+	end
+	y T1 inreg =m
+	k 13 ==
+	if
+		w SUB T1 ZERO m ins
+		T1 =m
+	end
+	w k arithop r n m ins
+end
+
+# traps when the second value is 0
+func nonzero w:i32
+	CBZ w 31 << | T1 | TRAPS T_ZERO 2 << + 0 jumpc
+end
+# what's left of it
+func left w:i32 op:i32
+	w nonzero
+	w op T2 T0 T1 ins
+	w MSUB T0 10 << | T0 T2 T1 ins
+end
+# traps when float 0, an f64, is a NaN
+func nonan
+	0 (FCMP F |) 0 0 0 ins
+	IFVS T_CONVERT trap
+end
+# compares it with the f64 whose bits are v
+func against v:i64
+	1 T1 v movi
+	1 1 T1 tofloat
+	0 (FCMP F |) 0 0 1 ins
+end
+data fconds IFE IFNE IFMI IFGT IFLS IFGE	# with a NaN only != is so
+# op k on what's in T0 & T1, or float registers 0 & 1. w is for i64's, d for f64's
+func op_ k:i32 w:i32 d:i32
+	local f:i32 ok:i32
+	d if F =f end
+	switch k
+	case 0x5b case 0x5c case 0x5d case 0x5e case 0x5f case 0x60
+	case 0x61 case 0x62 case 0x63 case 0x64 case 0x65 case 0x66	# == != < > <= >=
+		0 FCMP f | 0 0 1 ins
+		T0 fconds k 0x5b - 6 %u + i32.load8_u cset
+		return
+	case 0x67 case 0x79	# clz
+		w CLZ T0 T0 0 ins
+		return
+	case 0x68 case 0x7a	# ctz
+		w RBIT T0 T0 0 ins
+		w CLZ T0 T0 0 ins
+		return
+	case 0x69 case 0x7b	# popcnt
+		w 0 T0 tofloat
+		0 CNT 0 0 0 ins
+		0 ADDV 0 0 0 ins
+		w T0 0 fromfloat
+		return
+	case 0x6d case 0x7f	# div_s
+		w nonzero
+		# the lowest number / -1 doesn't fit. Only that - 1 overflows
+		w ADDSI ZERO T1 1 insi
+		IFNE hopif =ok
+		w SUBSI ZERO T0 1 insi
+		IFVS T_OVERFLOW trap
+		ok land
+		w SDIV T0 T0 T1 ins
+		return
+	case 0x6e case 0x80	# div_u
+		w nonzero
+		w UDIV T0 T0 T1 ins
+		return
+	case 0x6f case 0x81	# rem_s
+		w SDIV left
+		return
+	case 0x70 case 0x82	# rem_u
+		w UDIV left
+		return
+	case 0x8b case 0x99	# abs
+		0 FABS f | 0 0 0 ins
+		return
+	case 0x8c case 0x9a	# neg
+		0 FNEG f | 0 0 0 ins
+		return
+	case 0x8d case 0x9b	# ceil
+		0 FRINTP f | 0 0 0 ins
+		return
+	case 0x8e case 0x9c	# floor
+		0 FRINTM f | 0 0 0 ins
+		return
+	case 0x8f case 0x9d	# trunc
+		0 FRINTZ f | 0 0 0 ins
+		return
+	case 0x90 case 0x9e	# nearest
+		0 FRINTN f | 0 0 0 ins
+		return
+	case 0x91 case 0x9f	# sqrt
+		0 FSQRT f | 0 0 0 ins
+		return
+	case 0x92 case 0xa0	# +
+		0 FADD f | 0 0 1 ins
+		return
+	case 0x93 case 0xa1	# -
+		0 FSUB f | 0 0 1 ins
+		return
+	case 0x94 case 0xa2	# *
+		0 FMUL f | 0 0 1 ins
+		return
+	case 0x95 case 0xa3	# /
+		0 FDIV f | 0 0 1 ins
+		return
+	case 0x96 case 0xa4	# min
+		0 FMIN f | 0 0 1 ins
+		return
+	case 0x97 case 0xa5	# max
+		0 FMAX f | 0 0 1 ins
+		return
+	case 0x98 case 0xa6	# copysign: all but the sign is put in the second
+		d T0 0 fromfloat
+		d T1 1 fromfloat
+		d BFM T1 T0 0 d if:i32 62 else 30 end bits
+		d 0 T1 tofloat
+		return
+	case 0xa8 case 0xa9 case 0xaa case 0xab	# i32 from f32 & f64, signed & unsigned
+		d ! if 0 STOD 0 0 0 ins end
+		nonan
+		1 (TOINT F |) T0 0 0 ins
+		# is it the same from its low half?
+		1 k 1 & if:i32 SUBSU else SUBSS end ZERO T0 T0 ins
+		IFNE T_OVERFLOW trap
+		return
+	case 0xae case 0xb0	# i64
+		d ! if 0 STOD 0 0 0 ins end
+		nonan
+		i64.const 0xc3e0000000000000 against	# -2^63
+		IFLT T_OVERFLOW trap
+		1 (TOINT F |) T0 0 0 ins
+		# it's the highest int for all that are too large, & no float is that
+		1 ADDSI ZERO T0 1 insi
+		IFVS T_OVERFLOW trap
+		return
+	case 0xaf case 0xb1
+		d ! if 0 STOD 0 0 0 ins end
+		nonan
+		i64.const 0xbff0000000000000 against	# -1
+		IFLE T_OVERFLOW trap
+		1 (TOINT F | UNSIGNED |) T0 0 0 ins
+		1 ADDSI ZERO T0 1 insi
+		IFE T_OVERFLOW trap
+		return
+	case 0xf0 case 0xf1 case 0xf2 case 0xf3 case 0xf4 case 0xf5 case 0xf6 case 0xf7	# trunc_sat, in the same order
+		k 0xf4 >=u TOINT f | k 1 & if:i32 UNSIGNED else 0 end | T0 0 0 ins
+		return
+	case 0xb2 case 0xb4 case 0xb7 case 0xb9	# from i32 & i64
+		w FROMINT f | 0 T0 0 ins
+		return
+	case 0xb3 case 0xb5 case 0xb8 case 0xba	# from u32 & u64
+		w (FROMINT UNSIGNED |) f | 0 T0 0 ins
+		return
+	case 0xb6	# f32 from f64
+		0 DTOS 0 0 0 ins
+		return
+	case 0xbb	# f64 from f32
+		0 STOD 0 0 0 ins
+		return
+	case 0xc0 case 0xc2	# from i8, i16 & i32
+		w SBFM T0 T0 0 7 bits
+		return
+	case 0xc1 case 0xc3
+		w SBFM T0 T0 0 15 bits
+		return
+	case 0xac case 0xc4
+		1 SBFM T0 T0 0 31 bits
+		return
+	case 0xad	# i64 from u32
+		0 T0 T0 mov
+		return
+	end
+end

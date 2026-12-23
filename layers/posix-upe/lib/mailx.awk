@@ -1,5 +1,6 @@
 # mailx: see user/mailx, which runs this. Vars: lib, the dir we're in, tty & outtty, whether stdin & stdout are terminals
 @include "opt.awk"
+@include "tmpdir.awk"
 
 # The mailbox: its lines are L, & message i has those from A[i], its From line, to Z[i], with the empty line that ends its
 # header at M[i]. ST[i] is its state: new, unread or read. DEL, SAVED, KEEP & TOMBOX have those deleted, saved, preserved
@@ -61,15 +62,20 @@ function shcmd(cmd) {
 	return here != "" ? "cd " q(here) " && " cmd : cmd
 }
 function run(cmd) { fflush(); return system(shcmd(cmd)) }
-function tmpname(   c, p) {
+# the file for text that others are to read or change. It has a dir of its own, till rmtmp
+function tmpname() {
 	if (tmpf == "") {
-		c = "echo $$"
-		c | getline p
-		close(c)
-		tmpf = (ENVIRON["TMPDIR"] != "" ? ENVIRON["TMPDIR"] : "/tmp") "/mailx." p
+		tmpd = tmpdir("mailx")
+		# nothing can be written there, so that fails when there's no dir
+		tmpf = (tmpd != "" ? tmpd : "/dev/null") "/mail"
 	}
 	return tmpf
 }
+function rmtmp() {
+	if (tmpd != "") system("rm -rf " q(tmpd))
+	tmpd = tmpf = ""
+}
+function nowrite() { oops("can't write a temporary file"); rmtmp(); return 0 }
 
 # the next line of input in LN: 1, or 0 at the end & -1 on ^C. ask is shown first, & on a terminal the line starts as was
 function readln(ask, was,   c, r) {
@@ -363,11 +369,11 @@ function finish(   i, k, t, n, s, held, kept, left, add, old) {
 	k = 0
 	while ((getline s < box) > 0) if (++k > nl) { print s | t; left += s != "" }
 	close(box)
-	if (close(t)) return oops("can't write " tmpname())
-	if (add != "" && !tombox(add)) { system("rm -f " q(tmpname())); return 0 }
+	if (close(t)) return nowrite()
+	if (add != "" && !tombox(add)) { rmtmp(); return 0 }
 	s = left || "keep" in V ? "cat " q(tmpname()) " >" q(box) : "rm -f " q(box)
 	if (system(s)) return oops(box ": not written. It's in " tmpname())
-	system("rm -f " q(tmpname()))
+	rmtmp()
 	return 1
 }
 # puts the messages in list in mbox, first unless append is set
@@ -532,7 +538,7 @@ function docmd(s,   w, n, i, k, f, c, raw) {
 			for (k = A[N[i]]; k <= Z[N[i]]; k++) print L[k] > tmpname()
 			close(tmpname())
 			run(V[c == "edit" ? "EDITOR" : "VISUAL"] " " q(tmpname()))
-			system("rm -f " q(tmpname()))
+			rmtmp()
 			setdot(N[i], 0)
 		}
 	} else if (c == "exit" || c == "xit") done = 2
@@ -950,15 +956,15 @@ function escape(c, s,   n, f, i, l, out, k) {
 		for (i = 1; i <= nt; i++) put(T[i], out)
 		if (out != "") close(out)
 	} else if (c == "e" || c == "v") {
-		if (totmp()) return oops("can't write " tmpname())
+		if (totmp()) return nowrite()
 		if (!run(V[c == "e" ? "EDITOR" : "VISUAL"] " " q(tmpname()))) fromtmp(tmpname())
-		system("rm -f " q(tmpname()))
+		rmtmp()
 	} else if (c == "|") {
-		if (totmp()) return oops("can't write " tmpname())
+		if (totmp()) return nowrite()
 		i = run("(" s "\n) <" q(tmpname()) " >" q(tmpname() ".o"))
 		if (i) oops("exit status " i)
 		else fromtmp(tmpname() ".o")
-		system("rm -f " q(tmpname()) " " q(tmpname() ".o"))
+		rmtmp()
 	} else if (c == "d" || c == "r" || c == "<") {
 		k = nt
 		if (c != "d" && s ~ /^!/) {

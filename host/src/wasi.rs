@@ -4,9 +4,9 @@
 // Each program has its own current dir, which relative paths start from.
 // The waxos module adds what WASI lacks: spawn, wait, pipe & chdir for a shell, & making
 // modules at run time, for compilers & language runtimes
-use crate::Exit;
+use crate::{End, Exit};
 use crate::locks::{self, Lock, Owner};
-use crate::proc::{Ctx, Dir, Ended, Fd, Kids, Open, Seen};
+use crate::proc::{Ctx, Dir, Ended, Fd, Kids, Open, Seen, clock};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};
@@ -17,7 +17,7 @@ use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
-use wasmtime::{AsContextMut, Caller, Engine, Extern, ExternType, Func, Global, GlobalType, Instance, Linker, Memory, Module, Mutability, Result, Store, Val, ValType};
+use super::engine::{self, AsContextMut, Caller, Engine, Func, Instance, Linker, Memory, Module, ResourceLimiter, Result, Store, bail};
 
 // spawn's fds are less than this
 const MAXFD: i32 = 1024;
@@ -69,7 +69,7 @@ impl Limit {
 }
 
 // memory.grow gives -1 when these say no
-impl wasmtime::ResourceLimiter for Limit {
+impl ResourceLimiter for Limit {
 	fn memory_growing(&mut self, from: usize, to: usize, max: Option<usize>) -> Result<bool> {
 		Ok(max.is_none_or(|m| to <= m) && self.grow(from, to))
 	}
@@ -160,7 +160,7 @@ fn eintr(e: &std::io::Error) -> bool {
 fn mem(c: &mut Caller<Wasi>) -> Result<Memory> {
 	match c.data().mem {
 		Some(m) => Ok(m),
-		None => wasmtime::bail!("program exports no memory"),
+		None => bail!("program exports no memory"),
 	}
 }
 
@@ -175,7 +175,7 @@ fn bytes(c: &mut Caller<Wasi>, p: i32, n: i32) -> Result<Vec<u8>> {
 fn space(n: usize) -> Result<Vec<u8>> {
 	let mut v = Vec::new();
 	if v.try_reserve_exact(n).is_err() {
-		wasmtime::bail!("out of memory");
+		bail!("out of memory");
 	}
 	v.resize(n, 0);
 	Ok(v)
@@ -188,7 +188,7 @@ fn slice<'a>(c: &'a mut Caller<Wasi>, p: i32, n: i32) -> Result<(&'a mut [u8], &
 	let p = p as u32 as usize;
 	match d.get_mut(p..p + n as u32 as usize) {
 		Some(b) => Ok((b, w)),
-		None => wasmtime::bail!("out of bounds memory access"),
+		None => bail!("out of bounds memory access"),
 	}
 }
 
@@ -208,7 +208,7 @@ fn put64(c: &mut Caller<Wasi>, p: i32, v: u64) -> Result<()> {
 
 // The (ptr, len) pairs of an iovec list
 fn iovs(c: &mut Caller<Wasi>, p: i32, n: i32) -> Result<Vec<(i32, i32)>> {
-	let Some(len) = (n as u32).checked_mul(8) else { wasmtime::bail!("out of bounds memory access") };
+	let Some(len) = (n as u32).checked_mul(8) else { bail!("out of bounds memory access") };
 	let b = bytes(c, p, len as i32)?;
 	Ok(b.chunks(8)
 		.map(|v| (i32::from_le_bytes(v[0..4].try_into().unwrap()), i32::from_le_bytes(v[4..8].try_into().unwrap())))
@@ -421,16 +421,6 @@ fn filestat(c: &mut Caller<Wasi>, p: i32, m: &std::fs::Metadata) -> Result<i32> 
 	b[56..64].copy_from_slice(&ns(m.ctime(), m.ctime_nsec()));
 	put(c, p, &b)?;
 	Ok(0)
-}
-
-// The time in ns: clock 0 is since 1970, the others since the first call
-pub fn clock(id: i32) -> u64 {
-	if id == 0 {
-		std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64)
-	} else {
-		static START: OnceLock<std::time::Instant> = OnceLock::new();
-		START.get_or_init(std::time::Instant::now).elapsed().as_nanos() as u64
-	}
 }
 
 // The file at fd, or why it can't be read or written at an offset
@@ -1606,7 +1596,7 @@ fn waxos(l: &mut Linker<Wasi>) -> Result<()> {
 				_ => return Ok(add_obj(c.data_mut(), Obj::Err("rt is not an instance".into()))),
 			},
 		};
-		let from = c.data().cur;
+		let from = engine::caller(&c).or(c.data().cur);
 		match link(&mut c, &module, rt, from, (base, tbase)) {
 			Ok(i) => {
 				let mem = i.exports(&mut c).find_map(|e| e.into_memory());
@@ -1626,11 +1616,7 @@ fn waxos(l: &mut Linker<Wasi>) -> Result<()> {
 		let Some(f) = i.get_func(&mut c, &name) else { return Ok(None) };
 		Ok(Some(match like {
 			None => f,
-			Some(l) if f.ty(&c).matches(&l.ty(&c)) => f,
-			Some(l) => {
-				let ty = l.ty(&c);
-				Func::new(&mut c, ty, move |mut c, a, r| f.call(&mut c, a, r))
-			}
+			Some(l) => engine::like(&mut c, f, l),
 		}))
 	})?;
 	// mem_read(inst, from, to, len): copies len bytes at from in inst's memory to ours at to
@@ -1926,20 +1912,9 @@ pub fn compile(engine: &Engine, wasm: &[u8]) -> Result<Module> {
 		return Ok(m.clone());
 	}
 	// on an error the slot stays empty, so the next to ask tries again
-	let new = Module::new(engine, wasm)?;
+	let new = engine::module(engine, wasm)?;
 	*m = Some(new.clone());
 	Ok(new)
-}
-
-// Gives e as an extern of type ty. A func whose type differs, as when wawk's assembler puts all
-// of a module's types in one rec group, is wrapped in a func of type ty that calls it
-fn fit(mut s: impl AsContextMut<Data = Wasi>, e: Extern, ty: &ExternType) -> Extern {
-	match (e, ty) {
-		(Extern::Func(f), ExternType::Func(ft)) if !f.ty(&s).matches(ft) => {
-			Func::new(&mut s, ft.clone(), move |mut c, a, r| f.call(&mut c, a, r)).into()
-		}
-		(e, _) => e,
-	}
 }
 
 // Makes an instance of module. Imports from the system's modules are the system's, rt.* are rt's exports,
@@ -1949,31 +1924,22 @@ fn link(mut s: impl AsContextMut<Data = Wasi>, module: &Module, rt: Option<Insta
 	// set once the instance is made, so instantiate knows who called
 	let me: Arc<OnceLock<Instance>> = Arc::new(OnceLock::new());
 	let mut ext = Vec::new();
-	for imp in module.imports() {
-		let (m, n, ty) = (imp.module(), imp.name(), imp.ty());
-		let e = if SYSTEM.contains(&m) {
+	for (i, (m, n)) in engine::imports(module).iter().enumerate() {
+		let e = if SYSTEM.contains(&&**m) {
 			match sys.get(&mut s, m, n).ok() {
-				Some(Extern::Func(f)) if n == "instantiate" => {
-					let (me, ExternType::Func(ft)) = (me.clone(), &ty) else { wasmtime::bail!("{m}.{n} is a func") };
-					Some(Extern::from(Func::new(&mut s, ft.clone(), move |mut c, a, r| {
-						let prev = std::mem::replace(&mut c.data_mut().cur, me.get().copied());
-						let res = f.call(&mut c, a, r);
-						c.data_mut().cur = prev;
-						res
-					})))
-				}
+				Some(f) if n == "instantiate" => Some(engine::told(&mut s, module, i, f, me.clone(), |w| &mut w.cur)?),
 				e => e,
 			}
-		} else if let "__memory_base" | "__table_base" = n {
+		} else if let "__memory_base" | "__table_base" = &**n {
 			let b = if n == "__memory_base" { base.0 } else { base.1 };
-			Some(Global::new(&mut s, GlobalType::new(ValType::I32, Mutability::Const), Val::I32(b))?.into())
+			Some(engine::base(&mut s, b)?)
 		} else {
 			let i = if m == "rt" { rt.or(from) } else { from };
 			i.and_then(|i| i.get_export(&mut s, n))
 		};
 		match e {
-			Some(e) => ext.push(fit(&mut s, e, &ty)),
-			None => wasmtime::bail!("no import {m}.{n}"),
+			Some(e) => ext.push(engine::fit(&mut s, module, i, e)?),
+			None => bail!("no import {m}.{n}"),
 		}
 	}
 	let i = Instance::new(&mut s, module, &ext)?;
@@ -2015,14 +1981,25 @@ fn script(file: &PathBuf, text: &[u8], args: &[OsString]) -> Option<Vec<OsString
 	Some(v)
 }
 
-// How a program ended: for good, or by exec, with what to run in its place
-pub enum End {
-	Exit(Ended),
-	Exec(Vec<OsString>, Ctx),
+// One engine for all threads, so compiled modules are shared
+static ENGINE: OnceLock<Engine> = OnceLock::new();
+
+// Has each command that's in wasm call proc::ticked
+pub fn tick() {
+	if let Some(e) = ENGINE.get() {
+		e.increment_epoch();
+	}
 }
 
 // Runs a program to its end
-pub fn run(engine: &Engine, file: &PathBuf, args: &[OsString], cx: Ctx) -> Result<End> {
+pub fn run(file: &PathBuf, args: &[OsString], cx: Ctx) -> Result<End> {
+	let engine = match ENGINE.get() {
+		Some(e) => e,
+		None => {
+			let e = engine::engine()?;
+			ENGINE.get_or_init(|| e)
+		}
+	};
 	let text = std::fs::read(file)?;
 	if let Some(args) = script(file, &text, args) {
 		// a script's interpreter can't be a script, so this ends
@@ -2030,7 +2007,7 @@ pub fn run(engine: &Engine, file: &PathBuf, args: &[OsString], cx: Ctx) -> Resul
 			crate::proc::say(&cx.fds, &format!("{}: bad interpreter {}", file.display(), args[0].display()));
 			return Ok(End::Exit(Ended(126, 0)));
 		};
-		return run(engine, &f, &args, cx);
+		return run(&f, &args, cx);
 	}
 	let module = match compile(engine, &text) {
 		Ok(m) => m,
@@ -2068,10 +2045,9 @@ pub fn run(engine: &Engine, file: &PathBuf, args: &[OsString], cx: Ctx) -> Resul
 	let mut store = Store::new(engine, wasi);
 	store.limiter(|w| &mut w.limit);
 	// at each tick, see proc.rs
-	store.set_epoch_deadline(1);
-	store.epoch_deadline_callback(|_| match crate::proc::ticked() {
+	engine::on_tick(&mut store, || match crate::proc::ticked() {
 		Some(n) => Err(Exit(by(n)).into()),
-		None => Ok(wasmtime::UpdateDeadline::Continue(1)),
+		None => Ok(()),
 	});
 	// one may have come before that
 	if let Some(n) = crate::proc::ticked() {
@@ -2080,9 +2056,8 @@ pub fn run(engine: &Engine, file: &PathBuf, args: &[OsString], cx: Ctx) -> Resul
 	let r = link(&mut store, &module, None, None, (0, 0))
 		.and_then(|i| {
 			store.data_mut().mem = i.get_memory(&mut store, "memory");
-			i.get_typed_func::<(), ()>(&mut store, "_start")
-		})
-		.and_then(|f| f.call(&mut store, ()));
+			engine::start(&mut store, i)
+		});
 	crate::proc::flush();
 	if store.data().next.is_some() {
 		let w = store.into_data();

@@ -1,6 +1,6 @@
 // waxos: a kernel that runs wasm in ring 0.
 // It boots by PVH, fills a file system in memory from the initrd, & runs /waxhost in ring 0.
-// waxhost is a static Linux program with wasmtime; this answers its syscalls (sys.rs).
+// waxhost is a static Linux program with a wasm interpreter; this answers its syscalls (sys.rs).
 // The kernel command line (QEMU's -append): "strace" logs each syscall,
 // & words after "--" are waxhost's args, so "-- wawk 'BEGIN { print 1 }'" runs that & powers off
 #![no_std]

@@ -3,11 +3,42 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::OnceLock;
-use wasmtime::{Config, Engine, Result};
 
+mod jit;
 pub mod locks;
 pub mod proc;
-pub mod wasi;
+
+// wasi.rs is built once for each engine, till ours has shown it does all wasmtime does. Then wasmtime goes
+#[path = "."]
+#[allow(clippy::duplicate_mod)]
+pub mod ours {
+	#[path = "engine/ours.rs"]
+	mod engine;
+	#[path = "wasi.rs"]
+	pub mod wasi;
+}
+#[path = "."]
+#[allow(clippy::duplicate_mod)]
+pub mod theirs {
+	#[path = "engine/wasmtime.rs"]
+	mod engine;
+	#[path = "wasi.rs"]
+	pub mod wasi;
+}
+
+use ours::wasi::find;
+
+// Whether WAXENGINE asks for wasmtime
+fn wasmtime() -> bool {
+	static IS: OnceLock<bool> = OnceLock::new();
+	*IS.get_or_init(|| std::env::var_os("WAXENGINE").is_some_and(|e| e == "wasmtime"))
+}
+
+// How a program ended: for good, or by exec, with what to run in its place
+pub enum End {
+	Exit(proc::Ended),
+	Exec(Vec<OsString>, proc::Ctx),
+}
 
 pub fn bin() -> PathBuf {
 	std::env::var_os("WAXBIN").map_or_else(|| PathBuf::from("/bin"), PathBuf::from)
@@ -22,47 +53,15 @@ impl std::fmt::Display for Exit {
 	}
 }
 impl std::error::Error for Exit {}
-fn new_engine() -> Result<Engine> {
-	let mut c = Config::new();
-	c.wasm_gc(true)
-		.wasm_function_references(true)
-		.wasm_exceptions(true)
-		.wasm_tail_call(true)
-		// loops & calls check whether there was a tick, for signals
-		.epoch_interruption(true)
-		// waxos has no signals: bounds & stack checks are done by the code itself
-		.signals_based_traps(false)
-		.memory_reservation(0)
-		.memory_guard_size(0)
-		.memory_reservation_for_growth(1 << 20)
-		.gc_heap_reservation(0)
-		.gc_heap_guard_size(0)
-		.gc_heap_reservation_for_growth(1 << 20)
-		.async_stack_size(8 << 20)
-		.max_wasm_stack(4 << 20);
-	Engine::new(&c)
-}
-
-// One engine for all threads, so compiled modules are shared
-static ENGINE: OnceLock<Engine> = OnceLock::new();
 
 // Has each command that's in wasm call proc::ticked
 pub fn tick() {
-	if let Some(e) = ENGINE.get() {
-		e.increment_epoch();
-	}
+	ours::wasi::tick();
+	theirs::wasi::tick();
 }
 
 // Runs waxhost's command line: none takes it from /etc/waxos/init, else one command
 pub fn run(args: Vec<OsString>) -> i32 {
-	let engine = match new_engine() {
-		Ok(e) => e,
-		Err(e) => {
-			eprintln!("waxhost: {e:?}");
-			return 1;
-		}
-	};
-	let _ = ENGINE.set(engine);
 	proc::keys();
 	if args.is_empty() {
 		match std::fs::read_to_string("/etc/waxos/init") {
@@ -82,15 +81,20 @@ pub fn run(args: Vec<OsString>) -> i32 {
 // Runs one command on this thread, & those that take its place with exec. Its fds are closed once it ends
 pub fn command(mut args: Vec<OsString>, mut cx: proc::Ctx) -> proc::Ended {
 	loop {
-		let Some(file) = wasi::find(&args[0], &cx.cwd) else {
+		let Some(file) = find(&args[0], &cx.cwd) else {
 			proc::say(&cx.fds, &format!("{}: not found", args[0].display()));
 			return proc::Ended(127, 0);
 		};
-		match wasi::run(ENGINE.get().unwrap(), &file, &args, cx) {
-			Ok(wasi::End::Exit(how)) => return how,
-			Ok(wasi::End::Exec(a, c)) => (args, cx) = (a, c),
+		let r = if wasmtime() {
+			theirs::wasi::run(&file, &args, cx).map_err(|e| format!("{e:?}"))
+		} else {
+			ours::wasi::run(&file, &args, cx).map_err(|e| format!("{e:?}"))
+		};
+		match r {
+			Ok(End::Exit(how)) => return how,
+			Ok(End::Exec(a, c)) => (args, cx) = (a, c),
 			Err(e) => {
-				eprintln!("{}: {e:?}", args[0].display());
+				eprintln!("{}: {e}", args[0].display());
 				return proc::Ended(1, 0);
 			}
 		}

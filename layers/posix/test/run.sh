@@ -25,8 +25,10 @@ else
 	x() { PATH=/bin "$top/target/x86_64-unknown-linux-musl/release/waxhost" "$@"; }
 fi
 tmp=${TMPDIR:-/tmp}/posixtest.$$
-mkdir -p "$tmp"
-trap 'rm -rf "$tmp"' EXIT
+# in waxhost pids start from 1, so names with $$ in them need a dir of their own
+export TMPDIR=$tmp.d
+mkdir -p "$tmp" "$TMPDIR"
+trap 'rm -rf "$tmp" "$tmp.d"' EXIT
 cd "$tmp" || exit 1
 # tests piped into run in a subshell, so the counts go in a file
 : >counts

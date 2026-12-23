@@ -22,6 +22,13 @@ On an error it writes `file:line: what's wrong`, exits with 1, & leaves `a.wasm`
 `test/` has a small file for each part of the language, with the bytes it should give in a `.hex`, & `bad.txt` has what each error looks like.
 `test/ops.wa` has every op. When a change to the bytes is meant, `run.sh -w WAXHOST wa` writes the `.hex` files again. Check their diff.
 
+`seed/` boots this chain with no host at all: 2 KB of x86 that runs hex, h1 & w0 in QEMU, then `k0.w0`, a compiler to x86-64 that runs wa.
+
+```
+sh boot/seed/test.sh WAXHOST target/boot  # boots it, & compares what it makes with what Linux does
+sh boot/seed/hex.sh                       # after a change to seed.s, writes seed.hex again
+```
+
 ## The assembly language
 
 Source is whitespace separated tokens, lines don't matter. `#` starts a comment.

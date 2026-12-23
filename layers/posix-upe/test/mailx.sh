@@ -91,3 +91,16 @@ t 0 '' 'nosuch\nd 9\nx\n'; ok 0 'nosuch: not a command. ? lists them\n9: no such
 printf 'if s\necho sending\nendif\n' >rc
 echo hi | ok 0 'sending\n' env MAILRC=rc mailx root
 ok 0 '>U  1 ann@far.org        Mon Jan  5 10:00    8/133   Plans\n' sh -c 'sed 9q mbx >s; mailx -H -f s'
+# its files are in a new dir in TMPDIR, whatever is there already, & are gone after
+mkdir "m't d" "m't d/mailx.0"
+echo old >"m't d/mailx.0/mail"
+printf '#!/bin/sh\nsed s/one/two/ "$1" >ed.new; cat ed.new >"$1"\n' >med
+chmod +x med
+kept=$TMPDIR
+export TMPDIR="$PWD/m't d"
+t 0 '' 'set EDITOR=./med\nmail root\none\n~e\n~| cat - mrc\n~.\nd 1\nq\n'; where 'm lunch a note\n'
+ok 0 'two\nset quiet noprompt\n' sh -c 'tail -n 3 m | sed "/^$/d"'
+ok 0 'mailx.0\nold\n' sh -c "ls \"m't d\"; cat \"m't d/mailx.0/mail\""
+export TMPDIR="$PWD/nosuchdir"
+t 0 '' 'mail root\n~e\n~x\nx\n'; ok 0 "can't write a temporary file\n" sh -c 'tail -n 1 mst'
+export TMPDIR=$kept

@@ -1,0 +1,1240 @@
+# What jit.wa needs from a kind of CPU, for x86-64
+#
+# Registers in compiled code: r15 the context, r12 the instance's record, rbp the frame. r13 & r14 memory's address & length,
+# when memok. rax, rcx, rdx, xmm0 to xmm3 are for one op. rbx, rsi, rdi & r8 to r11 hold values of wasm's stack.
+#
+# An op gets its values as they are on the stack in jit.wa: in a register, a slot or as a constant. r is the register for its result.
+# It may be the first value's own, but never another's.
+
+# x86 registers
+enum { RAX RCX RDX RBX RSP RBP RSI RDI }
+const R8 8
+const R12 12
+const R13 13
+const R14 14
+const R15 15
+global pool:i32 fixed = 0xfc8 end	# those that hold values
+
+const CALL 7	# a reason to leave, after those of jit.wa
+
+# The context's fields, & an instance's
+const X_CODE 0
+const X_STACK 8
+const X_END 16
+const X_FEND 24
+const X_FTOP 32
+const X_FUNCS 48
+const X_GSLOTS 56
+const X_INSTS 64
+const X_TICKS 72
+const X_SEEN 80
+const X_TABLES 88
+const X_PLACE 104
+const X_FRAME 108
+const X_INST 112
+const X_A0 120
+const X_A1 128
+const X_A2 136
+const I_MEM 8
+const I_LEN 16
+const I_TYPES 24
+const I_FUNCS 32
+const I_TABLES 40
+const I_MEMS 48
+const I_GSLOT 56
+const I_GLOBALS 72
+
+# What goes with an opcode: a 66, f3 or f2 before it, that its register is a byte, & a 3a after its 0f
+const P66 0x10000
+const BYTE 0x20000
+const PF3 0x40000
+const PF2 0x80000
+const P3A 0x100000
+const P38 0x200000	# or a 38
+
+# Opcodes. r is changed by m, but for MOVTO, which is m = r. CMPR & TEST only set flags
+const ADD 0x03
+const OR 0x0b
+const AND 0x23
+const SUB 0x2b
+const XOR 0x33
+const CMPR 0x3b
+const TEST 0x85
+const MOVTO 0x89
+const MOV 0x8b
+const LEA 0x8d
+const MOVSXD 0x63	# from 32 bits
+const IMUL 0x0faf
+const MOVSX8 0x0fbe
+const MOVSX16 0x0fbf
+const MOVZX8 0x0fb6
+const MOVZX16 0x0fb7
+const BSF 0x0fbc	# lowest bit that's 1. Sets E when there's none
+const BSR 0x0fbd	# highest
+const POPCNT (0x0fb8 PF3 |)
+const CMOV 0x0f40	# + a condition
+const SETCC 0x0f90	# + a condition
+const JMP 0xe9	# const SETCC 0x0f90	# + a condition how far, 4 bytes
+const CALLN 0xe8	# the same for call
+# Those with only m. What x86 wants in place of r is from bit 24 on
+const DIV 0x060000f7	# rdx:rax / m. rax is the quotient, rdx what's left
+const IDIV 0x070000f7
+const DEC 0x010000ff
+const JMPR 0x040000ff
+const SHR1 0x050000d1	# by 1
+const SAR1 0x070000d1
+# & those with a number of a byte after it
+const SHL 0x040000c1
+const SHR 0x050000c1
+const BTR 0x06000fba	# makes bit n 0
+const BTC 0x07000fba	# flips it
+# Floats. Those of one number are for f64 with PF2, & f32 with PF3
+const FMOV 0x0f10
+const FSQRT 0x0f51
+const FADD 0x0f58
+const FMUL 0x0f59
+const FCVT 0x0f5a	# from what the prefix says to the other
+const FSUB 0x0f5c
+const FMIN 0x0f5d
+const FDIV 0x0f5e
+const FMAX 0x0f5f
+const FROMINT 0x0f2a
+const TOINT 0x0f2c	# toward 0. The lowest int when it doesn't fit
+const UCOMI 0x0f2e	# compares as unsigned ints do. P is set for a NaN, & so are B & E. P66 for f64
+const ANDPS 0x0f54
+const ORPS 0x0f56
+const XORPS 0x0f57
+const TOX (0x0f6e P66 |)	# xmm r = m
+const FROMX (0x0f7e P66 |)	# m = xmm r
+const ROUND32 (0x0f0a P66 | P3A |)	# then a byte says how
+const ROUND64 (0x0f0b P66 | P3A |)
+
+# Conditions, as x86 numbers them
+enum { IFO IFNO IFB IFAE IFE IFNE IFBE IFA IFS IFNS IFP IFNP IFL IFGE IFLE IFG ALWAYS }
+
+
+global entry:i32	# where this func starts
+global size:i32	# where its code has the frame's size
+# lists of jumps to what comes after the func's code
+reserve TRAPS (NTRAPS 4 *)
+reserve stacks 8
+reserve ticks 8
+
+# Bytes
+
+# prefixes & opcode. w is 1 for 64 bits. r is the register, m the other one or an address's
+func head w:i32 op:i32 r:i32 m:i32
+	local x:i32
+	op P66 & if 0x66 db end
+	op PF3 & if 0xf3 db end
+	op PF2 & if 0xf2 db end
+	w 3 << r 3 >>u 2 << | m 3 >>u | =x
+	op BYTE & x | if x 0x40 | db end
+	op 0xff00 & if 0x0f db end
+	op P3A & if 0x3a db end
+	op P38 & if 0x38 db end
+	op db
+end
+# op on two registers
+func rr w:i32 op:i32 r:i32 m:i32
+	w op r m head
+	r 7 & 3 << m 7 & | 0xc0 | db
+end
+# op on a register & [m + d]
+func rm w:i32 op:i32 r:i32 m:i32 d:i32
+	local mode:i32
+	w op r m head
+	d 128 + 256 <u if:i32 0x40 else 0x80 end =mode
+	d ! m 7 & 5 != & if 0 =mode end
+	mode r 7 & 3 << | m 7 & | db
+	m 7 & 4 == if 0x24 db end
+	mode 0x40 == if d db end
+	mode 0x80 == if d dd end
+end
+# op on [m + d] & the number v. sub is what x86 wants for r
+func rmi w:i32 sub:i32 m:i32 d:i32 v:i32
+	w 0x81 sub m d rm
+	v dd
+end
+# op on a register & [b + (x << s) + d]
+func rx w:i32 op:i32 r:i32 b:i32 x:i32 s:i32 d:i32
+	local mode:i32
+	# the top bit of x goes one above that of b
+	w op r b x 3 >>u 4 << | head
+	d 128 + 256 <u if:i32 0x40 else 0x80 end =mode
+	d ! b 7 & 5 != & if 0 =mode end
+	mode r 7 & 3 << | 4 | db
+	s 6 << x 7 & 3 << | b 7 & | db
+	mode 0x40 == if d db end
+	mode 0x80 == if d dd end
+end
+# op on a register & wasm's memory, at rax + d
+func mem w:i32 op:i32 r:i32 d:i32
+	w op r R13 RAX 0 d rx
+end
+# op on r & a number
+func ri w:i32 op:i32 r:i32 v:i32
+	v 128 + 256 <u
+	if
+		w 0x83 op 3 >>u r rr
+		v db
+	else
+		w 0x81 op 3 >>u r rr
+		v dd
+	end
+end
+# an op that has only m, & one with a byte after it
+func one w:i32 op:i32 m:i32
+	w op 0xffffff & op 24 >>u m rr
+end
+func oneb w:i32 op:i32 m:i32 n:i32
+	w op m one
+	n db
+end
+# an op whose register is in its opcode
+func short op:i32 r:i32
+	r 7 >u if 0x41 db end
+	op r 7 & | db
+end
+func pushq r:i32
+	0x50 r short
+end
+func popq r:i32
+	0x58 r short
+end
+# mov r, v, with r's high half 0
+func seti r:i32 v:i32
+	0xb8 r short
+	v dd
+end
+# mov r, v
+func movi r:i32 v:i64
+	v i64.const 32 i64.shr_u i64.eqz
+	if r v i32.wrap_i64 seti
+	else v v i64.extend32_s i64.eq then
+		1 0xc7 0 r rr
+		v i32.wrap_i64 dd
+	else
+		0x48 r 3 >>u | db
+		0xb8 r 7 & | db
+		o v i64.store
+		o 8 + =o
+	end
+end
+# the target of a jump, to be known later. list is where the list of those is kept
+func link list:i32
+	list i32.load dd
+	dead ! if list o 4 - i32.store end
+end
+# has all jumps in list l go to a
+func m_patch l:i32 a:i32
+	local next:i32
+	while l do
+		l i32.load =next
+		l a l - 4 - i32.store
+		next =l
+	end
+end
+# jmp or call to code that's there
+func near op:i32 to:i32
+	op db
+	to o - 4 - dd
+end
+# jumps when condition c
+func jcc c:i32
+	c ALWAYS == if JMP db else 0x0f db 0x80 c | db end
+end
+# traps when condition c
+func trap c:i32 k:i32
+	c jcc
+	TRAPS k 2 << + link
+end
+# jumps when condition c, to where land gets what this gives. At most 127 bytes on
+func hop:i32 c:i32
+	c ALWAYS == if:i32 0xeb else 0x70 c | end db
+	0 db
+	o
+end
+func land from:i32
+	from 1 - o from - i32.store8
+end
+
+# Places
+
+# What all modules' code starts with. Where each part is:
+global s_out:i32
+global s_push:i32
+global s_ret:i32
+global s_callf:i32
+global s_go:i32	# goes to the func whose record is at rsi, & whose instance is edi
+global s_host:i32	# leaves for the host's func whose record is at rsi, with its args at rdx
+
+# rdx = the frame at rdx, as slots from the stack's start
+func inslots
+	1 SUB RDX R15 X_STACK rm
+	1 SHR RDX 3 oneb
+end
+# r12 = the record of instance r
+func setinst r:i32
+	1 SHL r 7 oneb
+	1 ADD r R15 X_INSTS rm
+	1 MOV R12 r rr
+end
+# takes the top bit off the place in ecx. AE when it had none, so it isn't compiled
+func untop
+	0 BTR RCX 31 oneb
+end
+# jumps to it then
+func goplace
+	1 ADD RCX R15 X_CODE rm
+	0 JMPR RCX one
+end
+# called by the runtime, with the context in rdi. Saves what C's funcs keep & goes to the context's place
+func enter_
+	RBX pushq RBP pushq R12 pushq R13 pushq R14 pushq R15 pushq
+	1 SUB RSP 8 ri
+	1 MOV R15 RDI rr
+	0 MOV RAX R15 X_FRAME rm
+	1 MOV RBP R15 X_STACK rm
+	1 LEA RBP RBP RAX 3 0 rx
+	0 MOV RAX R15 X_INST rm
+	RAX setinst
+	0 MOV RCX R15 X_PLACE rm
+	untop
+	goplace
+end
+# back to who called enter, with the reason in eax & the place in ecx
+func out_
+	o =s_out
+	0 MOVTO RCX R15 X_PLACE rm
+	1 MOV RDX RBP rr
+	inslots
+	0 MOVTO RDX R15 X_FRAME rm
+	0 MOV RDX R12 0 rm
+	0 MOVTO RDX R15 X_INST rm
+	1 ADD RSP 8 ri
+	R15 popq R14 popq R13 popq R12 popq RBP popq RBX popq
+	0xc3 db	# ret
+end
+# a new frame in the list, with the place in ecx
+func push_
+	o =s_push
+	1 MOV RAX R15 X_FTOP rm
+	0 MOVTO RCX RAX 0 rm
+	1 MOV RDX RBP rr
+	inslots
+	0 MOVTO RDX RAX 4 rm
+	0 MOV RDX R12 0 rm
+	0 MOVTO RDX RAX 8 rm
+	1 0x83 0 R15 X_FTOP rm 12 db	# add [r15 + X_FTOP], 12
+	0xc3 db
+end
+# takes the last frame off & goes on there, or leaves when it's not compiled
+func ret_
+	local no:i32
+	o =s_ret
+	1 MOV RAX R15 X_FTOP rm
+	0 MOV RCX RAX -12 rm
+	untop
+	IFAE hop =no
+	1 SUB RAX 12 ri
+	1 MOVTO RAX R15 X_FTOP rm
+	0 MOV RDX RAX 4 rm
+	1 MOV RBP R15 X_STACK rm
+	1 LEA RBP RBP RDX 3 0 rx
+	0 MOV RAX RAX 8 rm
+	RAX setinst
+	goplace
+	no land
+	RAX RETURN seti
+	JMP s_out near
+end
+# calls func eax of Core, with the args at rdx & the place after in ecx. Leaves when it's the host's or not compiled
+func callf_
+	local host:i32 no:i32
+	o =s_callf
+	1 LEA RAX RAX RAX 1 0 rx	# a func is 3 u32: type, instance, place
+	1 MOV RSI R15 X_FUNCS rm
+	1 LEA RSI RSI RAX 2 0 rx
+	0 MOV RDI RSI 4 rm
+	0 CMPR RDI -1 ri
+	IFE hop =host
+	1 MOV R8 RDX rr
+	CALLN s_push near
+	1 MOV RBP R8 rr
+	o =s_go
+	RDI setinst
+	0 MOV RCX RSI 8 rm
+	untop
+	IFAE hop =no
+	goplace
+	host land
+	o =s_host
+	0 MOV RAX RSI 8 rm
+	1 MOVTO RAX R15 X_A0 rm
+	inslots
+	1 MOVTO RDX R15 X_A1 rm
+	RAX HOST seti
+	JMP s_out near
+	no land
+	RAX CALL seti
+	JMP s_out near
+end
+# makes this a place, for the mov ecx whose number is at q
+func here q:i32
+	me dd
+	q o place i32.store
+	0 =memok
+end
+# mov ecx, a place, then a jump to a stub, & here's that place
+func leave s:i32
+	local q:i32
+	RCX 0 seti
+	o 4 - =q
+	JMP s near
+	q here
+end
+# leaves with a reason, & goes on after
+func away why:i32
+	RAX why seti
+	s_out leave
+end
+func outof why:i32
+	RAX why seti
+	RCX entry place seti
+	JMP s_out near
+end
+# compares the tick counter with what we saw last
+func m_tick
+	1 MOV RAX R15 X_TICKS rm
+	1 MOV RAX RAX 0 rm
+	1 CMPR RAX R15 X_SEEN rm
+	IFNE jcc
+	ticks link
+end
+func m_trap k:i32
+	ALWAYS k trap
+end
+
+# nothing to get ready
+func m_init
+end
+# what goes before a module's funcs
+func m_start
+	enter_ out_ push_ ret_ callf_
+end
+# a func's start, with np params. Gives its place
+func m_enter:i32 np:i32
+	local n:i32
+	ticks 0 i32.store
+	stacks 0 i32.store
+	TRAPS 0 (NTRAPS 4 *) memory.fill
+	me dd
+	o =entry
+	# rax = the frame's end, not known yet. Is there room for it, & for the frame of who it calls?
+	1 LEA RAX RBP 0x7fffffff rm
+	o 4 - =size
+	1 CMPR RAX R15 X_END rm
+	IFA jcc
+	stacks link
+	1 MOV RAX R15 X_FTOP rm
+	1 CMPR RAX R15 X_FEND rm
+	IFA jcc
+	stacks link
+	nlocs np - =n
+	n 8 >u
+	if
+		1 LEA RDI RBP np 3 << rm
+		RCX n seti
+		0 XOR RAX RAX rr
+		0xf3 db 0x48 db 0xab db	# rep stosq
+	else n then
+		0 XOR RAX RAX rr
+		while np nlocs <u do
+			RAX np m_store
+			np 1 + =np
+		end
+	end
+	m_tick
+	entry place
+end
+# after its last op: its frame's size is known, & what's done less often goes here
+func m_leave
+	local n:i32 k:i32
+	size most 3 << i32.store
+	stacks i32.load o m_patch
+	STACK outof
+	ticks i32.load =n
+	while n do
+		n i32.load =k
+		o 64 + needs
+		n o n - 4 - i32.store
+		TICK away
+		JMP n 4 + near
+		k =n
+	end
+	0 =k
+	while k NTRAPS <u do
+		TRAPS k 2 << + i32.load :=n
+		if n o m_patch k 8 << TRAP | outof end
+		k 1 + =k
+	end
+end
+
+# Values
+
+# op on a register & value e, which isn't a constant
+func oper w:i32 op:i32 r:i32 e:i32
+	e i32.load offset=(E_SRC) REG ==
+	if w op r e reg rr
+	else
+		w op r RBP
+		e i32.load offset=(E_SRC) LOC == if:i32 e reg else e slot end 3 <<
+		rm
+	end
+end
+# r = e
+func load r:i32 e:i32
+	local v:i64
+	e i32.load offset=(E_SRC) CON ==
+	if
+		e i64.load offset=(E_VAL) =v
+		e i32.load16_u wide ! if v i64.const 0xffffffff i64.and =v end
+		r v movi
+		return
+	end
+	e i32.load offset=(E_SRC) REG == e reg r == & if return end
+	e i32.load16_u wide MOV r e oper
+end
+func m_store r:i32 s:i32
+	1 MOVTO r RBP s 3 << rm
+end
+# puts e in slot s
+func m_put e:i32 s:i32
+	local v:i64
+	e i32.load offset=(E_SRC) CON ==
+	if
+		e con =v
+		v v i64.extend32_s i64.eq
+		if
+			1 0xc7 0 RBP s 3 << rm
+			v i32.wrap_i64 dd
+			return
+		end
+	end
+	e i32.load offset=(E_SRC) REG == if e reg s m_store return end
+	RAX e load
+	RAX s m_store
+end
+
+# Jumps
+
+# where to go to return
+func m_return:i32
+	s_ret
+end
+# jumps to code at a, or to what list gets patched with
+func m_go list:i32 a:i32
+	JMP db
+	a if a o - 4 - dd else list link end
+end
+# the same when what's in PX & PY says so. No flags are left from before
+data conds IFE IFNE IFL IFB IFG IFA IFLE IFBE IFGE IFAE
+func m_if list:i32 a:i32
+	flagged jcc
+	a if a o - 4 - dd else list link end
+end
+# does the compare, giving x86's condition for it
+func flagged:i32
+	local r:i32
+	PX i32.load offset=(E_SRC) REG == if PX reg =r else RAX PX load end
+	p_k 2 <u PY i32.load offset=(E_SRC) CON == & if:i32 PY con i64.eqz else 0 end
+	if p_w TEST r r rr
+	else p_w CMPR r PY alu end
+	conds p_k + i32.load8_u
+end
+# r = what the compare gives
+func m_set r:i32
+	0 SETCC flagged | BYTE | 0 r rr
+	0 (MOVZX8 BYTE |) r r rr
+end
+# r = the compare ? x : y
+func m_select r:i32 x:i32 y:i32
+	local c:i32 w:i32
+	x i32.load16_u y i32.load16_u | wide =w
+	r x load
+	flagged 1 ^ =c
+	y i32.load offset=(E_SRC) CON ==
+	if
+		RDX y load
+		w CMOV c | r RDX rr
+	else w CMOV c | r y oper end
+end
+# jumps to one of the n + 1 m_go after this, by the value e. The last is for all from n on
+# goes to the eax'th of n jumps after it, or the last
+func m_table e:i32 n:i32
+	RAX e load
+	RCX n seti
+	0 CMPR RAX RCX rr
+	0 (CMOV IFA |) RAX RCX rr
+	1 LEA RAX RAX RAX 2 0 rx	# a jump is 5 bytes
+	1 LEA RCX 5 head 0x0d db 5 dd	# lea rcx, [rip + 5], what's after jmp rax
+	1 ADD RAX RCX rr
+	0 JMPR RAX one
+	o n 5 * + 1024 + needs
+end
+
+# Numbers
+
+# x op= e, op being the x86 one for a register & what's read
+func alu w:i32 op:i32 r:i32 e:i32
+	local v:i64
+	e i32.load offset=(E_SRC) CON !=
+	if w op r e oper return end
+	e con =v
+	v v i64.extend32_s i64.eq
+	if w op r v i32.wrap_i64 ri
+	else
+		RCX v movi
+		w op r RCX rr
+	end
+end
+data ariths ADD SUB 0 0 0 0 0 AND OR XOR 4 7 5 0 1
+func m_arith k:i32 w:i32 r:i32 x:i32 y:i32
+	local op:i32 v:i64
+	ariths k + i32.load8_u =op
+	r x load
+	k 9 >u
+	if
+		y i32.load offset=(E_SRC) CON ==
+		if
+			w 0xc1 op r rr
+			y reg 63 & db
+		else
+			RCX y load
+			w 0xd3 op r rr
+		end
+		return
+	end
+	k 2 !=
+	if
+		w op r y alu
+		return
+	end
+	y i32.load offset=(E_SRC) CON != if w IMUL r y oper return end
+	y con =v
+	v v i64.extend32_s i64.eq
+	if
+		w 0x69 r r rr
+		v i32.wrap_i64 dd
+	else
+		RCX y load
+		w IMUL r RCX rr
+	end
+end
+
+# The other ops, m_num. The first value is in rax or xmm0, the second in rcx or xmm1, & the result in rax or xmm0
+
+# puts e in rax, rcx, xmm0 or xmm1. bits is 1 when a float is wanted as an int
+func input e:i32 n:i32 bits:i32
+	local t:i32
+	e i32.load16_u =t
+	t F32 == t F64 == | bits ! &
+	if
+		e i32.load offset=(E_SRC) CON ==
+		if
+			RAX e load
+			t wide TOX n RAX rr
+		else e i32.load offset=(E_SRC) REG == then
+			t wide TOX n e reg rr
+		else
+			0 FMOV t F64 == if:i32 PF2 else PF3 end | n e oper
+		end
+	else n e load end
+end
+# quotient or, for rem, what's left. x86 faults on the lowest number / -1
+func divs w:i32 rem:i32
+	local ok:i32 end_:i32
+	w TEST RCX RCX rr
+	IFE T_ZERO trap
+	w CMPR RCX -1 ri
+	IFNE hop =ok
+	rem
+	if
+		0 XOR RAX RAX rr
+		ALWAYS hop =end_
+	else
+		w CMPR RAX 1 ri
+		IFO T_OVERFLOW trap
+	end
+	ok land
+	w if 0x48 db end 0x99 db	# cdq: rdx = rax's sign
+	w IDIV RCX one
+	rem if w MOV RAX RDX rr end_ land end
+end
+func divu w:i32 rem:i32
+	w TEST RCX RCX rr
+	IFE T_ZERO trap
+	0 XOR RDX RDX rr
+	w DIV RCX one
+	rem if w MOV RAX RDX rr end
+end
+# min & max: op is for numbers that differ, same for those that are equal, as 0 & -0 are. A NaN is added, to get a quiet one
+func minmax d:i32 op:i32 same:i32
+	local nan_:i32 ne:i32 e1:i32 e2:i32 p:i32
+	d if:i32 PF2 else PF3 end =p
+	0 UCOMI d if:i32 P66 else 0 end | 0 1 rr
+	IFP hop =nan_
+	IFNE hop =ne
+	0 same 0 1 rr
+	ALWAYS hop =e1
+	ne land
+	0 op p | 0 1 rr
+	ALWAYS hop =e2
+	nan_ land
+	0 FADD p | 0 1 rr
+	e1 land
+	e2 land
+end
+# eax = whether condition c is so for xmm a & b
+func fcmp d:i32 a:i32 b:i32 c:i32
+	0 UCOMI d if:i32 P66 else 0 end | a b rr
+	0 SETCC c | 0 RAX rr
+	0 MOVZX8 RAX RAX rr
+end
+# the same for == & !=, which have to look at P too: eax = c, with & or | of p
+func feq d:i32 p:i32 c:i32 op:i32
+	0 UCOMI d if:i32 P66 else 0 end | 0 1 rr
+	0 SETCC p | 0 RCX rr
+	0 SETCC c | 0 RAX rr
+	0 op RAX RCX rr
+	0 MOVZX8 RAX RAX rr
+end
+# xmm1 = the f64 whose bits are v
+func setx1 v:i64
+	RCX v movi
+	1 TOX 1 RCX rr
+end
+# f32 to f64
+func widen
+	0 (FCVT PF3 |) 0 0 rr
+end
+# n says which way: 8 nearest, 9 down, 10 up, 11 toward 0
+func fround d:i32 n:i32
+	0 d if:i32 ROUND64 else ROUND32 end 0 0 rr
+	n db
+end
+# traps when xmm0 is a NaN
+func nonan
+	0 (UCOMI P66 |) 0 0 rr
+	IFP T_CONVERT trap
+end
+# rax = xmm0, an f64, as an i64
+func toint
+	1 (TOINT PF2 |) RAX 0 rr
+end
+const TWO63 0x43e0000000000000
+# xmm0, an f64, to an int. Traps when it doesn't fit
+func f_i32 signed:i32
+	nonan
+	toint
+	# is it the same from its low half?
+	signed signed if:i32 MOVSXD else MOV end RCX RAX rr
+	1 CMPR RCX RAX rr
+	IFNE T_OVERFLOW trap
+end
+func f_i64s
+	local ok:i32
+	nonan
+	toint
+	# it's the lowest int for all that don't fit. Only that - 1 overflows
+	1 CMPR RAX 1 ri
+	IFNO hop =ok
+	i64.const 0xc3e0000000000000 setx1
+	0 (UCOMI P66 |) 0 1 rr
+	IFNE T_OVERFLOW trap
+	ok land
+end
+# from 2^63 on it's taken off first, & put back as a bit
+func f_i64u
+	local big:i32 end_:i32
+	nonan
+	i64.const TWO63 setx1
+	0 (UCOMI P66 |) 0 1 rr
+	IFAE hop =big
+	toint
+	1 TEST RAX RAX rr
+	IFS T_OVERFLOW trap
+	ALWAYS hop =end_
+	big land
+	0 (FSUB PF2 |) 0 1 rr
+	toint
+	1 TEST RAX RAX rr
+	IFS T_OVERFLOW trap
+	1 BTC RAX 63 oneb
+	end_ land
+end
+# the same, with what doesn't fit as the nearest that does, & a NaN as 0
+func sat_i32 signed:i32
+	local end_:i32
+	0 XOR RAX RAX rr
+	0 (UCOMI P66 |) 0 0 rr
+	IFP hop =end_
+	signed if:i64 i64.const 0x41dfffffffc00000 else i64.const 0x41efffffffe00000 end setx1
+	0 (FMIN PF2 |) 0 1 rr
+	signed if i64.const 0xc1e0000000000000 setx1 else 0 XORPS 1 1 rr end
+	0 (FMAX PF2 |) 0 1 rr
+	signed ! (TOINT PF2 |) RAX 0 rr
+	end_ land
+end
+func sat_i64s
+	local nan_:i32 ok:i32 low:i32
+	0 XOR RAX RAX rr
+	0 (UCOMI P66 |) 0 0 rr
+	IFP hop =nan_
+	toint
+	1 CMPR RAX 1 ri
+	IFNO hop =ok
+	# too large: the lowest int - 1 is the highest
+	0 XORPS 1 1 rr
+	0 (UCOMI P66 |) 0 1 rr
+	IFBE hop =low
+	1 DEC RAX one
+	nan_ land
+	ok land
+	low land
+end
+func sat_i64u
+	local low:i32 big:i32 e1:i32 fits_:i32 e2:i32
+	0 XOR RAX RAX rr
+	0 XORPS 1 1 rr
+	0 (UCOMI P66 |) 0 1 rr
+	IFBE hop =low	# a NaN too
+	i64.const TWO63 setx1
+	0 (UCOMI P66 |) 0 1 rr
+	IFAE hop =big
+	toint
+	ALWAYS hop =e1
+	big land
+	0 (FSUB PF2 |) 0 1 rr
+	toint
+	1 TEST RAX RAX rr
+	IFNS hop =fits_
+	1 OR RAX -1 ri
+	ALWAYS hop =e2
+	fits_ land
+	1 BTC RAX 63 oneb
+	low land
+	e1 land
+	e2 land
+end
+# xmm0 = rax, a u64, as a float. From 2^63 on it's halved first, keeping a 1 that falls off, & doubled after
+func u64_f p:i32
+	local big:i32 end_:i32
+	1 TEST RAX RAX rr
+	IFS hop =big
+	1 FROMINT p | 0 RAX rr
+	ALWAYS hop =end_
+	big land
+	0 MOV RCX RAX rr
+	1 SHR1 RAX one
+	0 AND RCX 1 ri
+	1 OR RAX RCX rr
+	1 FROMINT p | 0 RAX rr
+	0 FADD p | 0 0 rr
+	end_ land
+end
+# op k, r = x k y. y is 0 when there's one value
+func m_num k:i32 r:i32 x:i32 y:i32
+	local bits:i32 w:i32 d:i32 p:i32
+	oneof k { 0x8b 0x8c 0x98 0x99 0x9a 0xa6 } =bits
+	x 0 bits input
+	y if y 1 bits input end
+	# is it one of f64's own ops, where f32 has the same?
+	k 0x61 >=u k 0x66 <=u & k 0x99 >=u k 0xa6 <=u & | k 0xb7 >=u k 0xba <=u & | =d
+	d if:i32 PF2 else PF3 end =p
+	# i64's?
+	k 0x79 >=u k 0x8a <=u & =w
+	block $int
+	switch $float k
+	case 0x5b case 0x61	# ==
+		d IFNP IFE AND feq
+		br $int
+	case 0x5c case 0x62	# !=
+		d IFP IFNE OR feq
+		br $int
+	# with < & <= the other way round a NaN gives 0
+	case 0x5d case 0x63	# <
+		d 1 0 IFA fcmp
+		br $int
+	case 0x5e case 0x64	# >
+		d 0 1 IFA fcmp
+		br $int
+	case 0x5f case 0x65	# <=
+		d 1 0 IFAE fcmp
+		br $int
+	case 0x60 case 0x66	# >=
+		d 0 1 IFAE fcmp
+		br $int
+	case 0x67 case 0x79	# clz: 31 - the highest bit, or 63 -. The number for 0 makes it right
+		RDX w if:i32 127 else 63 end seti
+		w BSR RCX RAX rr
+		w (CMOV IFE |) RCX RDX rr
+		w XOR RCX w if:i32 63 else 31 end ri
+		w MOV RAX RCX rr
+		br $int
+	case 0x68 case 0x7a	# ctz
+		RDX w if:i32 64 else 32 end seti
+		w BSF RAX RAX rr
+		w (CMOV IFE |) RAX RDX rr
+		br $int
+	case 0x69 case 0x7b	# popcnt
+		w POPCNT RAX RAX rr
+		br $int
+	case 0x6d case 0x7f	# div_s
+		w 0 divs
+		br $int
+	case 0x6e case 0x80	# div_u
+		w 0 divu
+		br $int
+	case 0x6f case 0x81	# rem_s
+		w 1 divs
+		br $int
+	case 0x70 case 0x82	# rem_u
+		w 1 divu
+		br $int
+	case 0x8b case 0x99	# abs
+		d BTR RAX d if:i32 63 else 31 end oneb
+		br $int
+	case 0x8c case 0x9a	# neg
+		d BTC RAX d if:i32 63 else 31 end oneb
+		br $int
+	case 0x98 case 0xa6	# copysign
+		d if:i32 63 else 31 end =bits
+		d BTR RAX bits oneb
+		d SHR RCX bits oneb
+		d SHL RCX bits oneb
+		d OR RAX RCX rr
+		br $int
+	case 0x8d case 0x9b	# ceil
+		d 10 fround
+	case 0x8e case 0x9c	# floor
+		d 9 fround
+	case 0x8f case 0x9d	# trunc
+		d 11 fround
+	case 0x90 case 0x9e	# nearest
+		d 8 fround
+	case 0x91 case 0x9f	# sqrt
+		0 FSQRT p | 0 0 rr
+	case 0x92 case 0xa0	# +
+		0 FADD p | 0 1 rr
+	case 0x93 case 0xa1	# -
+		0 FSUB p | 0 1 rr
+	case 0x94 case 0xa2	# *
+		0 FMUL p | 0 1 rr
+	case 0x95 case 0xa3	# /
+		0 FDIV p | 0 1 rr
+	case 0x96 case 0xa4	# min
+		d FMIN ORPS minmax
+	case 0x97 case 0xa5	# max
+		d FMAX ANDPS minmax
+	case 0xa8 case 0xaa	# i32 from f32 & f64, signed
+		k 0xa8 == if widen end
+		1 f_i32
+		br $int
+	case 0xa9 case 0xab	# unsigned
+		k 0xa9 == if widen end
+		0 f_i32
+		br $int
+	case 0xae case 0xb0	# i64
+		k 0xae == if widen end
+		f_i64s
+		br $int
+	case 0xaf case 0xb1
+		k 0xaf == if widen end
+		f_i64u
+		br $int
+	case 0xf0 case 0xf2	# trunc_sat, in the same order
+		k 0xf0 == if widen end
+		1 sat_i32
+		br $int
+	case 0xf1 case 0xf3
+		k 0xf1 == if widen end
+		0 sat_i32
+		br $int
+	case 0xf4 case 0xf6
+		k 0xf4 == if widen end
+		sat_i64s
+		br $int
+	case 0xf5 case 0xf7
+		k 0xf5 == if widen end
+		sat_i64u
+		br $int
+	case 0xb2 case 0xb7	# from i32
+		0 FROMINT p | 0 RAX rr
+	case 0xb3 case 0xb8	# from u32
+		0 MOV RAX RAX rr
+		1 FROMINT p | 0 RAX rr
+	case 0xb4 case 0xb9	# from i64
+		1 FROMINT p | 0 RAX rr
+	case 0xb5 case 0xba	# from u64
+		p u64_f
+	case 0xb6	# f32 from f64
+		0 (FCVT PF2 |) 0 0 rr
+	case 0xbb	# f64 from f32
+		widen
+		1 =d
+	case 0xc0	# i32 from i8 & i16
+		0 MOVSX8 RAX RAX rr
+		br $int
+	case 0xc1
+		0 MOVSX16 RAX RAX rr
+		br $int
+	case 0xc2	# i64 from i8, i16 & i32
+		1 MOVSX8 RAX RAX rr
+		br $int
+	case 0xc3
+		1 MOVSX16 RAX RAX rr
+		br $int
+	case 0xac case 0xc4
+		1 MOVSXD RAX RAX rr
+		br $int
+	case 0xad	# i64 from u32
+		0 MOV RAX RAX rr
+		br $int
+	end
+	d FROMX 0 r rr
+	return
+	end
+	1 MOV r RAX rr
+end
+
+# Memory
+
+func needmem
+	memok if return end
+	1 MOV R13 R12 I_MEM rm
+	1 MOV R14 R12 I_LEN rm
+	dead ! =memok
+end
+global disp:i32
+# has the address e + off in rax, but for what's in disp, for size bytes
+func address e:i32 off:i64 size:i32
+	RAX e load
+	needmem
+	off i64.const 0x7ffffff0 i64.ge_u
+	if
+		RCX off movi
+		1 ADD RAX RCX rr
+		i64.const 0 =off
+	end
+	off i32.wrap_i64 =disp
+	1 LEA RCX RAX disp size + rm
+	1 CMPR RCX R14 rr
+	IFA T_MEMORY trap
+end
+# the opcode of each load & store, with P66 as 0x1000 & 64 bits as 0x2000
+data loads_
+	"\x8b\x00\x8b\x20\x8b\x00\x8b\x20\xbe\x0f\xb6\x0f\xbf\x0f\xb7\x0f\xbe\x2f\xb6\x0f\xbf\x2f\xb7\x0f\x63\x20\x8b\x00"
+	"\x89\x00\x89\x20\x89\x00\x89\x20\x88\x00\x89\x10\x88\x00\x89\x10\x89\x00"
+# r = the bytes at e + off, as op c loads them
+func m_read c:i32 r:i32 e:i32 off:i64 n:i32
+	e off n address
+	c 1 << (loads_ 0x50 -) + i32.load16_u =c
+	c 13 >>u c 0xfff & r disp mem
+end
+func m_write c:i32 e:i32 v:i32 off:i64 n:i32
+	local r:i32
+	e off n address
+	c 1 << (loads_ 0x50 -) + i32.load16_u =c
+	v i32.load offset=(E_SRC) REG == if v reg =r
+	else
+		RDX =r
+		RDX v load
+	end
+	c 13 >>u
+	c 0xfff & c 0x1000 & 4 << | c 0xff & 0x88 == if:i32 BYTE else 0 end |
+	r disp mem
+end
+# their args are in slots from s on. No value is in a register
+# traps when the rcx bytes at r aren't all in memory
+func inmem r:i32
+	1 LEA RAX r RCX 0 0 rx
+	1 CMPR RAX R14 rr
+	IFA T_MEMORY trap
+end
+func m_copy s:i32
+	local up:i32 end_:i32
+	RSI s three
+	RDI inmem
+	RSI inmem
+	1 ADD RDI R13 rr
+	1 ADD RSI R13 rr
+	# from the end when it starts in what's copied: rdi - rsi < rcx
+	1 MOV RAX RDI rr
+	1 SUB RAX RSI rr
+	1 CMPR RAX RCX rr
+	IFAE hop =up
+	0xfd db	# std
+	1 LEA RDI RDI RCX 0 -1 rx
+	1 LEA RSI RSI RCX 0 -1 rx
+	0xf3 db 0xa4 db	# rep movsb
+	0xfc db	# cld
+	ALWAYS hop =end_
+	up land
+	0xf3 db 0xa4 db
+	end_ land
+end
+func m_fill s:i32
+	RAX s three
+	1 LEA RDX RDI RCX 0 0 rx
+	1 CMPR RDX R14 rr
+	IFA T_MEMORY trap
+	1 ADD RDI R13 rr
+	0xf3 db 0xaa db	# rep stosb
+end
+func three r:i32 s:i32
+	needmem
+	0 MOV RDI RBP s 3 << rm
+	0 MOV r RBP s 3 << 8 + rm
+	0 MOV RCX RBP s 3 << 16 + rm
+end
+# grows memory 0 by e pages. What it had goes in slot s
+func m_grow e:i32 s:i32
+	RAX e load
+	1 MOVTO RAX R15 X_A1 rm
+	1 MOV RAX R12 I_MEMS rm
+	0 MOV RAX RAX 0 rm
+	1 MOVTO RAX R15 X_A0 rm
+	RAX s i64.extend_i32_u movi
+	1 MOVTO RAX R15 X_A2 rm
+	MEMORY away
+end
+func m_size r:i32
+	needmem
+	1 MOV r R14 rr
+	1 SHR r 16 oneb
+end
+
+# Calls. The args are in slots from a on. No value is in a register, but for what callind is given
+
+# one of the module's own, at place p, or at what list gets patched with
+func m_call a:i32 list:i32 p:i32
+	local q:i32
+	RCX 0 seti
+	o 4 - =q
+	CALLN s_push near
+	1 LEA RBP RBP a 3 << rm
+	list p if:i32 p where else 0 end m_go
+	q here
+end
+# a subroutine that has the slots from a on as its frame, & no place. list is where calls to it are kept
+func m_subcall a:i32 list:i32
+	1 ADD RBP a 3 << ri
+	CALLN db
+	list link
+	1 SUB RBP a 3 << ri
+end
+# they go to a
+func m_subpatch l:i32 a:i32
+	l a m_patch
+end
+func m_subenter end
+func m_subret
+	0xc3 db
+end
+# func eax of Core
+func callf a:i32
+	1 LEA RDX RBP a 3 << rm
+	s_callf leave
+end
+func m_callother a:i32 i:i32
+	RAX i getfunc
+	a callf
+end
+# r = the number in Core of func i
+func getfunc r:i32 i:i32
+	1 MOV RAX R12 I_FUNCS rm
+	0 MOV r RAX i 2 << rm
+end
+func m_callind a:i32 e:i32 k:i32 n:i32
+	e k n pickind
+	a callf
+end
+# eax = the func at e in table k, if it's of type n
+func pickind e:i32 k:i32 n:i32
+	RAX e load
+	k intable
+	IFAE T_UNDEFINED trap
+	1 MOV RCX RCX 0 rm
+	0 MOV RAX RCX RAX 2 0 rx
+	0 TEST RAX RAX rr
+	IFE T_UNINIT trap
+	0 DEC RAX one
+	1 LEA RCX RAX RAX 1 0 rx
+	1 MOV RSI R15 X_FUNCS rm
+	0 MOV RCX RSI RCX 2 0 rx
+	n TRAPS (T_SIGNATURE 2 <<) + subtype
+end
+
+# Tables & globals
+
+# rcx = the record of table k. Is eax less than its length?
+func intable k:i32
+	1 MOV RCX R12 I_TABLES rm
+	0 MOV RCX RCX k 2 << rm
+	0 SHL RCX 4 oneb
+	1 ADD RCX R15 X_TABLES rm
+	1 CMPR RAX RCX 8 rm
+end
+# op on r & [rcx + rax * 4]
+func atitem op:i32 r:i32
+	1 MOV RCX RCX 0 rm
+	0 op r RCX RAX 2 0 rx
+end
+func m_tabget r:i32 e:i32 k:i32
+	RAX e load
+	k intable
+	IFAE T_TABLE trap
+	MOV r atitem
+end
+func m_tabset e:i32 v:i32 k:i32
+	RAX e load
+	RDX v load
+	k intable
+	IFAE T_TABLE trap
+	MOVTO RDX atitem
+end
+func m_tabsize r:i32 k:i32
+	k intable
+	0 MOV r RCX 8 rm
+end
+# r = a ref to func i
+func m_func r:i32 i:i32
+	r i getfunc
+	0 ADD r 1 ri
+end
+# global i's address is in rax, but for what this gives
+func global_:i32 i:i32
+	i O_NIMP 12 + count <u i vglob >u |
+	if
+		1 MOV RAX R12 I_GSLOT rm
+		0 MOV RAX RAX i 2 << rm
+		1 MOV RCX R15 X_GSLOTS rm
+		1 LEA RAX RCX RAX 3 0 rx
+		gpart return
+	end
+	1 MOV RAX R12 I_GLOBALS rm
+	i O_NIMP 12 + count - 3 << gpart +
+end
+func m_getglobal r:i32 i:i32
+	1 MOV r RAX i global_ rm
+end
+func m_setglobal e:i32 i:i32
+	local d:i32
+	i global_ =d
+	RDX e load
+	1 MOVTO RDX RAX d rm
+end
+# r had an i64, & now it's an i32. The top half can be anything
+func m_wrap r:i32 end

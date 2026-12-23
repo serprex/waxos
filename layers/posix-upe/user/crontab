@@ -22,19 +22,34 @@ lib=${WAXLIB:-${WAXBIN:+$WAXBIN/../lib}}
 lib=${lib:-/lib}
 dir=${WAXBIN:+$WAXBIN/..}/var/spool/cron
 tab=$dir/root
-new=${TMPDIR:-/tmp}/crontab.$$
-trap 'rm -f "$new"' EXIT
+tmp=
+trap '[ -z "$tmp" ] || rm -rf "$tmp"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
+# sets new to a file in a new dir. mkdir fails when the name is taken, so no two crontabs get the same one
+mktmp() {
+	n=0 bad=0
+	until d=${TMPDIR:-/tmp}/crontab.$n; mkdir -m 700 "$d" 2>/dev/null; do
+		# it can be that the one there was just removed, so this tries a few more
+		[ -e "$d" ] || bad=$((bad + 1))
+		[ $bad -lt 5 ] || say "can't make a dir in ${TMPDIR:-/tmp}"
+		n=$((n + 1))
+	done
+	tmp=$d new=$d/crontab
+}
 case $how in
 l) [ -f "$tab" ] || say 'there is none'; cat "$tab"; exit ;;
 r) [ -f "$tab" ] || say 'there is none'; rm "$tab"; exit ;;
 e)
+	mktmp
 	: >"$new"
 	[ ! -f "$tab" ] || cat "$tab" >"$new" || exit 1
 	${EDITOR:-vi} "$new" || say 'the editor failed, so nothing changed'
 	;;
-*) cat -- "${1:--}" >"$new" || exit 1 ;;
+*)
+	mktmp
+	cat -- "${1:--}" >"$new" || exit 1
+	;;
 esac
 awk -v check="$new" -f "$lib/cron.awk" || say 'nothing changed'
 mkdir -p "$dir" && cat "$new" >"$tab" || exit 1

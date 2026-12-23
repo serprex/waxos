@@ -3,7 +3,7 @@
 const HMAX 65536
 reserve HTEXT HMAX
 reserve HBUF 4096
-reserve HNAME 64
+reserve HNAME 4096
 global hend:i32
 global hn:i32
 global hfirst:i32 = 1 end
@@ -16,7 +16,10 @@ data v_home "HOME\0"
 data v_fcedit "FCEDIT\0"
 data h_name "/.sh_history\0"
 data h_ed "ed\0"
-data h_tmp "/tmp/fc.\0"
+data v_tmpdir "TMPDIR\0"
+data h_dir "/tmp\0"
+data h_tmp "/fc.\0"
+data h_dot ".\0"
 data m_nohist "no such command in the history\0"
 data m_norun "can't use its file\0"
 
@@ -71,11 +74,55 @@ func hfile:i32
 	HBUF
 end
 
-# opens path p: to read, or with w to add to, or with w 2 to write anew. -1 when it can't
+# opens path p: to read, or with w to add to. -1 when it can't
 func hopen:i32 p:i32 w:i32
-	CWD 1 p p strlen w if:i32 w 2 == if:i32 9 else 1 end else 0 end
-	w if:i64 i64.const 64 else i64.const 2 end i64.const 0 w 1 == 8 path_open if -1 return end
+	CWD 1 p p strlen w
+	w if:i64 i64.const 64 else i64.const 2 end i64.const 0 w 8 path_open if -1 return end
 	8 i32.load
+end
+
+# adds text p to HNAME
+func nameadd p:i32 HNAME HNAME strlen + p p strlen 1 + memory.copy end
+
+# makes a new file for fc in $TMPDIR or /tmp, & puts its name in HNAME. Its fd, or -1.
+# Another waxhost can have the same pid, so the names have a number too
+func htmp:i32
+	local d:i32 i:i32 e:i32
+	v_tmpdir getv =d
+	d if d i32.load8_u ! d strlen 4000 >u | if 0 =d end end
+	loop $l
+		HNAME 0 i32.store8
+		d if:i32 d else h_dir end nameadd
+		h_tmp nameadd
+		getpid numtext nameadd
+		h_dot nameadd
+		i numtext nameadd
+		# 5 is to make it, & fail if it's there
+		CWD 0 HNAME HNAME strlen 5 i64.const 64 i64.const 0 0 8 path_open =e
+		inc i
+		# 20 is EEXIST
+		e 20 == br_if $l
+	end
+	e if:i32 -1 else 8 i32.load end
+end
+
+# pushes text p in quotes, for the shell
+func pushq p:i32
+	sp '\'' i32.store8
+	inc sp
+	while p i32.load8_u do
+		p i32.load8_u '\'' == if
+			# '\'' is a ' in quotes
+			sp 0x27275c27 i32.store
+			sp 4 + =sp
+		else
+			sp p i32.load8_u i32.store8
+			inc sp
+		end
+		inc p
+	end
+	sp '\'' i32.store16
+	sp 2 + =sp
 end
 
 # reads fd to the stack, a 0 after it. Gives its length
@@ -325,10 +372,7 @@ func dofc:i32
 	f t >s if:i32 -1 else 1 end =d
 	out =fd
 	l ! if
-		HNAME h_tmp h_tmp strlen 1 + memory.copy
-		getpid numtext =p
-		HNAME h_tmp strlen + p p strlen 1 + memory.copy
-		HNAME 2 hopen :=fd
+		htmp :=fd
 		-1 == if HNAME m_norun badarg return end
 	end
 	loop $l
@@ -343,7 +387,7 @@ func dofc:i32
 	sp =s0
 	ed spush drop
 	sp 1 - ' ' i32.store8
-	HNAME spush drop
+	HNAME pushq
 	s0 s0 strlen 1 subrun
 	s0 =sp
 	status =st

@@ -25,3 +25,9 @@ rm -f hist
 ok 0 '1\n2\n3\n1\tfor i in 1 2 3\n\tdo echo $i\n\tdone\n' sh fct 'for i in 1 2 3' 'do echo $i' 'done' 'fc -l'
 rm -f hist
 bad 2 '' sh -c 'fc -l -z'
+# its file is a new one in TMPDIR, whatever the dir's name & what's there already, & is gone after
+mkdir "f'c d"
+for p in 1 2 3 4 5 6 7 8 9; do echo old >"f'c d/fc.$p.0"; done
+ok 0 'x\necho y\ny\n' sh -c "TMPDIR=\"f'c d\" sh fct 'echo x' 'fc -e ./fced'"
+ok 0 'old\n9\n' sh -c "cat \"f'c d\"/* | uniq; ls \"f'c d\" | wc -l | tr -d ' '"
+rm -f hist

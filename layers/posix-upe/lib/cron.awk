@@ -2,6 +2,8 @@
 #   tab     the crontab. This ends once it's gone
 #   check   a crontab: says what's wrong with it, & exits 1 if something is
 #   list    with tab, only writes what it would run at this time, given as minute hour day month weekday
+@include "tmpdir.awk"
+
 BEGIN {
 	split("0 0 1 1 0", LOW, " ")
 	split("59 23 31 12 6", HIGH, " ")
@@ -103,7 +105,7 @@ function clock(m,   d, y, len, k) {
 function leap(y) { return y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) }
 
 # runs command c, & mails what it writes
-function start(c,   i, s, in_, first, out, env) {
+function start(c,   i, s, in_, first, dir, out, env) {
 	# the first % that isn't \% starts its stdin
 	first = c
 	in_ = ""
@@ -118,11 +120,13 @@ function start(c,   i, s, in_, first, out, env) {
 		if (substr(in_, i, 2) == "\\%") { s = s "%"; i++ }
 		else s = s (substr(in_, i, 1) == "%" ? "\n" : substr(in_, i, 1))
 	}
-	out = (ENVIRON["TMPDIR"] != "" ? ENVIRON["TMPDIR"] : "/tmp") "/cron." was "." ++runs
+	# with nowhere to keep what it writes, it still runs
+	dir = tmpdir("cron")
+	out = dir != "" ? dir "/out" : "/dev/null"
 	env = "env -i HOME=" q(ENVIRON["HOME"] != "" ? ENVIRON["HOME"] : "/") " LOGNAME=root PATH=/bin SHELL=/bin/sh"
 	# mailx looks at these
 	split("MAIL TMPDIR WAXBIN WAXLIB", W, " ")
 	for (i = 1; i <= 4; i++) if (ENVIRON[W[i]] != "") env = env " " W[i] "=" q(ENVIRON[W[i]])
 	system("{ cd; printf %s " q(s) " | " env " sh -c " q(first) " >" q(out) " 2>&1; [ ! -s " q(out) " ] || " \
-		env " MAILRC=/dev/null mailx -n -s " q("cron: " first) " root <" q(out) "; rm -f " q(out) "; } &")
+		env " MAILRC=/dev/null mailx -n -s " q("cron: " first) " root <" q(out) (dir != "" ? "; rm -rf " q(dir) : "") "; } &")
 }

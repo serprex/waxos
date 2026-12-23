@@ -54,6 +54,16 @@ fn waxos() -> bool {
 	})
 }
 
+// The time in ns: clock 0 is since 1970, the others since the first call
+pub fn clock(id: i32) -> u64 {
+	if id == 0 {
+		std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64)
+	} else {
+		static START: OnceLock<std::time::Instant> = OnceLock::new();
+		START.get_or_init(std::time::Instant::now).elapsed().as_nanos() as u64
+	}
+}
+
 // Counts changes to pipes & commands that ended, so poll & wait can sleep until there's one
 static CHANGES: AtomicU64 = AtomicU64::new(0);
 static WATCHERS: AtomicUsize = AtomicUsize::new(0);
@@ -1195,7 +1205,7 @@ pub fn timer(p: &Proc, id: i32, sig: i32, at: i64, every: u64) -> std::io::Resul
 	}
 	drop(on);
 	let mut t = TIMERS.0.lock().unwrap();
-	let now = crate::wasi::clock(1);
+	let now = clock(1);
 	let old = t.get(&(p.pid, id)).map_or([0; 2], |t| [t.at.saturating_sub(now).max(1), t.every]);
 	if at == 0 {
 		t.remove(&(p.pid, id));
@@ -1212,7 +1222,7 @@ pub fn timer(p: &Proc, id: i32, sig: i32, at: i64, every: u64) -> std::io::Resul
 fn timers() {
 	let mut t = TIMERS.0.lock().unwrap();
 	loop {
-		let now = crate::wasi::clock(1);
+		let now = clock(1);
 		let Some((&(pid, id), next)) = t.iter_mut().min_by_key(|(_, t)| t.at) else {
 			t = TIMERS.1.wait(t).unwrap();
 			continue;

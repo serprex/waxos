@@ -1,0 +1,636 @@
+# What ARM64 & RISC-V do the same way. arm.wa & riscv.wa have what's under it: which registers, & funcs for an instruction or a few.
+#
+# T0 to T5 are for one op, & FAR for a number too large for an instruction, inside those funcs. ZERO is a register that's always 0.
+# CTX is the context, INST the instance's record, FP the frame. MB & ML are memory's address & length, when memok.
+#
+# An op gets its values as they are on the stack in jit.wa: in a register, a slot or as a constant. r is the register for its result.
+# It may be the first value's own, but never another's.
+
+# The context's fields, & an instance's
+const X_CODE 0
+const X_STACK 8
+const X_END 16
+const X_FEND 24
+const X_FTOP 32
+const X_FUNCS 48
+const X_GSLOTS 56
+const X_INSTS 64
+const X_TICKS 72
+const X_SEEN 80
+const X_TABLES 88
+const X_PLACE 104
+const X_FRAME 108
+const X_INST 112
+const X_A0 120
+const X_A1 128
+const X_A2 136
+const I_MEM 8
+const I_LEN 16
+const I_TYPES 24
+const I_FUNCS 32
+const I_TABLES 40
+const I_MEMS 48
+const I_GSLOT 56
+const I_GLOBALS 72
+
+# Conditions, as p_k has them
+enum { EQ NE LT_S LT_U GT_S GT_U LE_S LE_U GE_S GE_U }
+
+# Reasons to leave, after those of jit.wa
+const CALL 7
+const HELP 8
+
+global entry:i32	# where this func starts
+global size:i32	# where its code has the frame's size
+# lists of jumps to what comes after the func's code
+reserve TRAPS (NTRAPS 4 *)
+reserve stacks 8
+reserve ticks 8
+
+# Jumps. Each takes GO bytes, near or far
+
+func m_go list:i32 a:i32
+	a
+	if o a 0 jumpat
+	else
+		o list i32.load i32.store
+		dead ! if list o i32.store end
+	end
+	o GO + =o
+end
+# has all jumps in list l go to a
+func m_patch l:i32 a:i32
+	local next:i32
+	while l do
+		l i32.load =next
+		l a 0 jumpat
+		next =l
+	end
+end
+# jumps to, or calls, code at s
+func stub s:i32 calls:i32
+	o s calls jumpat
+	o GO + =o
+end
+# traps when c is so for registers a & b
+func traps c:i32 a:i32 b:i32 k:i32
+	c a b TRAPS k 2 << + 0 branch
+end
+func m_trap k:i32
+	TRAPS k 2 << + 0 m_go
+end
+
+# Places
+
+# leaves by a stub, & goes on after
+func leave s:i32
+	T1 o (GO 12 +) + place mov32
+	s 0 stub
+	me dd
+	0 =memok
+end
+func away why:i32
+	T0 why mov32
+	s_out leave
+end
+func outof why:i32
+	T0 why mov32
+	T1 entry place mov32
+	s_out 0 stub
+end
+# has the runtime do op k, see gc.wa. The place it leaves at is where to do it again, & X_A2 has the one to go on at
+func m_help k:i32 a:i32 x:i32 y:i32
+	local from:i32
+	0 o GO + 4 + m_go
+	me dd
+	o =from
+	1 T0 k i64.extend_i32_u a i64.extend_i32_u i64.const 32 i64.shl i64.or movi
+	1 T0 CTX X_A0 st
+	1 T0 x i64.extend_i32_u y i64.extend_i32_u i64.const 32 i64.shl i64.or movi
+	1 T0 CTX X_A1 st
+	# 3 mov32, a store, the jump & the scope are before it
+	T0 o (GO 32 +) + place mov32
+	0 T0 CTX X_A2 st
+	T0 HELP mov32
+	T1 from place mov32
+	s_out 0 stub
+	me dd
+	0 =memok
+end
+# compares the tick counter with what we saw last
+func m_tick
+	1 T0 CTX X_TICKS ld
+	1 T0 T0 0 ld
+	1 T1 CTX X_SEEN ld
+	NE T0 T1 ticks 0 branch
+end
+
+# nothing to get ready
+func m_init
+end
+
+# What all modules' code starts with. Where each part is:
+global s_out:i32
+global s_push:i32
+global s_ret:i32
+global s_callf:i32
+global s_copy:i32
+global s_fill:i32
+
+# d = the frame at n, as slots from the stack's start
+func inslots d:i32 n:i32
+	1 T4 CTX X_STACK ld
+	d n T4 sub
+	d d 3 shri
+end
+# FP = the frame at slot r
+func setframe r:i32
+	1 T4 CTX X_STACK ld
+	FP T4 r 3 index
+end
+# INST = the record of instance r
+func setinst r:i32
+	1 T4 CTX X_INSTS ld
+	INST T4 r 7 index
+end
+# jumps when the place in T0 has no top bit, so it isn't compiled
+func unready:i32
+	T4 T0 31 shri
+	EQ T4 ZERO hop
+end
+# jumps to the place in T0, less its top bit
+func goplace
+	T0 ZERO T0 33 index
+	T0 T0 33 shri
+	1 T4 CTX X_CODE ld
+	T4 T4 T0 0 index
+	T4 jumpr
+end
+# called by the runtime, with the context in T0. Saves what C's funcs keep & goes to the context's place
+func enter_
+	save
+	1 CTX T0 mov
+	T0 CTX X_FRAME ldu
+	T0 setframe
+	T0 CTX X_INST ldu
+	T0 setinst
+	T0 CTX X_PLACE ldu
+	goplace
+end
+# back to who called enter, with the reason in T0 & the place in T1
+func out_
+	o =s_out
+	0 T1 CTX X_PLACE st
+	T2 FP inslots
+	0 T2 CTX X_FRAME st
+	0 T2 INST 0 ld
+	0 T2 CTX X_INST st
+	restore
+	ret
+end
+# a new frame in the list, with the place in T1. Keeps T0, T3 & T5
+func push_
+	o =s_push
+	1 T2 CTX X_FTOP ld
+	0 T1 T2 0 st
+	T4 FP inslots
+	0 T4 T2 4 st
+	0 T4 INST 0 ld
+	0 T4 T2 8 st
+	T2 T2 12 adds
+	1 T2 CTX X_FTOP st
+	ret
+end
+# takes the last frame off & goes on there, or leaves when it's not compiled
+func ret_
+	local no:i32
+	o =s_ret
+	1 T3 CTX X_FTOP ld
+	T3 T3 -12 adds
+	T0 T3 0 ldu
+	unready =no
+	1 T3 CTX X_FTOP st
+	T1 T3 4 ldu
+	T1 setframe
+	T1 T3 8 ldu
+	T1 setinst
+	goplace
+	no land
+	1 T1 T0 mov
+	T0 RETURN mov32
+	s_out 0 stub
+end
+# calls func T0 of Core, with the args at T3 & the place after in T1. Leaves when it's the host's or not compiled
+func callf_
+	local host:i32 no:i32
+	o =s_callf
+	# a func is 3 u32: type, instance, place
+	1 T5 CTX X_FUNCS ld
+	T5 T5 T0 3 index
+	T5 T5 T0 2 index
+	T0 T5 8 ldu
+	# the host's has instance 0xffffffff
+	T4 T5 4 ldu
+	T4 T4 1 adds
+	T4 T4 32 shri
+	NE T4 ZERO hop =host
+	s_push 1 stub
+	1 FP T3 mov
+	T2 T5 4 ldu
+	T2 setinst
+	unready =no
+	goplace
+	host land
+	1 T0 CTX X_A0 st
+	T3 T3 inslots
+	1 T3 CTX X_A1 st
+	T0 HOST mov32
+	s_out 0 stub
+	no land
+	1 T1 T0 mov
+	T0 CALL mov32
+	s_out 0 stub
+end
+func step n:i32
+	T0 T0 n adds
+	T1 T1 n adds
+end
+# copies T2 bytes from T1 to T0, up from there or down
+func copy down:i32
+	local at_:i32 end_:i32
+	T3 16 mov32
+	o =at_
+	LT_U T2 T3 hop =end_
+	down if -16 step end
+	1 T4 T1 0 ld
+	1 T5 T1 8 ld
+	1 T4 T0 0 st
+	1 T5 T0 8 st
+	down ! if 16 step end
+	T2 T2 -16 adds
+	0 at_ m_go
+	end_ land
+	o =at_
+	EQ T2 ZERO hop =end_
+	down if -1 step end
+	0x2d T4 T1 0 access_	# i32.load8_u
+	0x3a T4 T0 0 access_	# i32.store8
+	down ! if 1 step end
+	T2 T2 -1 adds
+	0 at_ m_go
+	end_ land
+	ret
+end
+func copy_
+	local down:i32
+	o =s_copy
+	# from the end when it starts in what's copied
+	T3 T0 T1 sub
+	LT_U T3 T2 hop =down
+	0 copy
+	down land
+	T0 T0 T2 0 index
+	T1 T1 T2 0 index
+	1 copy
+end
+# fills T2 bytes at T0 with the low byte of T1
+func fill_
+	local at_:i32 end_:i32
+	o =s_fill
+	# has that byte 8 times
+	T1 ZERO T1 56 index
+	T1 T1 56 shri
+	T1 T1 T1 8 index
+	T1 T1 T1 16 index
+	T1 T1 T1 32 index
+	T3 16 mov32
+	o =at_
+	LT_U T2 T3 hop =end_
+	1 T1 T0 0 st
+	1 T1 T0 8 st
+	T0 T0 16 adds
+	T2 T2 -16 adds
+	0 at_ m_go
+	end_ land
+	o =at_
+	EQ T2 ZERO hop =end_
+	0x3a T1 T0 0 access_
+	T0 T0 1 adds
+	T2 T2 -1 adds
+	0 at_ m_go
+	end_ land
+	ret
+end
+func stubs
+	o 4096 + needs
+	enter_ out_ push_ ret_ callf_ copy_ fill_
+end
+# a func's start, with np params. Gives its place
+func m_enter:i32 np:i32
+	local n:i32
+	ticks 0 i32.store
+	stacks 0 i32.store
+	TRAPS 0 (NTRAPS 4 *) memory.fill
+	me dd
+	o =entry
+	# is there room for its frame, & for the frame of who it calls?
+	o =size
+	T0 0 mov32
+	T0 FP T0 3 index
+	1 T1 CTX X_END ld
+	GT_U T0 T1 stacks 0 branch
+	1 T0 CTX X_FTOP ld
+	1 T1 CTX X_FEND ld
+	GE_U T0 T1 stacks 0 branch
+	nlocs np - =n
+	n 8 >u
+	if
+		T0 FP np 3 << adds
+		T1 n mov32
+		o =n
+		1 ZERO T0 0 st
+		T0 T0 8 adds
+		T1 T1 -1 adds
+		NE T1 ZERO 0 n branch
+	else
+		while np nlocs <u do
+			ZERO np m_store
+			np 1 + =np
+		end
+	end
+	m_tick
+	entry place
+end
+# after its last op: its frame's size is known, & what's done less often goes here
+func m_leave
+	local n:i32 k:i32
+	o =n
+	size =o
+	T0 most mov32
+	n =o
+	stacks i32.load o m_patch
+	STACK outof
+	ticks i32.load =n
+	while n do
+		n i32.load =k
+		o 64 + needs
+		n o 0 jumpat
+		TICK away
+		0 n GO + m_go
+		k =n
+	end
+	0 =k
+	while k NTRAPS <u do
+		TRAPS k 2 << + i32.load :=n
+		if n o m_patch k 8 << TRAP | outof end
+		k 1 + =k
+	end
+end
+
+# Values
+
+# r = e
+func load r:i32 e:i32
+	local w:i32 s:i32
+	e i32.load16_u wide =w
+	e i32.load offset=(E_SRC) =s
+	s CON == if w r e i64.load offset=(E_VAL) movi return end
+	s REG == if e reg r != if w r e reg mov end return end
+	w r FP s LOC == if:i32 e reg else e slot end 3 << ld
+end
+# the register e is in, or r with e put there
+func inreg:i32 e:i32 r:i32
+	e i32.load offset=(E_SRC) REG == if e reg return end
+	r e load
+	r
+end
+# the same, but a constant 0 is in ZERO
+func orzero:i32 e:i32 r:i32
+	e i32.load offset=(E_SRC) CON == if e con i64.eqz if ZERO return end end
+	e r inreg
+end
+func m_store r:i32 s:i32
+	1 r FP s 3 << st
+end
+# puts e in slot s
+func m_put e:i32 s:i32
+	e T0 orzero s m_store
+end
+# where to go to return
+func m_return:i32
+	s_ret
+end
+
+# The other ops, m_num. The first value is in T0 or float register 0, the second in T1 or 1, & the result in T0 or 0
+
+func input e:i32 n:i32
+	local w:i32 s:i32
+	e i32.load16_u =s
+	s F32 == s F64 == | ! if T0 n + e load return end
+	s wide =w
+	e i32.load offset=(E_SRC) =s
+	s SLOT == s LOC == |
+	if w n FP s LOC == if:i32 e reg else e slot end 3 << ldf
+	else w n e T0 orzero tofloat end
+end
+# op k, r = x k y. y is 0 when there's one value
+func m_num k:i32 r:i32 x:i32 y:i32
+	local t:i32
+	x 0 input
+	y if y 1 input end
+	x i32.load16_u =t
+	# whether it's one of i64's, or f64's. For int to float it's what it gives
+	k t I64 == t F64 == k 0xb7 >=u k 0xba <=u & | op_
+	k 0x8b >=u k 0xa6 <=u & k 0xb2 >=u k 0xbb <=u & |
+	if k 0xb7 >=u k 0x99 >=u k 0xa6 <=u & | r 0 fromfloat
+	else 1 r T0 mov end
+end
+
+# Memory
+
+func needmem
+	memok if return end
+	1 MB INST I_MEM ld
+	1 ML INST I_LEN ld
+	dead ! =memok
+end
+# T0 = the address right after the n bytes at e + off
+func address e:i32 off:i64 n:i32
+	needmem
+	T0 e T0 inreg off n i64.extend_i32_u i64.add zadd
+	GT_U T0 ML T_MEMORY traps
+	T0 T0 MB 0 index
+end
+# r = the bytes at e + off, as op c loads them
+func m_read c:i32 r:i32 e:i32 off:i64 n:i32
+	e off n address
+	c r T0 0 n - access_
+end
+func m_write c:i32 e:i32 v:i32 off:i64 n:i32
+	e off n address
+	c v T2 orzero T0 0 n - access_
+end
+# their args are in slots from s on. No value is in a register
+func m_copy s:i32
+	s three
+	T3 T1 T2 0 index
+	GT_U T3 ML T_MEMORY traps
+	T1 T1 MB 0 index
+	s_copy 1 stub
+end
+func m_fill s:i32
+	s three
+	s_fill 1 stub
+end
+# all 3 in T0 to T2. The first is where to write, so it's made an address
+func three s:i32
+	needmem
+	T0 FP s 3 << ldu
+	T1 FP s 3 << 8 + ldu
+	T2 FP s 3 << 16 + ldu
+	T3 T0 T2 0 index
+	GT_U T3 ML T_MEMORY traps
+	T0 T0 MB 0 index
+end
+# grows memory 0 by e pages. What it had goes in slot s
+func m_grow e:i32 s:i32
+	T0 e T0 inreg i64.const 0 zadd
+	1 T0 CTX X_A1 st
+	1 T0 INST I_MEMS ld
+	T0 T0 0 ldu
+	1 T0 CTX X_A0 st
+	T0 s mov32
+	1 T0 CTX X_A2 st
+	MEMORY away
+end
+func m_size r:i32
+	needmem
+	r ML 16 shri
+end
+
+# Calls. The args are in slots from a on. No value is in a register, but for what callind is given
+
+# one of the module's own, at place p, or at what list gets patched with
+func m_call a:i32 list:i32 p:i32
+	T3 FP a 3 << adds
+	T1 o (GO 2 * 16 +) + place mov32
+	s_push 1 stub
+	1 FP T3 mov
+	list p if:i32 p where else 0 end m_go
+	me dd
+	0 =memok
+end
+# a subroutine that has the slots from a on as its frame, & no place. list is where calls to it are kept
+func m_subcall a:i32 list:i32
+	FP FP a 3 << adds
+	o list i32.load i32.store
+	dead ! if list o i32.store end
+	o GO + =o
+	FP FP 0 a 3 << - adds
+end
+# they go to a
+func m_subpatch l:i32 a:i32
+	local next:i32
+	while l do
+		l i32.load =next
+		l a 1 jumpat
+		next =l
+	end
+end
+# its slot 6 has where to go back to, as some ops call a stub
+func m_subenter
+	1 LINK FP 48 st
+end
+func m_subret
+	1 LINK FP 48 ld
+	ret
+end
+# func T0 of Core
+func callf a:i32
+	T3 FP a 3 << adds
+	s_callf leave
+end
+func m_callother a:i32 i:i32
+	T0 i getfunc
+	a callf
+end
+# r = the number in Core of func i
+func getfunc r:i32 i:i32
+	1 T1 INST I_FUNCS ld
+	r T1 i 2 << ldu
+end
+# the func at e in table k, if it's of type n
+func m_callind a:i32 e:i32 k:i32 n:i32
+	e k T_UNDEFINED atitem
+	T0 T1 0 ldu
+	EQ T0 ZERO T_UNINIT traps
+	T0 T0 -1 adds
+	1 T1 INST I_TYPES ld
+	T1 T1 n 2 << ldu
+	# 12 bytes for each func
+	1 T2 CTX X_FUNCS ld
+	T2 T2 T0 3 index
+	T2 T2 T0 2 index
+	T2 T2 0 ldu
+	NE T1 T2 T_SIGNATURE traps
+	a callf
+end
+
+# Tables & globals
+
+# T1 = the record of table k, T2 = its length
+func intable k:i32
+	1 T1 INST I_TABLES ld
+	T1 T1 k 2 << ldu
+	1 T2 CTX X_TABLES ld
+	T1 T2 T1 4 index
+	1 T2 T1 8 ld
+end
+# T1 = the address of item e in table k. Else it's trap t
+func atitem e:i32 k:i32 t:i32
+	k intable
+	T0 e T0 inreg i64.const 0 zadd
+	GE_U T0 T2 t traps
+	1 T1 T1 0 ld
+	T1 T1 T0 2 index
+end
+func m_tabget r:i32 e:i32 k:i32
+	e k T_TABLE atitem
+	r T1 0 ldu
+end
+func m_tabset e:i32 v:i32 k:i32
+	e k T_TABLE atitem
+	0 v T3 orzero T1 0 st
+end
+func m_tabsize r:i32 k:i32
+	k intable
+	1 r T2 mov
+end
+# r = a ref to func i
+func m_func r:i32 i:i32
+	r i getfunc
+	r r 1 adds
+end
+# global i's address is in T1, but for what this gives
+func global_:i32 i:i32
+	i O_NIMP 12 + count <u i vglob >u |
+	if
+		1 T1 INST I_GSLOT ld
+		T1 T1 i 2 << ldu
+		1 T2 CTX X_GSLOTS ld
+		T1 T2 T1 3 index
+		gpart return
+	end
+	1 T1 INST I_GLOBALS ld
+	i O_NIMP 12 + count - 3 << gpart +
+end
+func m_getglobal r:i32 i:i32
+	local d:i32
+	i global_ =d
+	O_GLOBALS i 12 item i32.load wide r T1 d ld
+end
+func m_setglobal e:i32 i:i32
+	local d:i32
+	i global_ =d
+	1 e T0 orzero T1 d st
+end

@@ -55,7 +55,7 @@ printf '%%{\nint yylex(void);\nvoid yyerror(const char *);\nstatic int help(int 
 ok 0 'main: int(), <g.y 10>\nyyparse: int(), <y.tab.c>\nhelp: int(), <g.y 4>\n' sh -c 'cflow g.y | sed "s/^[0-9]* *//; s/y.tab.c [0-9]*/y.tab.c/" | grep -E "^(main|yyparse|help)"'
 printf '%%%%\na\t{ found(); }\n%%%%\nint found(void) { return 1; }\n' >l.l
 ok 0 'found: int(), <l.l 4>\n' sh -c 'cflow l.l | sed "s/^[0-9]* *//" | grep found'
-ok 0 '' sh -c 'ls -d /tmp/cflow* 2>/dev/null; :'
+ok 0 '' sh -c 'mkdir "t d"; TMPDIR="t d" cflow g.y l.l >/dev/null; ls "t d"'
 bad 2 '' cflow
 bad 2 '' cflow -i q file.c
 bad 1 '' cflow nosuch.c

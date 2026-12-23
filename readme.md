@@ -1,5 +1,5 @@
 It boots by PVH, fills a file system in memory from the initrd, & runs `/waxhost` in ring 0.
-waxhost is a static Linux program with wasmtime; the kernel answers its syscalls, so the same binary runs on Linux & in waxos.
+waxhost is a static Linux program with our own wasm interpreter; the kernel answers its syscalls, so the same binary runs on Linux & in waxos.
 
 POSIX layer's tools are WASI programs, written in [wawk](layers/wawk) (awk) or [`.wa`](boot/readme.md), a macro assembly language for wasm.
 
@@ -67,7 +67,9 @@ node web/node.js target/web/posix/site/posix.tar.gz sh /test/run.sh     the test
 ## Layout
 
 - `kernel/` kernel, `x86_64-unknown-none`, built by `run.sh`
-- `host/` waxhost: wasmtime, WASI shims, & syscall server
+- `interp/` the wasm interpreter. `sh interp/test.sh DIR` runs the wasm spec's tests on it
+- `jit/` the compiler to machine code, in `.wa`. Not used by waxos yet. `sh jit/test.sh WAXHOST DIR` tests it on Linux
+- `host/` waxhost: WASI shims, processes & syscalls. It runs wasm with `interp/`, or on Linux with wasmtime when `WAXENGINE=wasmtime`, to compare them. With `WAXJIT=FILE` it compiles the programs that can be, `FILE` being what `wa jit/jit-x86.wa FILE` makes
 - `luwa/`, `lua/` submodules
 - `boot/` gets to `wa` & wawk from nothing
 - `layers/` what goes in the image

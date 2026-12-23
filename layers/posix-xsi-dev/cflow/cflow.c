@@ -30,7 +30,7 @@ static int maxdepth = 0x7fffffff, nline;
 // the file being read
 static char *cur;
 // where yacc's & lex's output is
-static char tmp[] = "/tmp/cflowXXXXXX";
+static char *tmp = "";
 static bool hastmp;
 
 static void cleanup(void) {
@@ -313,14 +313,18 @@ int main(int argc, char **argv) {
 			fclose(f);
 		} else if (ends(cur, ".y") || ends(cur, ".l")) {
 			bool y = ends(cur, ".y");
-			if (!hastmp && !mkdtemp(tmp)) fail(tmp, strerror(errno));
+			if (!hastmp) {
+				char *d = getenv("TMPDIR");
+				tmp = fmt("%s/cflowXXXXXX", d && *d ? d : "/tmp");
+				if (!mkdtemp(tmp)) fail(tmp, strerror(errno));
+			}
 			hastmp = true;
 			char *made = fmt("%s/%s", tmp, y ? "y.tab.c" : "lex.yy.c");
 			char *sl = strrchr(cur, '/');
 			// includes are looked for where the file is
 			char *dir = sl ? fmt("%.*s", (int)(sl - cur) + 1, cur) : ".";
 			fflush(stdout);
-			if (system(y ? fmt("yacc -b %s/y %s", tmp, quote(cur)) : fmt("lex -t %s >%s", quote(cur), made))) return 1;
+			if (system(y ? fmt("yacc -b %s/y %s", quote(tmp), quote(cur)) : fmt("lex -t %s >%s", quote(cur), quote(made)))) return 1;
 			preprocess(fmt("%s -I %s", opts, quote(dir)), made);
 		} else if (ends(cur, ".s")) fail(cur, "there's no assembler for this");
 		else readobject(cur);

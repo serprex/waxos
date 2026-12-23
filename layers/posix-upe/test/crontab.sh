@@ -16,3 +16,9 @@ at '15 3 7 1 5' 'week\n'
 at '15 3 7 1 6' ''
 at '30 13 5 2 0' 'feb\necho  a%%b\n'
 at '30 13 5 3 0' ''
+# its files are in a new dir in TMPDIR, whatever is there already, & are gone after
+mkdir "c't d" "c't d/crontab.0"
+echo old >"c't d/crontab.0/crontab"
+printf '* * * * *\n' | bad 1 '' env TMPDIR="c't d" crontab
+ok 0 'crontab.0\nold\n' sh -c "ls \"c't d\"; cat \"c't d/crontab.0/crontab\""
+printf '* * * * * x\n' | bad 1 '' env TMPDIR=nosuchdir crontab
