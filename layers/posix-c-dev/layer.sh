@@ -3,7 +3,7 @@ needs=posix-sw-dev
 init='sh -i'
 # c17 is built with no C compiler: c.awk makes a first one, which makes the real one. That has to give itself again
 build() {
-	d=$PWD/layers/posix-c-dev b=$PWD/boot
+	d=$PWD/layers/posix-c-dev
 	t=$out/c17
 	rm -rf "$t"
 	mkdir -p "$t/bin" "$t/o" "$root/usr/lib" "$root/test"
@@ -12,25 +12,23 @@ build() {
 	x() { WAXBIN="$t/bin" "$host" "$@"; }
 	same() { cmp "$1" "$2" || { echo "posix-c-dev: $3" >&2; exit 1; }; }
 
-	# w0, from what's in git
-	cp $b/hex.wasm "$t/bin/hex"
-	x hex <$b/h1.hex >"$t/bin/h1"
-	x h1 <$b/w0.h1 >"$t/bin/w0"
-
 	# the linker, for c17 & as a tool to make the first c17, & libc's .wa files
 	mkdir "$t/wa"
 	set -- $d/ld/ld.wa "$t/bin/ld" $d/c17/link.wa "$t/link.o"
 	for f in $d/libc/*.wa; do n=${f##*/}; set -- "$@" "$f" "$t/wa/$n.o"; done
 	while [ $# -gt 0 ]; do wa "$1" "$2"; shift 2; done & wa=$!
 
-	# c makes yacc & lex, which make c17's parser & scanner. All three run at once, as does w0 on what they give
-	# c.awk has no setjmp, for regex.c
+	# c makes yacc & lex, which make c17's parser & scanner. All three run at once
+	# c OUT FILE.c ..   c.awk has no setjmp, for regex.c
 	c() {
+		o=$1
+		shift
 		for f in $d/libc/*.c; do case $f in */regex.c) ;; *) set -- "$@" "$f" ;; esac; done
-		awk -f $d/c17/c.awk $d/root/usr/include "$@" | x w0
+		awk -f $d/c17/c.awk $d/root/usr/include "$@" >"$o.wa"
+		wa "$o.wa" "$o"
 	}
-	c $d/yacc/yacc.c >"$t/bin/yacc" & y=$!
-	c $d/lex/lex.c >"$t/bin/lex"
+	c "$t/bin/yacc" $d/yacc/yacc.c & y=$!
+	c "$t/bin/lex" $d/lex/lex.c
 	wait $y
 	# c17's source, with what yacc & lex write
 	gen() {
@@ -39,7 +37,7 @@ build() {
 		(cd "$1" && x yacc -d c.y && x lex c.l)
 	}
 	gen "$t/src"
-	c "$t"/src/*.c >"$t/c17a.o"
+	c "$t/c17a.o" "$t"/src/*.c
 	wait $wa
 	x ld "$t/c17a.o" "$t/link.o" "$t"/wa/*.o >"$t/bin/c17a"
 

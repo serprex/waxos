@@ -2,32 +2,32 @@
 # Each is opened when first named & kept open by its name until close or the end.
 # Commands run beside us, on a pipe
 
-global strs mut ?strms
-global nstrs mut i32
+global strs:?strms
+global nstrs:i32
 
-func isout k:i32 -> i32 oneof k { F_OUT F_APP F_POUT } end
+func isout:i32 k:i32 oneof k { F_OUT F_APP F_POUT } end
 
 # index of the open stream named s, -1 if none. out is 1 for output only, 0 for input only, -1 for either
-func findstrm s:&bytes out:i32 -> i32
+func findstrm:i32 s:&bytes out:i32
 	local i:i32 r:&strm
 	for i nstrs do
 		strs i array.get strms ref.as_non_null =r
 		r.name s sameb if
-			out 0 i32.lt_s r.kind isout out i32.eq i32.or if i return end
+			out 0 <s r.kind isout out == | if i return end
 		end
 	end
 	-1
 end
 
 # opens s as kind k & adds it to the table. null when it can't be opened
-func openstrm s:&bytes k:i32 -> ?strm
+func openstrm:?strm s:&bytes k:i32
 	local fd:i32 pid:i32 r:&strm nb:?strms
 	s k open =pid =fd
-	fd 0 i32.lt_s if ref.null strm return end
+	fd 0 <s if ref.null strm return end
 	s k fd mkout =r
 	r pid struct.set strm pid
-	nstrs strs array.len i32.ge_s if
-		nstrs 2 i32.mul array.new_default strms =nb
+	nstrs strs array.len >=s if
+		nstrs 2 * array.new_default strms =nb
 		nb 0 strs 0 nstrs array.copy strms strms
 		nb =strs
 	end
@@ -56,14 +56,14 @@ func flushall
 end
 
 # closes s, giving the status of a command or 0
-func closestrm s:&strm -> i32
+func closestrm:i32 s:&strm
 	s.kind isout if s sflush end
-	s.kind F_POUT i32.eq if flushall end
+	s.kind F_POUT == if flushall end
 	s hangup
 end
 
 # closes s's fd, & waits for its command if it's one, giving the status
-func hangup s:&strm -> i32
+func hangup:i32 s:&strm
 	s.fd close
 	s.pid if s.pid waitfor return end
 	0
@@ -95,14 +95,14 @@ func oredir v:?eq t:i32
 	local s:&bytes i:i32 k:i32 r:?strm
 	v tostr =s
 	s 1 findstrm =i
-	i 0 i32.ge_s if
+	i 0 >=s if
 		strs i array.get strms ref.as_non_null useout
 		return
 	end
-	t T_PIPE i32.eq if
+	t T_PIPE == if
 		F_POUT =k
 	else
-		s s_stdout sameb s s_dash sameb i32.or if
+		s s_stdout sameb s s_dash sameb | if
 			sout ref.as_non_null useout
 			return
 		end
@@ -110,7 +110,7 @@ func oredir v:?eq t:i32
 			serr ref.as_non_null useout
 			return
 		end
-		F_APP F_OUT t T_APPEND i32.eq select =k
+		F_APP F_OUT t T_APPEND == select =k
 	end
 	s k openstrm =r
 	r ref.is_null if
@@ -127,10 +127,10 @@ func odone sout ref.as_non_null useout end
 
 # getline: k is 0 for the main input, 1 for < src & 2 for src |. tovar puts the record in grec, for
 # bgetres to give, instead of in $0. Gives 1, 0 at the end, or -1 when src can't be opened
-global grec mut ?eq
-func bgetline src:?eq k:i32 tovar:i32 -> i32
+global grec:?eq
+func bgetline:i32 src:?eq k:i32 tovar:i32
 	local s:&bytes i:i32 st:?strm r:?bytes
-	k i32.eqz if
+	k ! if
 		nextline =r
 		r ref.is_null if 0 return end
 		tovar if
@@ -144,16 +144,16 @@ func bgetline src:?eq k:i32 tovar:i32 -> i32
 	end
 	src tostr =s
 	s 0 findstrm =i
-	i 0 i32.ge_s if
+	i 0 >=s if
 		strs i array.get strms =st
 	else
-		k 2 i32.eq if flushall end
-		s F_IN F_PIN k 1 i32.eq select openstrm =st
+		k 2 == if flushall end
+		s F_IN F_PIN k 1 == select openstrm =st
 		st ref.is_null if -1 return end
 	end
 	st ref.as_non_null readrec =r
 	r ref.is_null if 0 return end
-	k 2 i32.eq if nr 1.0 f64.add =nr end
+	k 2 == if nr 1.0 f64.add =nr end
 	tovar if
 		r ref.as_non_null mkinput =grec
 	else
@@ -161,18 +161,18 @@ func bgetline src:?eq k:i32 tovar:i32 -> i32
 	end
 	1
 end
-func bgetres -> ?eq grec end
+func bgetres:?eq grec end
 
 # Builtins
 
 # close(name): every stream of that name. -1 when there's none
-func bclose v:?eq -> f64
+func bclose:f64 v:?eq
 	local s:&bytes i:i32 st:i32
 	v tostr =s
 	-1 =st
 	loop $l
 		s -1 findstrm =i
-		i 0 i32.ge_s if
+		i 0 >=s if
 			strs i array.get strms ref.as_non_null closestrm =st
 			dec nstrs
 			strs i strs nstrs array.get strms array.set strms
@@ -184,19 +184,19 @@ func bclose v:?eq -> f64
 end
 
 # fflush() flushes all output, fflush(name) that stream. -1 when it isn't open for output
-func bfflush v:?eq has:i32 -> f64
+func bfflush:f64 v:?eq has:i32
 	local s:&bytes i:i32
-	has i32.eqz if
+	has ! if
 		flushall
 		0.0 return
 	end
 	v tostr =s
 	s 1 findstrm =i
-	i 0 i32.ge_s if
+	i 0 >=s if
 		strs i array.get strms ref.as_non_null sflush
 		0.0 return
 	end
-	s s_stdout sameb s s_dash sameb i32.or if
+	s s_stdout sameb s s_dash sameb | if
 		sout ref.as_non_null sflush
 		0.0 return
 	end
@@ -204,7 +204,7 @@ func bfflush v:?eq has:i32 -> f64
 	-1.0
 end
 
-func bsystem v:?eq -> f64
+func bsystem:f64 v:?eq
 	local s:&bytes
 	v tostr =s
 	flushall
@@ -212,7 +212,7 @@ func bsystem v:?eq -> f64
 end
 
 # ARGV (k 0) & ENVIRON (k 1), which are the runtime's
-func sparr k:i32 -> ?eq
+func sparr:?eq k:i32
 	k if envarr return end
 	argvarr
 end
@@ -225,11 +225,11 @@ func loadenv
 		l i array.get blist ref.as_non_null =b
 		b array.len =n
 		0 =j
-		while $m j n i32.lt_s do
-			b j array.get_u bytes '=' i32.eq if
+		while $m j n <s do
+			b j array.get_u bytes '=' == if
 				envarr
 				b 0 j slice struct.new str
-				b j 1 i32.add n j 1 i32.add i32.sub slice mkinput
+				b j 1 + n j 1 + - slice mkinput
 				aset
 				n =j
 				br $m

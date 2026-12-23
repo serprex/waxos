@@ -3,9 +3,9 @@
 #   re i has -> i32   whether line i matches
 include "sub.wa"
 
-import func spawn "waxos" "spawn" argv:i32 len:i32 env:i32 envlen:i32 fds:i32 n:i32 res:i32 -> i32
-import func wait "waxos" "wait" pid:i32 nohang:i32 res:i32 -> i32
-import func pipe "waxos" "pipe" res:i32 -> i32
+import func spawn:i32 "waxos" "spawn" argv:i32 len:i32 env:i32 envlen:i32 fds:i32 n:i32 res:i32
+import func wait:i32 "waxos" "wait" pid:i32 nohang:i32 res:i32
+import func pipe:i32 "waxos" "pipe" res:i32
 
 data e_addr "bad address\0"
 data e_mark "no such mark\0"
@@ -21,48 +21,48 @@ data m_shc "sh\0-c\0"
 const LSIZE 12
 
 # the lines, pointers; how many; room for how many; & the current one, from 1
-global lines mut i32
-global n mut i32
-global room mut i32
-global cur mut i32
+global lines:i32
+global n:i32
+global room:i32
+global cur:i32
 # the same for what u goes back to
-global ulines mut i32
-global un mut i32
-global uroom mut i32
-global udot mut i32
-global canundo mut i32
+global ulines:i32
+global un:i32
+global uroom:i32
+global udot:i32
+global canundo:i32
 # u's copy was made for this command, or for the g that runs it
-global saved mut i32
+global saved:i32
 # lines to put in the buffer: a buf of pointers
-global new mut i32
+global new:i32
 # 26 marked lines, & for ex where '' goes
-global marks mut i32
-global stdin mut i32
+global marks:i32
+global stdin:i32
 # where we are in the command
-global p mut i32
+global p:i32
 # the addresses given: how many, & the last two
-global naddr mut i32
-global a1 mut i32
-global a2 mut i32
+global naddr:i32
+global a1:i32
+global a2:i32
 # why the command failed, or 0
-global err mut i32
+global err:i32
 # the buffer isn't as in the file, & that was said once
-global changed mut i32
-global warned mut i32
-global lastre mut i32
-global tmp mut i32
+global changed:i32
+global warned:i32
+global lastre:i32
+global tmp:i32
 # how many bytes readlines read
-global nbytes mut i64
+global nbytes:i64
 
-func line i:i32 -> i32 lines i 4 i32.mul i32.add i32.load end
-func setline i:i32 l:i32 lines i 4 i32.mul i32.add l i32.store end
+func line:i32 i:i32 lines i 4 * + i32.load end
+func setline i:i32 l:i32 lines i 4 * + l i32.store end
 
-func mkline s:i32 len:i32 -> i32
+func mkline:i32 s:i32 len:i32
 	local l:i32
-	LSIZE len i32.add alloc =l
-	l l LSIZE i32.add i32.store
+	LSIZE len + alloc =l
+	l l LSIZE + i32.store
 	l len i32.store offset=4
-	l LSIZE i32.add s len memory.copy
+	l LSIZE + s len memory.copy
 	l
 end
 
@@ -71,17 +71,17 @@ func addnew l:i32
 	new NUMBUF 4 bput
 end
 
-func nnew -> i32 new blen 4 i32.div_u end
+func nnew:i32 new blen 4 /u end
 
 # the buffer
 
 # what u goes back to
 func savecopy
-	n uroom i32.ge_s if
+	n uroom >=s if
 		room =uroom
-		uroom 4 i32.mul alloc =ulines
+		uroom 4 * alloc =ulines
 	end
-	ulines lines n 1 i32.add 4 i32.mul memory.copy
+	ulines lines n 1 + 4 * memory.copy
 	n =un
 	cur =udot
 end
@@ -100,29 +100,29 @@ end
 func insert a:i32
 	local k:i32 q:i32
 	nnew =k
-	n k i32.add room i32.ge_s if
-		while n k i32.add room i32.ge_s do room 2 i32.mul =room end
-		room 4 i32.mul alloc =q
-		q lines n 1 i32.add 4 i32.mul memory.copy
+	n k + room >=s if
+		while n k + room >=s do room 2 * =room end
+		room 4 * alloc =q
+		q lines n 1 + 4 * memory.copy
 		q =lines
 	end
-	lines a 1 i32.add 4 i32.mul i32.add =q
-	q k 4 i32.mul i32.add q n a i32.sub 4 i32.mul memory.copy
-	q new bptr k 4 i32.mul memory.copy
-	n k i32.add =n
+	lines a 1 + 4 * + =q
+	q k 4 * + q n a - 4 * memory.copy
+	q new bptr k 4 * memory.copy
+	n k + =n
 end
 
 func delete a:i32 b:i32
-	lines a 4 i32.mul i32.add lines b 1 i32.add 4 i32.mul i32.add n b i32.sub 4 i32.mul memory.copy
-	n b a i32.sub 1 i32.add i32.sub =n
+	lines a 4 * + lines b 1 + 4 * + n b - 4 * memory.copy
+	n b a - 1 + - =n
 end
 
 # where line l is, or 0
-func findline l:i32 -> i32
+func findline:i32 l:i32
 	local i:i32
 	1 =i
-	while i n i32.le_s do
-		i line l i32.eq if i return end
+	while i n <=s do
+		i line l == if i return end
 		inc i
 	end
 	0
@@ -138,7 +138,7 @@ func blanks
 	end
 end
 
-func number -> i32
+func number:i32
 	local v:i64
 	p num =v
 	numend =p
@@ -150,17 +150,17 @@ end
 
 # runs sh -c text. way 0: with our stdin & stdout; 1: gives an fd to read its stdout from, 2: one to
 # write its stdin to. -1 when it can't be run. waitsh waits for it
-global shpid mut i32
-func startsh text:i32 way:i32 -> i32
+global shpid:i32
+func startsh:i32 text:i32 way:i32
 	local a:i32 len:i32 mine:i32 its:i32 e:i32
 	flush
-	text strlen 1 i32.add =len
-	len 6 i32.add alloc =a
+	text strlen 1 + =len
+	len 6 + alloc =a
 	a m_shc 6 memory.copy
-	a 6 i32.add text len memory.copy
+	a 6 + text len memory.copy
 	way if
-		NUMBUF 16 i32.add pipe if -1 return end
-		way 1 i32.eq if
+		(NUMBUF 16 +) pipe if -1 return end
+		way 1 == if
 			NUMBUF i32.load offset=16 =mine
 			NUMBUF i32.load offset=20 =its
 			NUMBUF 1 i32.store
@@ -171,7 +171,7 @@ func startsh text:i32 way:i32 -> i32
 		end
 		NUMBUF its i32.store offset=4
 	end
-	a len 6 i32.add 0 -1 NUMBUF way 0 i32.ne NUMBUF 24 i32.add spawn =e
+	a len 6 + 0 -1 NUMBUF way 0 != (NUMBUF 24 +) spawn =e
 	its if its fd_close drop end
 	e if mine if mine fd_close drop end -1 return end
 	NUMBUF i32.load offset=24 =shpid
@@ -187,13 +187,13 @@ func readlines f:i32
 	local fd:i32 r:i32 e:i32 sh:i32
 	new bclear
 	i64.const 0 =nbytes
-	f i32.load8_u '!' i32.eq =sh
-	sh if -> i32 f 1 i32.add 1 startsh else f 0 open end =fd
-	fd -1 i32.eq if sh if -> i32 e_run else e_read end =err return end
+	f i32.load8_u '!' == =sh
+	sh if:i32 f 1 + 1 startsh else f 0 open end =fd
+	fd -1 == if sh if:i32 e_run else e_read end =err return end
 	fd reader =r
-	while r tmp readln :=e 1 i32.eq do
+	while r tmp readln :=e 1 == do
 		tmp bptr tmp blen mkline addnew
-		nbytes tmp blen 1 i32.add i64.extend_i32_u i64.add =nbytes
+		nbytes tmp blen 1 + i64.extend_i32_u i64.add =nbytes
 	end
 	e if e_read =err end
 	fd fd_close drop
@@ -204,21 +204,21 @@ end
 func writelines a:i32 b:i32 f:i32 add:i32
 	local fd:i32 l:i32 sh:i32 bad:i32
 	i64.const 0 =nbytes
-	f i32.load8_u '!' i32.eq =sh
-	sh if f 1 i32.add 2 startsh =fd
+	f i32.load8_u '!' == =sh
+	sh if f 1 + 2 startsh =fd
 	else
 		-1 =fd
-		CWD 1 f f strlen add if -> i32 1 else 9 end i64.const 64 i64.const 0 add 8 path_open i32.eqz if 8 i32.load =fd end
+		CWD 1 f f strlen add if:i32 1 else 9 end i64.const 64 i64.const 0 add 8 path_open ! if 8 i32.load =fd end
 	end
-	fd -1 i32.eq if sh if -> i32 e_run else e_write end =err return end
+	fd -1 == if sh if:i32 e_run else e_write end =err return end
 	tmp bclear
-	a 1 i32.lt_s if 1 =a end
-	while a b i32.le_s do
+	a 1 <s if 1 =a end
+	while a b <=s do
 		a line =l
 		tmp l i32.load l i32.load offset=4 bput
 		tmp 10 bputc
-		nbytes l i32.load offset=4 1 i32.add i64.extend_i32_u i64.add =nbytes
-		tmp blen 65536 i32.ge_s a b i32.eq i32.or if
+		nbytes l i32.load offset=4 1 + i64.extend_i32_u i64.add =nbytes
+		tmp blen 65536 >=s a b == | if
 			fd tmp bptr tmp blen write if 1 =bad b =a end
 			tmp bclear
 		end
@@ -231,33 +231,33 @@ end
 # addresses
 
 # the regex up to d, or the last one when it's empty
-func getre d:i32 -> i32
+func getre:i32 d:i32
 	local t:i32
 	p d 0 redelim =t
 	dlend =p
-	p i32.load8_u d i32.eq if inc p end
+	p i32.load8_u d == if inc p end
 	t i32.load8_u if
 		t mkre :=t
-		i32.eqz if 0 return end
+		! if 0 return end
 		t =lastre
 	end
-	lastre i32.eqz if e_nore =err end
+	lastre ! if e_nore =err end
 	lastre
 end
 
 # the next line that matches after cur, or with back before it. It goes round, unless noround
-global noround mut i32
-func search re:i32 back:i32 -> i32
+global noround:i32
+func search:i32 re:i32 back:i32
 	local k:i32 i:i32
 	cur =i
 	block $no
 	for k n do
 		back if
 			dec i
-			i 1 i32.lt_s if noround br_if $no n =i end
+			i 1 <s if noround br_if $no n =i end
 		else
 			inc i
-			i n i32.gt_s if noround br_if $no 1 =i end
+			i n >s if noround br_if $no 1 =i end
 		end
 		re i has if i return end
 	end
@@ -267,27 +267,27 @@ func search re:i32 back:i32 -> i32
 end
 
 # an address, or -2 when there's none
-func address -> i32
+func address:i32
 	local c:i32 a:i32 have:i32 k:i32
 	blanks
 	p i32.load8_u =c
 	1 =have
-	c '.' i32.eq if cur =a inc p
-	else c '$' i32.eq then n =a inc p
+	c '.' == if cur =a inc p
+	else c '$' == then n =a inc p
 	else c isdigit then number =a
-	else c '\'' i32.eq then
-		p i32.load8_u offset=1 'a' i32.sub =k
-		p i32.load8_u offset=1 '\'' i32.eq if 26 =k end
-		k 27 i32.ge_u if e_mark =err -1 return end
-		p 2 i32.add =p
-		marks k 4 i32.mul i32.add i32.load :=k
+	else c '\'' == then
+		p i32.load8_u offset=1 'a' - =k
+		p i32.load8_u offset=1 '\'' == if 26 =k end
+		k 27 >=u if e_mark =err -1 return end
+		p 2 + =p
+		marks k 4 * + i32.load :=k
 		if k findline =a end
-		a i32.eqz if e_mark =err -1 return end
+		a ! if e_mark =err -1 return end
 	else oneof c { '/' '?' } then
 		inc p
 		c getre =k
 		err if -1 return end
-		k c '?' i32.eq search =a
+		k c '?' == search =a
 		err if -1 return end
 	else 0 =have end
 	loop $l
@@ -295,15 +295,15 @@ func address -> i32
 		p i32.load8_u =c
 		oneof c { '+' '-' '^' } if
 			inc p
-			have i32.eqz if cur =a 1 =have end
+			have ! if cur =a 1 =have end
 			1 =k
 			p i32.load8_u isdigit if number =k end
-			c '+' i32.eq if -> i32 a k i32.add else a k i32.sub end =a
+			c '+' == if:i32 a k + else a k - end =a
 			br $l
 		end
-		c isdigit have i32.and if a number i32.add =a br $l end
+		c isdigit have & if a number + =a br $l end
 	end
-	have if -> i32 a else -2 end
+	have if:i32 a else -2 end
 end
 
 # the addresses before a command
@@ -319,21 +319,21 @@ func addresses
 		oneof c { ',' ';' } if
 			inc p
 			0 =all
-			a -2 i32.eq if 1 =all c ',' i32.eq if -> i32 1 else cur end =a end
+			a -2 == if 1 =all c ',' == if:i32 1 else cur end =a end
 			# , in an empty buffer is all of it
-			all n i32.eqz i32.and if 0 =a end
-			a n i32.gt_u if e_addr =err return end
-			c ';' i32.eq if a =cur end
+			all n ! & if 0 =a end
+			a n >u if e_addr =err return end
+			c ';' == if a =cur end
 			a =a1
 			address =a
 			err if return end
-			a -2 i32.eq if all if -> i32 n else a1 end =a end
+			a -2 == if all if:i32 n else a1 end =a end
 			2 =naddr
 			a =a2
 			br $l
 		end
 	end
-	naddr i32.eqz a -2 i32.ne i32.and if 1 =naddr a =a1 a =a2 end
-	a1 0 i32.lt_s a2 n i32.gt_s i32.or a1 a2 i32.gt_s i32.or if e_addr =err end
+	naddr ! a -2 != & if 1 =naddr a =a1 a =a2 end
+	a1 0 <s a2 n >s | a1 a2 >s | if e_addr =err end
 end
 

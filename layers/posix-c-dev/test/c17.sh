@@ -505,34 +505,34 @@ cat c17src/counts >>counts
 # C & .wa together: calls both ways, data, a static name that C has too, & SIMD
 cat >mix.wa <<'X'
 object
-import func twice "env" "twice" n:i32 -> i32
-import global shared "env" "shared" i32
+import func twice:i32 "env" "twice" n:i32
+import global shared:i32 "env" "shared" fixed
 data text "from wa\0"
 data other "other\0"
 reserve counts 16
-global total mut i32 = 5 end
-global where i32 = other end
-func strlen p:i32 q:i32 -> i32 p q i32.sub end
-func add n:i32 -> i32
-	counts 8 i32.add counts 8 i32.add i32.load n i32.add i32.store
-	total n i32.add =total
+global total:i32 = 5 end
+global where:i32 fixed = other end
+func strlen:i32 p:i32 q:i32 p q - end
+func add:i32 n:i32
+	counts 8 + counts 8 + i32.load n + i32.store
+	total n + =total
 	total
 end
-func count -> i32 counts i32.load offset=8 end
-func name -> i32 text end
-func second -> i32 where end
-func both n:i32 x:i64 d:f64 -> f64 n twice shared i32.load i32.add f64.convert_i32_s x f64.convert_i64_s f64.add d f64.add end
-func sum p:i32 -> i32
+func count:i32 counts i32.load offset=8 end
+func name:i32 text end
+func second:i32 where end
+func both:f64 n:i32 x:i64 d:f64 n twice shared i32.load + f64.convert_i32_s x f64.convert_i64_s f64.add d f64.add end
+func sum:i32 p:i32
 	local v:v128
 	p v128.load align=1 =v
-	v i32x4.extract_lane 0 v i32x4.extract_lane 3 i32.add
+	v i32x4.extract_lane 0 v i32x4.extract_lane 3 +
 end
-func pick n:i32 -> i32
+func pick:i32 n:i32
 	switch n
 	case 0 10 return
 	case 1 case 2 20 return
 	end
-	block $b -> i32 30 n 5 i32.eq br_if $b drop 40 end
+	block:i32 $b 30 n 5 == br_if $b drop 40 end
 end
 export add export count export name export both export sum export pick export text export second
 X
@@ -574,7 +574,7 @@ bad 1 '' c17 -o undef undef.c mix.o
 head -c 200 mix.o >cut.o
 bad 1 '' c17 -o cut undef.c cut.o
 # GC types have no place in C
-printf 'object\ntype b array mut i8\nfunc f -> i32 strlit b "x" array.len end\nexport f\n' >gc.wa
+printf 'object\ntype b array mut i8\nfunc f:i32 strlit b "x" array.len end\nexport f\n' >gc.wa
 ok 0 '' wa gc.wa gc.o
 echo 'int f(void); int main(void) { return f(); }' >gc.c
 bad 1 '' c17 -o gc gc.c gc.o

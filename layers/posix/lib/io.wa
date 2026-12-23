@@ -4,14 +4,14 @@
 # HEAP & up for alloc, which grows memory as needed
 include "../../base/wasi.wa"
 
-import func fd_seek "wasi_snapshot_preview1" "fd_seek" fd:i32 off:i64 whence:i32 res:i32 -> i32
-import func fd_fdstat_get "wasi_snapshot_preview1" "fd_fdstat_get" fd:i32 res:i32 -> i32
-import func fd_filestat_get "wasi_snapshot_preview1" "fd_filestat_get" fd:i32 res:i32 -> i32
-import func path_filestat_get "wasi_snapshot_preview1" "path_filestat_get" dir:i32 flags:i32 path:i32 len:i32 res:i32 -> i32
-import func clock_time_get "wasi_snapshot_preview1" "clock_time_get" id:i32 prec:i64 res:i32 -> i32
-import func poll_oneoff "wasi_snapshot_preview1" "poll_oneoff" subs:i32 events:i32 n:i32 res:i32 -> i32
-import func environ_sizes_get "wasi_snapshot_preview1" "environ_sizes_get" n:i32 size:i32 -> i32
-import func environ_get "wasi_snapshot_preview1" "environ_get" p:i32 buf:i32 -> i32
+import func fd_seek:i32 "wasi_snapshot_preview1" "fd_seek" fd:i32 off:i64 whence:i32 res:i32
+import func fd_fdstat_get:i32 "wasi_snapshot_preview1" "fd_fdstat_get" fd:i32 res:i32
+import func fd_filestat_get:i32 "wasi_snapshot_preview1" "fd_filestat_get" fd:i32 res:i32
+import func path_filestat_get:i32 "wasi_snapshot_preview1" "path_filestat_get" dir:i32 flags:i32 path:i32 len:i32 res:i32
+import func clock_time_get:i32 "wasi_snapshot_preview1" "clock_time_get" id:i32 prec:i64 res:i32
+import func poll_oneoff:i32 "wasi_snapshot_preview1" "poll_oneoff" subs:i32 events:i32 n:i32 res:i32
+import func environ_sizes_get:i32 "wasi_snapshot_preview1" "environ_sizes_get" n:i32 size:i32
+import func environ_get:i32 "wasi_snapshot_preview1" "environ_get" p:i32 buf:i32
 
 dataspan 1024 4096
 # scratch for numbers
@@ -35,19 +35,19 @@ data m_none "\0"
 data m_oom "out of memory\0"
 
 # the tool's name, for messages: the last part of argv[0]
-global tool mut i32
-global status mut i32
-global heap mut i32
+global tool:i32
+global status:i32
+global heap:i32
 # what goes to stdout, at OBUF
-global ofd mut i32
-global olen mut i32
+global ofd:i32
+global olen:i32
 # getopt's place: the next arg, & the next letter in it when within a group like -abc
-global optind mut i32
-global optpos mut i32
-global optarg mut i32
+global optind:i32
+global optpos:i32
+global optarg:i32
 # num: whether the text was all a number, & where it stopped
-global numok mut i32
-global numend mut i32
+global numok:i32
+global numend:i32
 
 func init
 	local p:i32
@@ -58,21 +58,21 @@ func init
 	ARGV i32.load =tool
 	ARGV i32.load =p
 	while p i32.load8_u do
-		p i32.load8_u '/' i32.eq p 1 i32.add i32.load8_u 0 i32.ne i32.and if p 1 i32.add =tool end
+		p i32.load8_u '/' == p 1 + i32.load8_u 0 != & if p 1 + =tool end
 		inc p
 	end
 	# after the name is known, as die says it
-	4 memory.grow -1 i32.eq if m_oom 0 1 die end
+	4 memory.grow -1 == if m_oom 0 1 die end
 end
 
 # n bytes from the heap, zeroed
-func alloc n:i32 -> i32
+func alloc:i32 n:i32
 	local p:i32 have:i32
 	heap =p
-	heap n 7 i32.add -8 i32.and i32.add =heap
-	memory.size 16 i32.shl =have
-	heap have i32.gt_u if
-		heap have i32.sub 65535 i32.add 16 i32.shr_u memory.grow -1 i32.eq if m_oom 0 1 die end
+	heap n 7 + -8 & + =heap
+	memory.size 16 << =have
+	heap have >u if
+		heap have - 65535 + 16 >>u memory.grow -1 == if m_oom 0 1 die end
 	end
 	p 0 n memory.fill
 	p
@@ -92,21 +92,21 @@ func flush
 end
 
 func putc c:i32
-	olen OBUFLEN i32.eq if flush end
-	OBUF olen i32.add c i32.store8
+	olen OBUFLEN == if flush end
+	olen c i32.store8 offset=(OBUF)
 	inc olen
 end
 
 func putn p:i32 n:i32
-	n OBUFLEN olen i32.sub i32.gt_u if
+	n OBUFLEN olen - >u if
 		flush
-		n OBUFLEN i32.ge_u if
+		n OBUFLEN >=u if
 			ofd p n write if 2 tool puts 2 colon 2 write drop 2 m_werr puts 2 newline 1 proc_exit end
 			return
 		end
 	end
-	OBUF olen i32.add p n memory.copy
-	olen n i32.add =olen
+	OBUF olen + p n memory.copy
+	olen n + =olen
 end
 
 # the text ending in 0 at p
@@ -117,16 +117,16 @@ end
 # v in base, at least width digits, filled with pad on the left
 func outu v:i64 base:i32 width:i32 pad:i32
 	local p:i32 d:i32
-	NUMBUF 64 i32.add =p
+	(NUMBUF 64 +) =p
 	loop $l
-		p 1 i32.sub =p
+		p 1 - =p
 		v base i64.extend_i32_u i64.rem_u i32.wrap_i64 =d
-		p d 10 i32.lt_u if -> i32 d '0' i32.add else d 'a' 10 i32.sub i32.add end i32.store8
+		p d 10 <u if:i32 d '0' + else d ('a' 10 -) + end i32.store8
 		v base i64.extend_i32_u i64.div_u :=v
 		i64.const 0 i64.ne br_if $l
 	end
-	while NUMBUF 64 i32.add p i32.sub width i32.lt_s do pad putc width 1 i32.sub =width end
-	p NUMBUF 64 i32.add p i32.sub putn
+	while (NUMBUF 64 +) p - width <s do pad putc width 1 - =width end
+	p (NUMBUF 64 +) p - putn
 end
 
 func outnum v:i64
@@ -168,39 +168,39 @@ end
 
 # The next option letter, -1 when there are no more. spec lists the letters, each followed by : if
 # it takes a value, which is then at optarg. A bad one says so & ends the tool with status 2
-func getopt spec:i32 -> i32
+func getopt:i32 spec:i32
 	local a:i32 c:i32 s:i32
-	optpos i32.eqz if
-		optind argc i32.ge_s if -1 return end
+	optpos ! if
+		optind argc >=s if -1 return end
 		optind arg =a
-		a i32.load8_u '-' i32.ne if -1 return end
-		a 1 i32.add i32.load8_u i32.eqz if -1 return end
-		a 1 i32.add i32.load16_u '-\0' i32.eq if inc optind -1 return end
+		a i32.load8_u '-' != if -1 return end
+		a 1 + i32.load8_u ! if -1 return end
+		a 1 + i32.load16_u '-\0' == if inc optind -1 return end
 		1 =optpos
 	end
 	optind arg =a
-	a optpos i32.add i32.load8_u =c
+	a optpos + i32.load8_u =c
 	inc optpos
 	spec =s
 	block $found
 		while s i32.load8_u do
-			s i32.load8_u c i32.eq br_if $found
+			s i32.load8_u c == br_if $found
 			inc s
 		end
 		m_badopt 0 c die2
 	end
-	s 1 i32.add i32.load8_u ':' i32.eq if
-		a optpos i32.add i32.load8_u if
-			a optpos i32.add =optarg
+	s 1 + i32.load8_u ':' == if
+		a optpos + i32.load8_u if
+			a optpos + =optarg
 		else
 			inc optind
-			optind argc i32.ge_s if m_wantsarg 0 c die2 end
+			optind argc >=s if m_wantsarg 0 c die2 end
 			optind arg =optarg
 		end
 		inc optind
 		0 =optpos
 	else
-		a optpos i32.add i32.load8_u i32.eqz if inc optind 0 =optpos end
+		a optpos + i32.load8_u ! if inc optind 0 =optpos end
 	end
 	c
 end
@@ -218,32 +218,32 @@ end
 
 # A decimal number with an optional sign. numok says whether the text was all number, numend
 # where it stopped
-func num p:i32 -> i64
+func num:i64 p:i32
 	local v:i64 neg:i32 any:i32
-	p i32.load8_u '-' i32.eq if 1 =neg inc p
-	else p i32.load8_u '+' i32.eq then inc p end
-	while p i32.load8_u '0' i32.sub 10 i32.lt_u do
-		v i64.const 10 i64.mul p i32.load8_u '0' i32.sub i64.extend_i32_u i64.add =v
+	p i32.load8_u '-' == if 1 =neg inc p
+	else p i32.load8_u '+' == then inc p end
+	while p i32.load8_u '0' - 10 <u do
+		v i64.const 10 i64.mul p i32.load8_u '0' - i64.extend_i32_u i64.add =v
 		1 =any
 		inc p
 	end
 	p =numend
-	any p i32.load8_u i32.eqz i32.and =numok
+	any p i32.load8_u ! & =numok
 	neg if i64.const 0 v i64.sub return end
 	v
 end
 
 # num, or the tool ends saying it's a bad number
-func needed p:i32 -> i64
+func needed:i64 p:i32
 	local v:i64
 	p num =v
-	numok i32.eqz if m_badnum p 2 die end
+	numok ! if m_badnum p 2 die end
 	v
 end
 
 # Readers
 
-func reader fd:i32 -> i32
+func reader:i32 fd:i32
 	local r:i32
 	RSIZE alloc =r
 	r fd i32.store
@@ -258,9 +258,9 @@ func rreset r:i32 fd:i32
 end
 
 # reads more into r. Gives how many bytes, 0 at the end, or -1 with the errno at 8
-func fill r:i32 -> i32
+func fill:i32 r:i32
 	local e:i32
-	0 r 16 i32.add i32.store
+	0 r 16 + i32.store
 	4 RBUFLEN i32.store
 	r i32.load 0 1 8 fd_read :=e
 	if 8 e i32.store -1 return end
@@ -270,23 +270,23 @@ func fill r:i32 -> i32
 end
 
 # the next byte, or -1 at the end or on an error
-func getc r:i32 -> i32
+func getc:i32 r:i32
 	local p:i32
 	r i32.load offset=4 :=p
-	r i32.load offset=8 i32.eq if
-		r fill 0 i32.le_s if -1 return end
+	r i32.load offset=8 == if
+		r fill 0 <=s if -1 return end
 		0 =p
 	end
-	r p 1 i32.add i32.store offset=4
-	r 16 i32.add p i32.add i32.load8_u
+	r p 1 + i32.store offset=4
+	r 16 + p + i32.load8_u
 end
 
 # the fd for operand p: stdin for -, else the file opened. -1 when it can't be opened, said so
-func openin p:i32 -> i32
+func openin:i32 p:i32
 	local fd:i32
 	p m_dash streq if 0 return end
 	p 0 open :=fd
-	-1 i32.eq if p 8 i32.load fail end
+	-1 == if p 8 i32.load fail end
 	fd
 end
 
@@ -295,29 +295,29 @@ func closein fd:i32
 end
 
 # opens p for writing: 9 creates & truncates, 1 creates & appends with append set. -1 when it can't, said so
-func openout p:i32 append:i32 -> i32
+func openout:i32 p:i32 append:i32
 	local e:i32
-	CWD 1 p p strlen append if -> i32 1 else 9 end i64.const 64 i64.const 0 append 8 path_open :=e
+	CWD 1 p p strlen append if:i32 1 else 9 end i64.const 64 i64.const 0 append 8 path_open :=e
 	if p e fail -1 return end
 	8 i32.load
 end
 
 # the value of env var name (given with its =), or 0
-func getenv name:i32 -> i32
+func getenv:i32 name:i32
 	local n:i32 i:i32 ptrs:i32 k:i32 p:i32 j:i32
 	0 4 environ_sizes_get drop
 	0 i32.load =n
-	n 4 i32.mul alloc =ptrs
+	n 4 * alloc =ptrs
 	4 i32.load alloc =p
 	ptrs p environ_get drop
 	name strlen =k
 	for i n do
-		ptrs i 4 i32.mul i32.add i32.load =p
+		ptrs i 4 * + i32.load =p
 		block $no
 			0 =j
 			loop $c
-				j k i32.ge_u if p k i32.add return end
-				p j i32.add i32.load8_u name j i32.add i32.load8_u i32.ne br_if $no
+				j k >=u if p k + return end
+				p j + i32.load8_u name j + i32.load8_u != br_if $no
 				inc j
 				br $c
 			end
@@ -327,28 +327,28 @@ func getenv name:i32 -> i32
 end
 
 # the time now in ns, of clock 0 (wall) or 1 (since start)
-func now id:i32 -> i64
+func now:i64 id:i32
 	id i64.const 1 NUMBUF clock_time_get drop
 	NUMBUF i64.load
 end
 
 # reads all of fd into the heap. Gives how many bytes, at slurped, or -1 with the errno at 8
-global slurped mut i32
-func slurp fd:i32 -> i32
+global slurped:i32
+func slurp:i32 fd:i32
 	local n:i32 e:i32
 	heap =slurped
 	loop $l
 		65536 alloc drop
-		heap 65536 i32.sub =heap
+		heap 65536 - =heap
 		0 heap i32.store
 		4 65536 i32.store
 		fd 0 1 8 fd_read :=e
 		if -1 return end
-		heap 8 i32.load i32.add =heap
+		heap 8 i32.load + =heap
 		8 i32.load if br $l end
 	end
-	heap slurped i32.sub
-	heap 7 i32.add -8 i32.and =heap
+	heap slurped -
+	heap 7 + -8 & =heap
 end
 
 # waits ns nanoseconds. Polls one subscription, at NUMBUF: type 0 at 8, clock 1 at 16, the time at 24.
@@ -357,5 +357,5 @@ func nap ns:i64
 	NUMBUF 0 48 memory.fill
 	NUMBUF 1 i32.store offset=16
 	NUMBUF ns i64.store offset=24
-	NUMBUF NUMBUF 48 i32.add 1 NUMBUF 80 i32.add poll_oneoff drop
+	NUMBUF (NUMBUF 48 +) 1 (NUMBUF 80 +) poll_oneoff drop
 end

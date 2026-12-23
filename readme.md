@@ -45,9 +45,9 @@ Each step is built by the one before:
 
 - `hex.wasm` turns hex into bytes, & is built from `hex.hex` by itself
 - `h1.hex` adds names & lengths
-- `w0.h1` reads `.w0`, the core of `.wa`, the layers' assembly language: no macros, GC types or `x.f`
+- `w0.h1` reads `.w0`, the core of `.wa`, the layers' assembly language: no macros, GC types or `x.f`. It learns its instructions from the source
 - `wa.w0` is `wa`, which reads [all of `.wa`](boot/readme.md). It builds wawk & the layers
-- `layers/posix-c-dev/c17/c.awk` compiles a part of C to `.w0`. It builds yacc & lex, which write c17's parser & scanner, & then c17, which builds itself again. `layers/posix-c-dev/ld/link.wa` is the linker, in `.wa`: c17 has it in it, & the tool `ld` links the first c17. This is how c17 is always built, so no C compiler is needed
+- `layers/posix-c-dev/c17/c.awk` compiles a part of C to `.wa`. It builds yacc & lex, which write c17's parser & scanner, & then c17, which builds itself again. `layers/posix-c-dev/ld/link.wa` is the linker, in `.wa`: c17 has it in it, & the tool `ld` links the first c17. This is how c17 is always built, so no C compiler is needed
 
 `sh boot/check.sh target/x86_64-unknown-linux-musl/release/waxhost target/boot` runs `wa`'s tests, has it build itself, & checks that every layer's tools are valid. It needs [wasm-tools](https://github.com/bytecodealliance/wasm-tools).
 

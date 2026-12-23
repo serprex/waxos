@@ -1,10 +1,10 @@
 cat >o.wa <<'X'
 object
-import func far "env" "far" a:i32 -> i32
+import func far:i32 "env" "far" a:i32
 import func proc_exit "wasi_snapshot_preview1" "proc_exit" code:i32
 data text "hello"
 reserve room 40
-func quiet a:i32 -> i32 a far end
+func quiet:i32 a:i32 a far end
 func loud a:i32 a quiet proc_exit end
 export loud
 export text

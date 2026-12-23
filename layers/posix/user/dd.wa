@@ -8,7 +8,7 @@
 # Then on stderr: "w+p records in", "w+p records out", whole & part blocks.
 include "../lib/io.wa"
 
-import func fd_filestat_set_size "wasi_snapshot_preview1" "fd_filestat_set_size" fd:i32 size:i64 -> i32
+import func fd_filestat_set_size:i32 "wasi_snapshot_preview1" "fd_filestat_set_size" fd:i32 size:i64
 
 # the POSIX table for conv=ebcdic: each ASCII byte's EBCDIC. ibm's differs in 5 places
 data ebcdic
@@ -38,95 +38,95 @@ data convs "block\0unblock\0lcase\0ucase\0swab\0noerror\0notrunc\0sync\0ascii\0e
 
 enum { C_BLOCK C_UNBLOCK C_LCASE C_UCASE C_SWAB C_NOERROR C_NOTRUNC C_SYNC C_ASCII C_EBCDIC C_IBM }
 
-global ibs mut i32
-global obs mut i32
-global bs mut i32
-global cbs mut i32
-global conv mut i32
-global ibuf mut i32
-global obuf mut i32
-global olen2 mut i32
-global out mut i32
-global rec mut i32
-global col mut i32
-global truncated mut i64
-global win mut i64
-global pin mut i64
-global wout mut i64
-global pout mut i64
+global ibs:i32
+global obs:i32
+global bs:i32
+global cbs:i32
+global conv:i32
+global ibuf:i32
+global obuf:i32
+global olen2:i32
+global out:i32
+global rec:i32
+global col:i32
+global truncated:i64
+global win:i64
+global pin:i64
+global wout:i64
+global pout:i64
 # what each byte read (ascii) or written (ebcdic & ibm) becomes, or 0 for no change
-global intab mut i32
-global outtab mut i32
+global intab:i32
+global outtab:i32
 
 # which of the 0 separated words at list the n bytes at p are, -1 if none
-func which list:i32 p:i32 n:i32 -> i32
+func which:i32 list:i32 p:i32 n:i32
 	local k:i32 idx:i32
 	while $w list i32.load8_u do
-		list strlen n i32.eq if
+		list strlen n == if
 			0 =k
 			block $no
 				loop $l
-					k n i32.ge_s if idx return end
-					list k i32.add i32.load8_u p k i32.add i32.load8_u i32.ne br_if $no
+					k n >=s if idx return end
+					list k + i32.load8_u p k + i32.load8_u != br_if $no
 					inc k
 					br $l
 				end
 			end
 		end
-		list list strlen i32.add 1 i32.add =list
+		list list strlen + 1 + =list
 		inc idx
 	end
 	-1
 end
 
 # whether conversion k was asked for
-func on k:i32 -> i32
-	conv k i32.shr_u 1 i32.and
+func on:i32 k:i32
+	conv k >>u 1 &
 end
 
 # n, nk, nb, or products of those with x
-func size p:i32 -> i64
+func size:i64 p:i32
 	local v:i64 q:i32
 	p =q
 	p num =v
 	numend =p
-	p i32.load8_u 'k' i32.eq if v i64.const 1024 i64.mul =v inc p
-	else p i32.load8_u 'b' i32.eq then v i64.const 512 i64.mul =v inc p end
-	p i32.load8_u 'x' i32.eq if v p 1 i32.add size i64.mul return end
-	p i32.load8_u p q i32.eq i32.or v i64.const 0 i64.lt_s i32.or if badop q 2 die end
+	p i32.load8_u 'k' == if v i64.const 1024 i64.mul =v inc p
+	else p i32.load8_u 'b' == then v i64.const 512 i64.mul =v inc p end
+	p i32.load8_u 'x' == if v p 1 + size i64.mul return end
+	p i32.load8_u p q == | v i64.const 0 i64.lt_s | if badop q 2 die end
 	v
 end
 
 func emit1 c:i32
-	outtab if outtab c i32.add i32.load8_u =c end
-	obuf olen2 i32.add c i32.store8
+	outtab if outtab c + i32.load8_u =c end
+	obuf olen2 + c i32.store8
 	inc olen2
-	olen2 obs i32.ge_s if obuf obs writeout 0 =olen2 end
+	olen2 obs >=s if obuf obs writeout 0 =olen2 end
 end
 
 func writeout p:i32 n:i32
-	n i32.eqz if return end
+	n ! if return end
 	out p n write if m_werr warn 2 newline 1 proc_exit end
-	n obs i32.ge_s if wout i64.const 1 i64.add =wout else pout i64.const 1 i64.add =pout end
+	n obs >=s if wout i64.const 1 i64.add =wout else pout i64.const 1 i64.add =pout end
 end
 
 # a byte after the case & swab conversions, to block or unblock it
 func emit c:i32
 	local i:i32
 	C_BLOCK on if
-		c 10 i32.eq if
-			while col cbs i32.lt_s do ' ' emit1 inc col end
+		c 10 == if
+			while col cbs <s do ' ' emit1 inc col end
 			0 =col
 			return
 		end
-		col cbs i32.lt_s if c emit1 else col cbs i32.eq if truncated i64.const 1 i64.add =truncated end end
+		col cbs <s if c emit1 else col cbs == if truncated i64.const 1 i64.add =truncated end end
 		inc col
 		return
 	end
 	C_UNBLOCK on if
-		rec col i32.add c i32.store8
+		rec col + c i32.store8
 		inc col
-		col cbs i32.ge_s if flushrec end
+		col cbs >=s if flushrec end
 		return
 	end
 	c emit1
@@ -135,9 +135,9 @@ end
 # for unblock: a record less its trailing spaces, & a newline
 func flushrec
 	local i:i32
-	while col 0 i32.gt_s rec col i32.add 1 i32.sub i32.load8_u ' ' i32.eq i32.and do col 1 i32.sub =col end
+	while col 0 >s rec col + 1 - i32.load8_u ' ' == & do col 1 - =col end
 	0 =i
-	for i col do rec i i32.add i32.load8_u emit1 end
+	for i col do rec i + i32.load8_u emit1 end
 	10 emit1
 	0 =col
 end
@@ -152,42 +152,42 @@ func main
 	for i argc do
 		i arg =a
 		a =eq
-		while eq i32.load8_u 0 i32.ne eq i32.load8_u '=' i32.ne i32.and do inc eq end
-		eq i32.load8_u i32.eqz if badop a 2 die end
-		names a eq a i32.sub which =k
-		eq 1 i32.add =p
-		k 0 i32.eq if p =inname end
-		k 1 i32.eq if p =outname end
-		k 2 i32.eq if p size i32.wrap_i64 =ibs end
-		k 3 i32.eq if p size i32.wrap_i64 =obs end
-		k 4 i32.eq if p size i32.wrap_i64 =bs end
-		k 5 i32.eq if p size i32.wrap_i64 =cbs end
-		k 6 i32.eq if p size =skip end
-		k 7 i32.eq if p size =seek end
-		k 8 i32.eq if p size =count 1 =counted end
-		k 9 i32.eq if
+		while eq i32.load8_u 0 != eq i32.load8_u '=' != & do inc eq end
+		eq i32.load8_u ! if badop a 2 die end
+		names a eq a - which =k
+		eq 1 + =p
+		k 0 == if p =inname end
+		k 1 == if p =outname end
+		k 2 == if p size i32.wrap_i64 =ibs end
+		k 3 == if p size i32.wrap_i64 =obs end
+		k 4 == if p size i32.wrap_i64 =bs end
+		k 5 == if p size i32.wrap_i64 =cbs end
+		k 6 == if p size =skip end
+		k 7 == if p size =seek end
+		k 8 == if p size =count 1 =counted end
+		k 9 == if
 			loop $c
 				p =q
-				while q i32.load8_u 0 i32.ne q i32.load8_u ',' i32.ne i32.and do inc q end
-						convs p q p i32.sub which =t
-				t 0 i32.lt_s if badop a 2 die end
-				conv 1 t i32.shl i32.or =conv
-				q i32.load8_u if q 1 i32.add =p br $c end
+				while q i32.load8_u 0 != q i32.load8_u ',' != & do inc q end
+						convs p q p - which =t
+				t 0 <s if badop a 2 die end
+				conv 1 t << | =conv
+				q i32.load8_u if q 1 + =p br $c end
 			end
 		end
-		k 0 i32.lt_s if badop a 2 die end
+		k 0 <s if badop a 2 die end
 	end
 	bs if bs =ibs bs =obs end
-	ibs 1 i32.lt_s obs 1 i32.lt_s i32.or if badop 0 2 die end
-	conv 3 i32.and if cbs 1 i32.lt_s if badop 0 2 die end end
-	C_ASCII on C_EBCDIC on i32.add C_IBM on i32.add 1 i32.gt_s if badop 0 2 die end
+	ibs 1 <s obs 1 <s | if badop 0 2 die end
+	conv 3 & if cbs 1 <s if badop 0 2 die end end
+	C_ASCII on C_EBCDIC on + C_IBM on + 1 >s if badop 0 2 die end
 	C_ASCII on if
 		256 alloc =intab
 		0 =i
-		for i 256 do intab ebcdic i i32.add i32.load8_u i32.add i i32.store8 end
-		cbs if conv 1 C_UNBLOCK i32.shl i32.or =conv end
+		for i 256 do intab i i32.load8_u offset=(ebcdic) + i i32.store8 end
+		cbs if conv (1 C_UNBLOCK <<) | =conv end
 	end
-	C_EBCDIC on C_IBM on i32.or if
+	C_EBCDIC on C_IBM on | if
 		ebcdic =outtab
 		C_IBM on if
 			outtab 95 i32.store8 offset=0x5e
@@ -196,16 +196,16 @@ func main
 			outtab 173 i32.store8 offset=0xd5
 			outtab 189 i32.store8 offset=0xe5
 		end
-		cbs if conv 1 C_BLOCK i32.shl i32.or =conv end
+		cbs if conv (1 C_BLOCK <<) | =conv end
 	end
-	conv 3 i32.and 3 i32.eq if badop 0 2 die end
+	conv 3 & 3 == if badop 0 2 die end
 	# bs= with only these conversions writes each block as read
-	conv 1 C_NOERROR i32.shl 1 C_NOTRUNC i32.shl i32.or 1 C_SYNC i32.shl i32.or -1 i32.xor i32.and i32.eqz bs 0 i32.ne i32.and =t
+	conv (1 C_NOERROR << 1 C_NOTRUNC << | 1 C_SYNC << | -1 ^) & ! bs 0 != & =t
 	ibs alloc =ibuf
 	obs alloc =obuf
-	cbs 1 i32.add alloc =rec
+	cbs 1 + alloc =rec
 	0 =fd
-	inname if inname openin :=fd -1 i32.eq if 1 proc_exit end end
+	inname if inname openin :=fd -1 == if 1 proc_exit end end
 	1 =out
 	outname if
 		CWD 1 outname outname strlen 1
@@ -214,16 +214,16 @@ func main
 		8 i32.load =out
 		seek obs i64.extend_i32_u i64.mul =v
 		# only a regular file can be cut: others say no, & that's fine
-		C_NOTRUNC on i32.eqz if out v fd_filestat_set_size drop end
-		v i64.eqz i32.eqz if out v 0 NUMBUF fd_seek drop end
+		C_NOTRUNC on ! if out v fd_filestat_set_size drop end
+		v i64.eqz ! if out v 0 NUMBUF fd_seek drop end
 	end
 	# skip: seek a file, read past anything else
-	skip i64.eqz i32.eqz if
+	skip i64.eqz ! if
 		fd skip ibs i64.extend_i32_u i64.mul 0 NUMBUF fd_seek if
-			while skip i64.eqz i32.eqz do
+			while skip i64.eqz ! do
 				0 ibuf i32.store 4 ibs i32.store
 				fd 0 1 8 fd_read drop
-				8 i32.load i32.eqz if i64.const 0 =skip else skip i64.const 1 i64.sub =skip end
+				8 i32.load ! if i64.const 0 =skip else skip i64.const 1 i64.sub =skip end
 			end
 		end
 	end
@@ -235,57 +235,57 @@ func main
 		if
 			readerr warn 2 newline
 			1 =status
-			C_NOERROR on i32.eqz br_if $end
+			C_NOERROR on ! br_if $end
 			0 =n
 		else
 			8 i32.load =n
-			n i32.eqz br_if $end
+			n ! br_if $end
 		end
-		n ibs i32.eq if win i64.const 1 i64.add =win else pin i64.const 1 i64.add =pin end
+		n ibs == if win i64.const 1 i64.add =win else pin i64.const 1 i64.add =pin end
 		count i64.const 1 i64.sub =count
-		C_SYNC on n ibs i32.lt_s i32.and if
-			ibuf n i32.add conv 3 i32.and if -> i32 ' ' else 0 end ibs n i32.sub memory.fill
+		C_SYNC on n ibs <s & if
+			ibuf n + conv 3 & if:i32 ' ' else 0 end ibs n - memory.fill
 			ibs =n
 		end
 		intab if
 			0 =i
-			for i n do ibuf i i32.add intab ibuf i i32.add i32.load8_u i32.add i32.load8_u i32.store8 end
+			for i n do ibuf i + intab ibuf i + i32.load8_u + i32.load8_u i32.store8 end
 		end
 		C_SWAB on if
 			0 =i
-			while i 1 i32.add n i32.lt_s do
-				ibuf i i32.add i32.load8_u =c
-				ibuf i i32.add ibuf i i32.add i32.load8_u offset=1 i32.store8
-				ibuf i i32.add c i32.store8 offset=1
-				i 2 i32.add =i
+			while i 1 + n <s do
+				ibuf i + i32.load8_u =c
+				ibuf i + ibuf i + i32.load8_u offset=1 i32.store8
+				ibuf i + c i32.store8 offset=1
+				i 2 + =i
 			end
 		end
-		conv 1 C_LCASE i32.shl 1 C_UCASE i32.shl i32.or i32.and if
+		conv (1 C_LCASE << 1 C_UCASE << |) & if
 			0 =i
 			for i n do
-				ibuf i i32.add i32.load8_u =c
-				C_LCASE on c 'A' i32.sub 26 i32.lt_u i32.and if c 32 i32.or =c end
-				C_UCASE on c 'a' i32.sub 26 i32.lt_u i32.and if c 32 i32.xor =c end
-				ibuf i i32.add c i32.store8
+				ibuf i + i32.load8_u =c
+				C_LCASE on c 'A' - 26 <u & if c 32 | =c end
+				C_UCASE on c 'a' - 26 <u & if c 32 ^ =c end
+				ibuf i + c i32.store8
 			end
 		end
 		t if
 			ibuf n writeout
 		else
 			0 =i
-			for i n do ibuf i i32.add i32.load8_u emit end
+			for i n do ibuf i + i32.load8_u emit end
 		end
 		br $l
 	end
 	end
-	C_BLOCK on col 0 i32.gt_s i32.and if 10 emit end
-	C_UNBLOCK on col 0 i32.gt_s i32.and if flushrec end
+	C_BLOCK on col 0 >s & if 10 emit end
+	C_UNBLOCK on col 0 >s & if flushrec end
 	obuf olen2 writeout
 	# the counts go to stderr
 	2 =ofd
 	win outnum '+' putc pin outnum recin outs
 	wout outnum '+' putc pout outnum recout outs
-	truncated i64.eqz i32.eqz if truncated outnum truncmsg outs end
+	truncated i64.eqz ! if truncated outnum truncmsg outs end
 	done
 end
 export main "_start"

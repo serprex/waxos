@@ -8,9 +8,9 @@
 include "../lib/io.wa"
 include "../../base/signal.wa"
 
-import func spawn "waxos" "spawn" argv:i32 len:i32 env:i32 envlen:i32 fds:i32 n:i32 res:i32 -> i32
-import func wait "waxos" "wait" pid:i32 nohang:i32 res:i32 -> i32
-import func poll "waxos" "poll" subs:i32 events:i32 n:i32 res:i32 -> i32
+import func spawn:i32 "waxos" "spawn" argv:i32 len:i32 env:i32 envlen:i32 fds:i32 n:i32 res:i32
+import func wait:i32 "waxos" "wait" pid:i32 nohang:i32 res:i32
+import func poll:i32 "waxos" "poll" subs:i32 events:i32 n:i32 res:i32
 
 data spec "fk:ps:\0"
 data notfound ": not found\0"
@@ -21,11 +21,11 @@ reserve SUBS 96
 reserve EVS 72
 
 # the time at p in ns
-func duration p:i32 -> i64
+func duration:i64 p:i32
 	local v:i64 scale:i64 unit:i64 c:i32 any:i32
 	loop $l
-		p i32.load8_u '0' i32.sub :=c
-		10 i32.lt_u if
+		p i32.load8_u '0' - :=c
+		10 <u if
 			# about 100 years is enough
 			v i64.const 3000000000 i64.lt_u if v i64.const 10 i64.mul c i64.extend_i32_u i64.add =v end
 			1 =any
@@ -34,12 +34,12 @@ func duration p:i32 -> i64
 		end
 	end
 	v i64.const 1000000000 i64.mul =v
-	p i32.load8_u '.' i32.eq if
+	p i32.load8_u '.' == if
 		inc p
 		i64.const 100000000 =scale
 		loop $f
-			p i32.load8_u '0' i32.sub :=c
-			10 i32.lt_u if
+			p i32.load8_u '0' - :=c
+			10 <u if
 				v c i64.extend_i32_u scale i64.mul i64.add =v
 				scale i64.const 10 i64.div_u =scale
 				1 =any
@@ -51,13 +51,13 @@ func duration p:i32 -> i64
 	p i32.load8_u =c
 	i64.const 1 =unit
 	c if
-		c 'm' i32.eq if i64.const 60 =unit
-		else c 'h' i32.eq then i64.const 3600 =unit
-		else c 'd' i32.eq then i64.const 86400 =unit
-		else c 's' i32.ne then 0 =any end
+		c 'm' == if i64.const 60 =unit
+		else c 'h' == then i64.const 3600 =unit
+		else c 'd' == then i64.const 86400 =unit
+		else c 's' != then 0 =any end
 		p i32.load8_u offset=1 if 0 =any end
 	end
-	any i32.eqz if m_badtime optarg 125 die end
+	any ! if m_badtime optarg 125 die end
 	# more than fits is as good as no limit
 	v i64.const 9000000000000000000 unit i64.div_u i64.gt_u if i64.const 0 return end
 	v unit i64.mul
@@ -69,33 +69,33 @@ func main
 	SIGTERM =sig
 	loop $o
 		spec getopt :=c
-		-1 i32.ne if
-			c 'f' i32.eq if 1 =only
-			else c 'p' i32.eq then 1 =keep
-			else c 'k' i32.eq then optarg duration =kill
+		-1 != if
+			c 'f' == if 1 =only
+			else c 'p' == then 1 =keep
+			else c 'k' == then optarg duration =kill
 			else
 				optarg signo =sig
-				sig 0 i32.le_s if m_badsig optarg 125 die end
+				sig 0 <=s if m_badsig optarg 125 die end
 			end
 			br $o
 		end
 	end
-	optind 2 i32.add argc i32.gt_s if m_missing 0 125 die end
+	optind 2 + argc >s if m_missing 0 125 die end
 	optind arg =optarg
 	inc optind
 	optarg duration =most
 	# before it starts, so that none ends us & leaves it. It gets the default for these, unless we were
 	# started to ignore them
 	SIGHUP pass SIGINT pass SIGQUIT pass SIGTERM pass
-	argc 1 i32.sub arg =last
-	optind arg last last strlen i32.add 1 i32.add optind arg i32.sub 0 -1 0 0 NUMBUF spawn :=e
+	argc 1 - arg =last
+	optind arg last last strlen + 1 + optind arg - 0 -1 0 0 NUMBUF spawn :=e
 	if
-		e 44 i32.eq if optind arg warn 2 notfound puts 2 newline 127 proc_exit end
+		e 44 == if optind arg warn 2 notfound puts 2 newline 127 proc_exit end
 		optind arg e fail 126 proc_exit
 	end
 	NUMBUF i32.load =pid
-	only if -> i32 pid else 0 pid i32.sub end =to
-	most i64.eqz i32.eqz if 1 now most i64.add =until end
+	only if:i32 pid else 0 pid - end =to
+	most i64.eqz ! if 1 now most i64.add =until end
 	# waits for pid to end, & until that time if it's set
 	SUBS 3 i32.store8 offset=8
 	SUBS pid i32.store offset=16
@@ -103,13 +103,13 @@ func main
 	SUBS 1 i32.store offset=88
 	loop $l
 		SUBS until i64.store offset=72
-		SUBS EVS until i64.eqz if -> i32 1 else 2 end EVS 64 i32.add poll =e
-		e EINTR i32.eq if
+		SUBS EVS until i64.eqz if:i32 1 else 2 end (EVS 64 +) poll =e
+		e EINTR == if
 			while sigtake :=s do to s sendsig drop end
 			br $l
 		end
 		pid 1 NUMBUF wait drop
-		NUMBUF i32.load i32.eqz if
+		NUMBUF i32.load ! if
 			until i64.eqz br_if $l
 			1 now until i64.lt_u br_if $l
 			st if
@@ -121,18 +121,18 @@ func main
 				# a stopped one has to go on to get it
 				to SIGCONT sendsig drop
 				124 =st
-				kill i64.eqz if -> i64 i64.const 0 else 1 now kill i64.add end =until
+				kill i64.eqz if:i64 i64.const 0 else 1 now kill i64.add end =until
 			end
 			br $l
 		end
 	end
-	st i32.eqz keep i32.or if NUMBUF i32.load offset=4 =st end
+	st ! keep | if NUMBUF i32.load offset=4 =st end
 	st =status
 	done
 end
 
 # catches sig, unless we were started to ignore it
 func pass sig:i32
-	sig SIG_CATCH signal SIG_IGN i32.eq if sig SIG_IGN signal drop end
+	sig SIG_CATCH signal SIG_IGN == if sig SIG_IGN signal drop end
 end
 export main "_start"

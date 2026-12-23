@@ -16,115 +16,115 @@ const FNM_PERIOD 4
 const FNM_CASEFOLD 8
 const FNM_BYTES 16
 
-global fnm_fl mut i32
+global fnm_fl:i32
 # where fnm_next, fnm_elem & fnm_set got to
-global fnm_p mut i32
+global fnm_p:i32
 
 # the character at p
-func fnm_next p:i32 -> i32
+func fnm_next:i32 p:i32
 	local c:i32 n:i32
-	p 1 i32.add =fnm_p
+	p 1 + =fnm_p
 	p i32.load8_u :=c
-	0x80 i32.lt_u if c return end
-	fnm_fl FNM_BYTES i32.and i32.eqz if
+	0x80 <u if c return end
+	fnm_fl FNM_BYTES & ! if
 		p -1 u8len :=n
-		1 i32.gt_s if p n i32.add =fnm_p p n u8char return end
+		1 >s if p n + =fnm_p p n u8char return end
 	end
-	0x110000 c i32.add
+	0x110000 c +
 end
 
 # The class named at p, up to its ":]": its place, or -1. fnm_end is set past the ":]"
-global fnm_end mut i32
-func fnm_class p:i32 -> i32
+global fnm_end:i32
+func fnm_class:i32 p:i32
 	local q:i32
 	p =q
-	while q i32.load8_u if -> i32 q i32.load16_u ':]' i32.ne else 0 end do inc q end
-	q i32.load8_u i32.eqz if -1 return end
-	q 2 i32.add =fnm_end
-	p q p i32.sub wc_class
+	while q i32.load8_u if:i32 q i32.load16_u ':]' != else 0 end do inc q end
+	q i32.load8_u ! if -1 return end
+	q 2 + =fnm_end
+	p q p - wc_class
 end
 
 # one end of a range at p, or a character alone. -1 if it isn't valid
-func fnm_elem p:i32 -> i32
+func fnm_elem:i32 p:i32
 	local k:i32 c:i32
-	p i32.load8_u '[' i32.eq if
+	p i32.load8_u '[' == if
 		p i32.load8_u offset=1 =k
-		k '.' i32.eq k '=' i32.eq i32.or if
-			p 2 i32.add fnm_next =c
+		k '.' == k '=' == | if
+			p 2 + fnm_next =c
 			# only one character can be a collating element here
-			c i32.eqz if -1 return end
-			fnm_p i32.load8_u k i32.ne if -1 return end
-			fnm_p i32.load8_u offset=1 ']' i32.ne if -1 return end
-			fnm_p 2 i32.add =fnm_p
+			c ! if -1 return end
+			fnm_p i32.load8_u k != if -1 return end
+			fnm_p i32.load8_u offset=1 ']' != if -1 return end
+			fnm_p 2 + =fnm_p
 			c return
 		end
 	end
-	p i32.load8_u '\\' i32.eq fnm_fl FNM_NOESCAPE i32.and i32.eqz i32.and if
+	p i32.load8_u '\\' == fnm_fl FNM_NOESCAPE & ! & if
 		p i32.load8_u offset=1 if inc p end
 	end
 	p fnm_next
 end
 
 # Whether c is in the [..] at p, which fnm_p is then past. -1 if it isn't one, so its [ is just a [
-func fnm_set p:i32 c:i32 -> i32
+func fnm_set:i32 p:i32 c:i32
 	local neg:i32 in:i32 first:i32 a:i32 z:i32 k:i32 lo:i32 up:i32
 	c =lo
 	c =up
-	fnm_fl FNM_CASEFOLD i32.and if c towlower =lo c towupper =up end
+	fnm_fl FNM_CASEFOLD & if c towlower =lo c towupper =up end
 	inc p
-	p i32.load8_u '!' i32.eq p i32.load8_u '^' i32.eq i32.or if 1 =neg inc p end
+	p i32.load8_u '!' == p i32.load8_u '^' == | if 1 =neg inc p end
 	p =first
 	block $end
 	loop $l
 		p i32.load8_u =a
-		a i32.eqz a '/' i32.eq fnm_fl FNM_PATHNAME i32.and 0 i32.ne i32.and i32.or if -1 return end
-		a ']' i32.eq p first i32.ne i32.and br_if $end
-		p i32.load16_u '[:' i32.eq if
+		a ! a '/' == fnm_fl FNM_PATHNAME & 0 != & | if -1 return end
+		a ']' == p first != & br_if $end
+		p i32.load16_u '[:' == if
 			0 =fnm_end
-			p 2 i32.add fnm_class =k
+			p 2 + fnm_class =k
 			fnm_end if
 				# one that isn't known has nothing in it
-				k c wc_is k lo wc_is i32.or k up wc_is i32.or if 1 =in end
+				k c wc_is k lo wc_is | k up wc_is | if 1 =in end
 				fnm_end =p
 				br $l
 			end
 		end
 		p fnm_elem :=a =z
 		fnm_p =p
-		p i32.load8_u '-' i32.eq if
+		p i32.load8_u '-' == if
 			p i32.load8_u offset=1 =k
-			k 0 i32.ne k ']' i32.ne i32.and if
-				p 1 i32.add fnm_elem =z
+			k 0 != k ']' != & if
+				p 1 + fnm_elem =z
 				fnm_p =p
 			end
 		end
-		a 0 i32.lt_s z 0 i32.lt_s i32.or if -1 return end
-		fnm_fl FNM_PATHNAME i32.and if a '/' i32.eq z '/' i32.eq i32.or if -1 return end end
-		c a i32.ge_u c z i32.le_u i32.and
-		lo a i32.ge_u lo z i32.le_u i32.and i32.or
-		up a i32.ge_u up z i32.le_u i32.and i32.or if 1 =in end
+		a 0 <s z 0 <s | if -1 return end
+		fnm_fl FNM_PATHNAME & if a '/' == z '/' == | if -1 return end end
+		c a >=u c z <=u &
+		lo a >=u lo z <=u & |
+		up a >=u up z <=u & | if 1 =in end
 		br $l
 	end
 	end
-	p 1 i32.add =fnm_p
-	in neg i32.ne
+	p 1 + =fnm_p
+	in neg !=
 end
 
-func fnmatchf p:i32 s:i32 fl:i32 -> i32
+func fnmatchf:i32 p:i32 s:i32 fl:i32
 	local start:i32 p0:i32 s0:i32 c:i32 d:i32 m:i32 dot:i32 slash:i32 t:i32 path:i32
 	fl =fnm_fl
-	fl FNM_PATHNAME i32.and =path
+	fl FNM_PATHNAME & =path
 	s =start
 	loop $l
 		p i32.load8_u =c
 		# a . that only a . in the pattern matches
 		0 =dot
-		fl FNM_PERIOD i32.and if
-			s i32.load8_u '.' i32.eq if
-				s start i32.eq if 1 =dot else path if s 1 i32.sub i32.load8_u '/' i32.eq =dot end end
+		fl FNM_PERIOD & if
+			s i32.load8_u '.' == if
+				s start == if 1 =dot else path if s 1 - i32.load8_u '/' == =dot end end
 			end
 		end
-		c '*' i32.eq if
+		c '*' == if
 			dot if 0 return end
 			inc p
 			# where to go on from when this * takes one more
@@ -132,28 +132,28 @@ func fnmatchf p:i32 s:i32 fl:i32 -> i32
 			s =s0
 			br $l
 		end
-		s i32.load8_u i32.eqz if c i32.eqz return end
+		s i32.load8_u ! if c ! return end
 		c if
 			s fnm_next =d
 			fnm_p =t
-			d '/' i32.eq path 0 i32.ne i32.and =slash
+			d '/' == path 0 != & =slash
 			-1 =m
-			c '?' i32.eq if
+			c '?' == if
 				inc p
-				dot slash i32.or i32.eqz =m
-			else c '[' i32.eq then
+				dot slash | ! =m
+			else c '[' == then
 				p d fnm_set =m
-				m 0 i32.ge_s if
+				m 0 >=s if
 					fnm_p =p
-					dot slash i32.or if 0 =m end
+					dot slash | if 0 =m end
 				end
 			end
-			m 0 i32.lt_s if
-				c '\\' i32.eq fl FNM_NOESCAPE i32.and i32.eqz i32.and if p i32.load8_u offset=1 if inc p end end
+			m 0 <s if
+				c '\\' == fl FNM_NOESCAPE & ! & if p i32.load8_u offset=1 if inc p end end
 				p fnm_next =c
 				fnm_p =p
-				c d i32.eq =m
-				fl FNM_CASEFOLD i32.and if c towlower d towlower i32.eq =m end
+				c d == =m
+				fl FNM_CASEFOLD & if c towlower d towlower == =m end
 			end
 			m if
 				t =s
@@ -162,8 +162,8 @@ func fnmatchf p:i32 s:i32 fl:i32 -> i32
 				br $l
 			end
 		end
-		p0 i32.eqz if 0 return end
-		path if s0 i32.load8_u '/' i32.eq if 0 return end end
+		p0 ! if 0 return end
+		path if s0 i32.load8_u '/' == if 0 return end end
 		s0 fnm_next drop
 		fnm_p :=s0 =s
 		p0 =p
@@ -172,4 +172,4 @@ func fnmatchf p:i32 s:i32 fl:i32 -> i32
 	unreachable
 end
 
-func fnmatch p:i32 s:i32 -> i32 p s 0 fnmatchf end
+func fnmatch:i32 p:i32 s:i32 p s 0 fnmatchf end

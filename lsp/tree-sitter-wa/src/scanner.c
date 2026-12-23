@@ -3,7 +3,7 @@
 
 static const char *const words[] = {
 	"const", "data", "dataspan", "enum", "export", "func", "global", "header", "import", "include",
-	"macro", "memory", "object", "reserve", "start", "string", "tag", "type",
+	"macro", "memory", "object", "ops", "reserve", "start", "string", "tag", "type",
 };
 
 static bool blank(int c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }

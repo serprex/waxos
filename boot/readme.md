@@ -4,8 +4,9 @@ Build chain starts with 201 byte wasm file. `boot.sh` runs them, & `build.sh` ru
 
 - `hex.wasm` turns hex into bytes, & can be built from `hex.hex` by itself
 - `h1.hex` adds enough capabilities to evolve hex into assembler with macros etc
-- `w0.h1` reads `.w0` subset of `.wa`: no macros, GC types or `x.f`. It writes no names
-- `wa.w0` is `.wa` assembler written in `.w0`, so it can build itself too
+- `w0.h1` reads `.w0` subset of `.wa`: no macros, GC types or `x.f`. It writes no names, & knows no instructions but those the source tells it with `ops`.
+  `ops` comes first in the source, or after `dataspan`, which has to be before what goes in it
+- `wa.w0` is `.wa` assembler written in `.w0`, so it can build itself too. It starts with the table of all instructions, for `w0` & for itself
 
 `wa` builds [wawk](../layers/wawk) & the rest of what's in `.wa`:
 
@@ -37,21 +38,39 @@ Source is whitespace separated tokens, lines don't matter. `#` starts a comment.
 - `oneof v { A B C }` is 1 when v, one token, equals one of the constants, else 0. With 3 or more constants
   within 32 of each other it tests a bit of a mask, else it compares v with each
 
+### Numbers in ( )
+
+`(N 8 * tab +)` is a number, worked out by `wa`. It's written as code is, & can be anywhere a number can, but not where a float is wanted:
+
+```
+const RECSZ (FIELDS 4 * 8 +)
+reserve tab (N RECSZ *)
+i RECSZ * i32.load offset=(tab 4 +)     # field 4 of record i
+```
+
+- It has numbers, chars, consts, names of `data` & `reserve` for their address, & the ops `+ - * /u & | ^ << >>u`. No macros.
+  A `( )` can be in another, & `@p` in one is replaced
+- It's worked out in 64 bits, & then has to fit where it's used
+- It ends on the line it starts on
+- `at=`, `dataspan`, `enum`, `oneof`, `case` & the size of a `reserve` can't use addresses. Nor can anything in an `object`, where they aren't known yet
+- `offset=` is added to the address without wrapping round, so `i i32.load offset=(tab)` traps when `i` is negative, where `i tab + i32.load` doesn't
+
 ### Declarations
 
 ```
-type NAME func params -> results
+type NAME func:results.. params
 type NAME struct [open] [sub=SUPER] { [mut] field:type .. }
 type NAME array [open] [sub=SUPER] [mut] elemtype
-func NAME p:type .. -> results  code.. end
-import func NAME "module" "field" params -> results
-import global NAME "module" "field" [mut] type
+func NAME:results.. p:type ..  code.. end
+import func NAME:results.. "module" "field" params
+import global NAME:type "module" "field" [fixed]
 import memory NAME "module" "field" min [max]
-global NAME [mut] type [= code.. end]
+global NAME:type [fixed] [= code.. end]
 string NAME type "text"
 tag NAME params
 memory NAME min [max]
 data NAME [at=offset] "text" or bytes..
+ops NAME [at=offset] "text" or bytes..
 dataspan FROM TO
 reserve NAME size
 export NAME ["as"]
@@ -60,10 +79,17 @@ object
 header NAME { f1 f2 .. }
 ```
 
+A type comes after the name it's for & a `:`. Results are types too: `func f:i32 a:i32` gives an i32, `func f:i32:i64` an i32 & an i64,
+& `func f` nothing. Globals can be set, unless they're `fixed`.
+
 `data` is put in memory when the module starts. Without `at=` it goes one after another, in the order it's
 declared, in the memory from FROM up to TO of `dataspan`. `reserve` sets aside size
 bytes there, from a multiple of 8, with nothing put in them. Two of these that overlap are an error, but
 addresses in consts aren't checked.
+
+`ops` is data that also adds instructions, for those `wa` doesn't have: `ops more "=fd100- i8x16.relaxed_swizzle \0"`.
+`=fd100` is the first one's opcode in hex, with its prefix, & those after it count up. Then comes a char for what follows them, `-` being nothing.
+The table at the top of `wa.w0` has the rest. Each word ends in a space, & the last is `\0`.
 
 `object` makes a module for a linker, in place of a program. Its memory is imported from `env`, & `data` & `reserve` are
 globals: `__memory_base`, imported too, + a place in the module's own data. So they can't be used in a `const`, & `data at=`,
@@ -94,28 +120,29 @@ needed often, & don't write to it. `strlit` makes a new array each time, but tak
 Instructions are written as in the text format, `local.get x`, `struct.get node next`, `br_if $done`, operands after the op.
 Ops with no `$label` use numbers for depth. On top of those:
 
+- i32 ops have short names: `+ - * /s /u %s %u & | ^ << >>s >>u == != <s <u >s >u <=s <=u >=s >=u`, & `!` is `i32.eqz`. So `a 1 +` is `a 1 i32.add`
 - `5` `-1` `0x10` `'a'` push an i32, `1.5` `1e22` an f64. `'ab'`, up to 4 bytes, is the number a load of
-  those bytes gives: `p i32.load16_u '--' i32.eq`
+  those bytes gives: `p i32.load16_u '--' ==`
 - `x` gets local or global x, or calls function x, or pushes the address of reserve x, or of data x.
   A local hides data of the same name, a global or function can't share its name
 - `x.f` gets field f of the struct in local or global x, by x's type. `x.f.g` goes on to field g of that, & so on
 - `=x` sets local or global x, `:=x` tees local x
 - `local x:i32 y:?node` declares locals, anywhere in a function
-- `block $l -> i32`, `loop $l`, `if -> i32 i32`, `block type=NAME`: label & block type are optional
+- `block:i32 $l`, `loop $l`, `if:i32:i32`, `block:NAME`: label & types are optional. NAME is a func type, for blocks with params
 - `else cond then .. end` is else if: `then` is an if that takes up the rest of the else, & its `end` also ends the outer if
 - `while $l cond do .. end` is a loop that runs while cond is true: `loop $l cond if .. br $l end end`. `$l` is optional, `br $l` in the body goes round again
-- `for $l i bound.. do .. end` is `while i bound.. i32.lt_s do .. inc i end`, i being a local or global i32.
+- `for $l i bound.. do .. end` is `while i bound.. <s do .. i 1 + =i end`, i being a local or global i32.
   `$l` is optional, `br $l` in the body goes on to the next i
 - `switch $l value.. case A .. case B case C .. default .. end` is a `br_table` on the i32 value. Cases are
   constants, one after another share a body. Each body ends with a `br` out of the switch, unless it ends with
   `return`, `unreachable` or `br`. With no default, other values go past the `end`. `$l` is optional, the switch's
   end. Cases should be close together, as the table has an entry for each value from the least to the most
 - `br_table $a,$b,$default`
-- `throw TAG`, & `try_table $l -> types catch TAG $c catch_all $c .. end`, also `catch_ref` & `catch_all_ref`.
+- `throw TAG`, & `try_table:types.. $l catch TAG $c catch_all $c .. end`, also `catch_ref` & `catch_all_ref`.
   A catch's label counts from outside the try_table
 - `ref.cast &T` / `ref.cast ?T`, same for `ref.test`, `br_on_cast $l ?eq &T`
 - `select.t type` is typed select
-- loads & stores take `offset=N` `align=N`
+- loads & stores take `offset=N` `align=N`. For a table at a fixed address, `i 2 << i32.load offset=(tab)`
 - SIMD ops are all there, except relaxed ones. `v128.const i8x16 ..` takes a number for each lane, shapes being
   `i8x16 i16x8 i32x4 i64x2 f32x4 f64x2`. `i8x16.extract_lane_u 3`, `i8x16.shuffle` & 16 lanes,
   `v128.load8_lane offset=N 3`. No shorthand for these: `0 i8x16.splat` is 16 zero bytes

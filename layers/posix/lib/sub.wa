@@ -10,56 +10,56 @@ include "rx.wa"
 # Delimiters
 
 # at the delimiter, or the 0 or newline that came first
-global dlend mut i32
-global dlbuf mut i32
+global dlend:i32
+global dlbuf:i32
 
 # past the ] of the bracket expression at p, or 0 when it has none
-func brend p:i32 -> i32
+func brend:i32 p:i32
 	local c:i32 q:i32
 	inc p
-	p i32.load8_u '^' i32.eq if inc p end
-	p i32.load8_u ']' i32.eq if inc p end
+	p i32.load8_u '^' == if inc p end
+	p i32.load8_u ']' == if inc p end
 	while p i32.load8_u :=c do
 		inc p
-		c ']' i32.eq if p return end
+		c ']' == if p return end
 		p i32.load8_u =q
-		c '[' i32.eq oneof q { ':' '=' '.' } i32.and if
+		c '[' == oneof q { ':' '=' '.' } & if
 			inc p
-			while p i32.load8_u 0 i32.ne p i32.load8_u q i32.eq p i32.load8_u offset=1 ']' i32.eq i32.and i32.eqz i32.and do inc p end
-			p i32.load8_u i32.eqz if 0 return end
-			p 2 i32.add =p
+			while p i32.load8_u 0 != p i32.load8_u q == p i32.load8_u offset=1 ']' == & ! & do inc p end
+			p i32.load8_u ! if 0 return end
+			p 2 + =p
 		end
 	end
 	0
 end
 
 func dlstart
-	dlbuf i32.eqz if buf =dlbuf end
+	dlbuf ! if buf =dlbuf end
 	dlbuf bclear
 end
 
 # \d is d itself, & d in a [ ] doesn't end it. A newline does, unless nl. Gives the regex's text in new memory
-func redelim p:i32 d:i32 nl:i32 -> i32
+func redelim:i32 p:i32 d:i32 nl:i32
 	local c:i32 e:i32
 	dlstart
 	block $end
 		loop $l
 			p i32.load8_u =c
-			c i32.eqz c d i32.eq i32.or br_if $end
-			c 10 i32.eq nl i32.eqz i32.and br_if $end
-			c '\\' i32.eq if
+			c ! c d == | br_if $end
+			c 10 == nl ! & br_if $end
+			c '\\' == if
 				p i32.load8_u offset=1 =e
 				e if
-					e d i32.ne if dlbuf c bputc end
+					e d != if dlbuf c bputc end
 					dlbuf e bputc
-					p 2 i32.add =p
+					p 2 + =p
 					br $l
 				end
 			end
-			c '[' i32.eq if
+			c '[' == if
 				p brend :=e
 				if
-					dlbuf p e p i32.sub bput
+					dlbuf p e p - bput
 					e =p
 					br $l
 				end
@@ -74,18 +74,18 @@ func redelim p:i32 d:i32 nl:i32 -> i32
 end
 
 # the new text, its other \s left in for subst
-func repdelim p:i32 d:i32 -> i32
+func repdelim:i32 p:i32 d:i32
 	local c:i32 e:i32
 	dlstart
 	block $end
 		loop $l
 			p i32.load8_u =c
-			c i32.eqz c d i32.eq i32.or br_if $end
+			c ! c d == | br_if $end
 			inc p
-			c '\\' i32.eq if
+			c '\\' == if
 				p i32.load8_u :=e
 				if
-					e d i32.ne d '&' i32.eq i32.or if dlbuf c bputc end
+					e d != d '&' == | if dlbuf c bputc end
 					dlbuf e bputc
 					inc p
 					br $l
@@ -108,52 +108,52 @@ func putnew out:i32 new:i32 s:i32
 	while $l new i32.load8_u :=c do
 		inc new
 		-1 =g
-		c '&' i32.eq if 0 =g end
-		c '\\' i32.eq if
+		c '&' == if 0 =g end
+		c '\\' == if
 			new i32.load8_u :=c
-			i32.eqz if return end
+			! if return end
 			inc new
-			c '0' i32.sub 10 i32.lt_u if c '0' i32.sub =g end
-			c 'n' i32.eq if 10 =c end
+			c '0' - 10 <u if c '0' - =g end
+			c 'n' == if 10 =c end
 		end
-		g 0 i32.lt_s if out c bputc br $l end
-		g regstart 0 i32.ge_s if out s g regstart i32.add g regend g regstart i32.sub bput end
+		g 0 <s if out c bputc br $l end
+		g regstart 0 >=s if out s g regstart + g regend g regstart - bput end
 	end
 end
 
 # s is n bytes. nth is the first match to change, from 1; with all, those after it are too
-func subst re:i32 s:i32 n:i32 new:i32 nth:i32 all:i32 out:i32 -> i32
+func subst:i32 re:i32 s:i32 n:i32 new:i32 nth:i32 all:i32 out:i32
 	local pos:i32 last:i32 cnt:i32 did:i32 st:i32 e:i32
 	out bclear
 	-1 =last
 	block $end
 		loop $l
-			pos n i32.gt_s br_if $end
-			re s n pos 0 rexec i32.eqz br_if $end
+			pos n >s br_if $end
+			re s n pos 0 rexec ! br_if $end
 			0 regstart =st
 			0 regend =e
 			# no empty match right after the last one
-			st e i32.eq st last i32.eq i32.and i32.eqz if
-				out s pos i32.add st pos i32.sub bput
+			st e == st last == & ! if
+				out s pos + st pos - bput
 				inc cnt
-				cnt nth i32.ge_s if out new s putnew 1 =did
-				else out s st i32.add e st i32.sub bput end
+				cnt nth >=s if out new s putnew 1 =did
+				else out s st + e st - bput end
 				e =last
 				e =pos
-				did all i32.eqz i32.and br_if $end
+				did all ! & br_if $end
 			end
-			st e i32.eq if
+			st e == if
 				# on by a whole character
-				pos n i32.lt_s if
-					s pos i32.add s n i32.add re_get drop
-					out s pos i32.add re_next s i32.sub pos i32.sub bput
-					re_next s i32.sub =pos
+				pos n <s if
+					s pos + s n + re_get drop
+					out s pos + re_next s - pos - bput
+					re_next s - =pos
 				else inc pos end
 			end
 			br $l
 		end
 	end
-	pos n i32.lt_s if out s pos i32.add n pos i32.sub bput end
+	pos n <s if out s pos + n pos - bput end
 	did
 end
 
@@ -164,16 +164,16 @@ data l_letters "abtnvfr"
 func listl s:i32 n:i32
 	local i:i32 c:i32 k:i32 w:i32
 	for i n do
-		s i i32.add i32.load8_u =c
+		s i + i32.load8_u =c
 		1 =k
-		c '\\' i32.eq c 7 i32.sub 7 i32.lt_u i32.or if 2 =k
-		else c 32 i32.sub 95 i32.ge_u then 4 =k end
-		w k i32.add 69 i32.gt_s if '\\' putc 10 putc 0 =w end
-		k 1 i32.ne if '\\' putc end
-		k 4 i32.eq if c i64.extend_i32_u 8 3 '0' outu
-		else k 2 i32.eq c '\\' i32.ne i32.and then l_letters c 7 i32.sub i32.add i32.load8_u putc
+		c '\\' == c 7 - 7 <u | if 2 =k
+		else c 32 - 95 >=u then 4 =k end
+		w k + 69 >s if '\\' putc 10 putc 0 =w end
+		k 1 != if '\\' putc end
+		k 4 == if c i64.extend_i32_u 8 3 '0' outu
+		else k 2 == c '\\' != & then c 7 - i32.load8_u offset=(l_letters) putc
 		else c putc end
-		w k i32.add =w
+		w k + =w
 	end
 	'$' putc 10 putc
 end

@@ -47,31 +47,31 @@ data e_rebig "regex too big\0"
 data e_rerep "nothing to repeat\0"
 
 # what's wrong with the pattern, or 0
-global reerr mut i32
+global reerr:i32
 
 # Tokens
 
-global re_icase mut i32
-global re_nl mut i32
-global re_awk mut i32
-global re_toks mut i32
+global re_icase:i32
+global re_nl:i32
+global re_awk:i32
+global re_toks:i32
 # where the next token goes, later the next one to parse
-global re_tp mut i32
+global re_tp:i32
 # the last token's kind. The start counts as K_ALT
-global re_prev mut i32
-global re_ng mut i32
+global re_prev:i32
+global re_ng:i32
 # the innermost open group's token; its z has the one outside it
-global re_open mut i32
+global re_open:i32
 # a bit for each of groups 1 to 9 that's closed
-global re_closed mut i32
+global re_closed:i32
 
 func re_start p:i32 flags:i32
 	0 =reerr
-	flags RE_ICASE i32.and =re_icase
-	flags RE_NEWLINE i32.and =re_nl
-	flags RE_BYTES i32.and =re_bytes
-	flags RE_AWK i32.and =re_awk
-	p strlen 2 i32.add 16 i32.mul alloc =re_toks
+	flags RE_ICASE & =re_icase
+	flags RE_NEWLINE & =re_nl
+	flags RE_BYTES & =re_bytes
+	flags RE_AWK & =re_awk
+	p strlen 2 + 16 * alloc =re_toks
 	re_toks =re_tp
 	K_ALT =re_prev
 	0 =re_ng
@@ -84,12 +84,12 @@ func re_tok k:i32 x:i32 y:i32 z:i32
 	re_tp x i32.store offset=4
 	re_tp y i32.store offset=8
 	re_tp z i32.store offset=12
-	re_tp 16 i32.add =re_tp
+	re_tp 16 + =re_tp
 	k =re_prev
 end
 
 # whether there's something before to repeat
-func re_atom -> i32 oneof re_prev { K_ALT K_GROUP K_BOL } i32.eqz end
+func re_atom:i32 oneof re_prev { K_ALT K_GROUP K_BOL } ! end
 
 # A set, 40 bytes: a bit for each character below 128, then from 32 a list of others in it & whether those not on
 # the list are in it. Each on the list has 16 bytes: the next, a range, & a class or -1
@@ -97,17 +97,17 @@ func re_atom -> i32 oneof re_prev { K_ALT K_GROUP K_BOL } i32.eqz end
 # adds c, below 128, to a set. Its other case too when ignoring case
 func re_put set:i32 c:i32
 	local p:i32
-	set c 3 i32.shr_u i32.add =p
-	p p i32.load8_u 1 c 7 i32.and i32.shl i32.or i32.store8
-	re_icase c isletter i32.and if
-		c 32 i32.xor =c
-		set c 3 i32.shr_u i32.add =p
-		p p i32.load8_u 1 c 7 i32.and i32.shl i32.or i32.store8
+	set c 3 >>u + =p
+	p p i32.load8_u 1 c 7 & << | i32.store8
+	re_icase c isletter & if
+		c 32 ^ =c
+		set c 3 >>u + =p
+		p p i32.load8_u 1 c 7 & << | i32.store8
 	end
 end
 
-func re_has set:i32 c:i32 -> i32
-	set c 3 i32.shr_u i32.add i32.load8_u c 7 i32.and i32.shr_u 1 i32.and
+func re_has:i32 set:i32 c:i32
+	set c 3 >>u + i32.load8_u c 7 & >>u 1 &
 end
 
 # adds those from lo to hi, or with k not -1 those of class k
@@ -122,33 +122,33 @@ func re_wide set:i32 lo:i32 hi:i32 k:i32
 end
 
 func re_range set:i32 lo:i32 hi:i32
-	hi 128 i32.ge_s if set lo 128 re_max hi -1 re_wide 127 =hi end
-	while lo hi i32.le_s do set lo re_put inc lo end
+	hi 128 >=s if set lo 128 re_max hi -1 re_wide 127 =hi end
+	while lo hi <=s do set lo re_put inc lo end
 end
 
 # whether c, from 128 on, is in the set
-func re_hasw set:i32 c:i32 -> i32
+func re_hasw:i32 set:i32 c:i32
 	local p:i32 lo:i32 up:i32
 	c =lo
 	c =up
 	re_icase if c towlower =lo c towupper =up end
 	set i32.load offset=32 =p
 	while p do
-		p i32.load offset=12 -1 i32.ne if -> i32
-			p i32.load offset=12 c wc_is p i32.load offset=12 lo wc_is i32.or p i32.load offset=12 up wc_is i32.or
+		p i32.load offset=12 -1 != if:i32
+			p i32.load offset=12 c wc_is p i32.load offset=12 lo wc_is | p i32.load offset=12 up wc_is |
 		else
-			c p i32.load offset=4 i32.ge_s c p i32.load offset=8 i32.le_s i32.and
-			lo p i32.load offset=4 i32.ge_s lo p i32.load offset=8 i32.le_s i32.and i32.or
-			up p i32.load offset=4 i32.ge_s up p i32.load offset=8 i32.le_s i32.and i32.or
+			c p i32.load offset=4 >=s c p i32.load offset=8 <=s &
+			lo p i32.load offset=4 >=s lo p i32.load offset=8 <=s & |
+			up p i32.load offset=4 >=s up p i32.load offset=8 <=s & |
 		end
-		if set i32.load offset=36 i32.eqz return end
+		if set i32.load offset=36 ! return end
 		p i32.load =p
 	end
 	set i32.load offset=36
 end
 
-func re_in set:i32 c:i32 -> i32
-	c 128 i32.lt_u if set c re_has return end
+func re_in:i32 set:i32 c:i32
+	c 128 <u if set c re_has return end
 	set c re_hasw
 end
 
@@ -156,12 +156,12 @@ end
 func re_not set:i32
 	local k:i32 c:i32
 	for k 4 do
-		set k 4 i32.mul i32.add =c
-		c c i32.load -1 i32.xor i32.store
+		set k 4 * + =c
+		c c i32.load -1 ^ i32.store
 	end
 	set 1 i32.store offset=36
 	# newline
-	re_nl if set set i32.load8_u offset=1 0xfb i32.and i32.store8 offset=1 end
+	re_nl if set set i32.load8_u offset=1 0xfb & i32.store8 offset=1 end
 end
 
 func re_any
@@ -176,11 +176,11 @@ func re_any
 end
 
 # the character at p, as itself. Gives where the next is
-func re_lit p:i32 -> i32 p -1 re_get re_char re_next end
+func re_lit:i32 p:i32 p -1 re_get re_char re_next end
 
 func re_char c:i32
 	local set:i32
-	re_icase c towlower c i32.ne c towupper c i32.ne i32.or i32.and if
+	re_icase c towlower c != c towupper c != | & if
 		40 alloc =set
 		set c c re_range
 		K_SET set 0 0 re_tok
@@ -199,95 +199,95 @@ end
 
 func re_closes
 	local g:i32
-	re_open i32.eqz if e_reparen =reerr return end
+	re_open ! if e_reparen =reerr return end
 	re_open i32.load offset=4 =g
-	g 10 i32.lt_u if re_closed 1 g i32.shl i32.or =re_closed end
+	g 10 <u if re_closed 1 g << | =re_closed end
 	re_open i32.load offset=12 =re_open
 	K_CLOSE 0 0 0 re_tok
 end
 
 # \1 to \9, g being the number
 func re_refs g:i32
-	re_closed g i32.shr_u 1 i32.and i32.eqz if e_reref =reerr return end
+	re_closed g >>u 1 & ! if e_reref =reerr return end
 	K_REF g 0 0 re_tok
 end
 
 # the character that awk's escape is, its \ being before p. re_next is set past it
-func re_esc p:i32 -> i32
+func re_esc:i32 p:i32
 	local c:i32 k:i32 v:i32
 	p -1 re_get =c
 	# a \ at the end is itself
-	c i32.eqz if p =re_next '\\' return end
-	c '0' i32.sub 8 i32.lt_u if
+	c ! if p =re_next '\\' return end
+	c '0' - 8 <u if
 		# up to 3 octal digits
-		while k 3 i32.lt_s p i32.load8_u '0' i32.sub 8 i32.lt_u i32.and do
-			v 8 i32.mul p i32.load8_u '0' i32.sub i32.add =v
+		while k 3 <s p i32.load8_u '0' - 8 <u & do
+			v 8 * p i32.load8_u '0' - + =v
 			inc p
 			inc k
 		end
 		p =re_next
-		v 255 i32.and =v
-		v 128 i32.ge_s if v 0x110000 i32.add =v end
+		v 255 & =v
+		v 128 >=s if v 0x110000 + =v end
 		v return
 	end
-	c 'a' i32.sub 22 i32.lt_u if
-		re_escs c i32.add 'a' i32.sub i32.load8_u :=k
+	c 'a' - 22 <u if
+		re_escs c + 'a' - i32.load8_u :=k
 		if k return end
 	end
-	c 'x' i32.eq if
+	c 'x' == if
 		# up to 2 hex digits
 		inc p
-		while k 2 i32.lt_s p i32.load8_u re_hex 0 i32.ge_s i32.and do
-			v 16 i32.mul p i32.load8_u re_hex i32.add =v
+		while k 2 <s p i32.load8_u re_hex 0 >=s & do
+			v 16 * p i32.load8_u re_hex + =v
 			inc p
 			inc k
 		end
 		k if
 			p =re_next
-			v 128 i32.ge_s if v 0x110000 i32.add =v end
+			v 128 >=s if v 0x110000 + =v end
 			v return
 		end
 	end
 	c
 end
-func re_hex c:i32 -> i32
-	c isdigit if c '0' i32.sub return end
-	c 32 i32.or 'a' i32.sub 6 i32.lt_u if c 32 i32.or 'a' i32.sub 10 i32.add return end
+func re_hex:i32 c:i32
+	c isdigit if c '0' - return end
+	c 32 | 'a' - 6 <u if c 32 | 'a' - 10 + return end
 	-1
 end
 # what \a to \v are
 data re_escs "\x07\x08\0\0\0\x0c\0\0\0\0\0\0\0\n\0\0\0\r\0\t\0\x0b"
 
 # one end of a range, or a character by itself, in a [ ] at p. re_next is set past it
-func re_elem p:i32 -> i32
+func re_elem:i32 p:i32
 	local d:i32 c:i32
-	p i32.load8_u '\\' i32.eq re_awk 0 i32.ne i32.and if p 1 i32.add re_esc return end
-	p i32.load8_u '[' i32.ne if p -1 re_get return end
-	p 1 i32.add =re_next
+	p i32.load8_u '\\' == re_awk 0 != & if p 1 + re_esc return end
+	p i32.load8_u '[' != if p -1 re_get return end
+	p 1 + =re_next
 	p i32.load8_u offset=1 =d
-	d '.' i32.ne d '=' i32.ne i32.and if '[' return end
-	p 2 i32.add -1 re_get =c
-	c if -> i32 re_next i32.load8_u d i32.eq else 0 end
-	if -> i32 re_next i32.load8_u offset=1 ']' i32.eq else 0 end
-	if re_next 2 i32.add =re_next c return end
+	d '.' != d '=' != & if '[' return end
+	p 2 + -1 re_get =c
+	c if:i32 re_next i32.load8_u d == else 0 end
+	if:i32 re_next i32.load8_u offset=1 ']' == else 0 end
+	if re_next 2 + =re_next c return end
 	e_recoll =reerr
 	0
 end
 
 # the [ ] whose inside starts at p. Gives where it ends
-func re_brack p:i32 -> i32
+func re_brack:i32 p:i32
 	local set:i32 neg:i32 first:i32 c:i32 k:i32 lo:i32 hi:i32
 	40 alloc =set
-	p i32.load8_u '^' i32.eq if 1 =neg inc p end
+	p i32.load8_u '^' == if 1 =neg inc p end
 	p =first
 	block $end
 	loop $l
 		p i32.load8_u =c
-		c i32.eqz if e_rebrack =reerr p return end
-		c ']' i32.eq p first i32.gt_u i32.and br_if $end
-		c '[' i32.eq p i32.load8_u offset=1 ':' i32.eq i32.and if
-			p 2 i32.add fnm_class :=k
-			0 i32.lt_s if e_reclass =reerr p return end
+		c ! if e_rebrack =reerr p return end
+		c ']' == p first >u & br_if $end
+		c '[' == p i32.load8_u offset=1 ':' == & if
+			p 2 + fnm_class :=k
+			0 <s if e_reclass =reerr p return end
 			0 =c
 			for c 128 do k c wc_is if set c re_put end end
 			set 0 0 k re_wide
@@ -296,12 +296,12 @@ func re_brack p:i32 -> i32
 		end
 		p re_elem :=lo =hi
 		re_next =p
-		p i32.load8_u '-' i32.eq
-		p i32.load8_u offset=1 0 i32.ne i32.and
-		p i32.load8_u offset=1 ']' i32.ne i32.and if
-			p 1 i32.add re_elem =hi
+		p i32.load8_u '-' ==
+		p i32.load8_u offset=1 0 != &
+		p i32.load8_u offset=1 ']' != & if
+			p 1 + re_elem =hi
 			re_next =p
-			hi lo i32.lt_s if e_rerange =reerr end
+			hi lo <s if e_rerange =reerr end
 		end
 		reerr if p return end
 		set lo hi re_range
@@ -310,17 +310,17 @@ func re_brack p:i32 -> i32
 	end
 	neg if set re_not end
 	K_SET set 0 0 re_tok
-	p 1 i32.add
+	p 1 +
 end
 
 # the number at p, or -1 when there's none. re_next is set past it. Big ones stop at RE_MAXREP + 1
-func re_num p:i32 -> i32
+func re_num:i32 p:i32
 	local v:i32
 	p =re_next
-	p i32.load8_u isdigit i32.eqz if -1 return end
+	p i32.load8_u isdigit ! if -1 return end
 	while p i32.load8_u isdigit do
-		v 10 i32.mul p i32.load8_u '0' i32.sub i32.add =v
-		v RE_MAXREP i32.gt_s if RE_MAXREP 1 i32.add =v end
+		v 10 * p i32.load8_u '0' - + =v
+		v RE_MAXREP >s if (RE_MAXREP 1 +) =v end
 		inc p
 	end
 	p =re_next
@@ -328,23 +328,23 @@ func re_num p:i32 -> i32
 end
 
 # the {n}, {n,}, {n,m} or {,m} whose inside starts at p, ending in \} when bre. Gives where it ends
-func re_brace p:i32 bre:i32 -> i32
+func re_brace:i32 p:i32 bre:i32
 	local lo:i32 hi:i32
 	p re_num :=lo =hi
 	re_next =p
-	p i32.load8_u ',' i32.eq if
-		p 1 i32.add re_num =hi
+	p i32.load8_u ',' == if
+		p 1 + re_num =hi
 		re_next =p
-		lo 0 i32.lt_s hi 0 i32.ge_s i32.and if 0 =lo end
+		lo 0 <s hi 0 >=s & if 0 =lo end
 	end
-	bre if p i32.load8_u '\\' i32.eq if inc p else 0 =bre -1 =lo end end
-	p i32.load8_u '}' i32.ne
-	lo 0 i32.lt_s i32.or
-	lo RE_MAXREP i32.gt_s i32.or
-	hi RE_MAXREP i32.gt_s i32.or
-	hi 0 i32.ge_s hi lo i32.lt_s i32.and i32.or if e_rebrace =reerr p return end
+	bre if p i32.load8_u '\\' == if inc p else 0 =bre -1 =lo end end
+	p i32.load8_u '}' !=
+	lo 0 <s |
+	lo RE_MAXREP >s |
+	hi RE_MAXREP >s |
+	hi 0 >=s hi lo <s & | if e_rebrace =reerr p return end
 	K_REP lo hi 0 re_tok
-	p 1 i32.add
+	p 1 +
 end
 
 # Nodes, 56 bytes: kind 0, parts a 4 & b 8, a repeat's least 12 & most 16 (-1 for no most),
@@ -371,10 +371,10 @@ const NF_REF 2
 const NF_LAZY 4
 const NF_SHORT 8
 
-func re_min a:i32 b:i32 -> i32 a b a b i32.lt_s select end
-func re_max a:i32 b:i32 -> i32 a b a b i32.gt_s select end
+func re_min:i32 a:i32 b:i32 a b a b <s select end
+func re_max:i32 a:i32 b:i32 a b a b >s select end
 
-func re_node k:i32 a:i32 b:i32 lo:i32 hi:i32 flags:i32 size:i32 -> i32
+func re_node:i32 k:i32 a:i32 b:i32 lo:i32 hi:i32 flags:i32 size:i32
 	local n:i32
 	56 alloc =n
 	n k i32.store
@@ -382,24 +382,24 @@ func re_node k:i32 a:i32 b:i32 lo:i32 hi:i32 flags:i32 size:i32 -> i32
 	n b i32.store offset=8
 	# kept small enough that a repeat can't overflow them
 	n lo 65535 re_min i32.store offset=20
-	n hi 65535 i32.gt_s if -> i32 -1 else hi end i32.store offset=24
+	n hi 65535 >s if:i32 -1 else hi end i32.store offset=24
 	n flags i32.store offset=28
 	n size RE_MAXPROG re_min i32.store offset=48
 	n
 end
 
-func re_leaf t:i32 -> i32
+func re_leaf:i32 t:i32
 	local n:i32 k:i32
 	t i32.load =k
 	k 0 0
-	k K_SET i32.le_u
-	k K_REF i32.eq if -> i32 -1 else k K_SET i32.le_u end
-	k K_REF i32.eq if -> i32 NF_REF else 0 end
+	k K_SET <=u
+	k K_REF == if:i32 -1 else k K_SET <=u end
+	k K_REF == if:i32 NF_REF else 0 end
 	1 re_node =n
 	n t i32.load offset=4 i32.store offset=40
-	k K_REF i32.eq if
+	k K_REF == if
 		# it's as long as what the group matched
-		RE_BOUNDS n nx 8 i32.mul i32.add =k
+		RE_BOUNDS n nx 8 * + =k
 		n k i32.load i32.store offset=20
 		n k i32.load offset=4 i32.store offset=24
 	end
@@ -407,42 +407,42 @@ func re_leaf t:i32 -> i32
 end
 
 # a then b, or a | b. b is the rest, when there are more
-func re_pair k:i32 a:i32 b:i32 -> i32
+func re_pair:i32 k:i32 a:i32 b:i32
 	local lo:i32 hi:i32 f:i32
-	a nflags b nflags i32.or NF_SHORT -1 i32.xor i32.and =f
-	a nhi b nhi i32.or 0 i32.lt_s if -1 =hi end
-	k K_CAT i32.eq if
-		hi i32.eqz if a nhi b nhi i32.add =hi end
-		f a nlo a nhi i32.eq if -> i32 b nflags else a nflags end NF_SHORT i32.and i32.or =f
-		k a b a nlo b nlo i32.add hi f a nsize b nsize i32.add re_node return
+	a nflags b nflags | (NF_SHORT -1 ^) & =f
+	a nhi b nhi | 0 <s if -1 =hi end
+	k K_CAT == if
+		hi ! if a nhi b nhi + =hi end
+		f a nlo a nhi == if:i32 b nflags else a nflags end NF_SHORT & | =f
+		k a b a nlo b nlo + hi f a nsize b nsize + re_node return
 	end
-	hi i32.eqz if a nhi b nhi re_max =hi end
-	f a nflags b nflags i32.and NF_SHORT i32.and i32.or =f
-	k a b a nlo b nlo re_min hi f a nsize b nsize i32.add 2 i32.add re_node
+	hi ! if a nhi b nhi re_max =hi end
+	f a nflags b nflags & NF_SHORT & | =f
+	k a b a nlo b nlo re_min hi f a nsize b nsize + 2 + re_node
 end
 
 # a repeated as token t says
-func re_rep a:i32 t:i32 -> i32
+func re_rep:i32 a:i32 t:i32
 	local n:i32 lo:i32 hi:i32 f:i32 most:i32 sz:i32
 	t i32.load offset=4 =lo
 	t i32.load offset=8 =hi
-	a nflags NF_SHORT -1 i32.xor i32.and =f
-	t i32.load offset=12 if f NF_LAZY NF_SHORT i32.or i32.or =f end
-	hi i32.eqz a nhi i32.eqz i32.or if 0 =most
-	else hi 0 i32.lt_s a nhi 0 i32.lt_s i32.or then -1 =most
-	else hi a nhi i32.mul =most end
-	a nsize 1 i32.add =sz
-	hi 0 i32.ge_s if hi sz i32.mul =sz
-	else lo then lo sz i32.mul 1 i32.add =sz
-	else sz 1 i32.add =sz end
-	K_REP a 0 lo a nlo i32.mul most f sz re_node =n
+	a nflags (NF_SHORT -1 ^) & =f
+	t i32.load offset=12 if f (NF_LAZY NF_SHORT |) | =f end
+	hi ! a nhi ! | if 0 =most
+	else hi 0 <s a nhi 0 <s | then -1 =most
+	else hi a nhi * =most end
+	a nsize 1 + =sz
+	hi 0 >=s if hi sz * =sz
+	else lo then lo sz * 1 + =sz
+	else sz 1 + =sz end
+	K_REP a 0 lo a nlo * most f sz re_node =n
 	n lo i32.store offset=12
 	n hi i32.store offset=16
 	n
 end
 
 # Joins the nodes on a list of (node, the one before) pairs, last first, by k
-func re_join k:i32 l:i32 -> i32
+func re_join:i32 k:i32 l:i32
 	local n:i32
 	l i32.load =n
 	l i32.load offset=4 =l
@@ -453,7 +453,7 @@ func re_join k:i32 l:i32 -> i32
 	n
 end
 
-func re_cons n:i32 l:i32 -> i32
+func re_cons:i32 n:i32 l:i32
 	local p:i32
 	8 alloc =p
 	p n i32.store
@@ -461,68 +461,68 @@ func re_cons n:i32 l:i32 -> i32
 	p
 end
 
-func re_alts -> i32
+func re_alts:i32
 	local l:i32
 	loop $l
 		re_seq l re_cons =l
-		re_tp i32.load K_ALT i32.eq if re_tp 16 i32.add =re_tp br $l end
+		re_tp i32.load K_ALT == if re_tp 16 + =re_tp br $l end
 	end
 	K_ALT l re_join
 end
 
-func re_seq -> i32
+func re_seq:i32
 	local l:i32 t:i32 n:i32 a:i32 k:i32
 	loop $l
 		re_tp =t
 		t i32.load =k
-		oneof k { K_ALT K_CLOSE K_END } i32.eqz if
-			t 16 i32.add =re_tp
-			k K_GROUP i32.eq if
+		oneof k { K_ALT K_CLOSE K_END } ! if
+			t 16 + =re_tp
+			k K_GROUP == if
 				re_alts =a
-				K_GROUP a 0 a nlo a nhi a nflags NF_GROUP i32.or a nsize re_node =n
+				K_GROUP a 0 a nlo a nhi a nflags NF_GROUP | a nsize re_node =n
 				n t i32.load offset=4 i32.store offset=40
 				n re_seen i32.store offset=44
-				n nx 10 i32.lt_u if
-					RE_BOUNDS n nx 8 i32.mul i32.add =k
+				n nx 10 <u if
+					RE_BOUNDS n nx 8 * + =k
 					k a nlo i32.store
 					k a nhi i32.store offset=4
 				end
 				# past the close
-				re_tp 16 i32.add =re_tp
+				re_tp 16 + =re_tp
 			else
 				t re_leaf =n
 			end
-			while re_tp i32.load K_REP i32.eq do
+			while re_tp i32.load K_REP == do
 				n re_tp re_rep =n
-				re_tp 16 i32.add =re_tp
+				re_tp 16 + =re_tp
 			end
 			n l re_cons =l
 			br $l
 		end
 	end
-	l i32.eqz if K_EMPTY 0 0 0 0 0 0 re_node return end
+	l ! if K_EMPTY 0 0 0 0 0 0 re_node return end
 	K_CAT l re_join
 end
 
 # the last group opened before the token being parsed
-func re_seen -> i32
+func re_seen:i32
 	local t:i32
 	re_tp =t
 	loop $l
-		t 16 i32.sub =t
-		t i32.load K_GROUP i32.ne br_if $l
+		t 16 - =t
+		t i32.load K_GROUP != br_if $l
 	end
 	t i32.load offset=4
 end
 
 # Programs
 
-global re_prog mut i32
-global re_pc mut i32
+global re_prog:i32
+global re_pc:i32
 
 func re_emit op:i32 x:i32 y:i32
 	local p:i32
-	re_prog re_pc 12 i32.mul i32.add =p
+	re_prog re_pc 12 * + =p
 	p op i32.store
 	p x i32.store offset=4
 	p y i32.store offset=8
@@ -536,57 +536,57 @@ func re_gen n:i32
 	n re_pc i32.store offset=32
 	n =x
 	n nkind :=p
-	K_CAT i32.eq if
-		while x nkind K_CAT i32.eq do
+	K_CAT == if
+		while x nkind K_CAT == do
 			x re_pc i32.store offset=32
 			x npa re_gen
 			x npb =x
 		end
 		x re_gen
 		n =x
-		while x nkind K_CAT i32.eq do x re_pc i32.store offset=36 x npb =x end
-	else p K_ALT i32.eq then
-		while x nkind K_ALT i32.eq do
+		while x nkind K_CAT == do x re_pc i32.store offset=36 x npb =x end
+	else p K_ALT == then
+		while x nkind K_ALT == do
 			x re_pc i32.store offset=32
 			re_pc =p
-			I_SPLIT p 1 i32.add 0 re_emit
+			I_SPLIT p 1 + 0 re_emit
 			x npa re_gen
 			I_JMP 0 0 re_emit
-			re_prog p 12 i32.mul i32.add re_pc i32.store offset=8
+			re_prog p 12 * + re_pc i32.store offset=8
 			x npb =x
 		end
 		x re_gen
 		n =x
-		while x nkind K_ALT i32.eq do
+		while x nkind K_ALT == do
 			x re_pc i32.store offset=36
-			re_prog x npa nend 12 i32.mul i32.add re_pc i32.store offset=4
+			re_prog x npa nend 12 * + re_pc i32.store offset=4
 			x npb =x
 		end
-	else p K_GROUP i32.eq then
+	else p K_GROUP == then
 		n npa re_gen
-	else p K_REP i32.eq then
+	else p K_REP == then
 		re_pc =base
-		base n nsize i32.add =end_
+		base n nsize + =end_
 		n nmin =lo
 		n nmax =hi
-		hi 0 i32.ge_s if -> i32 hi else lo 1 re_max end =p
+		hi 0 >=s if:i32 hi else lo 1 re_max end =p
 		for i p do
-			i lo i32.lt_s if I_JMP re_pc 1 i32.add 0 re_emit
-			else I_SPLIT re_pc 1 i32.add end_ re_emit end
+			i lo <s if I_JMP re_pc 1 + 0 re_emit
+			else I_SPLIT re_pc 1 + end_ re_emit end
 			n npa re_gen
 		end
-		hi 0 i32.lt_s if
-			lo if I_SPLIT base lo 1 i32.sub n npa nsize 1 i32.add i32.mul i32.add end_ re_emit
+		hi 0 <s if
+			lo if I_SPLIT base lo 1 - n npa nsize 1 + * + end_ re_emit
 			else I_JMP base 0 re_emit end
 		end
-	else p K_EMPTY i32.ne then
+	else p K_EMPTY != then
 		p n nx 0 re_emit
 	end
 	n re_pc i32.store offset=36
 end
 
 macro re_push v {
-	re_stk sp 4 i32.mul i32.add @v i32.store
+	re_stk sp 4 * + @v i32.store
 	inc sp
 }
 
@@ -598,7 +598,7 @@ include "dfa.wa"
 # & its DFA 56 or 0
 
 # ends bre & ere: makes the regex from the tokens
-func re_make -> i32
+func re_make:i32
 	local r:i32 root:i32 n:i32 i:i32 in:i32 set:i32 op:i32 k:i32
 	reerr if 0 return end
 	re_open if e_reparen =reerr 0 return end
@@ -606,13 +606,13 @@ func re_make -> i32
 	re_toks =re_tp
 	re_alts =root
 	root nsize :=n
-	RE_MAXPROG i32.ge_s if e_rebig =reerr 0 return end
+	RE_MAXPROG >=s if e_rebig =reerr 0 return end
 	60 alloc =r
 	r re_icase i32.store offset=44
 	r re_nl i32.store offset=48
 	r re_bytes i32.store offset=52
-	root nflags NF_REF i32.and re_nl i32.or i32.eqz n DFA_PROG i32.le_s i32.and if r DFA_SIZE alloc i32.store offset=56 end
-	n 1 i32.add 12 i32.mul alloc =re_prog
+	root nflags NF_REF & re_nl | ! n DFA_PROG <=s & if r DFA_SIZE alloc i32.store offset=56 end
+	n 1 + 12 * alloc =re_prog
 	0 =re_pc
 	root re_gen
 	r re_prog i32.store
@@ -620,11 +620,11 @@ func re_make -> i32
 	r root i32.store offset=8
 	re_awk if 0 =re_ng end
 	r re_ng i32.store offset=12
-	r n 1 i32.add 4 i32.mul alloc i32.store offset=24
-	r n 1 i32.add 8 i32.mul alloc i32.store offset=28
-	r n 1 i32.add 8 i32.mul alloc i32.store offset=32
-	r n 1 i32.add 8 i32.mul alloc i32.store offset=36
-	r re_ng 1 i32.add 8 i32.mul alloc i32.store offset=40
+	r n 1 + 4 * alloc i32.store offset=24
+	r n 1 + 8 * alloc i32.store offset=28
+	r n 1 + 8 * alloc i32.store offset=32
+	r n 1 + 8 * alloc i32.store offset=36
+	r re_ng 1 + 8 * alloc i32.store offset=40
 	r re_use
 	n =re_stop
 	# what it can start with when not at the start of the text: nothing, if it needs a ^
@@ -632,36 +632,36 @@ func re_make -> i32
 	1 =re_eol
 	re_clear
 	0 0 re_add
-	r re_ln i32.eqz re_hit 0 i32.lt_s i32.and re_nl i32.eqz i32.and i32.store offset=16
+	r re_ln ! re_hit 0 <s & re_nl ! & i32.store offset=16
 	1 =re_bol
 	re_clear
 	0 0 re_add
-	re_hit 0 i32.ge_s if r return end
+	re_hit 0 >=s if r return end
 	64 alloc =set
 	for i re_ln do
-		re_prog re_l1 i 8 i32.mul i32.add i32.load 12 i32.mul i32.add =in
+		re_prog re_l1 i 8 * + i32.load 12 * + =in
 		in i32.load =op
 		in i32.load offset=4 =k
-		op K_CHAR i32.eq if
-			k 0x110000 i32.ge_s if set re_high
+		op K_CHAR == if
+			k 0x110000 >=s if set re_high
 			else
 				# its first byte in UTF-8
-				k 0x10000 i32.ge_s if k 18 i32.shr_u 0xf0 i32.or =k
-				else k 0x800 i32.ge_s then k 12 i32.shr_u 0xe0 i32.or =k
-				else k 0x80 i32.ge_s then k 6 i32.shr_u 0xc0 i32.or =k end
-				set k 3 i32.shr_u i32.add =op
-				op op i32.load8_u 1 k 7 i32.and i32.shl i32.or i32.store8
+				k 0x10000 >=s if k 18 >>u 0xf0 | =k
+				else k 0x800 >=s then k 12 >>u 0xe0 | =k
+				else k 0x80 >=s then k 6 >>u 0xc0 | =k end
+				set k 3 >>u + =op
+				op op i32.load8_u 1 k 7 & << | i32.store8
 			end
-		else op K_SET i32.eq then
+		else op K_SET == then
 			set set v128.load align=1 k v128.load align=1 v128.or v128.store align=1
-			k i32.load offset=32 k i32.load offset=36 i32.or if set re_high end
+			k i32.load offset=32 k i32.load offset=36 | if set re_high end
 		else r return end
 	end
 	0 =i
 	for i 256 do
 		set i re_has if
-			set 32 i32.add i 15 i32.and i32.add i 128 i32.and 3 i32.shr_u i32.add =k
-			k k i32.load8_u 1 i 4 i32.shr_u 7 i32.and i32.shl i32.or i32.store8
+			set 32 + i 15 & + i 128 & 3 >>u + =k
+			k k i32.load8_u 1 i 4 >>u 7 & << | i32.store8
 		end
 	end
 	r set i32.store offset=20
@@ -671,36 +671,36 @@ end
 # adds all bytes from 128 on to a set of bytes
 func re_high set:i32 set -1 i8x16.splat v128.store offset=16 align=1 end
 
-func regroups r:i32 -> i32 r i32.load offset=12 end
+func regroups:i32 r:i32 r i32.load offset=12 end
 
 # Matching
 
 # the text, its length & rexec's flags
-global re_s mut i32
-global re_n mut i32
-global re_fl mut i32
+global re_s:i32
+global re_n:i32
+global re_fl:i32
 # the regex's parts
-global re_anch mut i32
-global re_first mut i32
-global re_mark mut i32
-global re_l1 mut i32
-global re_l2 mut i32
-global re_stk mut i32
-global re_caps mut i32
-global re_ncap mut i32
+global re_anch:i32
+global re_first:i32
+global re_mark:i32
+global re_l1:i32
+global re_l2:i32
+global re_stk:i32
+global re_caps:i32
+global re_ncap:i32
 # whether there are back-references
-global re_ref mut i32
+global re_ref:i32
 # re_sim's: a number new to each place, put in the marks of states already there; how many states are
 # on list re_l1; whether ^ & $ match here; where the program ends; the start of a match that got there, or -1
-global re_gen_ mut i32
-global re_ln mut i32
-global re_bol mut i32
-global re_eol mut i32
-global re_stop mut i32
-global re_hit mut i32
+global re_gen_:i32
+global re_ln:i32
+global re_bol:i32
+global re_eol:i32
+global re_stop:i32
+global re_hit:i32
 # where the match re_sim found starts, & how far it or re_dfa read
-global re_st mut i32
-global re_pos mut i32
+global re_st:i32
+global re_pos:i32
 
 func re_use r:i32
 	r i32.load =re_prog
@@ -712,7 +712,7 @@ func re_use r:i32
 	r i32.load offset=32 =re_l2
 	r i32.load offset=36 =re_stk
 	r i32.load offset=40 =re_caps
-	r i32.load offset=8 nflags NF_REF i32.and =re_ref
+	r i32.load offset=8 nflags NF_REF & =re_ref
 	r i32.load offset=44 =re_icase
 	r i32.load offset=48 =re_nl
 	r i32.load offset=52 =re_bytes
@@ -728,11 +728,11 @@ end
 # starts an empty list for offset pos
 func re_goto pos:i32
 	re_clear
-	pos i32.eqz re_fl RE_NOTBOL i32.and i32.eqz i32.and =re_bol
-	pos re_n i32.eq re_fl RE_NOTEOL i32.and i32.eqz i32.and =re_eol
+	pos ! re_fl RE_NOTBOL & ! & =re_bol
+	pos re_n == re_fl RE_NOTEOL & ! & =re_eol
 	re_nl if
-		pos 0 i32.gt_s if re_s pos i32.add 1 i32.sub i32.load8_u 10 i32.eq if 1 =re_bol end end
-		pos re_n i32.lt_s if re_s pos i32.add i32.load8_u 10 i32.eq if 1 =re_eol end end
+		pos 0 >s if re_s pos + 1 - i32.load8_u 10 == if 1 =re_bol end end
+		pos re_n <s if re_s pos + i32.load8_u 10 == if 1 =re_eol end end
 	end
 end
 
@@ -741,30 +741,30 @@ func re_add pc:i32 st:i32
 	local sp:i32 in:i32 op:i32 p:i32
 	re_push pc
 	while $l sp do
-		sp 1 i32.sub =sp
-		re_stk sp 4 i32.mul i32.add i32.load =pc
-		pc re_stop i32.eq if
-			re_hit 0 i32.lt_s if st =re_hit end
+		sp 1 - =sp
+		re_stk sp 4 * + i32.load =pc
+		pc re_stop == if
+			re_hit 0 <s if st =re_hit end
 			br $l
 		end
-		re_mark pc 4 i32.mul i32.add =p
-		p i32.load re_gen_ i32.eq br_if $l
+		re_mark pc 4 * + =p
+		p i32.load re_gen_ == br_if $l
 		p re_gen_ i32.store
-		re_prog pc 12 i32.mul i32.add =in
+		re_prog pc 12 * + =in
 		in i32.load =op
-		op K_REF i32.ge_u if
-			op I_SPLIT i32.ge_u if
-				op I_SPLIT i32.eq if re_push { in i32.load offset=8 } end
+		op K_REF >=u if
+			op I_SPLIT >=u if
+				op I_SPLIT == if re_push { in i32.load offset=8 } end
 				re_push { in i32.load offset=4 }
 				br $l
 			end
 			# \1 is any text: it can be over here already, or stay & read more
-			re_push { pc 1 i32.add }
-		else op K_BOL i32.ge_u then
-			op K_BOL i32.eq if -> i32 re_bol else re_eol end if re_push { pc 1 i32.add } end
+			re_push { pc 1 + }
+		else op K_BOL >=u then
+			op K_BOL == if:i32 re_bol else re_eol end if re_push { pc 1 + } end
 			br $l
 		end
-		re_l1 re_ln 8 i32.mul i32.add =p
+		re_l1 re_ln 8 * + =p
 		p pc i32.store
 		p st i32.store offset=4
 		inc re_ln
@@ -773,61 +773,61 @@ end
 
 # where the first byte in the set re_first is, from offset k to j, or j. After the set are 2 tables, for
 # bytes below 128 & from there: for each low 4 bits, a byte with a bit for each value of the next 3 bits
-func re_skip k:i32 j:i32 -> i32
+func re_skip:i32 k:i32 j:i32
 	local v:v128 lo:v128 m:i32
-	while k 16 i32.add j i32.le_s do
-		re_s k i32.add v128.load align=1 :=v
+	while k 16 + j <=s do
+		re_s k + v128.load align=1 :=v
 		15 i8x16.splat v128.and =lo
 		re_first v128.load offset=48 align=1 lo i8x16.swizzle
 		re_first v128.load offset=32 align=1 lo i8x16.swizzle
 		v 7 i8x16.shr_s v128.bitselect
 		v128.const i8x16 1 2 4 8 16 32 64 -128 1 2 4 8 16 32 64 -128 v 4 i8x16.shr_u i8x16.swizzle
 		v128.and 0 i8x16.splat i8x16.ne i8x16.bitmask :=m
-		if k m i32.ctz i32.add return end
-		k 16 i32.add =k
+		if k m i32.ctz + return end
+		k 16 + =k
 	end
-	while k j i32.lt_s if -> i32 re_first re_s k i32.add i32.load8_u re_has i32.eqz else 0 end do inc k end
+	while k j <s if:i32 re_first re_s k + i32.load8_u re_has ! else 0 end do inc k end
 	k
 end
 
 # Runs the program from start till it gets to stop, on the text from i up to j. Gives where the longest
 # match ends, or -1. mode has 1 to look for a match that starts anywhere, 2 to stop at the first end.
 # map, if not 0, is j-i+1 bytes: those where a match could end become 1
-func re_sim start:i32 stop:i32 i:i32 j:i32 mode:i32 map:i32 -> i32
+func re_sim:i32 start:i32 stop:i32 i:i32 j:i32 mode:i32 map:i32
 	local pos:i32 best:i32 k:i32 l:i32 n:i32 pc:i32 in:i32 op:i32 c:i32 st:i32
 	stop =re_stop
 	-1 =best
 	i =pos
 	pos re_goto
-	mode 1 i32.and i32.eqz if start i re_add end
+	mode 1 & ! if start i re_add end
 	loop $step
-		mode 1 i32.and best re_hit i32.and 0 i32.lt_s i32.and if
-			re_ln i32.eqz if
-				re_anch pos 0 i32.gt_s i32.and if -1 return end
+		mode 1 & best re_hit & 0 <s & if
+			re_ln ! if
+				re_anch pos 0 >s & if -1 return end
 				# nothing going on: skip to where a match could start
 				re_first if
 					pos =k
 					k j re_skip =k
-					k j i32.ge_s if -1 return end
-					k pos i32.ne if k =pos pos re_goto end
+					k j >=s if -1 return end
+					k pos != if k =pos pos re_goto end
 				end
 			end
-			re_first i32.eqz if -> i32 1
-			else pos j i32.lt_s if -> i32 re_first re_s pos i32.add i32.load8_u re_has else 0 end end
+			re_first ! if:i32 1
+			else pos j <s if:i32 re_first re_s pos + i32.load8_u re_has else 0 end end
 			if start pos re_add end
 		end
-		re_hit 0 i32.ge_s if
+		re_hit 0 >=s if
 			pos =best
 			re_hit =re_st
-			map if map pos i i32.sub i32.add 1 i32.store8 end
-			mode 2 i32.and if best return end
+			map if map pos i - + 1 i32.store8 end
+			mode 2 & if best return end
 		end
-		pos j i32.lt_s re_ln 0 i32.ne mode 1 i32.and best 0 i32.lt_s i32.and i32.or i32.and if
-			re_s pos i32.add i32.load8_u =c
+		pos j <s re_ln 0 != mode 1 & best 0 <s & | & if
+			re_s pos + i32.load8_u =c
 			inc pos
-			c 128 i32.ge_u if
-				re_s pos i32.add 1 i32.sub re_s re_n i32.add re_get =c
-				re_next re_s i32.sub =pos
+			c 128 >=u if
+				re_s pos + 1 - re_s re_n + re_get =c
+				re_next re_s - =pos
 			end
 			re_l1 =l
 			re_ln =n
@@ -837,17 +837,17 @@ func re_sim start:i32 stop:i32 i:i32 j:i32 mode:i32 map:i32 -> i32
 			0 =k
 			block $over
 			for $next k n do
-				l k 8 i32.mul i32.add =in
+				l k 8 * + =in
 				in i32.load =pc
 				in i32.load offset=4 =st
 				# the list is in order of where they start, & one from further left has matched
-				best 0 i32.ge_s st re_st i32.gt_s i32.and br_if $over
-				re_prog pc 12 i32.mul i32.add =in
+				best 0 >=s st re_st >s & br_if $over
+				re_prog pc 12 * + =in
 				in i32.load =op
-				op K_CHAR i32.eq if in i32.load offset=4 c i32.ne br_if $next
-				else op K_SET i32.eq then in i32.load offset=4 c re_in i32.eqz br_if $next
-				else op K_REF i32.eq then pc st re_add br $next end
-				pc 1 i32.add st re_add
+				op K_CHAR == if in i32.load offset=4 c != br_if $next
+				else op K_SET == then in i32.load offset=4 c re_in ! br_if $next
+				else op K_REF == then pc st re_add br $next end
+				pc 1 + st re_add
 			end
 			end
 			br $step
@@ -858,41 +858,41 @@ func re_sim start:i32 stop:i32 i:i32 j:i32 mode:i32 map:i32 -> i32
 end
 
 # whether the program from start to stop can match all of i up to j, or with j -1 any text from i
-func re_runs start:i32 stop:i32 i:i32 j:i32 -> i32
-	j 0 i32.lt_s if start stop i re_n 2 0 re_sim 0 i32.ge_s return end
-	start stop i j 0 0 re_sim j i32.eq
+func re_runs:i32 start:i32 stop:i32 i:i32 j:i32
+	j 0 <s if start stop i re_n 2 0 re_sim 0 >=s return end
+	start stop i j 0 0 re_sim j ==
 end
 
-func re_fits n:i32 i:i32 j:i32 -> i32 n npc n nend i j re_runs end
+func re_fits:i32 n:i32 i:i32 j:i32 n npc n nend i j re_runs end
 
 # where the match of n from i should end, in a regex with lazy repeats. There is one
-func re_pick n:i32 i:i32 -> i32
+func re_pick:i32 n:i32 i:i32
 	local k:i32 map:i32 cnt:i32 t:i32 best:i32
 	loop $top
-		n nflags NF_LAZY i32.and i32.eqz if n npc n nend i re_n 0 0 re_sim return end
+		n nflags NF_LAZY & ! if n npc n nend i re_n 0 0 re_sim return end
 		n nkind =k
-		k K_GROUP i32.eq if n npa =n br $top end
-		k K_REP i32.eq if
-			n npc n nend i re_n n nflags NF_SHORT i32.and if -> i32 2 else 0 end 0 re_sim return
+		k K_GROUP == if n npa =n br $top end
+		k K_REP == if
+			n npc n nend i re_n n nflags NF_SHORT & if:i32 2 else 0 end 0 re_sim return
 		end
-		k K_ALT i32.eq if
+		k K_ALT == if
 			-1 =best
-			n npa npc n npa nend i re_n 2 0 re_sim 0 i32.ge_s if n npa i re_pick =best end
-			n npb npc n npb nend i re_n 2 0 re_sim 0 i32.ge_s if n npb i re_pick best re_max =best end
+			n npa npc n npa nend i re_n 2 0 re_sim 0 >=s if n npa i re_pick =best end
+			n npb npc n npb nend i re_n 2 0 re_sim 0 >=s if n npb i re_pick best re_max =best end
 			best return
 		end
 		# K_CAT: the first part's best end that lets the rest match
-		re_n i i32.sub 1 i32.add =cnt
+		re_n i - 1 + =cnt
 		cnt alloc =map
 		n npa npc n npa nend i re_n 0 map re_sim drop
 		0 =t
 		for $next t cnt do
-			n npa nflags NF_SHORT i32.and if -> i32 t else cnt t i32.sub 1 i32.sub end =k
-			map k i32.add i32.load8_u i32.eqz br_if $next
-			n npb npc n npb nend i k i32.add re_n 2 0 re_sim 0 i32.ge_s if
+			n npa nflags NF_SHORT & if:i32 t else cnt t - 1 - end =k
+			map k + i32.load8_u ! br_if $next
+			n npb npc n npb nend i k + re_n 2 0 re_sim 0 >=s if
 				map =heap
 				n npb =n
-				i k i32.add =i
+				i k + =i
 				br $top
 			end
 		end
@@ -902,7 +902,7 @@ end
 
 # what's left to match once a part is done, on from where it ended: node n up to end, then next.
 # c is how many times it's been matched, when n is a repeat
-func re_then n:i32 end_:i32 next:i32 c:i32 -> i32
+func re_then:i32 n:i32 end_:i32 next:i32 c:i32
 	local p:i32
 	16 alloc =p
 	p n i32.store
@@ -916,43 +916,43 @@ end
 # Gives 1 when it all fits. Without back-references the first split re_sim allows is right, so it goes
 # on from there in a loop; with them it calls itself, to try the next split when that gives 0.
 # With j -1 it only says whether there's a match from i, wherever it ends. Then k is 0, n being the last part
-func re_dis n:i32 i:i32 j:i32 k:i32 c:i32 -> i32
+func re_dis:i32 n:i32 i:i32 j:i32 k:i32 c:i32
 	local f:i32 kind_:i32 a:i32 b:i32 lo:i32 hi:i32 map:i32 cnt:i32 t:i32 at:i32 p:i32 len:i32 save:i32 from:i32
 	loop $top
 	block $next
 		n nflags =f
-		f NF_GROUP NF_REF i32.or i32.and i32.eqz br_if $next
+		f (NF_GROUP NF_REF |) & ! br_if $next
 		n nkind =kind_
 		n npa =a
 
-		kind_ K_GROUP i32.eq if
-			re_caps n nx 8 i32.mul i32.add =p
-			n nlast n nx i32.sub 1 i32.add 8 i32.mul =len
+		kind_ K_GROUP == if
+			re_caps n nx 8 * + =p
+			n nlast n nx - 1 + 8 * =len
 			re_ref if len alloc =save save p len memory.copy end
 			# groups inside are only as this time round has them
 			p 255 len memory.fill
 			p i i32.store
 			p j i32.store offset=4
-			re_ref i32.eqz if a =n 0 =c br $top end
+			re_ref ! if a =n 0 =c br $top end
 			a i j k 0 re_dis if 1 return end
 			p save len memory.copy
 			save =heap
 			0 return
 		end
 
-		kind_ K_REF i32.eq if
-			re_caps n nx 8 i32.mul i32.add =p
-			p i32.load 0 i32.lt_s if 0 return end
-			p i32.load offset=4 p i32.load i32.sub =len
-			j 0 i32.lt_s if re_n i i32.sub len i32.lt_s if 0 return end
-			else j i i32.sub len i32.ne if 0 return end end
-			re_s p i32.load i32.add re_s i i32.add len re_same i32.eqz if 0 return end
+		kind_ K_REF == if
+			re_caps n nx 8 * + =p
+			p i32.load 0 <s if 0 return end
+			p i32.load offset=4 p i32.load - =len
+			j 0 <s if re_n i - len <s if 0 return end
+			else j i - len != if 0 return end end
+			re_s p i32.load + re_s i + len re_same ! if 0 return end
 			br $next
 		end
 
-		kind_ K_ALT i32.eq if
+		kind_ K_ALT == if
 			a i j re_fits if
-				re_ref i32.eqz if a =n 0 =c br $top end
+				re_ref ! if a =n 0 =c br $top end
 				a i j k 0 re_dis if 1 return end
 			end
 			n npb =n
@@ -961,38 +961,38 @@ func re_dis n:i32 i:i32 j:i32 k:i32 c:i32 -> i32
 			0 return
 		end
 
-		kind_ K_CAT i32.eq if
+		kind_ K_CAT == if
 			n npb =b
-			i a nlo i32.add =lo
-			b nhi 0 i32.ge_s j 0 i32.ge_s i32.and if lo j b nhi re_len i32.mul i32.sub re_max =lo end
-			j 0 i32.lt_s if -> i32 re_n else j end b nlo i32.sub =hi
-			a nhi 0 i32.ge_s if hi i a nhi re_len i32.mul i32.add re_min =hi end
-			a nkind K_REF i32.eq if
-				re_caps a nx 8 i32.mul i32.add =p
-				p i32.load 0 i32.lt_s if 0 return end
-				i p i32.load offset=4 i32.add p i32.load i32.sub =at
-				at lo i32.lt_s at hi i32.gt_s i32.or if 0 return end
+			i a nlo + =lo
+			b nhi 0 >=s j 0 >=s & if lo j b nhi re_len * - re_max =lo end
+			j 0 <s if:i32 re_n else j end b nlo - =hi
+			a nhi 0 >=s if hi i a nhi re_len * + re_min =hi end
+			a nkind K_REF == if
+				re_caps a nx 8 * + =p
+				p i32.load 0 <s if 0 return end
+				i p i32.load offset=4 + p i32.load - =at
+				at lo <s at hi >s | if 0 return end
 				at =lo
 				at =hi
 			end
-			hi lo i32.sub 1 i32.add =cnt
-			cnt 0 i32.le_s if 0 return end
+			hi lo - 1 + =cnt
+			cnt 0 <=s if 0 return end
 			# only one way to split it
-			cnt 1 i32.eq re_ref i32.eqz i32.and if
+			cnt 1 == re_ref ! & if
 				b j k 0 re_then =k
 				a =n
 				lo =j
 				0 =c
 				br $top
 			end
-			hi i i32.sub 1 i32.add alloc =map
+			hi i - 1 + alloc =map
 			a npc a nend i hi 0 map re_sim drop
 			0 =t
 			for $try t cnt do
-				a nflags NF_SHORT i32.and if -> i32 lo t i32.add else hi t i32.sub end =at
-				map at i i32.sub i32.add i32.load8_u i32.eqz br_if $try
-				b at j re_fits i32.eqz br_if $try
-				re_ref i32.eqz if
+				a nflags NF_SHORT & if:i32 lo t + else hi t - end =at
+				map at i - + i32.load8_u ! br_if $try
+				b at j re_fits ! br_if $try
+				re_ref ! if
 					map =heap
 					b j k 0 re_then =k
 					a =n
@@ -1009,60 +1009,60 @@ func re_dis n:i32 i:i32 j:i32 k:i32 c:i32 -> i32
 		end
 
 		# K_REP, matched c times so far
-		i j i32.eq if
-			c 0 i32.gt_s c n nmin i32.ge_s i32.and br_if $next
-			n nmax i32.eqz br_if $next
+		i j == if
+			c 0 >s c n nmin >=s & br_if $next
+			n nmax ! br_if $next
 			# matching "" makes up the rest of the times it must match, or the one when nothing else was
 			a i i re_fits if
 				n j k n nmin 1 re_max re_then =p
-				re_ref i32.eqz if p =k a =n 0 =c br $top end
+				re_ref ! if p =k a =n 0 =c br $top end
 				a i i p 0 re_dis if 1 return end
 			end
-			c n nmin i32.ge_s br_if $next
+			c n nmin >=s br_if $next
 			0 return
 		end
-		j 0 i32.lt_s c n nmin i32.ge_s i32.and if 1 return end
-		n nmax 0 i32.ge_s c n nmax i32.ge_s i32.and if 0 return end
+		j 0 <s c n nmin >=s & if 1 return end
+		n nmax 0 >=s c n nmax >=s & if 0 return end
 		# the program from the next time round on
-		n npc c 1 i32.add n nmax 0 i32.ge_s if -> i32 n nmax else n nmin end re_min a nsize 1 i32.add i32.mul i32.add =from
-		i a nlo i32.add =lo
+		n npc c 1 + n nmax 0 >=s if:i32 n nmax else n nmin end re_min a nsize 1 + * + =from
+		i a nlo + =lo
 		# "" is only let through when it's needed, so this ends
-		c n nmin i32.ge_s lo i i32.eq i32.and if inc lo end
-		j 0 i32.lt_s if -> i32 re_n else j end =hi
-		a nhi 0 i32.ge_s if hi i a nhi re_len i32.mul i32.add re_min =hi end
-		hi lo i32.sub 1 i32.add =cnt
-		cnt 0 i32.le_s if 0 return end
-		cnt 1 i32.eq re_ref i32.eqz i32.and if
-			n j k c 1 i32.add re_then =k
+		c n nmin >=s lo i == & if inc lo end
+		j 0 <s if:i32 re_n else j end =hi
+		a nhi 0 >=s if hi i a nhi re_len * + re_min =hi end
+		hi lo - 1 + =cnt
+		cnt 0 <=s if 0 return end
+		cnt 1 == re_ref ! & if
+			n j k c 1 + re_then =k
 			a =n
 			lo =j
 			0 =c
 			br $top
 		end
-		hi i i32.sub 1 i32.add alloc =map
+		hi i - 1 + alloc =map
 		a npc a nend i hi 0 map re_sim drop
 		0 =t
 		for $try t cnt do
-			a nflags NF_SHORT i32.and if -> i32 lo t i32.add else hi t i32.sub end =at
-			map at i i32.sub i32.add i32.load8_u i32.eqz br_if $try
-			from n nend at j re_runs i32.eqz br_if $try
-			re_ref i32.eqz if
+			a nflags NF_SHORT & if:i32 lo t + else hi t - end =at
+			map at i - + i32.load8_u ! br_if $try
+			from n nend at j re_runs ! br_if $try
+			re_ref ! if
 				map =heap
-				n j k c 1 i32.add re_then =k
+				n j k c 1 + re_then =k
 				a =n
 				at =j
 				0 =c
 				br $top
 			end
 			heap =save
-			a i at n j k c 1 i32.add re_then 0 re_dis if 1 return end
+			a i at n j k c 1 + re_then 0 re_dis if 1 return end
 			save =heap
 		end
 		map =heap
 		0 return
 	end
 		# n is done: on with what's next
-		k i32.eqz if 1 return end
+		k ! if 1 return end
 		j =i
 		k i32.load =n
 		k i32.load offset=4 =j
@@ -1074,42 +1074,42 @@ func re_dis n:i32 i:i32 j:i32 k:i32 c:i32 -> i32
 end
 
 # whether the n bytes at a & b are the same, or differ only by case when ignoring it
-func re_same a:i32 b:i32 n:i32 -> i32
+func re_same:i32 a:i32 b:i32 n:i32
 	local e:i32 c:i32 d:i32
-	a n i32.add =e
-	re_icase i32.eqz if a b n memeq return end
-	b n i32.add =n
-	while a e i32.lt_u do
+	a n + =e
+	re_icase ! if a b n memeq return end
+	b n + =n
+	while a e <u do
 		a e re_get =c
-		re_next a i32.sub =d
+		re_next a - =d
 		re_next =a
 		b n re_get =c2
-		re_next b i32.sub d i32.ne if 0 return end
+		re_next b - d != if 0 return end
 		re_next =b
-		c towlower c2 towlower i32.ne if 0 return end
+		c towlower c2 towlower != if 0 return end
 	end
 	1
 end
-global c2 mut i32
+global c2:i32
 
 # How many bytes a character can have in the text from i to j: 1 when it's all ASCII. Sets re_len
-global re_len mut i32
+global re_len:i32
 func re_widest i:i32 j:i32
 	1 =re_len
 	re_bytes if return end
-	re_s i i32.add =i
-	re_s j i32.add =j
-	while i 16 i32.add j i32.le_u do
+	re_s i + =i
+	re_s j + =j
+	while i 16 + j <=u do
 		i v128.load align=1 i8x16.bitmask if 4 =re_len return end
-		i 16 i32.add =i
+		i 16 + =i
 	end
-	while i j i32.lt_u do
-		i i32.load8_u 127 i32.gt_u if 4 =re_len return end
+	while i j <u do
+		i i32.load8_u 127 >u if 4 =re_len return end
 		inc i
 	end
 end
 
-func re_nocaps re_caps 255 re_ncap 1 i32.add 8 i32.mul memory.fill end
+func re_nocaps re_caps 255 re_ncap 1 + 8 * memory.fill end
 
 func re_whole st:i32 end_:i32
 	re_caps st i32.store
@@ -1117,9 +1117,9 @@ func re_whole st:i32 end_:i32
 end
 
 # how far the last rexec had to read. When that's less than n, more text after s wouldn't change a match
-global re_end mut i32
+global re_end:i32
 
-func rexec r:i32 s:i32 n:i32 from:i32 flags:i32 -> i32
+func rexec:i32 r:i32 s:i32 n:i32 from:i32 flags:i32
 	local root:i32 len:i32 st:i32 e:i32 map:i32 cnt:i32 t:i32 at:i32 keep:i32 d:i32
 	r re_use
 	s =re_s
@@ -1129,33 +1129,33 @@ func rexec r:i32 s:i32 n:i32 from:i32 flags:i32 -> i32
 	r i32.load offset=8 =root
 	re_nocaps
 	heap =keep
-	flags RE_ALL i32.and if flags RE_AT i32.or =flags end
-	from n i32.gt_s if 0 return end
+	flags RE_ALL & if flags RE_AT | =flags end
+	from n >s if 0 return end
 	loop $l
 		-2 =e
-		flags RE_AT RE_ALL i32.or i32.and i32.eqz if r i32.load offset=56 =d end
+		flags (RE_AT RE_ALL |) & ! if r i32.load offset=56 =d end
 		d if
 			len =re_stop
-			d from flags RE_TEST i32.and re_dfa :=e
-			-2 i32.eq if
-				d re_dfull i32.eqz if r 0 i32.store offset=56 end
+			d from flags RE_TEST & re_dfa :=e
+			-2 == if
+				d re_dfull ! if r 0 i32.store offset=56 end
 			end
 		end
-		e -2 i32.eq if
+		e -2 == if
 		# with back-references this only says there could be a match
 		0 len from n
-		flags RE_AT i32.and i32.eqz
-		flags RE_TEST i32.and 0 i32.ne flags RE_ALL i32.and i32.eqz i32.and re_ref i32.eqz i32.and if -> i32 2 else 0 end
-		i32.or
+		flags RE_AT & !
+		flags RE_TEST & 0 != flags RE_ALL & ! & re_ref ! & if:i32 2 else 0 end
+		|
 		0 re_sim =e
 		end
 		re_pos =re_end
-		e 0 i32.lt_s if 0 return end
-		flags RE_ALL i32.and 0 i32.ne e n i32.ne i32.and if 0 return end
+		e 0 <s if 0 return end
+		flags RE_ALL & 0 != e n != & if 0 return end
 		re_st =st
-		re_ref i32.eqz if
-			flags RE_TEST i32.and if 1 return end
-			root nflags NF_LAZY i32.and 0 i32.ne flags RE_ALL i32.and i32.eqz i32.and if root st re_pick =e end
+		re_ref ! if
+			flags RE_TEST & if 1 return end
+			root nflags NF_LAZY & 0 != flags RE_ALL & ! & if root st re_pick =e end
 			re_ncap if st e re_widest root st e 0 0 re_dis drop end
 			st e re_whole
 			keep =heap
@@ -1163,19 +1163,19 @@ func rexec r:i32 s:i32 n:i32 from:i32 flags:i32 -> i32
 		end
 		st n re_widest
 		block $no
-			flags RE_ALL i32.and i32.eqz if
-				root st -1 0 0 re_dis i32.eqz br_if $no
-				flags RE_TEST i32.and if keep =heap 1 return end
-				root nhi 0 i32.ge_s if e st root nhi re_len i32.mul i32.add re_min =e end
+			flags RE_ALL & ! if
+				root st -1 0 0 re_dis ! br_if $no
+				flags RE_TEST & if keep =heap 1 return end
+				root nhi 0 >=s if e st root nhi re_len * + re_min =e end
 			end
-			e st i32.sub 1 i32.add =cnt
+			e st - 1 + =cnt
 			cnt alloc =map
 			0 len st e 0 map re_sim drop
 			0 =t
 			for $try t cnt do
-				root nflags NF_SHORT i32.and if -> i32 t else cnt t i32.sub 1 i32.sub end st i32.add =at
-				flags RE_ALL i32.and 0 i32.ne at n i32.ne i32.and br_if $try
-				map at st i32.sub i32.add i32.load8_u i32.eqz br_if $try
+				root nflags NF_SHORT & if:i32 t else cnt t - 1 - end st + =at
+				flags RE_ALL & 0 != at n != & br_if $try
+				map at st - + i32.load8_u ! br_if $try
 				re_nocaps
 				root st at 0 0 re_dis if
 					st at re_whole
@@ -1186,21 +1186,21 @@ func rexec r:i32 s:i32 n:i32 from:i32 flags:i32 -> i32
 		end
 		keep =heap
 		re_nocaps
-		flags RE_AT i32.and if 0 return end
-		st n i32.ge_s if 0 return end
-		re_s st i32.add re_s n i32.add re_get drop
-		re_next re_s i32.sub =from
+		flags RE_AT & if 0 return end
+		st n >=s if 0 return end
+		re_s st + re_s n + re_get drop
+		re_next re_s - =from
 		br $l
 	end
 	0
 end
 
-func regstart g:i32 -> i32
-	g re_ncap i32.gt_u if -1 return end
-	re_caps g 8 i32.mul i32.add i32.load
+func regstart:i32 g:i32
+	g re_ncap >u if -1 return end
+	re_caps g 8 * + i32.load
 end
 
-func regend g:i32 -> i32
-	g re_ncap i32.gt_u if -1 return end
-	re_caps g 8 i32.mul i32.add i32.load offset=4
+func regend:i32 g:i32
+	g re_ncap >u if -1 return end
+	re_caps g 8 * + i32.load offset=4
 end

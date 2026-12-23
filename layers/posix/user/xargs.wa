@@ -11,8 +11,8 @@
 # Status: 0, 1 to 125 when a command failed, 124 when one gave 255, 126 can't run it, 127 not found
 include "../lib/io.wa"
 
-import func spawn "waxos" "spawn" argv:i32 len:i32 env:i32 envlen:i32 fds:i32 n:i32 res:i32 -> i32
-import func wait "waxos" "wait" pid:i32 nohang:i32 res:i32 -> i32
+import func spawn:i32 "waxos" "spawn" argv:i32 len:i32 env:i32 envlen:i32 fds:i32 n:i32 res:i32
+import func wait:i32 "waxos" "wait" pid:i32 nohang:i32 res:i32
 
 data spec "0prtxE:I:L:n:s:\0"
 data echo "echo\0"
@@ -24,27 +24,27 @@ data d_nop "-p needs a terminal, which waxos lacks\0"
 
 const MAXCMD 131072
 
-global nul mut i32
-global trace mut i32
-global exact mut i32
-global norun mut i32
-global eofstr mut i32
-global repl mut i32
-global maxlines mut i32
-global maxargs mut i32
-global size mut i32
-global rd mut i32
+global nul:i32
+global trace:i32
+global exact:i32
+global norun:i32
+global eofstr:i32
+global repl:i32
+global maxlines:i32
+global maxargs:i32
+global size:i32
+global rd:i32
 # the command: its words, each ending in 0, at cmd. base bytes are the utility & its args
-global cmd mut i32
-global base mut i32
-global clen mut i32
-global nin mut i32
+global cmd:i32
+global base:i32
+global clen:i32
+global nin:i32
 # the word read last, at word, its length & whether a newline ended it
-global word mut i32
-global wlen mut i32
-global nlafter mut i32
-global eof mut i32
-global ran mut i32
+global word:i32
+global wlen:i32
+global nlafter:i32
+global eof:i32
+global ran:i32
 
 # runs the command, then starts the next with the utility & its args
 func run
@@ -52,30 +52,30 @@ func run
 	1 =ran
 	trace if
 		cmd =p
-		while p cmd clen i32.add i32.lt_u do
-			p cmd i32.ne if 2 space 1 write drop end
+		while p cmd clen + <u do
+			p cmd != if 2 space 1 write drop end
 			2 p puts
-			p p strlen i32.add 1 i32.add =p
+			p p strlen + 1 + =p
 		end
 		2 newline
 	end
 	flush
-	cmd clen 0 -1 0 0 NUMBUF 16 i32.add spawn :=e
+	cmd clen 0 -1 0 0 (NUMBUF 16 +) spawn :=e
 	if
-		e 44 i32.eq if cmd warn 2 notfound puts 2 newline 127 proc_exit end
+		e 44 == if cmd warn 2 notfound puts 2 newline 127 proc_exit end
 		cmd e fail 126 proc_exit
 	end
-	NUMBUF i32.load offset=16 0 NUMBUF 16 i32.add wait drop
+	NUMBUF i32.load offset=16 0 (NUMBUF 16 +) wait drop
 	NUMBUF i32.load offset=20 =st
-	st 255 i32.eq if cmd warn 2 gave255 puts 2 newline 124 proc_exit end
-	st 127 i32.eq st 126 i32.eq i32.or if st proc_exit end
+	st 255 == if cmd warn 2 gave255 puts 2 newline 124 proc_exit end
+	st 127 == st 126 == | if st proc_exit end
 	st if 123 =status end
 	base =clen
 	0 =nin
 end
 
 # reads the next arg into word. Gives 0 at the end of the input
-func next -> i32
+func next:i32
 	local c:i32 q:i32
 	eof if 0 return end
 	0 =wlen
@@ -83,82 +83,82 @@ func next -> i32
 	nul if
 		loop $l
 			rd getc :=c
-			-1 i32.eq if wlen i32.eqz if 1 =eof 0 return end 1 return end
-			c i32.eqz if 1 return end
-			word wlen i32.add c i32.store8
+			-1 == if wlen ! if 1 =eof 0 return end 1 return end
+			c ! if 1 return end
+			word wlen + c i32.store8
 			inc wlen
-			wlen 65535 i32.ge_u if 1 return end
+			wlen 65535 >=u if 1 return end
 			br $l
 		end
 	end
 	# blanks & newlines before it
 	loop $skip
 		rd getc :=c
-		-1 i32.eq if 1 =eof 0 return end
-		c ' ' i32.eq c 9 i32.eq i32.or c 10 i32.eq i32.or br_if $skip
+		-1 == if 1 =eof 0 return end
+		c ' ' == c 9 == | c 10 == | br_if $skip
 	end
 	block $end
 	loop $l
 		q if
-			c q i32.eq if 0 =q
-			else c 10 i32.eq then quote warn 2 newline 1 proc_exit
-			else word wlen i32.add c i32.store8 inc wlen end
-		else c '\'' i32.eq c '"' i32.eq i32.or then c =q
-		else c '\\' i32.eq then
+			c q == if 0 =q
+			else c 10 == then quote warn 2 newline 1 proc_exit
+			else word wlen + c i32.store8 inc wlen end
+		else c '\'' == c '"' == | then c =q
+		else c '\\' == then
 			rd getc :=c
-			-1 i32.eq br_if $end
-			word wlen i32.add c i32.store8 inc wlen
-		else c ' ' i32.eq c 9 i32.eq i32.or then br $end
-		else c 10 i32.eq then 1 =nlafter br $end
+			-1 == br_if $end
+			word wlen + c i32.store8 inc wlen
+		else c ' ' == c 9 == | then br $end
+		else c 10 == then 1 =nlafter br $end
 		else
-			word wlen i32.add c i32.store8 inc wlen
+			word wlen + c i32.store8 inc wlen
 		end
-		wlen 65535 i32.ge_u if toobig 0 1 die end
+		wlen 65535 >=u if toobig 0 1 die end
 		rd getc :=c
-		-1 i32.eq if
+		-1 == if
 			q if quote warn 2 newline 1 proc_exit end
 			br $end
 		end
 		br $l
 	end
 	end
-	word wlen i32.add 0 i32.store8
+	word wlen + 0 i32.store8
 	eofstr if word eofstr streq if 1 =eof 0 return end end
 	1
 end
 
 # for -I: reads a line into word, less the blanks it starts with. Gives 0 at the end
-func line -> i32
+func line:i32
 	local c:i32
 	0 =wlen
 	eof if 0 return end
 	loop $skip
 		rd getc :=c
-		-1 i32.eq if 1 =eof 0 return end
-		c ' ' i32.eq c 9 i32.eq i32.or c 10 i32.eq i32.or br_if $skip
+		-1 == if 1 =eof 0 return end
+		c ' ' == c 9 == | c 10 == | br_if $skip
 	end
 	block $end
 	loop $l
-		c 10 i32.eq br_if $end
-		word wlen i32.add c i32.store8
+		c 10 == br_if $end
+		word wlen + c i32.store8
 		inc wlen
-		wlen 65535 i32.ge_u if toobig 0 1 die end
+		wlen 65535 >=u if toobig 0 1 die end
 		rd getc :=c
-		-1 i32.eq if 1 =eof br $end end
+		-1 == if 1 =eof br $end end
 		br $l
 	end
 	end
-	word wlen i32.add 0 i32.store8
+	word wlen + 0 i32.store8
 	eofstr if word eofstr streq if 1 =eof 0 return end end
 	1
 end
 
 # adds the n bytes at p to the command, & a 0
 func add p:i32 n:i32
-	clen n i32.add 1 i32.add size i32.gt_u if toobig 0 1 die end
-	cmd clen i32.add p n memory.copy
-	clen n i32.add =clen
-	cmd clen i32.add 0 i32.store8
+	clen n + 1 + size >u if toobig 0 1 die end
+	cmd clen + p n memory.copy
+	clen n + =clen
+	cmd clen + 0 i32.store8
 	inc clen
 end
 
@@ -173,26 +173,26 @@ func replace
 		clen =start
 		block $done
 		loop $l
-			p i32.load8_u i32.eqz br_if $done
-			i optind i32.gt_s k 0 i32.ne i32.and p repl k prefix i32.and if
-				word wlen add clen 1 i32.sub =clen
-				p k i32.add =p
+			p i32.load8_u ! br_if $done
+			i optind >s k 0 != & p repl k prefix & if
+				word wlen add clen 1 - =clen
+				p k + =p
 			else
-				p 1 add clen 1 i32.sub =clen
+				p 1 add clen 1 - =clen
 				inc p
 			end
 			br $l
 		end
 		end
-		cmd clen i32.add 0 i32.store8
+		cmd clen + 0 i32.store8
 		inc clen
 	end
 end
 
-func prefix p:i32 q:i32 k:i32 -> i32
+func prefix:i32 p:i32 q:i32 k:i32
 	local i:i32
 	for i k do
-		p i i32.add i32.load8_u q i i32.add i32.load8_u i32.ne if 0 return end
+		p i + i32.load8_u q i + i32.load8_u != if 0 return end
 	end
 	1
 end
@@ -203,26 +203,26 @@ func main
 	MAXCMD =size
 	loop $o
 		spec getopt :=c
-		-1 i32.ne if
-			c '0' i32.eq if 1 =nul end
-			c 'p' i32.eq if d_nop 0 1 die end
-			c 'r' i32.eq if 1 =norun end
-			c 't' i32.eq if 1 =trace end
-			c 'x' i32.eq if 1 =exact end
-			c 'E' i32.eq if optarg =eofstr end
-			c 'I' i32.eq if optarg =repl 1 =exact end
-			c 'L' i32.eq if optarg needed i32.wrap_i64 =maxlines 0 =maxargs end
-			c 'n' i32.eq if optarg needed i32.wrap_i64 =maxargs 0 =maxlines end
-			c 's' i32.eq if optarg needed i32.wrap_i64 =size end
+		-1 != if
+			c '0' == if 1 =nul end
+			c 'p' == if d_nop 0 1 die end
+			c 'r' == if 1 =norun end
+			c 't' == if 1 =trace end
+			c 'x' == if 1 =exact end
+			c 'E' == if optarg =eofstr end
+			c 'I' == if optarg =repl 1 =exact end
+			c 'L' == if optarg needed i32.wrap_i64 =maxlines 0 =maxargs end
+			c 'n' == if optarg needed i32.wrap_i64 =maxargs 0 =maxlines end
+			c 's' == if optarg needed i32.wrap_i64 =size end
 			br $o
 		end
 	end
-	size 1 i32.lt_s maxlines 0 i32.lt_s i32.or maxargs 0 i32.lt_s i32.or if m_badnum optarg 2 die end
-	size MAXCMD i32.gt_s if MAXCMD =size end
-	size 1 i32.add alloc =cmd
+	size 1 <s maxlines 0 <s | maxargs 0 <s | if m_badnum optarg 2 die end
+	size MAXCMD >s if MAXCMD =size end
+	size 1 + alloc =cmd
 	65536 alloc =word
 	0 reader =rd
-	optind argc i32.ge_s if
+	optind argc >=s if
 		echo 4 add
 	else
 		optind =i
@@ -237,23 +237,23 @@ func main
 	end
 	block $end
 	loop $l
-		next i32.eqz br_if $end
+		next ! br_if $end
 		# a word that won't fit runs the command first, unless it's alone
-		clen wlen i32.add 1 i32.add size i32.gt_u nin 0 i32.ne i32.and if
-			exact maxargs maxlines i32.or 0 i32.ne i32.and if toobig 0 1 die end
+		clen wlen + 1 + size >u nin 0 != & if
+			exact maxargs maxlines | 0 != & if toobig 0 1 die end
 			run
 			0 =lines
 		end
 		word wlen add
 		inc nin
 		nlafter if inc lines end
-		maxargs if nin maxargs i32.ge_s if run 0 =lines end end
-		maxlines if lines maxlines i32.ge_s if run 0 =lines end end
+		maxargs if nin maxargs >=s if run 0 =lines end end
+		maxlines if lines maxlines >=s if run 0 =lines end end
 		br $l
 	end
 	end
 	nin if run
-	else ran i32.eqz norun i32.eqz i32.and then run end
+	else ran ! norun ! & then run end
 	done
 end
 export main "_start"

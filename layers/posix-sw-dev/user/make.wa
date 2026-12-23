@@ -17,9 +17,9 @@ include "../lib/ar.wa"
 include "../../posix/lib/buf.wa"
 include "../../base/signal.wa"
 
-import func spawn "waxos" "spawn" argv:i32 len:i32 env:i32 envlen:i32 fds:i32 n:i32 res:i32 -> i32
-import func wait "waxos" "wait" pid:i32 nohang:i32 res:i32 -> i32
-import func pipe "waxos" "pipe" res:i32 -> i32
+import func spawn:i32 "waxos" "spawn" argv:i32 len:i32 env:i32 envlen:i32 fds:i32 n:i32 res:i32
+import func wait:i32 "waxos" "wait" pid:i32 nohang:i32 res:i32
+import func pipe:i32 "waxos" "pipe" res:i32
 
 data spec "ef:ij:knpqrSst\0"
 data usage "[-einpqrst] [-f makefile].. [-j maxjobs] [-k|-S] [macro=value ..] [target ..]\0"
@@ -93,16 +93,16 @@ enum 1 { S_DEFAULT S_IGNORE S_NOTPARALLEL S_PHONY S_POSIX S_PRECIOUS S_SILENT S_
 data specials ".DEFAULT\0.IGNORE\0.NOTPARALLEL\0.PHONY\0.POSIX\0.PRECIOUS\0.SILENT\0.SUFFIXES\0.WAIT\0.SCCS_GET\0\0"
 
 # Options
-global o_env mut i32
-global o_ignore mut i32
-global o_keep mut i32
-global o_dry mut i32
-global o_print mut i32
-global o_ask mut i32
-global o_norules mut i32
-global o_silent mut i32
-global o_touch mut i32
-global o_jobs mut i32
+global o_env:i32
+global o_ignore:i32
+global o_keep:i32
+global o_dry:i32
+global o_print:i32
+global o_ask:i32
+global o_norules:i32
+global o_silent:i32
+global o_touch:i32
+global o_jobs:i32
 
 # Tables: 1024 lists by hash, then the first & last of all. An entry has: next with its hash 0, name 4, next of all 8.
 # Then a macro has:
@@ -113,8 +113,8 @@ global o_jobs mut i32
 const HASHES 1024
 const MACRO 28
 const NODE 48
-global macros mut i32
-global nodes mut i32
+global macros:i32
+global nodes:i32
 # Where a macro's from. A lower number wins, but the makefile, the last, wins over the env & the built-in ones
 enum 1 { BY_ARG BY_FLAGS BY_ENV BY_BUILTIN BY_FILE }
 const RULE 1
@@ -130,44 +130,44 @@ macro NEW { i64.const 0x7fffffffffffffff }
 enum { SAME MADE FAILED BUSY }
 
 # Cells of lists: 0 next, 4 what
-global suffixes mut i32
-global sufend mut i32
+global suffixes:i32
+global sufend:i32
 # the makefile being read, & the line
-global file mut i32
-global line mut i32
-global depth mut i32
-global from mut i32
+global file:i32
+global line:i32
+global depth:i32
+global from:i32
 # the rule being read: its targets, & whether it has had no command so far
-global inrule mut i32
-global rules mut i32
-global fresh mut i32
+global inrule:i32
+global rules:i32
+global fresh:i32
 # numbers the passes: each include makes things in one of its own
-global pass mut i32
+global pass:i32
 # commands run or written so far
-global nrun mut i32
+global nrun:i32
 # whether commands run whatever -n, -q & -t say, for an include
-global really mut i32
+global really:i32
 # whether $$ stays as it is, & $s are doubled, for :::=
-global keep mut i32
+global keep:i32
 # whether .PRECIOUS is there for all
-global o_precious mut i32
+global o_precious:i32
 # when cur was changed, as its commands started
-global curtime mut i64
+global curtime:i64
 # set when $(MAKE) is expanded
-global usedmake mut i32
+global usedmake:i32
 # the dir PROJECTDIR says, or 0
-global project mut i32
+global project:i32
 
 # Of the target whose commands are run: its node, lib & member if it's lib(member), its stem, & $<.
 # implicit is what the inference rule found, when that isn't in its list. newer is $?
-global cur mut i32
-global curlib mut i32
-global curmem mut i32
-global stem mut i32
-global source mut i32
-global implicit mut i32
-global newer mut i32
-global newend mut i32
+global cur:i32
+global curlib:i32
+global curmem:i32
+global stem:i32
+global source:i32
+global implicit:i32
+global newer:i32
+global newend:i32
 
 # Errors
 
@@ -190,32 +190,32 @@ end
 
 # Tables
 
-func table -> i32 HASHES 2 i32.add 2 i32.shl alloc end
+func table:i32 (HASHES 2 + 2 <<) alloc end
 
-func slot t:i32 p:i32 n:i32 -> i32
+func slot:i32 t:i32 p:i32 n:i32
 	local h:i32
 	while n do
-		h 33 i32.mul p i32.load8_u i32.add =h
+		h 33 * p i32.load8_u + =h
 		inc p
-		n 1 i32.sub =n
+		n 1 - =n
 	end
-	t h h 15 i32.shr_u i32.xor HASHES 1 i32.sub i32.and 2 i32.shl i32.add
+	t h h 15 >>u ^ (HASHES 1 -) & 2 << +
 end
 
 # the entry for the n bytes at p, or 0
-func find t:i32 p:i32 n:i32 -> i32
+func find:i32 t:i32 p:i32 n:i32
 	local e:i32 s:i32
 	t p n slot i32.load =e
 	while e do
 		e i32.load offset=4 =s
-		s strlen n i32.eq if s p n memeq if e return end end
+		s strlen n == if s p n memeq if e return end end
 		e i32.load =e
 	end
 	0
 end
 
 # the same, made with size bytes when it isn't there
-func enter t:i32 p:i32 n:i32 size:i32 -> i32
+func enter:i32 t:i32 p:i32 n:i32 size:i32
 	local e:i32 at:i32
 	t p n find :=e
 	if e return end
@@ -224,25 +224,25 @@ func enter t:i32 p:i32 n:i32 size:i32 -> i32
 	t p n slot =at
 	e at i32.load i32.store
 	at e i32.store
-	t HASHES 2 i32.shl i32.add =t
+	t (HASHES 2 <<) + =t
 	t i32.load offset=4 if t i32.load offset=4 e i32.store offset=8 else t e i32.store end
 	t e i32.store offset=4
 	e
 end
 
 # the n bytes at p as text, in new memory
-func strndup p:i32 n:i32 -> i32
+func strndup:i32 p:i32 n:i32
 	local r:i32
-	n 1 i32.add alloc =r
+	n 1 + alloc =r
 	r p n memory.copy
 	r
 end
 
-func node p:i32 n:i32 -> i32 nodes p n NODE enter end
-func has n:i32 f:i32 -> i32 n i32.load offset=12 f i32.and 0 i32.ne end
-func flag n:i32 f:i32 n n i32.load offset=12 f i32.or i32.store offset=12 end
+func node:i32 p:i32 n:i32 nodes p n NODE enter end
+func has:i32 n:i32 f:i32 n i32.load offset=12 f & 0 != end
+func flag n:i32 f:i32 n n i32.load offset=12 f | i32.store offset=12 end
 
-func cell v:i32 -> i32
+func cell:i32 v:i32
 	local c:i32
 	8 alloc =c
 	c v i32.store offset=4
@@ -258,32 +258,32 @@ end
 
 # Words
 
-func blank c:i32 -> i32 c ' ' i32.eq c 9 i32.eq i32.or c 10 i32.eq i32.or end
-func skipblank p:i32 e:i32 -> i32
-	while p e i32.lt_u if -> i32 p i32.load8_u blank else 0 end do inc p end
+func blank:i32 c:i32 c ' ' == c 9 == | c 10 == | end
+func skipblank:i32 p:i32 e:i32
+	while p e <u if:i32 p i32.load8_u blank else 0 end do inc p end
 	p
 end
-func wordend p:i32 e:i32 -> i32
-	while p e i32.lt_u if -> i32 p i32.load8_u blank i32.eqz else 0 end do inc p end
+func wordend:i32 p:i32 e:i32
+	while p e <u if:i32 p i32.load8_u blank ! else 0 end do inc p end
 	p
 end
-func rtrim p:i32 e:i32 -> i32
-	while e p i32.gt_u if -> i32 e 1 i32.sub i32.load8_u blank else 0 end do e 1 i32.sub =e end
+func rtrim:i32 p:i32 e:i32
+	while e p >u if:i32 e 1 - i32.load8_u blank else 0 end do e 1 - =e end
 	e
 end
 
 # Macros
 
 # the end of what's opened by c just before p, or 0
-func closing c:i32 p:i32 e:i32 -> i32
+func closing:i32 c:i32 p:i32 e:i32
 	local n:i32 d:i32 k:i32
-	c '(' i32.eq if -> i32 ')' else '}' end =d
-	while p e i32.lt_u do
+	c '(' == if:i32 ')' else '}' end =d
+	while p e <u do
 		p i32.load8_u =k
-		k c i32.eq if inc n end
-		k d i32.eq if
-			n i32.eqz if p return end
-			n 1 i32.sub =n
+		k c == if inc n end
+		k d == if
+			n ! if p return end
+			n 1 - =n
 		end
 		inc p
 	end
@@ -291,22 +291,22 @@ func closing c:i32 p:i32 e:i32 -> i32
 end
 
 # where one of the chars in set is from p to e, outside macros, or e
-func outside p:i32 e:i32 set:i32 -> i32
+func outside:i32 p:i32 e:i32 set:i32
 	local c:i32 q:i32 s:i32
-	while p e i32.lt_u do
+	while p e <u do
 		p i32.load8_u =c
-		c '$' i32.eq p 1 i32.add e i32.lt_u i32.and if
+		c '$' == p 1 + e <u & if
 			inc p
 			p i32.load8_u =c
-			c '(' i32.eq c '{' i32.eq i32.or if
-				c p 1 i32.add e closing :=q
-				i32.eqz if m_close 0 bad end
+			c '(' == c '{' == | if
+				c p 1 + e closing :=q
+				! if m_close 0 bad end
 				q =p
 			end
 		else
 			set =s
 			while s i32.load8_u do
-				s i32.load8_u c i32.eq if p return end
+				s i32.load8_u c == if p return end
 				inc s
 			end
 		end
@@ -318,43 +318,43 @@ end
 # adds the text at p, with its $s doubled for :::=
 func putvalue b:i32 p:i32 n:i32
 	local q:i32 e:i32
-	keep i32.eqz if b p n bput return end
-	p n i32.add =e
-	while p e i32.lt_u do
+	keep ! if b p n bput return end
+	p n + =e
+	while p e <u do
 		p e '$' memchr =q
-		b p q p i32.sub bput
-		q e i32.lt_u if b '$' bputc b '$' bputc end
-		q 1 i32.add =p
+		b p q p - bput
+		q e <u if b '$' bputc b '$' bputc end
+		q 1 + =p
 	end
 end
 
 # adds p..e with its macros expanded
 func expand b:i32 p:i32 e:i32
 	local c:i32 q:i32
-	while $l p e i32.lt_u do
+	while $l p e <u do
 		p e '$' memchr =q
-		b p q p i32.sub bput
-		q e i32.ge_u if return end
-		q 1 i32.add =p
-		p e i32.ge_u if b '$' bputc return end
+		b p q p - bput
+		q e >=u if return end
+		q 1 + =p
+		p e >=u if b '$' bputc return end
 		p i32.load8_u =c
 		inc p
-		c '$' i32.eq if
+		c '$' == if
 			b '$' bputc
 			keep if b '$' bputc end
 			br $l
 		end
-		c '(' i32.eq c '{' i32.eq i32.or if
+		c '(' == c '{' == | if
 			c p e closing :=q
-			i32.eqz if m_close 0 bad end
+			! if m_close 0 bad end
 			b p q reference
-			q 1 i32.add =p
+			q 1 + =p
 			br $l
 		end
-		b p 1 i32.sub 1 value
+		b p 1 - 1 value
 	end
 end
-func expandz b:i32 p:i32 b p p p strlen i32.add expand end
+func expandz b:i32 p:i32 b p p p strlen + expand end
 
 # adds what's named between the brackets, p..e: a name, or name:from=to
 func reference b:i32 p:i32 e:i32
@@ -365,14 +365,14 @@ func reference b:i32 p:i32 e:i32
 	0 =keep
 	name p at expand
 	was =keep
-	at e i32.eq if b name bptr name blen value return end
+	at e == if b name bptr name blen value return end
 	buf =m
-	m at 1 i32.add e expand
-	m bptr m bptr m blen i32.add '=' memchr =eq
-	eq m bptr m blen i32.add i32.eq if m_mod p e p i32.sub strndup bad end
+	m at 1 + e expand
+	m bptr m bptr m blen + '=' memchr =eq
+	eq m bptr m blen + == if m_mod p e p - strndup bad end
 	buf =v
 	v name bptr name blen value
-	b v m bptr eq eq 1 i32.add m bptr m blen i32.add subst
+	b v m bptr eq eq 1 + m bptr m blen + subst
 end
 data set_colon ":\0"
 data set_op ":=\0"
@@ -382,35 +382,35 @@ data set_semi ";#\0"
 func subst b:i32 v:i32 from_:i32 frome:i32 to:i32 toe:i32
 	local p:i32 e:i32 w:i32 n:i32 pre:i32 post:i32 pc:i32 tc:i32
 	v bptr =p
-	p v blen i32.add =e
+	p v blen + =e
 	from_ frome '%' memchr =pc
-	pc frome i32.lt_u if
-		pc from_ i32.sub =pre
-		pc 1 i32.add =from_
+	pc frome <u if
+		pc from_ - =pre
+		pc 1 + =from_
 		1 =w
 	end
-	frome from_ i32.sub =post
+	frome from_ - =post
 	w if to toe '%' memchr =tc else 0 =pc to =tc end
-	while $l p e i32.lt_u do
+	while $l p e <u do
 		p e skipblank =w
-		b p w p i32.sub bput
+		b p w p - bput
 		w e wordend =p
-		p w i32.sub =n
-		n i32.eqz br_if $l
-		n pre post i32.add i32.ge_u if -> i32
-			p post i32.sub from_ post memeq
-			pre if -> i32 w pc pre i32.sub pre memeq else 1 end i32.and
+		p w - =n
+		n ! br_if $l
+		n pre post + >=u if:i32
+			p post - from_ post memeq
+			pre if:i32 w pc pre - pre memeq else 1 end &
 		else 0 end
-		i32.eqz if b w n bput br $l end
+		! if b w n bput br $l end
 		pc if
-			b to tc to i32.sub bput
-			tc toe i32.lt_u if
-				b w pre i32.add n pre i32.sub post i32.sub bput
-				b tc 1 i32.add toe tc i32.sub 1 i32.sub bput
+			b to tc to - bput
+			tc toe <u if
+				b w pre + n pre - post - bput
+				b tc 1 + toe tc - 1 - bput
 			end
 		else
-			b w n post i32.sub bput
-			b to toe to i32.sub bput
+			b w n post - bput
+			b to toe to - bput
 		end
 	end
 end
@@ -419,15 +419,15 @@ end
 func value b:i32 p:i32 n:i32
 	local m:i32 c:i32 df:i32
 	p i32.load8_u =c
-	n 2 i32.eq if p i32.load8_u offset=1 =df end
-	n 1 i32.eq n 2 i32.eq df 'D' i32.eq df 'F' i32.eq i32.or i32.and i32.or if
-		c '@' i32.eq c '%' i32.eq i32.or c '<' i32.eq i32.or c '?' i32.eq i32.or c '*' i32.eq i32.or
-		c '^' i32.eq i32.or c '+' i32.eq i32.or
+	n 2 == if p i32.load8_u offset=1 =df end
+	n 1 == n 2 == df 'D' == df 'F' == | & | if
+		c '@' == c '%' == | c '<' == | c '?' == | c '*' == |
+		c '^' == | c '+' == |
 		if cur if b c df auto end return end
 	end
 	macros p n find :=m
-	i32.eqz if return end
-	n 4 i32.eq if p w_make 4 memeq if 1 =usedmake end end
+	! if return end
+	n 4 == if p w_make 4 memeq if 1 =usedmake end end
 	m i32.load offset=20 if b m i32.load offset=12 m i32.load offset=12 strlen putvalue return end
 	m i32.load offset=24 if m_self m i32.load offset=4 bad end
 	m 1 i32.store offset=24
@@ -439,19 +439,19 @@ end
 func putname b:i32 p:i32 df:i32
 	local n:i32 s:i32
 	p strlen =n
-	df i32.eqz if b p n bput return end
+	df ! if b p n bput return end
 	n =s
-	while s if -> i32 p s i32.add 1 i32.sub i32.load8_u '/' i32.ne else 0 end do s 1 i32.sub =s end
-	df 'F' i32.eq if b p s i32.add n s i32.sub bput return end
-	s i32.eqz if b '.' bputc return end
-	b p s 1 i32.eq if -> i32 1 else s 1 i32.sub end bput
+	while s if:i32 p s + 1 - i32.load8_u '/' != else 0 end do s 1 - =s end
+	df 'F' == if b p s + n s - bput return end
+	s ! if b '.' bputc return end
+	b p s 1 == if:i32 1 else s 1 - end bput
 end
 
 # adds the internal macro c
 func auto b:i32 c:i32 df:i32
 	local l:i32 q:i32 any:i32
 	switch c
-	case '@' b curlib if -> i32 curlib else cur i32.load offset=4 end df putname return
+	case '@' b curlib if:i32 curlib else cur i32.load offset=4 end df putname return
 	case '%' curmem if b curmem df putname end return
 	case '<' source if b source df putname end return
 	case '*' stem if b stem df putname end return
@@ -467,11 +467,11 @@ func auto b:i32 c:i32 df:i32
 		# $^ & $+
 		cur i32.load offset=16 =l
 		while $next l do
-			c '^' i32.eq if
+			c '^' == if
 				# not one that came before
 				cur i32.load offset=16 =q
-				while q l i32.ne if -> i32 q i32.load offset=4 l i32.load offset=4 i32.ne else 0 end do q i32.load =q end
-				q l i32.ne if l i32.load =l br $next end
+				while q l != if:i32 q i32.load offset=4 l i32.load offset=4 != else 0 end do q i32.load =q end
+				q l != if l i32.load =l br $next end
 			end
 			any if b ' ' bputc end
 			1 =any
@@ -486,13 +486,13 @@ func auto b:i32 c:i32 df:i32
 end
 
 # the macro's record if one from by can be set, else 0
-func settable p:i32 n:i32 by:i32 -> i32
+func settable:i32 p:i32 n:i32 by:i32
 	local m:i32 was:i32
 	macros p n MACRO enter =m
 	m i32.load offset=16 =was
-	was i32.eqz was by i32.eq i32.or if m return end
-	by BY_FILE i32.eq if was BY_FLAGS i32.gt_u was BY_ENV i32.ne o_env i32.eqz i32.or i32.and if m return end 0 return end
-	by was i32.lt_u if m return end
+	was ! was by == | if m return end
+	by BY_FILE == if was BY_FLAGS >u was BY_ENV != o_env ! | & if m return end 0 return end
+	by was <u if m return end
 	0
 end
 
@@ -500,7 +500,7 @@ end
 func setmacro p:i32 n:i32 v:i32 fixed:i32 by:i32
 	local m:i32
 	p n by settable :=m
-	i32.eqz if return end
+	! if return end
 	m v i32.store offset=12
 	m by i32.store offset=16
 	m fixed i32.store offset=20
@@ -508,36 +508,36 @@ end
 func setz name:i32 v:i32 by:i32 name name strlen v 1 by setmacro end
 
 # If p..e sets a macro, does that & gives 1. at is its first = or : outside macros
-func assign p:i32 e:i32 at:i32 by:i32 -> i32
+func assign:i32 p:i32 e:i32 at:i32 by:i32
 	local op:i32 end_:i32 b:i32 name:i32 n:i32 m:i32 v:i32 k:i32
-	at e i32.eq if 0 return end
+	at e == if 0 return end
 	at =end_
-	at i32.load8_u '=' i32.eq if
+	at i32.load8_u '=' == if
 		'=' =op
-		at p i32.gt_u if
-			at 1 i32.sub i32.load8_u =k
-			k '?' i32.eq k '+' i32.eq i32.or k '!' i32.eq i32.or if k =op at 1 i32.sub =end_ end
+		at p >u if
+			at 1 - i32.load8_u =k
+			k '?' == k '+' == | k '!' == | if k =op at 1 - =end_ end
 		end
 	else
-		while at e i32.lt_u if -> i32 at i32.load8_u ':' i32.eq else 0 end do inc at inc op end
-		at e i32.lt_u if -> i32 at i32.load8_u '=' i32.ne else 1 end if
-			op 1 i32.gt_u if m_dcolon 0 bad end
+		while at e <u if:i32 at i32.load8_u ':' == else 0 end do inc at inc op end
+		at e <u if:i32 at i32.load8_u '=' != else 1 end if
+			op 1 >u if m_dcolon 0 bad end
 			0 return
 		end
-		op 1 i32.eq if m_colon 0 bad end
-		op 3 i32.gt_u if m_dcolon 0 bad end
+		op 1 == if m_colon 0 bad end
+		op 3 >u if m_dcolon 0 bad end
 	end
-	at 1 i32.add e skipblank =at
+	at 1 + e skipblank =at
 	buf =name
 	name p end_ expand
-	name bptr name bptr name blen i32.add skipblank =p
-	p name bptr name blen i32.add rtrim p i32.sub =n
-	n i32.eqz if m_noname 0 bad end
-	p p n i32.add wordend p n i32.add i32.ne if m_blank p n strndup bad end
+	name bptr name bptr name blen + skipblank =p
+	p name bptr name blen + rtrim p - =n
+	n ! if m_noname 0 bad end
+	p p n + wordend p n + != if m_blank p n strndup bad end
 	macros p n find =m
-	m if m i32.load offset=16 i32.eqz if 0 =m end end
-	op '?' i32.eq m 0 i32.ne i32.and if 1 return end
-	p n by settable i32.eqz if 1 return end
+	m if m i32.load offset=16 ! if 0 =m end end
+	op '?' == m 0 != & if 1 return end
+	p n by settable ! if 1 return end
 	buf =b
 	switch op
 	case 2 b at e expand
@@ -555,19 +555,19 @@ func assign p:i32 e:i32 at:i32 by:i32 -> i32
 			b ' ' bputc
 			m i32.load offset=20 =k
 		end
-		k if b at e expand else b at e at i32.sub bput end
+		k if b at e expand else b at e at - bput end
 		p n b btext k by setmacro
 		1 return
-	default b at e at i32.sub bput
+	default b at e at - bput
 	end
-	p n b btext op 2 i32.eq by setmacro
+	p n b btext op 2 == by setmacro
 	1
 end
 
 # Commands
 
 # the environment, texts each ending in 0
-global envs mut i32
+global envs:i32
 
 # makes envs: the environment, with MAKEFLAGS & the macros given as args
 func getenvs
@@ -575,23 +575,23 @@ func getenvs
 	buf =envs
 	0 4 environ_sizes_get drop
 	0 i32.load =n
-	n 4 i32.mul alloc =ptrs
+	n 4 * alloc =ptrs
 	4 i32.load alloc =p
 	ptrs p environ_get drop
 	for $next i n do
-		ptrs i 4 i32.mul i32.add i32.load =p
-		p p p strlen i32.add '=' memchr =q
-		macros p q p i32.sub find =m
-		p q p i32.sub w_flags same br_if $next
-		p q p i32.sub w_curdir same m 0 i32.ne i32.and if envs p q p i32.sub bput m addenv br $next end
-		m if m i32.load offset=16 BY_ARG i32.eq br_if $next end
-		envs p p strlen 1 i32.add bput
+		ptrs i 4 * + i32.load =p
+		p p p strlen + '=' memchr =q
+		macros p q p - find =m
+		p q p - w_flags same br_if $next
+		p q p - w_curdir same m 0 != & if envs p q p - bput m addenv br $next end
+		m if m i32.load offset=16 BY_ARG == br_if $next end
+		envs p p strlen 1 + bput
 	end
-	macros HASHES 2 i32.shl i32.add i32.load =m
+	macros (HASHES 2 <<) + i32.load =m
 	while m do
 		m i32.load offset=4 =p
-		m i32.load offset=16 BY_ARG i32.eq p w_shell streq i32.eqz i32.and p w_flags streq i32.eqz i32.and
-		p w_curdir streq w_curdir_ getenv 0 i32.ne i32.and i32.eqz i32.and if
+		m i32.load offset=16 BY_ARG == p w_shell streq ! & p w_flags streq ! &
+		p w_curdir streq w_curdir_ getenv 0 != & ! & if
 			envs p p strlen bput
 			m addenv
 		end
@@ -601,8 +601,8 @@ func getenvs
 	macros w_flags 9 find addenv
 end
 data w_curdir_ "CURDIR=\0"
-func same p:i32 n:i32 text:i32 -> i32
-	n text strlen i32.eq if p text n memeq return end
+func same:i32 p:i32 n:i32 text:i32
+	n text strlen == if p text n memeq return end
 	0
 end
 # adds = & m's value to envs
@@ -618,52 +618,52 @@ end
 # starts the shell on text, with fds as spawn has them. Its pid is at NUMBUF + 16
 func shell text:i32 errors:i32 nfds:i32
 	local a:i32 sh:i32 e:i32
-	envs i32.eqz if getenvs end
+	envs ! if getenvs end
 	buf =a
 	buf =sh
 	sh w_shell 5 value
-	a sh btext sh blen 1 i32.add bput
-	a errors if -> i32 w_ce else w_c end errors 3 i32.add bput
-	a text text strlen 1 i32.add bput
+	a sh btext sh blen 1 + bput
+	a errors if:i32 w_ce else w_c end errors 3 + bput
+	a text text strlen 1 + bput
 	flush
-	a bptr a blen envs bptr envs blen NUMBUF nfds NUMBUF 16 i32.add spawn :=e
-	if m_run 2 i32.add sh btext 126 die end
+	a bptr a blen envs bptr envs blen NUMBUF nfds (NUMBUF 16 +) spawn :=e
+	if (m_run 2 +) sh btext 126 die end
 end
 # catches sig, unless we were started to ignore it
 func catch sig:i32
-	sig SIG_CATCH signal SIG_IGN i32.eq if sig SIG_IGN signal drop end
+	sig SIG_CATCH signal SIG_IGN == if sig SIG_IGN signal drop end
 end
 
 # ends make if a signal came, with the command pid when that's not 0
 func ended pid:i32
 	local s:i32 p:i32
 	sigtake :=s
-	i32.eqz if return end
+	! if return end
 	pid if
-		0 pid i32.sub s sendsig drop
-		while pid 0 NUMBUF wait EINTR i32.eq do sigtake drop end
+		0 pid - s sendsig drop
+		while pid 0 NUMBUF wait EINTR == do sigtake drop end
 	end
 	cur if
 		cur i32.load offset=4 =p
-		cur PHONY PRECIOUS i32.or has o_precious i32.or i32.eqz if
+		cur (PHONY PRECIOUS |) has o_precious | ! if
 			p split
-			curlib i32.eqz if p 0 stat i32.eqz if
+			curlib ! if p 0 stat ! if
 				# not a directory
-				ST i32.load offset=16 61440 i32.and 16384 i32.ne ST i64.load offset=48 curtime i64.ne i32.and if
-					p unlink i32.eqz if m_removed p say end
+				ST i32.load offset=16 61440 & 16384 != ST i64.load offset=48 curtime i64.ne & if
+					p unlink ! if m_removed p say end
 				end
 			end end
 		end
 	end
 	flush
-	128 s i32.add proc_exit
+	128 s + proc_exit
 end
 
 # waits for it. Gives its status
-func finish -> i32
+func finish:i32
 	local pid:i32
 	NUMBUF i32.load offset=16 =pid
-	while pid 0 NUMBUF 16 i32.add wait EINTR i32.eq do pid ended end
+	while pid 0 (NUMBUF 16 +) wait EINTR == do pid ended end
 	0 ended
 	NUMBUF i32.load offset=20
 end
@@ -671,7 +671,7 @@ end
 # adds what cmd writes to b, for !=: less blanks at the start & a newline at the end. Other newlines become spaces
 func capture b:i32 cmd:i32
 	local r:i32 p:i32 e:i32 n:i32
-	NUMBUF 24 i32.add pipe drop
+	(NUMBUF 24 +) pipe drop
 	NUMBUF i32.load offset=24 =r
 	NUMBUF 1 i32.store
 	NUMBUF NUMBUF i32.load offset=28 i32.store offset=4
@@ -681,25 +681,25 @@ func capture b:i32 cmd:i32
 	r fd_close drop
 	finish drop
 	slurped =p
-	p n 0 i32.gt_s if -> i32 n else 0 end i32.add =e
+	p n 0 >s if:i32 n else 0 end + =e
 	p e skipblank =p
-	e p i32.gt_u if e 1 i32.sub i32.load8_u 10 i32.eq if e 1 i32.sub =e end end
-	while p e i32.lt_u do
-		b p i32.load8_u 10 i32.eq if -> i32 ' ' else p i32.load8_u end bputc
+	e p >u if e 1 - i32.load8_u 10 == if e 1 - =e end end
+	while p e <u do
+		b p i32.load8_u 10 == if:i32 ' ' else p i32.load8_u end bputc
 		inc p
 	end
 end
 
 # runs or writes n's commands, those of rule. Gives 1 when one failed
-func run n:i32 rule:i32 -> i32
+func run:i32 n:i32 rule:i32
 	local c:i32 b:i32 p:i32 e:i32 k:i32 quiet:i32 ignore:i32 force:i32 st:i32 dry:i32 ask:i32 touch:i32
-	n PHONY has if -> i64 OLD else n i32.load offset=4 mtime end =curtime
+	n PHONY has if:i64 OLD else n i32.load offset=4 mtime end =curtime
 	n =cur
 	0 ended
-	really i32.eqz if o_dry =dry o_ask =ask o_touch =touch end
-	o_silent n SILENT has i32.or =quiet
-	quiet 1 i32.shl =quiet
-	touch dry i32.eqz i32.and ask i32.eqz i32.and if n PHONY has i32.eqz if n quiet dotouch end end
+	really ! if o_dry =dry o_ask =ask o_touch =touch end
+	o_silent n SILENT has | =quiet
+	quiet 1 << =quiet
+	touch dry ! & ask ! & if n PHONY has ! if n quiet dotouch end end
 	rule i32.load offset=24 =c
 	while $next c do
 		0 =usedmake
@@ -707,29 +707,29 @@ func run n:i32 rule:i32 -> i32
 		b c i32.load offset=4 expandz
 		c i32.load =c
 		b btext =p
-		quiet 2 i32.and =quiet
+		quiet 2 & =quiet
 		0 =force
-		o_ignore n IGNORE has i32.or =ignore
+		o_ignore n IGNORE has | =ignore
 		loop $l
 			p i32.load8_u =k
-			k '@' i32.eq if quiet 1 i32.or =quiet end
-			k '-' i32.eq if 1 =ignore end
-			k '+' i32.eq if 1 =force end
-			k '@' i32.eq k '-' i32.eq i32.or k '+' i32.eq i32.or k ' ' i32.eq i32.or k 9 i32.eq i32.or if inc p br $l end
+			k '@' == if quiet 1 | =quiet end
+			k '-' == if 1 =ignore end
+			k '+' == if 1 =force end
+			k '@' == k '-' == | k '+' == | k ' ' == | k 9 == | if inc p br $l end
 		end
-		p i32.load8_u i32.eqz br_if $next
-		usedmake ask i32.eqz i32.and force i32.or =force
+		p i32.load8_u ! br_if $next
+		usedmake ask ! & force | =force
 		inc nrun
-		dry quiet i32.eqz ask touch i32.or i32.eqz force i32.or i32.and i32.or if p outs 10 putc end
-		dry ask i32.or touch i32.or force i32.eqz i32.and br_if $next
-		p ignore i32.eqz 0 shell
+		dry quiet ! ask touch | ! force | & | if p outs 10 putc end
+		dry ask | touch | force ! & br_if $next
+		p ignore ! 0 shell
 		finish =st
 		st if
 			flush
 			2 tool puts 2 colon 2 write drop 2 n i32.load offset=4 puts 2 m_status puts 2 st putnum
 			ignore if 2 m_ignored puts end
 			2 newline
-			ignore i32.eqz if 0 =cur 1 return end
+			ignore ! if 0 =cur 1 return end
 		end
 	end
 	0 =cur
@@ -742,11 +742,11 @@ func dotouch n:i32 quiet:i32
 	local p:i32 e:i32 a:i32 m:i32
 	n i32.load offset=4 =p
 	inc nrun
-	quiet i32.eqz if m_touch outs p outs 10 putc end
+	quiet ! if m_touch outs p outs 10 putc end
 	curlib if
 		curlib members =a
 		a =m
-		while m if -> i32 m i32.load offset=4 curmem streq i32.eqz else 0 end do m i32.load =m end
+		while m if:i32 m i32.load offset=4 curmem streq ! else 0 end do m i32.load =m end
 		m if
 			m 0 now i64.const 1000000000 i64.div_s i64.store offset=16
 			curlib a arwrite
@@ -765,13 +765,13 @@ end
 # Files
 
 # the members of archive p, or 0
-func members p:i32 -> i32
+func members:i32 p:i32
 	local fd:i32 n:i32
 	p 0 open :=fd
-	-1 i32.eq if 0 return end
+	-1 == if 0 return end
 	fd slurp =n
 	fd fd_close drop
-	n 0 i32.le_s if 0 return end
+	n 0 <=s if 0 return end
 	slurped n arread =n
 	arbad if p arbad gripe 2 proc_exit end
 	n
@@ -783,19 +783,19 @@ func split name:i32
 	0 =curlib
 	0 =curmem
 	name strlen =n
-	n 3 i32.lt_u if return end
-	name n i32.add 1 i32.sub i32.load8_u ')' i32.ne if return end
-	name name n i32.add '(' memchr =q
-	q name i32.eq q name n i32.add i32.eq i32.or if return end
-	name q name i32.sub strndup =curlib
-	q 1 i32.add name n i32.add q i32.sub 2 i32.sub strndup =curmem
+	n 3 <u if return end
+	name n + 1 - i32.load8_u ')' != if return end
+	name name n + '(' memchr =q
+	q name == q name n + == | if return end
+	name q name - strndup =curlib
+	q 1 + name n + q - 2 - strndup =curmem
 end
 
 # when name was changed, or OLD when it's not there
-func mtime name:i32 -> i64
+func mtime:i64 name:i32
 	local m:i32 t:i64 was:i32
 	name split
-	curlib i32.eqz if
+	curlib ! if
 		name 1 stat if OLD return end
 		ST i64.load offset=48 return
 	end
@@ -814,69 +814,69 @@ func mtime name:i32 -> i64
 end
 
 # p with dir before its name, in new memory
-func under p:i32 dir:i32 -> i32
+func under:i32 p:i32 dir:i32
 	local q:i32 s:i32 b:i32
 	p =q
 	p =s
 	while q i32.load8_u do
-		q i32.load8_u '/' i32.eq if q 1 i32.add =s end
+		q i32.load8_u '/' == if q 1 + =s end
 		inc q
 	end
 	buf =b
-	b p s p i32.sub bput
+	b p s p - bput
 	b dir dir strlen bput
 	b s s strlen bput
 	b btext
 end
 # the s-file that sccs has for p
-func sfile p:i32 -> i32
-	project if p i32.load8_u '/' i32.ne if project p join =p end end
+func sfile:i32 p:i32
+	project if p i32.load8_u '/' != if project p join =p end end
 	p d_sccs under
 end
 # whether name, changed at t, should come from its s-file
-func fromsccs name:i32 t:i64 -> i32
+func fromsccs:i32 name:i32 t:i64
 	local r:i32
 	nodes w_get 9 find :=r
-	i32.eqz if 0 return end
-	r CMDS has i32.eqz if 0 return end
+	! if 0 return end
+	r CMDS has ! if 0 return end
 	name sfile 1 stat if 0 return end
 	t OLD i64.eq if 1 return end
 	ST i64.load offset=48 t i64.le_s if 0 return end
 	name 1 stat if 0 return end
-	ST i32.load offset=16 0x92 i32.and i32.eqz
+	ST i32.load offset=16 0x92 & !
 end
 
 # Inference rules
 
 # what findrule found: the rule, the file it makes the target from, & the target's stem
-global f_rule mut i32
-global f_from mut i32
-global f_stem mut i32
+global f_rule:i32
+global f_from:i32
+global f_stem:i32
 
 # whether the rule with suffixes a & b, after the stem, can be used. Its file has to be there,
 # or with made, which isn't in POSIX, have a rule with commands
-func try a:i32 b:i32 made:i32 -> i32
+func try:i32 a:i32 b:i32 made:i32
 	local n:i32 p:i32 r:i32
 	a b cat2 =n
 	nodes n n strlen find :=r
-	i32.eqz if 0 return end
-	r CMDS has i32.eqz if 0 return end
+	! if 0 return end
+	r CMDS has ! if 0 return end
 	f_stem a cat2 =p
-	a a strlen i32.add 1 i32.sub i32.load8_u '~' i32.eq if
-		p p strlen i32.add 1 i32.sub 0 i32.store8
+	a a strlen + 1 - i32.load8_u '~' == if
+		p p strlen + 1 - 0 i32.store8
 		p d_s under =p
 	end
 	made if
 		nodes p p strlen find :=n
-		i32.eqz if 0 return end
-		n CMDS has i32.eqz if 0 return end
+		! if 0 return end
+		n CMDS has ! if 0 return end
 	else p 1 stat if p sfile 1 stat if 0 return end end end
 	r =f_rule
 	p =f_from
 	1
 end
 
-func issuffix p:i32 -> i32
+func issuffix:i32 p:i32
 	local s:i32
 	suffixes =s
 	while s do
@@ -887,36 +887,36 @@ func issuffix p:i32 -> i32
 end
 
 # the last . in p's name, if there's something before it, else 0
-func lastdot p:i32 -> i32
+func lastdot:i32 p:i32
 	local d:i32 s:i32
 	p =s
 	while p i32.load8_u do
-		p i32.load8_u '/' i32.eq if 0 =d p 1 i32.add =s end
-		p i32.load8_u '.' i32.eq p s i32.ne i32.and if p =d end
+		p i32.load8_u '/' == if 0 =d p 1 + =s end
+		p i32.load8_u '.' == p s != & if p =d end
 		inc p
 	end
 	d
 end
 
 # p less its last suffix, if it's a known one
-func stemof p:i32 -> i32
+func stemof:i32 p:i32
 	local d:i32
 	p lastdot =d
-	d if d issuffix if p d p i32.sub strndup return end end
+	d if d issuffix if p d p - strndup return end end
 	p
 end
 
 # looks for an inference rule that makes p
-func findrule p:i32 -> i32
+func findrule:i32 p:i32
 	local d:i32 to:i32 s:i32 made:i32
 	p split
 	curlib if
 		curmem lastdot =d
-		curmem d if -> i32 d curmem i32.sub else curmem strlen end strndup =f_stem
+		curmem d if:i32 d curmem - else curmem strlen end strndup =f_stem
 		w_a =to
 	else
 		p stemof =f_stem
-		f_stem p i32.eq if -> i32 m_none else p f_stem strlen i32.add end =to
+		f_stem p == if:i32 m_none else p f_stem strlen + end =to
 	end
 	loop $l
 		suffixes =s
@@ -924,7 +924,7 @@ func findrule p:i32 -> i32
 			s i32.load offset=4 to made try if 1 return end
 			s i32.load =s
 		end
-		made i32.eqz if 1 =made br $l end
+		made ! if 1 =made br $l end
 	end
 	0
 end
@@ -939,26 +939,26 @@ func addnewer p:i32
 	c =newend
 end
 
-func fails n:i32 -> i32
+func fails:i32 n:i32
 	n FAILED i32.store offset=44
 	1 =status
 	FAILED
 end
 
 # Makes n, once all it's made from is. Gives SAME, MADE or FAILED
-func update n:i32 -> i32
+func update:i32 n:i32
 	local name:i32 t:i64 rule:i32 src:i32 l:i32 p:i32 r:i32 failed:i32 stem_:i32 new:i32 newe:i32 old:i32 lib:i32 mem:i32 dflt:i32 have:i32 c:i32 fetch:i32
 	n i32.load offset=4 =name
-	n i32.load offset=40 pass i32.eq if
+	n i32.load offset=40 pass == if
 		n i32.load offset=44 =r
-		r BUSY i32.eq if name m_loop say n fails return end
+		r BUSY == if name m_loop say n fails return end
 		r return
 	end
 	n pass i32.store offset=40
 	n BUSY i32.store offset=44
-	n PHONY has if -> i64 OLD else name mtime end =t
+	n PHONY has if:i64 OLD else name mtime end =t
 	n CMDS has if n =rule
-	else n PHONY has i32.eqz then
+	else n PHONY has ! then
 		name findrule if
 			f_rule =rule
 			f_stem =stem_
@@ -966,10 +966,10 @@ func update n:i32 -> i32
 		else name t fromsccs then
 			nodes w_get 9 find =rule
 			1 =fetch
-		else n RULE has t OLD i64.ne i32.or i32.eqz then
+		else n RULE has t OLD i64.ne | ! then
 			nodes specials 8 find =rule
-			rule if rule CMDS has i32.eqz if 0 =rule end end
-			rule i32.eqz if m_noway name say n fails return end
+			rule if rule CMDS has ! if 0 =rule end end
+			rule ! if m_noway name say n fails return end
 			1 =dflt
 		end
 	end
@@ -977,8 +977,8 @@ func update n:i32 -> i32
 	curlib =lib
 	curmem =mem
 	# a member's time has only seconds. One added in the same second as its file changed isn't old
-	lib 0 i32.ne t OLD i64.ne i32.and if t i64.const 999999999 i64.add =t end
-	stem_ i32.eqz if mem if -> i32 mem else name end stemof =stem_ end
+	lib 0 != t OLD i64.ne & if t i64.const 999999999 i64.add =t end
+	stem_ ! if mem if:i32 mem else name end stemof =stem_ end
 
 	# what it's made from: those in its rules, then the one an inference rule found
 	n i32.load offset=16 =l
@@ -986,16 +986,16 @@ func update n:i32 -> i32
 		l if
 			l i32.load offset=4 =p
 			l i32.load =l
-			p src i32.eq if 1 =have end
+			p src == if 1 =have end
 		else
-			have if -> i32 0 else src end =p
+			have if:i32 0 else src end =p
 			1 =have
 		end
 		p if
 			p update :=r
-			FAILED i32.eq if
+			FAILED == if
 				1 =failed
-				o_keep i32.eqz if n fails return end
+				o_keep ! if n fails return end
 			end
 			p i64.load offset=32 t i64.gt_s if
 				p i32.load offset=4 cell =c
@@ -1008,7 +1008,7 @@ func update n:i32 -> i32
 	end
 	failed if name m_because say n fails return end
 
-	t OLD i64.eq fetch i32.or if 1 =old end
+	t OLD i64.eq fetch | if 1 =old end
 	old if
 		rule if
 			lib =curlib
@@ -1022,17 +1022,17 @@ func update n:i32 -> i32
 				source =implicit
 				n i32.load offset=16 =l
 				while l do
-					l i32.load offset=4 src i32.eq if 0 =implicit end
+					l i32.load offset=4 src == if 0 =implicit end
 					l i32.load =l
 				end
 			else dflt if name =source
 			else
 				n i32.load offset=16 =l
-				l if -> i32 l i32.load offset=4 i32.load offset=4 else 0 end =source
+				l if:i32 l i32.load offset=4 i32.load offset=4 else 0 end =source
 			end end
 			n rule run if n fails return end
 			name mtime =t
-			t OLD i64.eq really i32.eqz o_dry i32.and i32.or if NEW =t end
+			t OLD i64.eq really ! o_dry & | if NEW =t end
 			MADE =r
 		else
 			# nothing to run, but what's made from it is older than something
@@ -1040,7 +1040,7 @@ func update n:i32 -> i32
 			SAME =r
 		end
 	else SAME =r end
-	lib 0 i32.ne t NEW i64.ne i32.and r SAME i32.eq i32.and if t i64.const 999999999 i64.sub =t end
+	lib 0 != t NEW i64.ne & r SAME == & if t i64.const 999999999 i64.sub =t end
 	n t i64.store offset=32
 	n r i32.store offset=44
 	r
@@ -1049,14 +1049,14 @@ end
 # Reading makefiles
 
 # the end of the line at p, with those it goes on to by \ at its end
-func lineend p:i32 e:i32 -> i32
+func lineend:i32 p:i32 e:i32
 	local q:i32 k:i32
 	loop $l
 		p e 10 memchr =q
 		inc line
 		q =k
-		while k p i32.gt_u if -> i32 k 1 i32.sub i32.load8_u '\\' i32.eq else 0 end do k 1 i32.sub =k end
-		q k i32.sub 1 i32.and q e i32.lt_u i32.and if q 1 i32.add =p br $l end
+		while k p >u if:i32 k 1 - i32.load8_u '\\' == else 0 end do k 1 - =k end
+		q k - 1 & q e <u & if q 1 + =p br $l end
 	end
 	q
 end
@@ -1064,21 +1064,21 @@ end
 # adds the line p..e to b: a \ & newline become a space, with the blanks after them, & comments go
 func unfold b:i32 p:i32 e:i32
 	local c:i32 k:i32
-	while $l p e i32.lt_u do
+	while $l p e <u do
 		p i32.load8_u =c
-		c '#' i32.eq if return end
-		c '\\' i32.ne if b c bputc inc p br $l end
+		c '#' == if return end
+		c '\\' != if b c bputc inc p br $l end
 		p =k
-		while p e i32.lt_u if -> i32 p i32.load8_u '\\' i32.eq else 0 end do inc p end
-		p k i32.sub =k
-		p e i32.lt_u if -> i32 p i32.load8_u else 0 end =c
-		c 10 i32.eq if
-			while k 1 i32.gt_u do b '\\' bputc k 1 i32.sub =k end
+		while p e <u if:i32 p i32.load8_u '\\' == else 0 end do inc p end
+		p k - =k
+		p e <u if:i32 p i32.load8_u else 0 end =c
+		c 10 == if
+			while k 1 >u do b '\\' bputc k 1 - =k end
 			inc p
-			while p e i32.lt_u if -> i32 p i32.load8_u ' ' i32.eq p i32.load8_u 9 i32.eq i32.or else 0 end do inc p end
+			while p e <u if:i32 p i32.load8_u ' ' == p i32.load8_u 9 == | else 0 end do inc p end
 			b ' ' bputc
 		else
-			while k do b '\\' bputc k 1 i32.sub =k end
+			while k do b '\\' bputc k 1 - =k end
 		end
 	end
 end
@@ -1087,14 +1087,14 @@ end
 func command p:i32 e:i32
 	local b:i32 q:i32 t:i32
 	buf =b
-	while p e i32.lt_u do
+	while p e <u do
 		p e 10 memchr =q
-		b p q p i32.sub bput
+		b p q p - bput
 		q =p
-		q e i32.lt_u if
+		q e <u if
 			b 10 bputc
 			inc p
-			p e i32.lt_u if p i32.load8_u 9 i32.eq if inc p end end
+			p e <u if p i32.load8_u 9 == if inc p end end
 		end
 	end
 	b btext =q
@@ -1105,21 +1105,21 @@ func command p:i32 e:i32
 			p 0 i32.store offset=24
 			p CMDS flag
 		end
-		q q strlen q i32.add skipblank i32.load8_u if p 24 i32.add q append end
+		q q strlen q + skipblank i32.load8_u if p 24 + q append end
 		t i32.load =t
 	end
 	0 =fresh
 end
 
 # the number of the special target p, or 0
-func special p:i32 -> i32
+func special:i32 p:i32
 	local s:i32 i:i32
-	p i32.load8_u '.' i32.ne if 0 return end
+	p i32.load8_u '.' != if 0 return end
 	specials =s
 	1 =i
 	while s i32.load8_u do
 		s p streq if i return end
-		s s strlen i32.add 1 i32.add =s
+		s s strlen + 1 + =s
 		inc i
 	end
 	0
@@ -1127,20 +1127,20 @@ end
 
 # whether p can't be the first target: an inference rule, or a name kept for make: . & uppercase letters.
 # The suffixes are those ever given to .SUFFIXES, so this is asked after all is read
-func notfirst p:i32 -> i32
+func notfirst:i32 p:i32
 	local d:i32 q:i32 c:i32
-	p i32.load8_u '.' i32.ne if 0 return end
-	p 1 i32.add =q
-	while q i32.load8_u :=c 'A' i32.ge_u c 'Z' i32.le_u i32.and c '_' i32.eq i32.or do inc q end
-	c i32.eqz if 1 return end
+	p i32.load8_u '.' != if 0 return end
+	p 1 + =q
+	while q i32.load8_u :=c 'A' >=u c 'Z' <=u & c '_' == | do inc q end
+	c ! if 1 return end
 	p lastdot =d
-	d i32.eqz if p p strlen given return end
-	p d p i32.sub given d d strlen given i32.and
+	d ! if p p strlen given return end
+	p d p - given d d strlen given &
 end
 # whether the n bytes at p were ever a suffix
-func given p:i32 n:i32 -> i32
+func given:i32 p:i32 n:i32
 	nodes p n find =p
-	p if -> i32 p SUFFIX has else 0 end
+	p if:i32 p SUFFIX has else 0 end
 end
 
 # a rule: targets p..pe, already expanded, & what they're made from, q..qe
@@ -1151,13 +1151,13 @@ func rule p:i32 pe:i32 q:i32 qe:i32
 	1 =fresh
 	loop $t
 		p pe skipblank =p
-		p pe i32.lt_u if
+		p pe <u if
 			p pe wordend =w
-			p w p i32.sub node =n
+			p w p - node =n
 			w =p
 			n i32.load offset=4 special =s
-			s if s S_DEFAULT i32.eq s S_GET i32.eq i32.or if n l addrule =l end else
-				from BY_FILE i32.eq if lists 16 i32.add n i32.load offset=4 append end
+			s if s S_DEFAULT == s S_GET == | if n l addrule =l end else
+				from BY_FILE == if (lists 16 +) n i32.load offset=4 append end
 				n RULE flag
 				n l addrule =l
 			end
@@ -1165,31 +1165,31 @@ func rule p:i32 pe:i32 q:i32 qe:i32
 			0 =k
 			loop $p
 				v qe skipblank =v
-				v qe i32.lt_u if
+				v qe <u if
 					v qe wordend =w
 					inc k
-					s i32.eqz if
-						v w v i32.sub w_wait same i32.eqz if n 16 i32.add v w v i32.sub node append end
-					else s S_SUFFIXES i32.eq then
-						v w v i32.sub node SUFFIX flag
-						v w v i32.sub strndup cell =last
+					s ! if
+						v w v - w_wait same ! if n 16 + v w v - node append end
+					else s S_SUFFIXES == then
+						v w v - node SUFFIX flag
+						v w v - strndup cell =last
 						suffixes if sufend last i32.store else last =suffixes end
 						last =sufend
 					else
-						s S_PHONY i32.eq if v w v i32.sub node PHONY flag end
-						s S_SILENT i32.eq if v w v i32.sub node SILENT flag end
-						s S_PRECIOUS i32.eq if v w v i32.sub node PRECIOUS flag end
-						s S_IGNORE i32.eq if v w v i32.sub node IGNORE flag end
+						s S_PHONY == if v w v - node PHONY flag end
+						s S_SILENT == if v w v - node SILENT flag end
+						s S_PRECIOUS == if v w v - node PRECIOUS flag end
+						s S_IGNORE == if v w v - node IGNORE flag end
 					end
 					w =v
 					br $p
 				end
 			end
-			k i32.eqz if
-				s S_SUFFIXES i32.eq if 0 =suffixes end
-				s S_SILENT i32.eq if 1 =o_silent end
-				s S_PRECIOUS i32.eq if 1 =o_precious end
-				s S_IGNORE i32.eq if 1 =o_ignore end
+			k ! if
+				s S_SUFFIXES == if 0 =suffixes end
+				s S_SILENT == if 1 =o_silent end
+				s S_PRECIOUS == if 1 =o_precious end
+				s S_IGNORE == if 1 =o_ignore end
 			end
 			br $t
 		end
@@ -1198,11 +1198,11 @@ end
 data w_wait ".WAIT\0"
 
 # adds n to rules, whose last cell is l, unless it's there. Gives the last
-func addrule n:i32 l:i32 -> i32
+func addrule:i32 n:i32 l:i32
 	local c:i32
 	rules =c
 	while c do
-		c i32.load offset=4 n i32.eq if l return end
+		c i32.load offset=4 n == if l return end
 		c i32.load =c
 	end
 	n cell =c
@@ -1211,17 +1211,17 @@ func addrule n:i32 l:i32 -> i32
 end
 
 # whether p starts with include, then a blank or its end. With a - before it when dash is 1
-func isinclude p:i32 e:i32 dash:i32 -> i32
+func isinclude:i32 p:i32 e:i32 dash:i32
 	dash if
-		p e i32.lt_u if -> i32 p i32.load8_u '-' i32.eq else 0 end i32.eqz if 0 return end
+		p e <u if:i32 p i32.load8_u '-' == else 0 end ! if 0 return end
 		inc p
 	end
-	e p i32.sub 8 i32.lt_u if 0 return end
-	p w_include 7 memeq p i32.load8_u offset=7 blank i32.and i32.eqz if 0 return end
+	e p - 8 <u if 0 return end
+	p w_include 7 memeq p i32.load8_u offset=7 blank & ! if 0 return end
 	# not a macro of that name
-	p 8 i32.add e skipblank =p
-	p e i32.eq if 1 return end
-	p i32.load8_u '=' i32.ne
+	p 8 + e skipblank =p
+	p e == if 1 return end
+	p i32.load8_u '=' !=
 end
 data w_include "include\0"
 
@@ -1231,38 +1231,38 @@ func includes p:i32 e:i32 soft:i32
 	buf =b
 	b p e expand
 	b bptr =p
-	p b blen i32.add =e
+	p b blen + =e
 	loop $l
 		p e skipblank =p
-		p e i32.lt_u if
+		p e <u if
 			p e wordend =w
-			p w p i32.sub node =n
+			p w p - node =n
 			w =p
 			n i32.load offset=4 =name
 			# it's made now, if there's a way to
-			n CMDS has if -> i32 1 else name findrule end if
+			n CMDS has if:i32 1 else name findrule end if
 				inc pass
 				status =st
 				1 =really
-				n update FAILED i32.eq soft i32.eqz i32.and if 2 =status done end
+				n update FAILED == soft ! & if 2 =status done end
 				0 =really
 				st =status
 				inc pass
 			end
 			name 0 open :=fd
-			-1 i32.eq if
-				soft i32.eqz if m_noinc name bad end
+			-1 == if
+				soft ! if m_noinc name bad end
 				br $l
 			end
 			fd slurp :=len
-			-1 i32.eq if m_noinc name bad end
+			-1 == if m_noinc name bad end
 			fd fd_close drop
 			file =was
 			line =wasline
 			inc depth
-			depth 64 i32.gt_u if m_deep 0 bad end
-			name slurped slurped len i32.add makefile
-			depth 1 i32.sub =depth
+			depth 64 >u if m_deep 0 bad end
+			name slurped slurped len + makefile
+			depth 1 - =depth
 			was =file
 			wasline =line
 			br $l
@@ -1276,15 +1276,15 @@ func makefile name:i32 p:i32 e:i32
 	name =file
 	0 =line
 	0 =inrule
-	while $l p e i32.lt_u do
+	while $l p e <u do
 		p e lineend =q
-		q 1 i32.add =next
-		p i32.load8_u 9 i32.eq if
+		q 1 + =next
+		p i32.load8_u 9 == if
 			p q skipblank =s
 			block $not
-				inrule if p 1 i32.add q command br $not end
-				s q i32.eq br_if $not
-				s i32.load8_u '#' i32.eq br_if $not
+				inrule if p 1 + q command br $not end
+				s q == br_if $not
+				s i32.load8_u '#' == br_if $not
 				m_nocmd 0 bad
 			end
 			next =p
@@ -1292,18 +1292,18 @@ func makefile name:i32 p:i32 e:i32
 		end
 		buf =b
 		b p q unfold
-		b bptr b bptr b blen i32.add skipblank =s
-		b bptr b blen i32.add =se
-		s se i32.eq if next =p br $l end
+		b bptr b bptr b blen + skipblank =s
+		b bptr b blen + =se
+		s se == if next =p br $l end
 		0 =inrule
 		s se 0 isinclude if
-			s 7 i32.add se 0 includes
+			s 7 + se 0 includes
 			0 =inrule
 			next =p
 			br $l
 		end
 		s se 1 isinclude if
-			s 8 i32.add se 1 includes
+			s 8 + se 1 includes
 			0 =inrule
 			next =p
 			br $l
@@ -1313,47 +1313,47 @@ func makefile name:i32 p:i32 e:i32
 		# where a rule's ; is, outside comments
 		p =cmd
 		cmd q set_semi outside =cmd
-		cmd q i32.lt_u if cmd i32.load8_u '#' i32.eq if q =cmd end end
+		cmd q <u if cmd i32.load8_u '#' == if q =cmd end end
 		s se set_semi outside =se
-		at se i32.gt_u if se =at end
+		at se >u if se =at end
 		buf =x
-		at se i32.eq if
+		at se == if
 			# the : may come from a macro
 			x s se expand
 			x bptr =s
-			s x blen i32.add =se
-			s se skipblank se i32.eq if next =p br $l end
+			s x blen + =se
+			s se skipblank se == if next =p br $l end
 			s se ':' memchr =at
-			at se i32.eq if m_sep x btext bad end
-			at 1 i32.add =y
+			at se == if m_sep x btext bad end
+			at 1 + =y
 			s at y se rule
 		else
 			x s at expand
 			x blen =at0
 			buf =y
-			y at 1 i32.add se expand
-			x bptr x bptr at0 i32.add y bptr y bptr y blen i32.add rule
+			y at 1 + se expand
+			x bptr x bptr at0 + y bptr y bptr y blen + rule
 		end
-		cmd q i32.lt_u if cmd 1 i32.add q command end
+		cmd q <u if cmd 1 + q command end
 		next =p
 	end
 	0 =inrule
 end
 
 # reads the makefile named p. Gives 0 when it's not there
-func readfile p:i32 -> i32
+func readfile:i32 p:i32
 	local fd:i32 n:i32
-	p m_dash streq i32.eqz if
+	p m_dash streq ! if
 		p 0 open :=fd
-		-1 i32.eq if
-			8 i32.load 44 i32.ne if p 8 i32.load ffail 2 proc_exit end
+		-1 == if
+			8 i32.load 44 != if p 8 i32.load ffail 2 proc_exit end
 			0 return
 		end
 	end
 	fd slurp :=n
-	-1 i32.eq if p 8 i32.load ffail 2 proc_exit end
+	-1 == if p 8 i32.load ffail 2 proc_exit end
 	fd if fd fd_close drop end
-	p slurped slurped n i32.add makefile
+	p slurped slurped n + makefile
 	1
 end
 
@@ -1367,7 +1367,7 @@ func option c:i32 arg_:i32
 	case 'i' 1 =o_ignore
 	case 'j'
 		arg_ num =n
-		numok i32.eqz n i64.const 1 i64.lt_s i32.or if m_jobs arg_ 2 die end
+		numok ! n i64.const 1 i64.lt_s | if m_jobs arg_ 2 die end
 		arg_ =o_jobs
 	case 'k' 1 =o_keep
 	case 'n' 1 =o_dry
@@ -1381,12 +1381,12 @@ func option c:i32 arg_:i32
 end
 
 # the word of MAKEFLAGS at p, less its \s, into b. Gives where it ends
-func flagword b:i32 p:i32 -> i32
+func flagword:i32 b:i32 p:i32
 	local c:i32
 	b bclear
 	while p i32.load8_u :=c blank do inc p end
-	while p i32.load8_u :=c 0 i32.ne c blank i32.eqz i32.and do
-		c '\\' i32.eq p i32.load8_u offset=1 0 i32.ne i32.and if inc p p i32.load8_u =c end
+	while p i32.load8_u :=c 0 != c blank ! & do
+		c '\\' == p i32.load8_u offset=1 0 != & if inc p p i32.load8_u =c end
 		b c bputc
 		inc p
 	end
@@ -1401,16 +1401,16 @@ func readflags p:i32
 		b p flagword =p
 		b blen if
 			b btext =w
-			w b blen i32.add =e
+			w b blen + =e
 			w e '=' memchr =at
 			want if
 				want w option
 				0 =want
-			else w i32.load8_u '-' i32.eq at e i32.eq n i32.eqz i32.and i32.or then
-				w i32.load8_u '-' i32.eq if inc w end
+			else w i32.load8_u '-' == at e == n ! & | then
+				w i32.load8_u '-' == if inc w end
 				while w i32.load8_u :=c do
 					inc w
-					c 'j' i32.eq if
+					c 'j' == if
 						w i32.load8_u if c w option e =w else c =want end
 					else c m_none option end
 				end
@@ -1425,7 +1425,7 @@ end
 func quoted b:i32 p:i32
 	local c:i32
 	while p i32.load8_u :=c do
-		c blank c '\\' i32.eq i32.or if b '\\' bputc end
+		c blank c '\\' == | if b '\\' bputc end
 		b c bputc
 		inc p
 	end
@@ -1444,16 +1444,16 @@ func writeflags
 	o_norules if b 'r' bputc end
 	o_silent if b 's' bputc end
 	o_touch if b 't' bputc end
-	b blen 1 i32.eq if b bclear end
+	b blen 1 == if b bclear end
 	o_jobs if
 		b blen if b ' ' bputc end
 		b w_j 2 bput
 		b o_jobs o_jobs strlen bput
 	end
-	macros HASHES 2 i32.shl i32.add i32.load =m
+	macros (HASHES 2 <<) + i32.load =m
 	while m do
 		m i32.load offset=16 =v
-		v BY_ARG i32.eq v BY_FLAGS i32.eq i32.or if
+		v BY_ARG == v BY_FLAGS == | if
 			b blen if b ' ' bputc end
 			b m i32.load offset=4 quoted
 			m i32.load offset=12 =v
@@ -1477,7 +1477,7 @@ data w_imm "::="
 # the macros & rules, for -p
 func print
 	local m:i32 l:i32
-	macros HASHES 2 i32.shl i32.add i32.load =m
+	macros (HASHES 2 <<) + i32.load =m
 	while m do
 		m i32.load offset=16 if
 			m i32.load offset=4 outs
@@ -1490,14 +1490,14 @@ func print
 		m i32.load offset=8 =m
 	end
 	suffixes if
-		specials S_SUFFIXES 1 i32.sub nth outs ':' putc
+		specials (S_SUFFIXES 1 -) nth outs ':' putc
 		suffixes =l
 		while l do ' ' putc l i32.load offset=4 outs l i32.load =l end
 		10 putc
 	end
-	nodes HASHES 2 i32.shl i32.add i32.load =m
+	nodes (HASHES 2 <<) + i32.load =m
 	while m do
-		m RULE has m CMDS has i32.or if
+		m RULE has m CMDS has | if
 			10 putc
 			m i32.load offset=4 outs ':' putc
 			m i32.load offset=16 =l
@@ -1509,8 +1509,8 @@ func print
 		m i32.load offset=8 =m
 	end
 end
-func nth l:i32 i:i32 -> i32
-	while i do l l strlen i32.add 1 i32.add =l i 1 i32.sub =i end
+func nth:i32 l:i32 i:i32
+	while i do l l strlen + 1 + =l i 1 - =i end
 	l
 end
 
@@ -1519,34 +1519,34 @@ func environs
 	local i:i32 n:i32 ptrs:i32 p:i32 q:i32
 	0 4 environ_sizes_get drop
 	0 i32.load =n
-	n 4 i32.mul alloc =ptrs
+	n 4 * alloc =ptrs
 	4 i32.load alloc =p
 	ptrs p environ_get drop
 	for $next i n do
-		ptrs i 4 i32.mul i32.add i32.load =p
-		p p p strlen i32.add '=' memchr =q
-		p q p i32.sub w_flags same p q p i32.sub w_shell same i32.or br_if $next
-		p q p i32.sub w_curdir same o_env i32.eqz i32.and br_if $next
-		q i32.load8_u i32.eqz p q i32.eq i32.or br_if $next
-		p q p i32.sub q 1 i32.add 1 BY_ENV setmacro
+		ptrs i 4 * + i32.load =p
+		p p p strlen + '=' memchr =q
+		p q p - w_flags same p q p - w_shell same | br_if $next
+		p q p - w_curdir same o_env ! & br_if $next
+		q i32.load8_u ! p q == | br_if $next
+		p q p - q 1 + 1 BY_ENV setmacro
 	end
 end
 
 # gets a makefile from its s-file & reads it. Gives 0 if there's none
-func fetchmk -> i32
+func fetchmk:i32
 	local s:i32 cmd:i32 mk:i32 p:i32
 	c_mk =s
 	while s i32.load8_u do
-		s s strlen i32.add 1 i32.add =cmd
-		cmd cmd strlen i32.add 1 i32.add =mk
+		s s strlen + 1 + =cmd
+		cmd cmd strlen + 1 + =mk
 		s =p
-		p i32.load8_u 'S' i32.eq if mk sfile =p end
-		p 1 stat i32.eqz if
+		p i32.load8_u 'S' == if mk sfile =p end
+		p 1 stat ! if
 			cmd 1 0 shell
 			finish if 2 proc_exit end
 			mk readfile return
 		end
-		mk mk strlen i32.add 1 i32.add =s
+		mk mk strlen + 1 + =s
 	end
 	0
 end
@@ -1563,40 +1563,40 @@ func main
 	loop $o
 		block $arg
 			rest br_if $arg
-			optpos i32.eqz optind argc i32.lt_s i32.and if
+			optpos ! optind argc <s & if
 				optind arg w_dashes streq if 1 =rest inc optind br $arg end
 			end
 			spec getopt :=c
-			-1 i32.eq br_if $arg
-			c 'f' i32.eq if lists optarg append else c optarg option end
+			-1 == br_if $arg
+			c 'f' == if lists optarg append else c optarg option end
 			br $o
 		end
-		optind argc i32.lt_s if
+		optind argc <s if
 			optind arg =p
 			inc optind
-			p p strlen i32.add =e
-			p e p e set_op outside BY_ARG assign i32.eqz if lists 8 i32.add p append end
+			p p strlen + =e
+			p e p e set_op outside BY_ARG assign ! if (lists 8 +) p append end
 			br $o
 		end
 	end
 	writeflags
 	BY_BUILTIN =from
 	# the first line has the suffixes. With -r they're still known, but not used
-	d_rules d_rules strlen i32.add =e
+	d_rules d_rules strlen + =e
 	o_norules if d_rules e 10 memchr =e end
 	f_builtin d_rules e makefile
 	o_norules if 0 =suffixes end
-	o_dry o_ask i32.or o_print i32.or i32.eqz if SIGHUP catch SIGINT catch SIGQUIT catch SIGTERM catch end
+	o_dry o_ask | o_print | ! if SIGHUP catch SIGINT catch SIGQUIT catch SIGTERM catch end
 	environs
 	0 arg =p
-	p p p strlen i32.add '/' memchr i32.load8_u p i32.load8_u '/' i32.ne i32.and if getcwd :=c if c p join =p end end
+	p p p strlen + '/' memchr i32.load8_u p i32.load8_u '/' != & if getcwd :=c if c p join =p end end
 	w_make p BY_BUILTIN setz
 	w_shell w_sh BY_BUILTIN setz
 	getcwd :=p
 	if w_curdir p BY_BUILTIN setz end
 	w_project getenv :=p
 	if p i32.load8_u if
-		p i32.load8_u '/' i32.ne if
+		p i32.load8_u '/' != if
 			buf =c
 			buf =e
 			e c_project c_project strlen bput
@@ -1605,36 +1605,36 @@ func main
 		end
 		p =project
 	end end
-	f_builtin d_macros d_macros d_macros strlen i32.add makefile
+	f_builtin d_macros d_macros d_macros strlen + makefile
 	BY_FILE =from
 	lists i32.load =l
 	l if
 		while l do
-			l i32.load offset=4 readfile i32.eqz if l i32.load offset=4 44 fail 2 proc_exit end
+			l i32.load offset=4 readfile ! if l i32.load offset=4 44 fail 2 proc_exit end
 			l i32.load =l
 		end
 	else
-		f_lower readfile if -> i32 1 else f_upper readfile end =any
-		any i32.eqz if fetchmk =any end
-		any lists i32.load offset=8 i32.or i32.eqz if m_nomk 0 2 die end
+		f_lower readfile if:i32 1 else f_upper readfile end =any
+		any ! if fetchmk =any end
+		any lists i32.load offset=8 | ! if m_nomk 0 2 die end
 	end
 	0 =file
 	o_print if print end
 	lists i32.load offset=8 =l
-	l i32.eqz if
+	l ! if
 		lists i32.load offset=16 =l
-		while l if -> i32 l i32.load offset=4 notfirst else 0 end do l i32.load =l end
-		l i32.eqz if o_print if done end m_notgt 0 2 die end
+		while l if:i32 l i32.load offset=4 notfirst else 0 end do l i32.load =l end
+		l ! if o_print if done end m_notgt 0 2 die end
 		l i32.load offset=4 cell =l
 	end
 	while l do
 		l i32.load offset=4 =p
 		nrun =was
 		p p strlen node update =c
-		c FAILED i32.eq if
+		c FAILED == if
 			2 =status
-			o_keep i32.eqz if done end
-		else nrun was i32.eq o_silent o_ask i32.or i32.eqz i32.and then
+			o_keep ! if done end
+		else nrun was == o_silent o_ask | ! & then
 			tool outs colon 2 putn p outs m_uptodate outs 10 putc
 		end
 		l i32.load =l

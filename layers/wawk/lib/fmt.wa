@@ -16,16 +16,16 @@ const NONE -2147483648
 
 # limbs of bn, 32 bits each, low first. 36 hold 2^1024 & the 1074 bits of the smallest fraction
 const BN 36
-global bn mut ?ints
+global bn:?ints
 # the fraction is bn's limbs 0..fk, with the point above the top one
-global fk mut i32
-global dg mut ?bytes
-global dgn mut i32
+global fk:i32
+global dg:?bytes
+global dgn:i32
 # how many digits the integer part has
-global ni mut i32
+global ni:i32
 
 func dput d:i32
-	dgn dg array.len i32.ge_s if dg dgn grow =dg end
+	dgn dg array.len >=s if dg dgn grow =dg end
 	dg dgn d array.set bytes
 	inc dgn
 end
@@ -34,17 +34,17 @@ end
 func bnset v:i64 s:i32
 	local k:i32 b:i64
 	bn 0 0 BN array.fill ints
-	s 5 i32.shr_u =k
-	s 31 i32.and i64.extend_i32_u =b
+	s 5 >>u =k
+	s 31 & i64.extend_i32_u =b
 	bn k v b i64.shl i32.wrap_i64 array.set ints
-	bn k 1 i32.add v b i64.shl i64.const 32 i64.shr_u i32.wrap_i64 array.set ints
-	b i64.eqz i32.eqz if
-		bn k 2 i32.add v i64.const 64 b i64.sub i64.shr_u i32.wrap_i64 array.set ints
+	bn k 1 + v b i64.shl i64.const 32 i64.shr_u i32.wrap_i64 array.set ints
+	b i64.eqz ! if
+		bn k 2 + v i64.const 64 b i64.sub i64.shr_u i32.wrap_i64 array.set ints
 	end
 end
 
 # bn /= 10, giving the remainder
-func bndiv10 -> i32
+func bndiv10:i32
 	local i:i32 r:i64 t:i64
 	BN =i
 	while i do
@@ -57,7 +57,7 @@ func bndiv10 -> i32
 end
 
 # whether limbs 0..n of bn are all 0
-func bnzero n:i32 -> i32
+func bnzero:i32 n:i32
 	local i:i32
 	for i n do
 		bn i array.get ints if 0 return end
@@ -74,23 +74,23 @@ end
 func dgen x:f64
 	local b:i64 m:i64 e:i32 f:i32 i:i32 j:i32 c:i32
 	x i64.reinterpret_f64 =b
-	b i64.const 52 i64.shr_u i32.wrap_i64 2047 i32.and =e
+	b i64.const 52 i64.shr_u i32.wrap_i64 2047 & =e
 	b i64.const 0xfffffffffffff i64.and =m
 	e if m i64.const 0x10000000000000 i64.or =m else 1 =e end
-	e 1075 i32.sub =e
+	e 1075 - =e
 	0 =dgn
 	0 dput
 	0 =fk
-	e 0 i32.ge_s if
+	e 0 >=s if
 		# all integer: digits come out last first, then get turned round
 		m e bnset
 		loop $l
 			bndiv10 dput
-			BN bnzero i32.eqz br_if $l
+			BN bnzero ! br_if $l
 		end
 		1 =i
-		dgn 1 i32.sub =j
-		while i j i32.lt_s do
+		dgn 1 - =j
+		while i j <s do
 			dg i array.get_u bytes =c
 			dg i dg j array.get_u bytes array.set bytes
 			dg j c array.set bytes
@@ -98,25 +98,25 @@ func dgen x:f64
 			dec j
 		end
 	else
-		0 e i32.sub =f
-		f 64 i32.lt_s if
+		0 e - =f
+		f 64 <s if
 			m f i64.extend_i32_u i64.shr_u =b
-			b i64.eqz i32.eqz if b dint end
+			b i64.eqz ! if b dint end
 			m i64.const 1 f i64.extend_i32_u i64.shl i64.const 1 i64.sub i64.and =m
 		end
 		# the fraction, shifted so its point is at a limb's edge
-		f 31 i32.add 5 i32.shr_u =fk
-		m fk 5 i32.shl f i32.sub bnset
+		f 31 + 5 >>u =fk
+		m fk 5 << f - bnset
 	end
-	dgn 1 i32.sub =ni
-	ni i32.eqz x 0.0 f64.eq i32.and if
+	dgn 1 - =ni
+	ni ! x 0.0 f64.eq & if
 		0 dput
 		1 =ni
 	end
 end
 
 # the next digit of the fraction
-func fracdig -> i32
+func fracdig:i32
 	local i:i32 c:i64 t:i64
 	for i fk do
 		bn i array.get ints i64.extend_i32_u i64.const 10 i64.mul c i64.add =t
@@ -127,35 +127,35 @@ func fracdig -> i32
 end
 
 # digit i of dg, made if needed
-func dgat i:i32 -> i32
-	while dgn i i32.le_s do
+func dgat:i32 i:i32
+	while dgn i <=s do
 		fracdig dput
 	end
 	dg i array.get_u bytes
 end
 
 # whether any digit from i on isn't 0
-func dsticky i:i32 -> i32
+func dsticky:i32 i:i32
 	for i dgn do
 		dg i array.get_u bytes if 1 return end
 	end
-	fk bnzero i32.eqz
+	fk bnzero !
 end
 
 # keeps the digits before t, rounding half to even by those after
 func dround t:i32
 	local d:i32 up:i32 i:i32
 	t dgat =d
-	d 5 i32.gt_s =up
-	d 5 i32.eq if
-		t 1 i32.add dsticky dg t 1 i32.sub array.get_u bytes 1 i32.and i32.or =up
+	d 5 >s =up
+	d 5 == if
+		t 1 + dsticky dg t 1 - array.get_u bytes 1 & | =up
 	end
 	up if
 		t =i
 		loop $l
 			dec i
-			dg i dg i array.get_u bytes 1 i32.add array.set bytes
-			dg i array.get_u bytes 10 i32.eq if
+			dg i dg i array.get_u bytes 1 + array.set bytes
+			dg i array.get_u bytes 10 == if
 				dg i 0 array.set bytes
 				br $l
 			end
@@ -166,32 +166,32 @@ end
 # Text being laid out goes in tb, then fput copies it to fb with its sign & padding.
 # fb holds what format makes. Formats nest, as %s of a number uses CONVFMT,
 # so each one appends to fb & gives back what it added
-global fb mut ?bytes
-global fblen mut i32
-global tb mut ?bytes
-global tblen mut i32
+global fb:?bytes
+global fblen:i32
+global tb:?bytes
+global tblen:i32
 
 func fbput c:i32
-	fblen fb array.len i32.ge_s if fb fblen grow =fb end
+	fblen fb array.len >=s if fb fblen grow =fb end
 	fb fblen c array.set bytes
 	inc fblen
 end
 func fbputs s:?bytes from:i32 to:i32
 	local n:i32
-	to from i32.sub =n
-	n 0 i32.le_s if return end
-	while fblen n i32.add fb array.len i32.gt_s do fb fblen grow =fb end
+	to from - =n
+	n 0 <=s if return end
+	while fblen n + fb array.len >s do fb fblen grow =fb end
 	fb fblen s from n array.copy bytes bytes
-	fblen n i32.add =fblen
+	fblen n + =fblen
 end
 func tbput c:i32
-	tblen tb array.len i32.ge_s if tb tblen grow =tb end
+	tblen tb array.len >=s if tb tblen grow =tb end
 	tb tblen c array.set bytes
 	inc tblen
 end
 func tbdigs from:i32 to:i32
 	for from to do
-		dg from array.get_u bytes '0' i32.add tbput
+		dg from array.get_u bytes '0' + tbput
 	end
 end
 
@@ -201,32 +201,32 @@ end
 func tbfixed p:i32 alt:i32
 	local i:i32
 	loop $l
-		i ni i32.lt_s dg i array.get_u bytes i32.eqz i32.and if inc i br $l end
+		i ni <s dg i array.get_u bytes ! & if inc i br $l end
 	end
-	i ni 1 i32.add tbdigs
-	p alt i32.or if '.' tbput end
-	ni 1 i32.add ni 1 i32.add p i32.add tbdigs
+	i ni 1 + tbdigs
+	p alt | if '.' tbput end
+	ni 1 + ni 1 + p + tbdigs
 end
 # digit z, the point if p or alt, p more digits, then e & the exponent x.
 # strip drops the 0s at the end of the digits, as %g does
 func tbexp z:i32 p:i32 alt:i32 strip:i32 ec:i32 x:i32
-	z z 1 i32.add tbdigs
-	p alt i32.or if '.' tbput end
-	z 1 i32.add z 1 i32.add p i32.add tbdigs
+	z z 1 + tbdigs
+	p alt | if '.' tbput end
+	z 1 + z 1 + p + tbdigs
 	strip if tbstrip end
 	ec tbput
-	'-' '+' x 0 i32.lt_s select tbput
-	x 0 i32.lt_s if 0 x i32.sub =x end
-	x 10 i32.lt_s if '0' tbput end
+	'-' '+' x 0 <s select tbput
+	x 0 <s if 0 x - =x end
+	x 10 <s if '0' tbput end
 	x i64.extend_i32_u 10 0 tbuint
 end
 # drops 0s after a point, & the point if they were all there was after it
 func tbstrip
 	local i:i32
 	for i tblen do
-		tb i array.get_u bytes '.' i32.eq if
-			while tb tblen 1 i32.sub array.get_u bytes '0' i32.eq do dec tblen end
-			tb tblen 1 i32.sub array.get_u bytes '.' i32.eq if dec tblen end
+		tb i array.get_u bytes '.' == if
+			while tb tblen 1 - array.get_u bytes '0' == do dec tblen end
+			tb tblen 1 - array.get_u bytes '.' == if dec tblen end
 			return
 		end
 	end
@@ -236,39 +236,39 @@ func tbuint v:i64 b:i32 upper:i32
 	local d:i32
 	v b i64.extend_i32_u i64.ge_u if v b i64.extend_i32_u i64.div_u b upper tbuint end
 	v b i64.extend_i32_u i64.rem_u i32.wrap_i64 =d
-	d 10 i32.lt_s if
-		d '0' i32.add tbput
+	d 10 <s if
+		d '0' + tbput
 	else
-		d 10 i32.sub 'A' 'a' upper select i32.add tbput
+		d 10 - 'A' 'a' upper select + tbput
 	end
 end
 # 0s before what's in tb, so it's at least p long
 func tbzpad p:i32
 	local k:i32 n:i32
 	tblen =n
-	p n i32.sub =k
-	k 0 i32.le_s if return end
-	while tblen p i32.lt_s do 0 tbput end
+	p n - =k
+	k 0 <=s if return end
+	while tblen p <s do 0 tbput end
 	tb k tb 0 n array.copy bytes bytes
 	tb 0 '0' k array.fill bytes
 end
 
 # where the first digit that isn't 0 is, for x != 0
-func firstdig -> i32
+func firstdig:i32
 	local z:i32
 	1 =z
-	while z dgat i32.eqz do inc z end
+	while z dgat ! do inc z end
 	z
 end
 
 # rounds dg to p+1 digits for %e & %g. Gives where the first is, & sets dexp to its power of 10
-global dexp mut i32
-func eround x:f64 p:i32 -> i32
+global dexp:i32
+func eround:i32 x:f64 p:i32
 	local z:i32
-	x 0.0 f64.eq if -> i32 1 else firstdig end =z
-	z p i32.add 1 i32.add dround
-	dg z 1 i32.sub array.get_u bytes if dec z end
-	ni z i32.sub =dexp
+	x 0.0 f64.eq if:i32 1 else firstdig end =z
+	z p + 1 + dround
+	dg z 1 - array.get_u bytes if dec z end
+	ni z - =dexp
 	x 0.0 f64.eq if 0 =dexp end
 	z
 end
@@ -277,27 +277,27 @@ end
 func tbfloat x:f64 c:i32 p:i32 alt:i32
 	local z:i32 lc:i32 ec:i32
 	x dgen
-	c 32 i32.or =lc
-	'e' 'E' c 32 i32.and select =ec
-	lc 'f' i32.eq if
-		ni 1 i32.add p i32.add dround
+	c 32 | =lc
+	'e' 'E' c 32 & select =ec
+	lc 'f' == if
+		ni 1 + p + dround
 		p alt tbfixed
 		return
 	end
-	lc 'e' i32.eq if
+	lc 'e' == if
 		x p eround =z
 		z p alt 0 ec dexp tbexp
 		return
 	end
 	# %g: p is how many digits, & the exponent picks %e or %f
-	p i32.eqz if 1 =p end
-	x p 1 i32.sub eround =z
-	dexp -4 i32.lt_s dexp p i32.ge_s i32.or if
-		z p 1 i32.sub alt alt i32.eqz ec dexp tbexp
+	p ! if 1 =p end
+	x p 1 - eround =z
+	dexp -4 <s dexp p >=s | if
+		z p 1 - alt alt ! ec dexp tbexp
 		return
 	end
-	p 1 i32.sub dexp i32.sub alt tbfixed
-	alt i32.eqz if tbstrip end
+	p 1 - dexp - alt tbfixed
+	alt ! if tbstrip end
 end
 
 # %a of x, finite & >= 0, c being a or A: a hex digit, the point, p hex digits
@@ -309,41 +309,41 @@ func tbhex x:f64 c:i32 p:i32 alt:i32
 	m i64.const 0xfffffffffffff i64.and =m
 	e if
 		m i64.const 0x10000000000000 i64.or =m
-		e 1023 i32.sub =e
+		e 1023 - =e
 	else
 		0 -1022 m i64.eqz select =e
 	end
 	# m is the leading digit then 13 more
 	13 =n
-	p 0 i32.ge_s p 13 i32.lt_s i32.and if
+	p 0 >=s p 13 <s & if
 		# round to p digits, half to even
-		13 p i32.sub 2 i32.shl i64.extend_i32_u =s
+		13 p - 2 << i64.extend_i32_u =s
 		m i64.const 1 s i64.shl i64.const 1 i64.sub i64.and =r
 		m s i64.shr_u =m
 		i64.const 1 s i64.const 1 i64.sub i64.shl =h
-		r h i64.gt_u r h i64.eq m i64.const 1 i64.and i64.eqz i32.eqz i32.and i32.or if
+		r h i64.gt_u r h i64.eq m i64.const 1 i64.and i64.eqz ! & | if
 			m i64.const 1 i64.add =m
 		end
 		p =n
 	end
-	p 0 i32.lt_s if
-		while n 0 i32.gt_s m i64.const 15 i64.and i64.eqz i32.and do
+	p 0 <s if
+		while n 0 >s m i64.const 15 i64.and i64.eqz & do
 			m i64.const 4 i64.shr_u =m
 			dec n
 		end
 	end
 	# the leading digit can be 2 after rounding up
-	m n 2 i32.shl i64.extend_i32_u i64.shr_u i32.wrap_i64 '0' i32.add tbput
-	n alt i32.or if '.' tbput end
+	m n 2 << i64.extend_i32_u i64.shr_u i32.wrap_i64 '0' + tbput
+	n alt | if '.' tbput end
 	while n do
 		dec n
-		m n 2 i32.shl i64.extend_i32_u i64.shr_u i32.wrap_i64 15 i32.and =d
-		d '0' i32.add d 10 i32.sub c i32.add d 10 i32.lt_s select tbput
+		m n 2 << i64.extend_i32_u i64.shr_u i32.wrap_i64 15 & =d
+		d '0' + d 10 - c + d 10 <s select tbput
 	end
-	while p 13 i32.gt_s do '0' tbput dec p end
-	c 15 i32.add tbput
-	'-' '+' e 0 i32.lt_s select tbput
-	e 0 i32.lt_s if 0 e i32.sub =e end
+	while p 13 >s do '0' tbput dec p end
+	c 15 + tbput
+	'-' '+' e 0 <s select tbput
+	e 0 <s if 0 e - =e end
 	e i64.extend_i32_u 10 0 tbuint
 end
 
@@ -353,10 +353,10 @@ func tbinteger x:f64 p:i32
 	x f64.abs f64.trunc =x
 	x 9.2e18 f64.lt if
 		x i64.trunc_f64_u =v
-		v i64.eqz p i32.eqz i32.and i32.eqz if v 10 0 tbuint end
+		v i64.eqz p ! & ! if v 10 0 tbuint end
 	else
 		x dgen
-		1 ni 1 i32.add tbdigs
+		1 ni 1 + tbdigs
 	end
 	p tbzpad
 end
@@ -364,28 +364,28 @@ end
 # nan or inf, upper case when c is
 func tbinf x:f64 c:i32
 	local u:i32
-	c 32 i32.and i32.eqz =u
+	c 32 & ! =u
 	x x f64.ne if
 		'N' 'n' u select =c
 		c tbput
-		c 13 i32.sub tbput
+		c 13 - tbput
 		c tbput
 		return
 	end
 	'I' 'i' u select =c
 	c tbput
-	c 5 i32.add tbput
-	c 3 i32.sub tbput
+	c 5 + tbput
+	c 3 - tbput
 end
 
-func isfinite x:f64 -> i32 x x f64.sub 0.0 f64.eq end
-func signbit x:f64 -> i32 x i64.reinterpret_f64 i64.const 0 i64.lt_s end
+func isfinite:i32 x:f64 x x f64.sub 0.0 f64.eq end
+func signbit:i32 x:f64 x i64.reinterpret_f64 i64.const 0 i64.lt_s end
 
 # the prefix for a sign: -, or + or space by the flags, or none
-func signpre neg:i32 fl:i32 -> i32
+func signpre:i32 neg:i32 fl:i32
 	neg if '-' return end
-	fl F_PLUS i32.and if '+' return end
-	fl F_SPACE i32.and if ' ' return end
+	fl F_PLUS & if '+' return end
+	fl F_SPACE & if ' ' return end
 	0
 end
 
@@ -394,33 +394,33 @@ end
 func fput pre:i32 w:i32 left:i32 zero:i32
 	local n:i32
 	local k:i32
-	zero 0 i32.ne =zero
+	zero 0 != =zero
 	tblen =n
 	pre =k
-	while k do inc n k 8 i32.shr_u =k end
-	w n i32.sub =w
-	left zero i32.or i32.eqz if w ' ' fbrep end
-	while pre do pre 255 i32.and fbput pre 8 i32.shr_u =pre end
-	zero left i32.eqz i32.and if w '0' fbrep end
+	while k do inc n k 8 >>u =k end
+	w n - =w
+	left zero | ! if w ' ' fbrep end
+	while pre do pre 255 & fbput pre 8 >>u =pre end
+	zero left ! & if w '0' fbrep end
 	tb 0 tblen fbputs
 	left if w ' ' fbrep end
 end
 func fbrep n:i32 c:i32
-	while n 0 i32.gt_s do c fbput dec n end
+	while n 0 >s do c fbput dec n end
 end
 
 # Formats
 
 
 # the args being formatted, the next one's index, & where in the format it's at
-global fargs mut ?vals
-global fai mut i32
-global fi mut i32
-global ffmt mut ?bytes
+global fargs:?vals
+global fai:i32
+global fi:i32
+global ffmt:?bytes
 
-func nextarg -> ?eq
+func nextarg:?eq
 	local v:?eq
-	fai fargs array.len i32.ge_s if
+	fai fargs array.len >=s if
 		errbegin
 		say "not enough args in printf("
 		ffmt puts
@@ -433,19 +433,19 @@ func nextarg -> ?eq
 end
 
 # a width or precision: digits, or * for the next arg. NONE when there's neither
-func fnum f:?bytes n:i32 -> i32
+func fnum:i32 f:?bytes n:i32
 	local v:i32 c:i32
 	f fi n byteat =c
-	c '*' i32.eq if
+	c '*' == if
 		inc fi
 		nextarg tonum -1000000.0 f64.max 1000000.0 f64.min i32.trunc_sat_f64_s return
 	end
-	c isdigit i32.eqz if NONE return end
+	c isdigit ! if NONE return end
 	loop $l
 		f fi n byteat =c
 		c isdigit if
-			v 10 i32.mul c '0' i32.sub i32.add =v
-			v 1000000 i32.gt_s if 1000000 =v end
+			v 10 * c '0' - + =v
+			v 1000000 >s if 1000000 =v end
 			inc fi
 			br $l
 		end
@@ -454,23 +454,23 @@ func fnum f:?bytes n:i32 -> i32
 end
 
 # printf flag of c, 0 when it isn't one
-func flagof c:i32 -> i32
-	c '-' i32.eq if F_MINUS return end
-	c '+' i32.eq if F_PLUS return end
-	c ' ' i32.eq if F_SPACE return end
-	c '0' i32.eq if F_ZERO return end
-	c '#' i32.eq if F_HASH return end
+func flagof:i32 c:i32
+	c '-' == if F_MINUS return end
+	c '+' == if F_PLUS return end
+	c ' ' == if F_SPACE return end
+	c '0' == if F_ZERO return end
+	c '#' == if F_HASH return end
 	0
 end
 # whether c is a length letter, which means nothing here
-func islenc c:i32 -> i32
+func islenc:i32 c:i32
 	oneof c { 'h' 'l' 'L' 'q' 'j' 'z' 't' }
 end
 # whether c is a conversion letter other than %. Each mask has a bit per letter from a or A:
 # c d e f g i o s u x a, & A E F G X
-func isconv c:i32 -> i32
-	c 'a' i32.sub 26 i32.lt_u if 9716093 c 'a' i32.sub i32.shr_u 1 i32.and return end
-	c 'A' i32.sub 26 i32.lt_u if 8388721 c 'A' i32.sub i32.shr_u 1 i32.and return end
+func isconv:i32 c:i32
+	c 'a' - 26 <u if 9716093 c 'a' - >>u 1 & return end
+	c 'A' - 26 <u if 8388721 c 'A' - >>u 1 & return end
 	0
 end
 
@@ -489,45 +489,45 @@ func format f:?bytes args:?vals first:i32
 	f array.len =n
 	block $done
 		loop $l
-			fi n i32.ge_s br_if $done
+			fi n >=s br_if $done
 			f fi array.get_u bytes =c
 			inc fi
-			c '%' i32.ne if
+			c '%' != if
 				c fbput
 				br $l
 			end
-			fi 1 i32.sub =st
+			fi 1 - =st
 			0 =fl
 			loop $f
 				f fi n byteat flagof =k
 				k if
-					fl k i32.or =fl
+					fl k | =fl
 					inc fi
 					br $f
 				end
 			end
 			f n fnum =w
-			w NONE i32.eq if 0 =w end
-			w 0 i32.lt_s if
-				fl F_MINUS i32.or =fl
-				0 w i32.sub =w
+			w NONE == if 0 =w end
+			w 0 <s if
+				fl F_MINUS | =fl
+				0 w - =w
 			end
 			-1 =p
-			f fi n byteat '.' i32.eq if
+			f fi n byteat '.' == if
 				inc fi
 				f n fnum =p
-				p NONE i32.eq if 0 =p end
-				p 0 i32.lt_s if -1 =p end
+				p NONE == if 0 =p end
+				p 0 <s if -1 =p end
 			end
 			while f fi n byteat islenc do inc fi end
 			f fi n byteat =c
 			inc fi
 			# a % at the end stays as it is
-			c -1 i32.eq if
+			c -1 == if
 				f st n fbputs
 				br $done
 			end
-			c '%' i32.eq if
+			c '%' == if
 				'%' fbput
 				br $l
 			end
@@ -537,7 +537,7 @@ func format f:?bytes args:?vals first:i32
 			end
 			errbegin
 			say "bad conversion "
-			f st fi st i32.sub slice putquoted
+			f st fi st - slice putquoted
 			say " in printf format"
 			errend
 			br $l
@@ -553,9 +553,9 @@ end
 # Generated code calls it for a spec of a constant format, see cfmt in comp.wa
 func fmt1 v:?eq c:i32 fl:i32 w:i32 p:i32
 	local left:i32 x:f64 s:&bytes k:i32 pre:i32 u:i64 b:i32
-	fl F_MINUS i32.and =left
+	fl F_MINUS & =left
 	0 =tblen
-	c 'c' i32.eq if
+	c 'c' == if
 		v isnumv if
 			v tonum i32.trunc_sat_f64_s tbput
 		else
@@ -567,11 +567,11 @@ func fmt1 v:?eq c:i32 fl:i32 w:i32 p:i32
 		0 w left 0 fput
 		return
 	end
-	c 's' i32.eq if
+	c 's' == if
 		v tostr =s
 		0 =tblen
 		s array.len =k
-		p 0 i32.ge_s p k i32.lt_s i32.and if p =k end
+		p 0 >=s p k <s & if p =k end
 		0 =b
 		for b k do s b array.get_u bytes tbput end
 		0 w left 0 fput
@@ -579,61 +579,61 @@ func fmt1 v:?eq c:i32 fl:i32 w:i32 p:i32
 	end
 	oneof c { 'd' 'i' } if
 		v tonum =x
-		x isfinite i32.eqz if
+		x isfinite ! if
 			x c tbinf
 			x signbit fl signpre w left 0 fput
 			return
 		end
 		x f64.trunc =x
 		x p tbinteger
-		x 0.0 f64.lt fl signpre w left fl F_ZERO i32.and 0 i32.ne p 0 i32.lt_s i32.and fput
+		x 0.0 f64.lt fl signpre w left fl F_ZERO & 0 != p 0 <s & fput
 		return
 	end
 	oneof c { 'o' 'u' 'x' 'X' } if
 		v tonum =x
 		x i64.trunc_sat_f64_s x i64.trunc_sat_f64_u x 0.0 f64.lt select =u
 		10 =b
-		c 'o' i32.eq if 8 =b end
-		c 32 i32.or 'x' i32.eq if 16 =b end
-		u i64.eqz p i32.eqz i32.and i32.eqz if u b c 'X' i32.eq tbuint end
+		c 'o' == if 8 =b end
+		c 32 | 'x' == if 16 =b end
+		u i64.eqz p ! & ! if u b c 'X' == tbuint end
 		p tbzpad
 		0 =pre
-		fl F_HASH i32.and if
-			b 8 i32.eq if
-				tblen i32.eqz if -> i32 1 else tb 0 array.get_u bytes '0' i32.ne end if
-					tblen 1 i32.add tbzpad
+		fl F_HASH & if
+			b 8 == if
+				tblen ! if:i32 1 else tb 0 array.get_u bytes '0' != end if
+					tblen 1 + tbzpad
 				end
 			end
-			b 16 i32.eq u i64.eqz i32.eqz i32.and if c 8 i32.shl '0' i32.or =pre end
+			b 16 == u i64.eqz ! & if c 8 << '0' | =pre end
 		end
-		pre w left fl F_ZERO i32.and 0 i32.ne p 0 i32.lt_s i32.and fput
+		pre w left fl F_ZERO & 0 != p 0 <s & fput
 		return
 	end
 	# e f g a, either case
-	c 32 i32.or =k
+	c 32 | =k
 	v tonum =x
 	x signbit fl signpre =pre
-	x isfinite i32.eqz if
+	x isfinite ! if
 		x c tbinf
 		pre w left 0 fput
 		return
 	end
-	k 'a' i32.eq if
-		x f64.abs c p fl F_HASH i32.and tbhex
+	k 'a' == if
+		x f64.abs c p fl F_HASH & tbhex
 		# 0x goes after the sign, before any 0s that pad
-		c 23 i32.add 8 i32.shl '0' i32.or =k
-		pre if pre k 8 i32.shl i32.or =k end
-		k w left fl F_ZERO i32.and fput
+		c 23 + 8 << '0' | =k
+		pre if pre k 8 << | =k end
+		k w left fl F_ZERO & fput
 		return
 	end
-	p 0 i32.lt_s if 6 =p end
-	x f64.abs c p fl F_HASH i32.and tbfloat
-	pre w left fl F_ZERO i32.and fput
+	p 0 <s if 6 =p end
+	x f64.abs c p fl F_HASH & tbfloat
+	pre w left fl F_ZERO & fput
 end
 
 # More of what generated code calls for printf & sprintf with a constant format.
 # It takes fbat first, appends each piece, then gives that to fbout or fbstr
-func fbat -> i32 fblen end
+func fbat:i32 fblen end
 # v's text, numbers by CONVFMT: %s, & the text between specs
 func fbs v:?eq
 	local s:&bytes
@@ -642,7 +642,7 @@ func fbs v:?eq
 end
 # %d of x
 func fbint x:f64
-	x isfinite i32.eqz if
+	x isfinite ! if
 		x mknum 'd' 0 0 -1 fmt1
 		return
 	end
@@ -653,9 +653,9 @@ func fbint x:f64
 	tb 0 tblen fbputs
 end
 # what's in fb from at, as a string for sprintf, or printed for printf
-func fbstr at:i32 -> ?eq
+func fbstr:?eq at:i32
 	local r:&bytes
-	fb at fblen at i32.sub slice =r
+	fb at fblen at - slice =r
 	at =fblen
 	r struct.new str
 end
@@ -666,17 +666,17 @@ end
 
 # Number to text: an integer as one, else by the format in special variable k, CONVFMT or OFMT.
 # infmt stops that format from using itself, if it's a number or has %s
-global infmt mut i32
-func numfmt x:f64 k:i32 -> &bytes
+global infmt:i32
+func numfmt:&bytes x:f64 k:i32
 	local at:i32 o:i32 f:?bytes r:&bytes
 	# +inf -inf +nan -nan, as onetrue-awk & gawk print them
-	x isfinite i32.eqz if
+	x isfinite ! if
 		0 =tblen
 		'-' '+' x signbit select tbput
 		x 'a' tbinf
 		tb 0 tblen slice return
 	end
-	x f64.trunc x f64.eq x isfinite i32.and if
+	x f64.trunc x f64.eq x isfinite & if
 		0 =tblen
 		x 0.0 f64.lt if '-' tbput end
 		x 1 tbinteger
@@ -692,14 +692,14 @@ func numfmt x:f64 k:i32 -> &bytes
 	end
 	f x mknum array.new_fixed vals 1 0 format
 	o =infmt
-	fb at fblen at i32.sub slice =r
+	fb at fblen at - slice =r
 	at =fblen
 	r
 end
-func numtostr x:f64 -> &bytes x S_CONVFMT numfmt end
+func numtostr:&bytes x:f64 x S_CONVFMT numfmt end
 
 # sprintf & printf, a[0] being the format
-func bsprintf a:?vals -> ?eq
+func bsprintf:?eq a:?vals
 	local at:i32
 	fbat =at
 	a 0 array.get vals tostr a 1 format

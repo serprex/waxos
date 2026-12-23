@@ -1,7 +1,7 @@
-# c: compiles a part of C to .w0, the part of .wa that boot/'s w0 reads. It's only meant to build the
+# c: compiles a part of C to .wa. It's only meant to build the
 # first c17, which then builds itself. All files are compiled as one program, & only what _start needs is written.
 # Functions that are declared but not defined are imported from "env", for ld to link with .wa code
-#   LC_ALL=C awk -f c.awk INCLUDEDIR FILE.c .. >OUT.w0
+#   LC_ALL=C awk -f c.awk INCLUDEDIR FILE.c .. >OUT.wa
 # Left out: bit-fields, variable length arrays, setjmp, _Generic, functions with no prototype, #if of more than a number
 # or name, & goto but to a label further down, in a block the goto is in. There are few checks, as c17 does them all.
 #
@@ -913,7 +913,7 @@ function binary(min, a, o, p, b, c) {
 		if (o == "&&" || o == "||") {
 			if (EK[a] == "c" && ((!EV[a]) == (o == "&&") || EK[b] == "c")) { a = kon("i", (!EV[a]) == (o == "&&") ? o == "||" : !!EV[b]); continue }
 			b = val(conv(b, "b"))
-			c = truth(a) "if -> i32 " (o == "&&" ? b "else i32.const 0 " : "i32.const 1 else " b) "end "
+			c = truth(a) "if:i32 " (o == "&&" ? b "else i32.const 0 " : "i32.const 1 else " b) "end "
 			a = ex("v", "i", c)
 		} else a = bin(o, a, b)
 	}
@@ -931,10 +931,10 @@ function condexpr(a, b, c, t, e) {
 	if (isint(t) && isint(ET[c]) || isflo(t) || isflo(ET[c])) t = common(promote(t), promote(ET[c]))
 	else if (t !~ /^p/ && ET[c] ~ /^p/ || t == "pv" && ET[c] ~ /^p/ && EK[b] == "c") t = ET[c]
 	if (t == "v" || ET[c] == "v") return ex("v", "v", truth(a) "if " drop(b) "else " drop(c) "end ")
-	if (isagg(t)) return ex("m", t, truth(a) "if -> i32 " addr(b) "else " addr(c) "end ", 0)
+	if (isagg(t)) return ex("m", t, truth(a) "if:i32 " addr(b) "else " addr(c) "end ", 0)
 	b = conv(b, t); c = conv(c, t)
 	if (EK[a] == "c") return EV[a] ? b : c
-	e = ex("v", t, truth(a) "if -> " wt(t) " " val(b) "else " val(c) "end ")
+	e = ex("v", t, truth(a) "if:" wt(t) " " val(b) "else " val(c) "end ")
 	ED[e] = truth(a) "if " drop(b) "else " drop(c) "end "
 	return e
 }
@@ -1519,16 +1519,16 @@ function fundef(s, t, n, i, d, p, w, a, at, np) {
 	if (framemax) d = "x.sp :=l" osp " i32.const " floor((framemax + 15) / 16) * 16 " i32.sub :=l" fp " =x.sp\n" d
 	p = ""
 	for (i = np; i < nloc; i++) p = p " l" i ":" LOC[i]
-	GDEF[s] = "func " s sigwa(sigof(n)) " local" p "\n" d "end"
+	GDEF[s] = "func " s sigwa(sigof(n), "") " local" p "\n" d "end"
 	owner = ""
 	en = 0
 }
-# params l0 l1 .. & a result
-function sigwa(g, i, s, c) {
+# what comes after a func's name: its result, mid & params l0 l1 ..
+function sigwa(g, mid, i, s, c) {
 	i = index(g, "_")
 	for (c = 1; c < i; c++) s = s " l" c - 1 ":" WL[substr(g, c, 1)]
 	c = substr(g, i + 1)
-	return s (c == "v" ? "" : " -> " WL[c])
+	return (c == "v" ? "" : ":" WL[c]) mid s
 }
 
 # ---- the program
@@ -1569,13 +1569,13 @@ function finish(i, j, s, at, a, d, n, g, p, c, bad) {
 		else if (s != "__heap_base") { print "c: " s " isn't defined" >"/dev/stderr"; bad = 1 }
 	}
 	if (bad) exit 1
-	for (i = 0; i < nlive; i++) if ((s = LIST[i]) in IMPORT) print "import func " s " " IMPORT[s] sigwa(sigof(id(GTYPE[s])))
+	for (i = 0; i < nlive; i++) if ((s = LIST[i]) in IMPORT) print "import func " s sigwa(sigof(id(GTYPE[s])), " " IMPORT[s])
 	print "memory x.mem " floor(at / 65536) + 2
 	print "export x.mem \"memory\""
 	print "export _start"
 	# ld knows these 2 by their order
-	print "global x.sp mut i32 = " STACK " end"
-	print "global at.__heap_base i32 = " at " end"
+	print "global x.sp:i32 = " STACK " end"
+	print "global at.__heap_base:i32 fixed = " at " end"
 	for (i = 0; i < nlive; i++) if ((s = LIST[i]) in AT) print "const at." s " " AT[s]
 	for (i = 0; i < nlive; i++) if ((s = LIST[i]) in GDEF && !(s in IMPORT)) print GDEF[s]
 	# for ld
@@ -1586,7 +1586,7 @@ function finish(i, j, s, at, a, d, n, g, p, c, bad) {
 		p = index(g, "_")
 		a = ""
 		for (j = 1; j < p; j++) a = a "l" j - 1 " "
-		print "func x.i" g sigwa(substr(g, 1, p - 1) "i" substr(g, p))
+		print "func x.i" g sigwa(substr(g, 1, p - 1) "i" substr(g, p), "")
 		for (j = 0; j < nlive; j++) {
 			s = LIST[j]
 			if (s in GTYPE && !(s in GSIZE) && sigof(id(GTYPE[s])) == g)

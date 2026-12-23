@@ -23,92 +23,92 @@ data ic_discard "//NON_IDENTICAL_DISCARD\0"
 data ic_translit "//TRANSLIT\0"
 
 # 1 if the text from p to e names UTF-8, 0 for ASCII, & -1 for others. Either case will do
-func iconvset p:i32 e:i32 -> i32
+func iconvset:i32 p:i32 e:i32
 	local name:i32 i:i32 n:i32 c:i32
 	ic_names =name
 	while $next name i32.load8_u do
 		name strlen =n
 		0 =i
-		n e p i32.sub i32.eq if
+		n e p - == if
 			for i n do
-				p i i32.add i32.load8_u =c
-				c 'a' i32.sub 26 i32.lt_u if c 32 i32.sub =c end
-				c name i i32.add i32.load8_u i32.ne if -1 =n end
+				p i + i32.load8_u =c
+				c 'a' - 26 <u if c 32 - =c end
+				c name i + i32.load8_u != if -1 =n end
 			end
-			n 0 i32.gt_s if name ic_names i32.ne return end
+			n 0 >s if name ic_names != return end
 			name strlen =n
 		end
-		name n i32.add 1 i32.add =name
+		name n + 1 + =name
 	end
 	-1
 end
 
 # The IC_ bits for changing from one set to another. to may end in //IGNORE & such. -1 when it can't
-func iconvopen to:i32 from:i32 -> i32
+func iconvopen:i32 to:i32 from:i32
 	local e:i32 f:i32 t:i32 bits:i32
 	to =e
-	while e i32.load8_u if -> i32 e i32.load8_u '/' i32.ne e i32.load8_u offset=1 '/' i32.ne i32.or else 0 end do inc e end
+	while e i32.load8_u if:i32 e i32.load8_u '/' != e i32.load8_u offset=1 '/' != | else 0 end do inc e end
 	to e iconvset =t
-	from from from strlen i32.add iconvset =f
-	f 0 i32.lt_s t 0 i32.lt_s i32.or if -1 return end
+	from from from strlen + iconvset =f
+	f 0 <s t 0 <s | if -1 return end
 	IC_OPEN =bits
 	e i32.load8_u if
-		e ic_ignore streq if IC_IGNORE IC_DISCARD i32.or bits i32.or =bits
-		else e ic_discard streq then IC_DISCARD bits i32.or =bits
-		else e ic_translit streq i32.eqz then -1 return end
+		e ic_ignore streq if (IC_IGNORE IC_DISCARD |) bits | =bits
+		else e ic_discard streq then IC_DISCARD bits | =bits
+		else e ic_translit streq ! then -1 return end
 	end
-	bits f if -> i32 IC_FROM8 else 0 end i32.or t if -> i32 IC_TO8 else 0 end i32.or
+	bits f if:i32 IC_FROM8 else 0 end | t if:i32 IC_TO8 else 0 end |
 end
 
 # Changes the text at *in, of *il bytes, to *out, which has room for *ol. All 4 are moved past what's done.
 # Gives how many characters the other set lacked, or less than 0: IC_E2BIG when there's no room, IC_EILSEQ at what isn't
 # a character & IC_EINVAL when the last one isn't all there
-func iconvrun bits:i32 in:i32 il:i32 out:i32 ol:i32 -> i32
+func iconvrun:i32 bits:i32 in:i32 il:i32 out:i32 ol:i32
 	local p:i32 e:i32 o:i32 oe:i32 k:i32 lost:i32 ret:i32
 	in i32.load =p
-	p il i32.load i32.add =e
+	p il i32.load + =e
 	out i32.load =o
-	o ol i32.load i32.add =oe
+	o ol i32.load + =oe
 	block $stop
-	while $next p e i32.lt_u do
+	while $next p e <u do
 		# ASCII, 16 at a time
-		e p i32.sub 16 i32.ge_u oe o i32.sub 16 i32.ge_u i32.and if
-			p v128.load align=1 i8x16.bitmask i32.eqz if
+		e p - 16 >=u oe o - 16 >=u & if
+			p v128.load align=1 i8x16.bitmask ! if
 				o p v128.load align=1 v128.store align=1
-				p 16 i32.add =p
-				o 16 i32.add =o
+				p 16 + =p
+				o 16 + =o
 				br $next
 			end
 		end
 		1 =k
-		p i32.load8_s 0 i32.lt_s if
-			bits IC_FROM8 i32.and if -> i32 p e u8len else 0 end =k
-			k 0 i32.lt_s if 0 IC_EINVAL i32.sub =ret br $stop end
-			k i32.eqz if
-				bits IC_IGNORE i32.and i32.eqz if 0 IC_EILSEQ i32.sub =ret br $stop end
+		p i32.load8_s 0 <s if
+			bits IC_FROM8 & if:i32 p e u8len else 0 end =k
+			k 0 <s if (0 IC_EINVAL -) =ret br $stop end
+			k ! if
+				bits IC_IGNORE & ! if (0 IC_EILSEQ -) =ret br $stop end
 				inc p
 				br $next
 			end
 		end
-		k 1 i32.eq bits IC_TO8 i32.and i32.or if
-			oe o i32.sub k i32.lt_u if 0 IC_E2BIG i32.sub =ret br $stop end
+		k 1 == bits IC_TO8 & | if
+			oe o - k <u if (0 IC_E2BIG -) =ret br $stop end
 			o p k memory.copy
-			o k i32.add =o
+			o k + =o
 		else
-			bits IC_DISCARD i32.and i32.eqz if
-				o oe i32.eq if 0 IC_E2BIG i32.sub =ret br $stop end
+			bits IC_DISCARD & ! if
+				o oe == if (0 IC_E2BIG -) =ret br $stop end
 				o '?' i32.store8
 				inc o
 			end
 			inc lost
 		end
-		p k i32.add =p
+		p k + =p
 	end
 	lost =ret
 	end
 	in p i32.store
-	il e p i32.sub i32.store
+	il e p - i32.store
 	out o i32.store
-	ol oe o i32.sub i32.store
+	ol oe o - i32.store
 	ret
 end

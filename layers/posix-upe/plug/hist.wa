@@ -1,13 +1,13 @@
 # The history & fc. The commands are texts one after another in HTEXT, each ending in a 0, hfirst the number of the first.
 # In $HISTFILE a command's lines after its first start with a tab, so its number is how many before it start without one
 const HMAX 65536
-reserve HTEXT 65536
+reserve HTEXT HMAX
 reserve HBUF 4096
 reserve HNAME 64
-global hend mut i32
-global hn mut i32
-global hfirst mut i32 = 1 end
-global hloaded mut i32
+global hend:i32
+global hn:i32
+global hfirst:i32 = 1 end
+global hloaded:i32
 # what follows an option that took the rest of its arg
 data w_last "\0\0"
 data v_size "HISTSIZE\0"
@@ -20,79 +20,79 @@ data h_tmp "/tmp/fc.\0"
 data m_nohist "no such command in the history\0"
 data m_norun "can't use its file\0"
 
-func hsize -> i32
+func hsize:i32
 	local v:i32
 	v_size getv tnumof =v
-	v 1 i32.lt_s if 128 return end
-	v 32767 i32.gt_s if 32767 return end
+	v 1 <s if 128 return end
+	v 32767 >s if 32767 return end
 	v
 end
 
 # command number k, or 0
-func hget k:i32 -> i32
+func hget:i32 k:i32
 	local p:i32
-	k hfirst i32.sub =k
-	k hn i32.ge_u if 0 return end
+	k hfirst - =k
+	k hn >=u if 0 return end
 	HTEXT =p
-	while k do p p strlen i32.add 1 i32.add =p dec k end
+	while k do p p strlen + 1 + =p dec k end
 	p
 end
 
 func hdrop
 	local n:i32
-	HTEXT strlen 1 i32.add =n
-	HTEXT HTEXT n i32.add hend n i32.sub memory.copy
-	hend n i32.sub =hend
+	HTEXT strlen 1 + =n
+	HTEXT HTEXT n + hend n - memory.copy
+	hend n - =hend
 	dec hn
 	inc hfirst
 end
 
 func hadd p:i32 n:i32
-	n HMAX 2 i32.shr_u i32.ge_u if return end
-	while hn 0 i32.ne hn hsize i32.ge_s hend n i32.add 1 i32.add HMAX i32.gt_u i32.or i32.and do hdrop end
-	HTEXT hend i32.add p n memory.copy
-	HTEXT hend i32.add n i32.add 0 i32.store8
-	hend n i32.add 1 i32.add =hend
+	n HMAX 2 >>u >=u if return end
+	while hn 0 != hn hsize >=s hend n + 1 + HMAX >u | & do hdrop end
+	HTEXT hend + p n memory.copy
+	HTEXT hend + n + 0 i32.store8
+	hend n + 1 + =hend
 	inc hn
 end
 
 # the history's file: $HISTFILE or ~/.sh_history, or 0
-func hfile -> i32
+func hfile:i32
 	local p:i32
 	v_file getv :=p
 	if p i32.load8_u if p return end 0 return end
 	v_home getv :=p
-	i32.eqz if 0 return end
-	p strlen 4000 i32.gt_u if 0 return end
-	HBUF p p strlen 1 i32.add memory.copy
+	! if 0 return end
+	p strlen 4000 >u if 0 return end
+	HBUF p p strlen 1 + memory.copy
 	p strlen =p
-	p if HBUF p i32.add 1 i32.sub i32.load8_u '/' i32.eq if dec p end end
-	HBUF p i32.add h_name h_name strlen 1 i32.add memory.copy
+	p if HBUF p + 1 - i32.load8_u '/' == if dec p end end
+	HBUF p + h_name h_name strlen 1 + memory.copy
 	HBUF
 end
 
 # opens path p: to read, or with w to add to, or with w 2 to write anew. -1 when it can't
-func hopen p:i32 w:i32 -> i32
-	CWD 1 p p strlen w if -> i32 w 2 i32.eq if -> i32 9 else 1 end else 0 end
-	w if -> i64 i64.const 64 else i64.const 2 end i64.const 0 w 1 i32.eq 8 path_open if -1 return end
+func hopen:i32 p:i32 w:i32
+	CWD 1 p p strlen w if:i32 w 2 == if:i32 9 else 1 end else 0 end
+	w if:i64 i64.const 64 else i64.const 2 end i64.const 0 w 1 == 8 path_open if -1 return end
 	8 i32.load
 end
 
 # reads fd to the stack, a 0 after it. Gives its length
-func hslurp fd:i32 -> i32
+func hslurp:i32 fd:i32
 	local n:i32
 	loop $l
-		0 sp n i32.add i32.store
+		0 sp n + i32.store
 		4 4096 i32.store
 		# the stack is 2 MiB
-		n 1000000 i32.lt_s if
-			fd 0 1 8 fd_read i32.eqz if
-				n 8 i32.load i32.add =n
+		n 1000000 <s if
+			fd 0 1 8 fd_read ! if
+				n 8 i32.load + =n
 				8 i32.load br_if $l
 			end
 		end
 	end
-	sp n i32.add 0 i32.store8
+	sp n + 0 i32.store8
 	n
 end
 
@@ -101,23 +101,23 @@ func histload
 	hloaded if return end
 	1 =hloaded
 	hfile :=f
-	i32.eqz if return end
+	! if return end
 	f 0 hopen :=fd
-	-1 i32.eq if return end
+	-1 == if return end
 	fd hslurp =n
 	fd fd_close drop
 	sp =s0
 	sp =p
-	p n i32.add =e
-	while p e i32.lt_u do
+	p n + =e
+	while p e <u do
 		# one command: joins its lines, less their tabs, in place
 		p =q
 		p =to
 		loop $l
-			while q e i32.lt_u if -> i32 q i32.load8_u '\n' i32.ne else 0 end do to q i32.load8_u i32.store8 inc q inc to end
+			while q e <u if:i32 q i32.load8_u '\n' != else 0 end do to q i32.load8_u i32.store8 inc q inc to end
 			inc q
-			q e i32.lt_u if
-				q i32.load8_u '\t' i32.eq if
+			q e <u if
+				q i32.load8_u '\t' == if
 					inc q
 					to '\n' i32.store8
 					inc to
@@ -125,7 +125,7 @@ func histload
 				end
 			end
 		end
-		p to p i32.sub hadd
+		p to p - hadd
 		q =p
 	end
 end
@@ -134,38 +134,38 @@ end
 func hsave p:i32 n:i32
 	local f:i32 fd:i32 e:i32 q:i32
 	hfile :=f
-	i32.eqz if return end
+	! if return end
 	f 1 hopen :=fd
-	-1 i32.eq if return end
-	p n i32.add =e
+	-1 == if return end
+	p n + =e
 	loop $l
 		p e '\n' memchr =q
-		fd p q p i32.sub puttext
+		fd p q p - puttext
 		fd newline
-		q 1 i32.add =p
-		p e i32.lt_u if fd '\t' putch br $l end
+		q 1 + =p
+		p e <u if fd '\t' putch br $l end
 	end
 	fd fd_close drop
 end
 
 # whether the text defines a function
-func isfn p:i32 e:i32 -> i32
+func isfn:i32 p:i32 e:i32
 	local q:i32
 	p =q
 	loop $l
-		q e i32.ge_u if 0 return end
-		q i32.load8_u '(' i32.eq if q p i32.ne q i32.load8_u offset=1 ')' i32.eq i32.and return end
-		q i32.load8_u wclass 1 i32.eq q i32.load8_u ' ' i32.eq i32.or if inc q br $l end
+		q e >=u if 0 return end
+		q i32.load8_u '(' == if q p != q i32.load8_u offset=1 ')' == & return end
+		q i32.load8_u wclass 1 == q i32.load8_u ' ' == | if inc q br $l end
 	end
 	0
 end
 
 # keeps the n bytes of commands at p
 func hnote p:i32 n:i32
-	while n if -> i32 p n i32.add 1 i32.sub i32.load8_u 33 i32.lt_u else 0 end do dec n end
-	while n if -> i32 p i32.load8_u 33 i32.lt_u else 0 end do inc p dec n end
-	n i32.eqz if return end
-	opts O_NOLOG i32.and if p p n i32.add isfn if return end end
+	while n if:i32 p n + 1 - i32.load8_u 33 <u else 0 end do dec n end
+	while n if:i32 p i32.load8_u 33 <u else 0 end do inc p dec n end
+	n ! if return end
+	opts O_NOLOG & if p p n + isfn if return end end
 	p n hadd
 	p n hsave
 end
@@ -176,30 +176,30 @@ func got p:i32 n:i32
 end
 
 # whether the last command kept is the fc that runs
-func hmine -> i32
+func hmine:i32
 	local p:i32
-	hn i32.eqz if 0 return end
+	hn ! if 0 return end
 	inter if 1 return end
-	hfirst hn i32.add 1 i32.sub hget w_fc find 0 i32.ne
+	hfirst hn + 1 - hget w_fc find 0 !=
 end
 
 # the number of the command that w names: a number, one less than 0 counting back from last, or a text it starts with.
 # Numbers past either end give that end. -1 when there's none
-func hfind w:i32 last:i32 -> i32
+func hfind:i32 w:i32 last:i32
 	local n:i32 q:i32 c:i32
 	w i32.load8_u =c
-	w c '-' i32.eq c '+' i32.eq i32.or i32.add =q
-	q i32.load8_u if -> i32 1 else 0 end =n
-	n if while q n i32.add 1 i32.sub i32.load8_u '0' i32.sub 10 i32.lt_u do inc n end end
-	n if -> i32 q n i32.add 1 i32.sub i32.load8_u i32.eqz else 0 end if
+	w c '-' == c '+' == | + =q
+	q i32.load8_u if:i32 1 else 0 end =n
+	n if while q n + 1 - i32.load8_u '0' - 10 <u do inc n end end
+	n if:i32 q n + 1 - i32.load8_u ! else 0 end if
 		q tnumof =n
-		c '-' i32.eq if last 1 i32.add n i32.sub =n end
-		n hfirst i32.lt_s if hfirst =n end
-		n last i32.gt_s if last =n end
+		c '-' == if last 1 + n - =n end
+		n hfirst <s if hfirst =n end
+		n last >s if last =n end
 		n return
 	end
 	last =n
-	while n hfirst i32.ge_s do
+	while n hfirst >=s do
 		n hget w w strlen memeq if n return end
 		dec n
 	end
@@ -209,24 +209,24 @@ end
 # writes command k to fd: with its number, or -n's tab, or as it is
 func hshow fd:i32 k:i32 how:i32
 	local p:i32 e:i32 q:i32
-	how 1 i32.eq if fd k putnum end
+	how 1 == if fd k putnum end
 	how if fd '\t' putch end
 	k hget =p
-	p p strlen i32.add =e
+	p p strlen + =e
 	loop $l
 		p e '\n' memchr =q
-		fd p q p i32.sub puttext
+		fd p q p - puttext
 		fd newline
-		q 1 i32.add =p
-		p e i32.lt_u if how if fd '\t' putch end br $l end
+		q 1 + =p
+		p e <u if how if fd '\t' putch end br $l end
 	end
 end
 
 # runs the n bytes at p, after showing & keeping them
-func hrun p:i32 n:i32 -> i32
+func hrun:i32 p:i32 n:i32
 	local s0:i32
 	out p n puttext
-	n if p n i32.add 1 i32.sub i32.load8_u '\n' i32.ne if out newline end end
+	n if p n + 1 - i32.load8_u '\n' != if out newline end end
 	p n hnote
 	0 =status
 	p n 1 subrun
@@ -236,124 +236,124 @@ end
 # takes the fc that runs out of the history & its file
 func hforget
 	local p:i32 fd:i32 n:i64
-	hn 1 i32.sub hfirst i32.add hget =p
+	hn 1 - hfirst + hget =p
 	hfile :=fd
 	if
 		fd 1 hopen :=fd
-		-1 i32.ne if
+		-1 != if
 			# the newlines in it have a tab after them
-			fd i64.const 0 2 8 fd_seek i32.eqz if
-				8 i64.load p strlen 1 i32.add p p p strlen i32.add '\n' memcount i32.add i64.extend_i32_u i64.sub =n
+			fd i64.const 0 2 8 fd_seek ! if
+				8 i64.load p strlen 1 + p p p strlen + '\n' memcount + i64.extend_i32_u i64.sub =n
 				n i64.const 0 i64.ge_s if fd n fd_filestat_set_size drop end
 			end
 			fd fd_close drop
 		end
 	end
-	p HTEXT i32.sub =hend
+	p HTEXT - =hend
 	dec hn
 end
 
 # fc [-r] [-e editor] [first [last]], fc -l [-nr] [first [last]], fc -s [old=new] [first]
-func dofc -> i32
+func dofc:i32
 	local i:i32 a:i32 c:i32 l:i32 n:i32 r:i32 s:i32 ed:i32 last:i32 f:i32 t:i32 d:i32 fd:i32 s0:i32 p:i32 q:i32 st:i32
 	histload
 	1 =i
 	block $opts
 		loop $l
 			i ba =a
-			a i32.load8_u '-' i32.ne a i32.load8_u offset=1 i32.eqz i32.or br_if $opts
-			a i32.load8_u offset=1 '0' i32.sub 10 i32.lt_u br_if $opts
+			a i32.load8_u '-' != a i32.load8_u offset=1 ! | br_if $opts
+			a i32.load8_u offset=1 '0' - 10 <u br_if $opts
 			inc i
 			a w_dd streq br_if $opts
 			while a i32.load8_u offset=1 do
 				inc a
 				a i32.load8_u =c
-				c 'l' i32.eq if 1 =l
-				else c 'n' i32.eq then 1 =n
-				else c 'r' i32.eq then 1 =r
-				else c 's' i32.eq then 1 =s
-				else c 'e' i32.eq then
-					a i32.load8_u offset=1 if a 1 i32.add =ed else i ba =ed inc i end
+				c 'l' == if 1 =l
+				else c 'n' == then 1 =n
+				else c 'r' == then 1 =r
+				else c 's' == then 1 =s
+				else c 'e' == then
+					a i32.load8_u offset=1 if a 1 + =ed else i ba =ed inc i end
 					w_last =a
-				else i 1 i32.sub ba m_opt badarg return end
+				else i 1 - ba m_opt badarg return end
 			end
 			br $l
 		end
 	end
-	hfirst hn i32.add 1 i32.sub hmine i32.sub =last
-	last hfirst i32.lt_s if l if 0 return end m_nohist w_none badarg drop 1 return end
+	hfirst hn + 1 - hmine - =last
+	last hfirst <s if l if 0 return end m_nohist w_none badarg drop 1 return end
 	s if
 		i ba =a
 		a uptoeq =c
-		a c i32.add i32.load8_u '=' i32.eq if inc i else 0 =a end
-		i nargs i32.gt_s if -> i32 last else i ba last hfind end =f
-		f -1 i32.eq if i ba m_nohist badarg drop 1 return end
+		a c + i32.load8_u '=' == if inc i else 0 =a end
+		i nargs >s if:i32 last else i ba last hfind end =f
+		f -1 == if i ba m_nohist badarg drop 1 return end
 		# made on the shell's stack, as what it runs may use fc too
 		sp =s0
 		f hget =p
 		0 =q
 		a if
-			a c i32.add 0 i32.store8
+			a c + 0 i32.store8
 			p a find =q
-			a c i32.add '=' i32.store8
+			a c + '=' i32.store8
 		end
 		q if
-			sp p q p i32.sub memory.copy
-			sp q i32.add p i32.sub =sp
-			q c i32.add =q
-			a c i32.add 1 i32.add spush drop
+			sp p q p - memory.copy
+			sp q + p - =sp
+			q c + =q
+			a c + 1 + spush drop
 			dec sp
 			q spush drop
 		else p spush drop end
 		inter if hforget end
-		s0 sp s0 i32.sub 1 i32.sub hrun =st
+		s0 sp s0 - 1 - hrun =st
 		s0 =sp
 		st return
 	end
 	# the range
-	i nargs i32.gt_s if
+	i nargs >s if
 		last =t
-		l if -> i32 last 15 i32.sub else last end =f
-		f hfirst i32.lt_s if hfirst =f end
+		l if:i32 last 15 - else last end =f
+		f hfirst <s if hfirst =f end
 	else
 		i ba last hfind =f
-		i nargs i32.lt_s if -> i32 i 1 i32.add ba last hfind else l if -> i32 last else f end end =t
-		f 0 i32.lt_s if i ba m_nohist badarg drop 1 return end
-		t 0 i32.lt_s if i 1 i32.add ba m_nohist badarg drop 1 return end
+		i nargs <s if:i32 i 1 + ba last hfind else l if:i32 last else f end end =t
+		f 0 <s if i ba m_nohist badarg drop 1 return end
+		t 0 <s if i 1 + ba m_nohist badarg drop 1 return end
 	end
 	r if f t =f =t end
-	f t i32.gt_s if -> i32 -1 else 1 end =d
+	f t >s if:i32 -1 else 1 end =d
 	out =fd
-	l i32.eqz if
-		HNAME h_tmp h_tmp strlen 1 i32.add memory.copy
+	l ! if
+		HNAME h_tmp h_tmp strlen 1 + memory.copy
 		getpid numtext =p
-		HNAME h_tmp strlen i32.add p p strlen 1 i32.add memory.copy
+		HNAME h_tmp strlen + p p strlen 1 + memory.copy
 		HNAME 2 hopen :=fd
-		-1 i32.eq if HNAME m_norun badarg return end
+		-1 == if HNAME m_norun badarg return end
 	end
 	loop $l
-		fd f l if -> i32 n if -> i32 2 else 1 end else 0 end hshow
-		f t i32.ne if f d i32.add =f br $l end
+		fd f l if:i32 n if:i32 2 else 1 end else 0 end hshow
+		f t != if f d + =f br $l end
 	end
 	l if 0 return end
 	fd fd_close drop
-	ed i32.eqz if v_fcedit getv =ed end
-	ed i32.eqz if h_ed =ed end
-	ed i32.load8_u i32.eqz if h_ed =ed end
+	ed ! if v_fcedit getv =ed end
+	ed ! if h_ed =ed end
+	ed i32.load8_u ! if h_ed =ed end
 	sp =s0
 	ed spush drop
-	sp 1 i32.sub ' ' i32.store8
+	sp 1 - ' ' i32.store8
 	HNAME spush drop
 	s0 s0 strlen 1 subrun
 	s0 =sp
 	status =st
-	st i32.eqz if
+	st ! if
 		HNAME 0 hopen :=fd
-		-1 i32.eq if HNAME m_norun badarg =st
+		-1 == if HNAME m_norun badarg =st
 		else
 			fd hslurp =n
 			fd fd_close drop
-			sp n i32.add 1 i32.add =sp
+			sp n + 1 + =sp
 			CWD HNAME HNAME strlen path_unlink_file drop
 			inter if hforget end
 			s0 n hrun =st

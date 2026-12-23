@@ -10,10 +10,49 @@ mkdir "$tmp"
 trap 'rm -rf "$tmp"' EXIT
 pass=0 failed=0
 fail() { echo "FAIL $*"; failed=$((failed + 1)); }
+# od's bytes, with a new line for each section & function, so a change to one doesn't move the rest in a diff
+lines() {
+	od -An -v -tx1 "$1" | awk '
+		function digit(c) { return index("0123456789abcdef", c) - 1 }
+		function leb(  v, m, x) {
+			m = 1
+			do {
+				x = digit(substr(b[p], 1, 1)) * 16 + digit(substr(b[p], 2, 1))
+				p++
+				v += x % 128 * m
+				m *= 128
+			} while (x >= 128 && p < n)
+			return v
+		}
+		{ for (i = 1; i <= NF; i++) b[n++] = $i }
+		END {
+			for (p = 8; p < n; p = end) {
+				start[p] = ""
+				id = b[p++]
+				len = leb()
+				end = p + len
+				if (id != "0a") continue
+				for (c = leb(); c > 0 && p < end; c--) {
+					start[p] = " "
+					len = leb()
+					p += len
+				}
+			}
+			for (i = 0; i < n; i++) {
+				if (i in start) { indent = start[i]; col = 0; sep = "\n" indent }
+				else if (col == 16) { col = 0; sep = "\n " indent }
+				else sep = i ? " " : ""
+				printf "%s%s", sep, b[i]
+				col++
+			}
+			print ""
+		}
+	'
+}
 for f in *.wa; do
 	n=${f%.wa}
 	"$@" "$f" >"$tmp/out" 2>"$tmp/err" || { fail "$f: $(cat "$tmp/err")"; continue; }
-	od -An -v -tx1 "$tmp/out" >"$tmp/hex"
+	lines "$tmp/out" >"$tmp/hex"
 	[ -z "$write" ] || cp "$tmp/hex" "$n.hex"
 	if cmp "$tmp/hex" "$n.hex"; then pass=$((pass + 1)); else fail "$f"; fi
 done

@@ -17,68 +17,68 @@ data names "nul\0soh\0stx\0etx\0eot\0enq\0ack\0bel\0bs\0\0ht\0\0nl\0\0vt\0\0ff\0
 data escs "\\0\\a\\b\\t\\n\\v\\f\\r"
 
 # the operand p as an offset, or -1 if it is not one
-func offset p:i32 -> i64
+func offset:i64 p:i32
 	local v:i64 dec:i64 bad:i32 d:i32
-	p i32.load8_u '+' i32.eq if inc p end
-	p i32.load8_u '0' i32.sub 10 i32.ge_u if i64.const -1 return end
-	while p i32.load8_u '0' i32.sub :=d 10 i32.lt_u do
-		d 7 i32.gt_u if 1 =bad end
+	p i32.load8_u '+' == if inc p end
+	p i32.load8_u '0' - 10 >=u if i64.const -1 return end
+	while p i32.load8_u '0' - :=d 10 <u do
+		d 7 >u if 1 =bad end
 		v i64.const 8 i64.mul d i64.extend_i32_u i64.add =v
 		dec i64.const 10 i64.mul d i64.extend_i32_u i64.add =dec
 		inc p
 	end
-	p i32.load8_u '.' i32.eq if inc p dec =v 0 =bad end
-	p i32.load8_u 'b' i32.eq if inc p v i64.const 512 i64.mul =v end
-	p i32.load8_u bad i32.or if i64.const -1 return end
+	p i32.load8_u '.' == if inc p dec =v 0 =bad end
+	p i32.load8_u 'b' == if inc p v i64.const 512 i64.mul =v end
+	p i32.load8_u bad | if i64.const -1 return end
 	v
 end
 
 # the types, each a kind letter & a size, ntypes of them
-global types mut i32
-global ntypes mut i32
-global abase mut i32
-global verbose mut i32
-global skip mut i64
-global count mut i64
-global limited mut i32
+global types:i32
+global ntypes:i32
+global abase:i32
+global verbose:i32
+global skip:i64
+global count:i64
+global limited:i32
 # the inputs: operand i of the files, & its reader
-global fi mut i32
-global rd mut i32
-global infd mut i32
+global fi:i32
+global rd:i32
+global infd:i32
 # the width of a byte's share of a field, less the space before it: the most any type wants, so the types' lines line up
-global per mut i32
+global per:i32
 
 # a number for -j & -N
-func bignum p:i32 -> i64
+func bignum:i64 p:i32
 	local v:i64 base:i32 d:i32 q:i32
 	p =q
 	10 =base
-	p i32.load16_u '0x' i32.eq p i32.load16_u '0X' i32.eq i32.or if 16 =base p 2 i32.add =p
-	else p i32.load8_u '0' i32.eq then 8 =base end
+	p i32.load16_u '0x' == p i32.load16_u '0X' == | if 16 =base p 2 + =p
+	else p i32.load8_u '0' == then 8 =base end
 	loop $l
 		p i32.load8_u =d
-		d '0' i32.sub 10 i32.lt_u if d '0' i32.sub =d
-		else base 16 i32.eq d 32 i32.or 'a' i32.sub 6 i32.lt_u i32.and then d 32 i32.or 'a' i32.sub 10 i32.add =d
+		d '0' - 10 <u if d '0' - =d
+		else base 16 == d 32 | 'a' - 6 <u & then d 32 | 'a' - 10 + =d
 		else i32.const 99 =d end
-		d base i32.lt_u if
+		d base <u if
 			v base i64.extend_i32_u i64.mul d i64.extend_i32_u i64.add =v
 			inc p
 			br $l
 		end
 	end
 	p i32.load8_u =d
-	base 16 i32.ne if
-		d 'b' i32.eq if v i64.const 512 i64.mul =v inc p end
+	base 16 != if
+		d 'b' == if v i64.const 512 i64.mul =v inc p end
 	end
-	d 'k' i32.eq if v i64.const 1024 i64.mul =v inc p end
-	d 'm' i32.eq if v i64.const 1048576 i64.mul =v inc p end
-	p i32.load8_u p q i32.eq i32.or if m_badnum q 2 die end
+	d 'k' == if v i64.const 1024 i64.mul =v inc p end
+	d 'm' == if v i64.const 1048576 i64.mul =v inc p end
+	p i32.load8_u p q == | if m_badnum q 2 die end
 	v
 end
 
 func addtype k:i32 size:i32
-	types ntypes 2 i32.mul i32.add k i32.store8
-	types ntypes 2 i32.mul i32.add size i32.store8 offset=1
+	types ntypes 2 * + k i32.store8
+	types ntypes 2 * + size i32.store8 offset=1
 	inc ntypes
 end
 
@@ -88,18 +88,18 @@ func parsetypes p:i32
 		p i32.load8_u =k
 		inc p
 		1 =size
-		k 'a' i32.eq k 'c' i32.eq i32.or i32.eqz if
-			k 'd' i32.eq k 'o' i32.eq i32.or k 'u' i32.eq i32.or k 'x' i32.eq i32.or i32.eqz if badtype p 1 i32.sub 2 die end
+		k 'a' == k 'c' == | ! if
+			k 'd' == k 'o' == | k 'u' == | k 'x' == | ! if badtype p 1 - 2 die end
 			4 =size
 			p i32.load8_u =size
-			size 'C' i32.eq if 1 =size inc p
-			else size 'S' i32.eq then 2 =size inc p
-			else size 'I' i32.eq then 4 =size inc p
-			else size 'L' i32.eq then 8 =size inc p
-			else size '0' i32.sub 10 i32.lt_u then
-				size '0' i32.sub =size
+			size 'C' == if 1 =size inc p
+			else size 'S' == then 2 =size inc p
+			else size 'I' == then 4 =size inc p
+			else size 'L' == then 8 =size inc p
+			else size '0' - 10 <u then
+				size '0' - =size
 				inc p
-				size 1 i32.ne size 2 i32.ne i32.and size 4 i32.ne i32.and size 8 i32.ne i32.and if badtype p 2 die end
+				size 1 != size 2 != & size 4 != & size 8 != & if badtype p 2 die end
 			else 4 =size end
 		end
 		k size addtype
@@ -107,19 +107,19 @@ func parsetypes p:i32
 end
 
 # the next byte of the input, -1 at the end
-func byte -> i32
+func byte:i32
 	local c:i32
 	loop $l
-		infd -1 i32.ne if
+		infd -1 != if
 			rd getc :=c
-			-1 i32.ne if c return end
+			-1 != if c return end
 			infd closein
 			-1 =infd
 		end
-		fi argc i32.ge_s if -1 return end
+		fi argc >=s if -1 return end
 		fi arg openin =infd
 		inc fi
-		infd -1 i32.eq br_if $l
+		infd -1 == br_if $l
 		rd infd rreset
 		br $l
 	end
@@ -127,69 +127,69 @@ func byte -> i32
 end
 
 # field width for kind k of size
-func width k:i32 size:i32 -> i32
-	k 'a' i32.eq k 'c' i32.eq i32.or if 4 return end
-	k 'x' i32.eq if size 2 i32.mul 1 i32.add return end
-	k 'o' i32.eq if
-		size 1 i32.eq if 4 return end
-		size 2 i32.eq if 7 return end
-		size 4 i32.eq if 12 return end
+func width:i32 k:i32 size:i32
+	k 'a' == k 'c' == | if 4 return end
+	k 'x' == if size 2 * 1 + return end
+	k 'o' == if
+		size 1 == if 4 return end
+		size 2 == if 7 return end
+		size 4 == if 12 return end
 		23 return
 	end
-	k 'u' i32.eq if
-		size 1 i32.eq if 4 return end
-		size 2 i32.eq if 6 return end
-		size 4 i32.eq if 11 return end
+	k 'u' == if
+		size 1 == if 4 return end
+		size 2 == if 6 return end
+		size 4 == if 11 return end
 		21 return
 	end
-	size 1 i32.eq if 5 return end
-	size 2 i32.eq if 7 return end
-	size 4 i32.eq if 12 return end
+	size 1 == if 5 return end
+	size 2 == if 7 return end
+	size 4 == if 12 return end
 	21
 end
 
 func addr a:i64
-	abase 'n' i32.eq if return end
-	abase 'd' i32.eq if a 10 7 '0' outu return end
-	abase 'x' i32.eq if a 16 6 '0' outu return end
+	abase 'n' == if return end
+	abase 'd' == if a 10 7 '0' outu return end
+	abase 'x' == if a 16 6 '0' outu return end
 	a 8 7 '0' outu
 end
 
 # writes n bytes at line as type t
 func show line:i32 n:i32 t:i32
 	local k:i32 size:i32 w:i32 i:i32 c:i32 v:i64 j:i32 digits:i32 extra:i32
-	types t 2 i32.mul i32.add i32.load8_u =k
-	types t 2 i32.mul i32.add i32.load8_u offset=1 =size
+	types t 2 * + i32.load8_u =k
+	types t 2 * + i32.load8_u offset=1 =size
 	k size width =w
 	# the field is per wide for each byte: spaces make up the difference
-	per size i32.mul 1 i32.add w i32.sub =extra
-	abase 'n' i32.eq t i32.or if
+	per size * 1 + w - =extra
+	abase 'n' == t | if
 		# lines past the first of a group are lined up with the first's values
-		abase 'n' i32.eq if -> i32 0 else abase 'x' i32.eq if -> i32 6 else 7 end end =c
-		while c do ' ' putc c 1 i32.sub =c end
+		abase 'n' == if:i32 0 else abase 'x' == if:i32 6 else 7 end end =c
+		while c do ' ' putc c 1 - =c end
 	end
 	0 =i
-	while i n i32.lt_s do
+	while i n <s do
 		extra =j
-		while j 0 i32.gt_s do ' ' putc j 1 i32.sub =j end
-		line i i32.add i32.load8_u =c
-		k 'a' i32.eq k 'c' i32.eq i32.or if
+		while j 0 >s do ' ' putc j 1 - =j end
+		line i + i32.load8_u =c
+		k 'a' == k 'c' == | if
 			' ' putc
-			k 'a' i32.eq if
-				c 127 i32.and =c
-				c 32 i32.lt_u c 127 i32.eq i32.or if
-					c 127 i32.eq if -> i32 32 else c end 4 i32.mul names i32.add =j
-					3 j strlen i32.sub =digits
-					while digits do ' ' putc digits 1 i32.sub =digits end
+			k 'a' == if
+				c 127 & =c
+				c 32 <u c 127 == | if
+					c 127 == if:i32 32 else c end 4 * names + =j
+					3 j strlen - =digits
+					while digits do ' ' putc digits 1 - =digits end
 					j outs
 				else
 					' ' putc ' ' putc c putc
 				end
 			else
-				c i32.eqz c 7 i32.sub 7 i32.lt_u i32.or if
+				c ! c 7 - 7 <u | if
 					' ' putc
-					escs c if -> i32 c 6 i32.sub else 0 end 2 i32.mul i32.add 2 putn
-				else c 32 i32.sub 95 i32.lt_u then
+					escs c if:i32 c 6 - else 0 end 2 * + 2 putn
+				else c 32 - 95 <u then
 					' ' putc ' ' putc c putc
 				else
 					c i64.extend_i32_u 8 3 '0' outu
@@ -200,43 +200,43 @@ func show line:i32 n:i32 t:i32
 			i64.const 0 =v
 			size =j
 			while j do
-				j 1 i32.sub =j
-				v i64.const 8 i64.shl i j i32.add n i32.lt_s if -> i32 line i i32.add j i32.add i32.load8_u else 0 end i64.extend_i32_u i64.or =v
+				j 1 - =j
+				v i64.const 8 i64.shl i j + n <s if:i32 line i + j + i32.load8_u else 0 end i64.extend_i32_u i64.or =v
 			end
-			k 'd' i32.eq if
-				size 8 i32.lt_s if
+			k 'd' == if
+				size 8 <s if
 					# sign extend from size bytes
-					v i64.const 64 size 8 i32.mul i64.extend_i32_u i64.sub i64.shl i64.const 64 size 8 i32.mul i64.extend_i32_u i64.sub i64.shr_s =v
+					v i64.const 64 size 8 * i64.extend_i32_u i64.sub i64.shl i64.const 64 size 8 * i64.extend_i32_u i64.sub i64.shr_s =v
 				end
-				w v ndigits i32.sub =digits
-				while digits 0 i32.gt_s do ' ' putc digits 1 i32.sub =digits end
+				w v ndigits - =digits
+				while digits 0 >s do ' ' putc digits 1 - =digits end
 				v outnum
 			else
-				k 'o' i32.eq if w 1 i32.sub =digits 8 =j
-				else k 'x' i32.eq then w 1 i32.sub =digits 16 =j
+				k 'o' == if w 1 - =digits 8 =j
+				else k 'x' == then w 1 - =digits 16 =j
 				else 0 =digits 10 =j end
-				k 'u' i32.eq if
-					w v ndigits i32.sub =c
-					while c 0 i32.gt_s do ' ' putc c 1 i32.sub =c end
+				k 'u' == if
+					w v ndigits - =c
+					while c 0 >s do ' ' putc c 1 - =c end
 				else
 					' ' putc
 				end
 				v j digits '0' outu
 			end
-			i size i32.add =i
+			i size + =i
 		end
 	end
 	10 putc
 end
 
 # how many chars v takes in decimal, with its sign
-func ndigits v:i64 -> i32
+func ndigits:i32 v:i64
 	local n:i32
 	v i64.const 0 i64.lt_s if 1 =n i64.const 0 v i64.sub =v end
 	loop $l
 		inc n
 		v i64.const 10 i64.div_u :=v
-		i64.eqz i32.eqz br_if $l
+		i64.eqz ! br_if $l
 	end
 	n
 end
@@ -248,40 +248,40 @@ func main
 	64 alloc =types
 	loop $o
 		spec getopt :=c
-		-1 i32.ne if
-			c 'v' i32.eq if 1 =verbose end
-			c 'A' i32.eq c 'j' i32.eq i32.or c 'N' i32.eq i32.or c 't' i32.eq i32.or if 1 =plain end
-			c 'A' i32.eq if
+		-1 != if
+			c 'v' == if 1 =verbose end
+			c 'A' == c 'j' == | c 'N' == | c 't' == | if 1 =plain end
+			c 'A' == if
 				optarg i32.load8_u =abase
-				optarg 1 i32.add i32.load8_u abase 'd' i32.ne abase 'o' i32.ne i32.and abase 'x' i32.ne i32.and abase 'n' i32.ne i32.and i32.or if badbase optarg 2 die end
+				optarg 1 + i32.load8_u abase 'd' != abase 'o' != & abase 'x' != & abase 'n' != & | if badbase optarg 2 die end
 			end
-			c 'j' i32.eq if optarg bignum =skip end
-			c 'N' i32.eq if optarg bignum =count 1 =limited end
-			c 't' i32.eq if optarg parsetypes end
-			c 'b' i32.eq if 'o' 1 addtype end
-			c 'c' i32.eq if 'c' 1 addtype end
-			c 'd' i32.eq if 'u' 2 addtype end
-			c 'o' i32.eq if 'o' 2 addtype end
-			c 's' i32.eq if 'd' 2 addtype end
-			c 'x' i32.eq if 'x' 2 addtype end
-			ntypes 30 i32.gt_s if m_extra 0 2 die end
+			c 'j' == if optarg bignum =skip end
+			c 'N' == if optarg bignum =count 1 =limited end
+			c 't' == if optarg parsetypes end
+			c 'b' == if 'o' 1 addtype end
+			c 'c' == if 'c' 1 addtype end
+			c 'd' == if 'u' 2 addtype end
+			c 'o' == if 'o' 2 addtype end
+			c 's' == if 'd' 2 addtype end
+			c 'x' == if 'x' 2 addtype end
+			ntypes 30 >s if m_extra 0 2 die end
 			br $o
 		end
 	end
-	plain i32.eqz argc optind i32.sub :=n 1 i32.eq n 2 i32.eq i32.or i32.and if
-		n 2 i32.eq argc 1 i32.sub arg i32.load8_u '+' i32.eq i32.or if
-			argc 1 i32.sub arg offset :=off i64.const 0 i64.ge_s if off =skip argc 1 i32.sub =argc end
+	plain ! argc optind - :=n 1 == n 2 == | & if
+		n 2 == argc 1 - arg i32.load8_u '+' == | if
+			argc 1 - arg offset :=off i64.const 0 i64.ge_s if off =skip argc 1 - =argc end
 		end
 	end
-	ntypes i32.eqz if 'o' 2 addtype end
+	ntypes ! if 'o' 2 addtype end
 	0 =t
 	for t ntypes do
-		types t 2 i32.mul i32.add i32.load8_u types t 2 i32.mul i32.add i32.load8_u offset=1 :=c width 1 i32.sub c i32.add 1 i32.sub c i32.div_u =n
-		n per i32.gt_u if n =per end
+		types t 2 * + i32.load8_u types t 2 * + i32.load8_u offset=1 :=c width 1 - c + 1 - c /u =n
+		n per >u if n =per end
 	end
 	optind =fi
 	-1 =infd
-	fi argc i32.ge_s if 0 =infd end
+	fi argc >=s if 0 =infd end
 	0 reader =rd
 	16 alloc =line
 	16 alloc =prev
@@ -289,7 +289,7 @@ func main
 	block $skipped
 		loop $s
 			skip i64.eqz br_if $skipped
-			byte -1 i32.eq if skipped warn 2 newline 1 =status br $skipped end
+			byte -1 == if skipped warn 2 newline 1 =status br $skipped end
 			at i64.const 1 i64.add =at
 			skip i64.const 1 i64.sub =skip
 			br $s
@@ -299,24 +299,24 @@ func main
 		0 =n
 		block $full
 			loop $b
-				n 16 i32.eq br_if $full
+				n 16 == br_if $full
 				limited if count i64.eqz br_if $full end
 				byte :=c
-				-1 i32.eq br_if $full
-				line n i32.add c i32.store8
+				-1 == br_if $full
+				line n + c i32.store8
 				inc n
 				count i64.const 1 i64.sub =count
 				br $b
 			end
 		end
 		n if
-			n 16 i32.eq first i32.eqz i32.and verbose i32.eqz i32.and line prev 16 memeq i32.and if
-				starred i32.eqz if '*' putc 10 putc 1 =starred end
+			n 16 == first ! & verbose ! & line prev 16 memeq & if
+				starred ! if '*' putc 10 putc 1 =starred end
 			else
 				0 =starred
 				0 =t
-				while t ntypes i32.lt_s do
-					t i32.eqz if at addr end
+				while t ntypes <s do
+					t ! if at addr end
 					line n t show
 					inc t
 				end
@@ -324,11 +324,11 @@ func main
 			0 =first
 			prev line 16 memory.copy
 			at n i64.extend_i32_u i64.add =at
-			n 16 i32.eq br_if $l
+			n 16 == br_if $l
 		end
 	end
 	at addr
-	abase 'n' i32.ne if 10 putc end
+	abase 'n' != if 10 putc end
 	done
 end
 export main "_start"
