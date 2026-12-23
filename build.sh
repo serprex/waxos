@@ -19,7 +19,9 @@ set -e
 cd "$(dirname "$0")"
 [ $# -gt 0 ] || { echo "usage: build.sh LAYER .." >&2; exit 2; }
 roots=$PWD/target/waxos
-host=$PWD/target/x86_64-unknown-linux-musl/release/waxhost
+# only waxos has this dir. There, the self layer's waxhost runs the tools
+if [ -d /etc/waxos ]; then host=/bin/waxhost
+else host=$PWD/target/x86_64-unknown-linux-musl/release/waxhost; fi
 
 # reads a layer's layer.sh. Use it in a subshell, so one layer's settings don't reach another
 load() {
@@ -51,7 +53,7 @@ plan() {
 }
 for layer in "$@"; do plan "$layer" ""; done
 
-cargo build --release -q -p waxhost --target x86_64-unknown-linux-musl
+[ -d /etc/waxos ] || cargo build --release -q -p waxhost --target x86_64-unknown-linux-musl
 sh boot/boot.sh "$host" target/boot
 PATH=$PWD/target/boot/path:$PATH
 

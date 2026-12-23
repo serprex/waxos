@@ -28,6 +28,9 @@ ok 0 'a_very_long_name_indeed.o\nanother_quite_long_name.o\none.o\n' ar -t m.a
 ok 0 '' env SOURCE_DATE_EPOCH=86400 ar -rc e.a one.o
 filt="sed 's/.* 4 //'"
 ok 0 'Jan  2 00:00 1970 one.o\n' ar -tv e.a
+# & nobody's uid & gid
+filt="cut -d ' ' -f 2"
+ok 0 '0/0\n' ar -tv e.a
 filt=
 # -u only takes a newer file
 touch -d 2020-01-01T00:00:00 one.o; printf 'q\n' >two.o; touch -d 2020-01-01T00:00:00 two.o

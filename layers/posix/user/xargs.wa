@@ -1,10 +1,11 @@
-# xargs [-rtx] [-0] [-E eofstr] [-I replstr] [-L number] [-n number] [-s size] [utility [arg ..]]
+# xargs [-rtx] [-0] [-E eofstr] [-I replstr] [-L number] [-n number] [-P number] [-s size] [utility [arg ..]]
 # Runs utility (echo by default) with its args & then args read from stdin, as many times as it takes.
 # Input args are split by blanks & newlines, with '..' & ".." quoting & \ escapes; -0 splits them by
 # NULs alone. A line ending in a blank goes on to the next, for -L.
 #   -E eofstr  an arg of eofstr ends the input       -I replstr  each line is one arg, put in place of
 #   -L n       n lines' args per command                         replstr in the utility's args
 #   -n n       at most n args per command            -s size     at most size bytes of command line
+#   -P n       run up to n commands at once, 1024 at most. It waits for all of them before it ends
 #   -r         don't run the utility for no input    -t          write each command to stderr first
 #   -x         end when a command's -n or -L args don't fit in -s
 # -p is left out: it asks on /dev/tty, which waxos doesn't have yet.
@@ -14,7 +15,7 @@ include "../lib/io.wa"
 import func spawn:i32 "waxos" "spawn" argv:i32 len:i32 env:i32 envlen:i32 fds:i32 n:i32 res:i32
 import func wait:i32 "waxos" "wait" pid:i32 nohang:i32 res:i32
 
-data spec "0prtxE:I:L:n:s:\0"
+data spec "0prtxE:I:L:n:P:s:\0"
 data echo "echo\0"
 data notfound ": not found\0"
 data quote "unmatched quote\0"
@@ -23,6 +24,7 @@ data gave255 " gave status 255\0"
 data d_nop "-p needs a terminal, which waxos lacks\0"
 
 const MAXCMD 131072
+const MAXPROCS 1024
 
 global nul:i32
 global trace:i32
@@ -33,6 +35,10 @@ global repl:i32
 global maxlines:i32
 global maxargs:i32
 global size:i32
+global maxprocs:i32
+# how many are running, & room for maxprocs pids, 0 where there's none
+global live:i32
+global pids:i32
 global rd:i32
 # the command: its words, each ending in 0, at cmd. base bytes are the utility & its args
 global cmd:i32
@@ -46,9 +52,54 @@ global nlafter:i32
 global eof:i32
 global ran:i32
 
+# puts pid new where old is in pids. Gives 0 when old isn't there
+func swap:i32 old:i32 new:i32
+	local p:i32 e:i32
+	pids =p
+	p maxprocs 2 << + =e
+	while p e <u do
+		p i32.load old == if
+			p new i32.store
+			1 return
+		end
+		p 4 + =p
+	end
+	0
+end
+
+# waits for one of our commands to end & gives its status
+func reap:i32
+	loop $l
+		-1 0 (NUMBUF 16 +) wait if 0 =live 0 return end
+		# whoever ran us may have left us commands of its own
+		NUMBUF i32.load offset=16 0 swap ! br_if $l
+	end
+	live 1 - =live
+	NUMBUF i32.load offset=20
+end
+
+# waits for all that's running, then ends with status st
+func quit st:i32
+	while live do reap drop end
+	st proc_exit
+end
+
+func toolong toobig warn 2 newline 1 quit end
+
+# waits until fewer than n commands are running
+func drain n:i32
+	local st:i32
+	while live n >=s do
+		reap =st
+		st 255 == if cmd warn 2 gave255 puts 2 newline 124 quit end
+		st 127 == st 126 == | if st quit end
+		st if 123 =status end
+	end
+end
+
 # runs the command, then starts the next with the utility & its args
 func run
-	local e:i32 p:i32 st:i32
+	local e:i32 p:i32
 	1 =ran
 	trace if
 		cmd =p
@@ -62,14 +113,12 @@ func run
 	flush
 	cmd clen 0 -1 0 0 (NUMBUF 16 +) spawn :=e
 	if
-		e 44 == if cmd warn 2 notfound puts 2 newline 127 proc_exit end
-		cmd e fail 126 proc_exit
+		e 44 == if cmd warn 2 notfound puts 2 newline 127 quit end
+		cmd e fail 126 quit
 	end
-	NUMBUF i32.load offset=16 0 (NUMBUF 16 +) wait drop
-	NUMBUF i32.load offset=20 =st
-	st 255 == if cmd warn 2 gave255 puts 2 newline 124 proc_exit end
-	st 127 == st 126 == | if st proc_exit end
-	st if 123 =status end
+	0 NUMBUF i32.load offset=16 swap drop
+	inc live
+	maxprocs drain
 	base =clen
 	0 =nin
 end
@@ -101,7 +150,7 @@ func next:i32
 	loop $l
 		q if
 			c q == if 0 =q
-			else c 10 == then quote warn 2 newline 1 proc_exit
+			else c 10 == then quote warn 2 newline 1 quit
 			else word wlen + c i32.store8 inc wlen end
 		else c '\'' == c '"' == | then c =q
 		else c '\\' == then
@@ -113,10 +162,10 @@ func next:i32
 		else
 			word wlen + c i32.store8 inc wlen
 		end
-		wlen 65535 >=u if toobig 0 1 die end
+		wlen 65535 >=u if toolong end
 		rd getc :=c
 		-1 == if
-			q if quote warn 2 newline 1 proc_exit end
+			q if quote warn 2 newline 1 quit end
 			br $end
 		end
 		br $l
@@ -142,7 +191,7 @@ func line:i32
 		c 10 == br_if $end
 		word wlen + c i32.store8
 		inc wlen
-		wlen 65535 >=u if toobig 0 1 die end
+		wlen 65535 >=u if toolong end
 		rd getc :=c
 		-1 == if 1 =eof br $end end
 		br $l
@@ -155,7 +204,7 @@ end
 
 # adds the n bytes at p to the command, & a 0
 func add p:i32 n:i32
-	clen n + 1 + size >u if toobig 0 1 die end
+	clen n + 1 + size >u if toolong end
 	cmd clen + p n memory.copy
 	clen n + =clen
 	cmd clen + 0 i32.store8
@@ -201,6 +250,7 @@ func main
 	local c:i32 i:i32 lines:i32 mark:i32
 	init
 	MAXCMD =size
+	1 =maxprocs
 	loop $o
 		spec getopt :=c
 		-1 != if
@@ -213,12 +263,15 @@ func main
 			c 'I' == if optarg =repl 1 =exact end
 			c 'L' == if optarg needed i32.wrap_i64 =maxlines 0 =maxargs end
 			c 'n' == if optarg needed i32.wrap_i64 =maxargs 0 =maxlines end
+			c 'P' == if optarg needed i32.wrap_i64 =maxprocs end
 			c 's' == if optarg needed i32.wrap_i64 =size end
 			br $o
 		end
 	end
-	size 1 <s maxlines 0 <s | maxargs 0 <s | if m_badnum optarg 2 die end
+	size 1 <s maxprocs 1 <s | maxlines 0 <s | maxargs 0 <s | if m_badnum optarg 2 die end
 	size MAXCMD >s if MAXCMD =size end
+	maxprocs MAXPROCS >s if MAXPROCS =maxprocs end
+	maxprocs 2 << alloc =pids
 	size 1 + alloc =cmd
 	65536 alloc =word
 	0 reader =rd
@@ -233,6 +286,7 @@ func main
 		loop $l
 			line if replace run br $l end
 		end
+		1 drain
 		done
 	end
 	block $end
@@ -240,7 +294,7 @@ func main
 		next ! br_if $end
 		# a word that won't fit runs the command first, unless it's alone
 		clen wlen + 1 + size >u nin 0 != & if
-			exact maxargs maxlines | 0 != & if toobig 0 1 die end
+			exact maxargs maxlines | 0 != & if toolong end
 			run
 			0 =lines
 		end
@@ -254,6 +308,7 @@ func main
 	end
 	nin if run
 	else ran ! norun ! & then run end
+	1 drain
 	done
 end
 export main "_start"

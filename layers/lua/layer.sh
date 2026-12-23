@@ -10,7 +10,7 @@ build() {
 	cp lua/*.c lua/*.h "$root/src/lua/"
 	# Lua's own tests, & ours
 	mkdir -p "$root/test"
-	cp -r lua/testes "$root/test/lua"
+	cp -R lua/testes "$root/test/lua"
 	cp layers/lua/test/os.lua "$root/test/lua/"
 	cp layers/lua/test/run.sh "$root/test/"
 }

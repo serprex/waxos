@@ -33,6 +33,8 @@ Each layer's `root/` goes in as is, `user/*.wa` are built with `wa` to `/bin`, s
 - posix-c-dev: needs posix-sw-dev. `c17`, a C compiler & linker that builds itself, `yacc`, `lex`, `ctags` & a C library
 - posix-xsi: needs posix-upe posix-c-dev. What XSI adds: `cal`, `compress`, `fuser`, `ipcs` & `ipcrm`, `link` & `unlink`, `nl`, its C functions, & an `echo` that knows `\n` & replaces posix's
 - posix-xsi-dev: needs posix-xsi. SCCS (`admin`, `get`, `delta`, `sccs` & the rest), `cflow` & `cxref`
+- self: needs posix. What `build.sh` needs to build the layers inside waxos: this repo's source in `/src/waxos`, less the Rust, & a `waxhost` script that runs the tools it's told to.
+  `layers/self/test/run.sh` checks that waxos builds luwa, & all it's built with, to the same bytes as Linux
 - lua: needs base wash, built with posix-c-dev. Lua 5.5 from [its C source](https://github.com/lua/lua). The `lua/` submodule is [a SHA-256 copy](https://github.com/serprex/lua256), as git won't put a SHA-1 submodule in a SHA-256 repo.
   `layers/lua/test/run.sh` runs Lua's own tests
 - luwa: needs base, built with lua. Lua with a JIT: the runtime in `/lib`, & the shim that runs it as `luwa` & `lua`.

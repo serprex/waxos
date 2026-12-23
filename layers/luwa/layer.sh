@@ -17,7 +17,7 @@ build() {
 		"$host" lua rt/mkrt.lua "$t/luwa.wasm"
 	)
 	cp "$t/luwa.wasm" "$root/lib/"
-	cp -r luwa/rt "$root/src/luwa/"
+	cp -R luwa/rt "$root/src/luwa/"
 	# the lua layer's /bin/lua stays when both are in
 	[ -e "$root/bin/lua" ] || cp "$root/bin/luwa" "$root/bin/lua"
 }
