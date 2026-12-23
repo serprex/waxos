@@ -1,0 +1,74 @@
+#!/bin/sh
+# tabs [-n | -a | -a2 | -c | -c2 | -c3 | -f | -p | -s | -u] [-T type]: sets the terminal's tab stops
+# tabs [-T type] n[,[+]n]..
+#   -n      every n columns, a digit. -8 is what it does with no operands, & -0 leaves no stops
+#   n,..    after n columns, so 8 has the next character in the 9th. +n is n past the one before. Blanks do for commas
+#   -a ..   the lists XSI has for assembler, COBOL, FORTRAN, PL/1 & SNOBOL
+# Stops past the terminal's width are left out. It writes what xterm & those like it take, whatever -T or $TERM say
+usage() {
+	echo 'usage: tabs [-n|-a|-a2|-c|-c2|-c3|-f|-p|-s|-u] [-T type], or tabs [-T type] n[,[+]n]..' >&2
+	exit 2
+}
+bad() {
+	echo "tabs: bad tab list: $list" >&2
+	exit 2
+}
+every= list=
+while [ $# -gt 0 ]; do
+	case $1 in
+	--) shift; break ;;
+	-T) [ $# -gt 1 ] || usage; shift ;;
+	-T*) ;;
+	-[0-9]) every=${1#-} list= ;;
+	-a) every= list=1,10,16,36,72 ;;
+	-a2) every= list=1,10,16,40,72 ;;
+	-c) every= list=1,8,12,16,20,55 ;;
+	-c2) every= list=1,6,10,14,49 ;;
+	-c3) every= list=1,6,10,14,18,22,26,30,34,38,42,46,50,54,58,62,67 ;;
+	-f) every= list=1,7,11,15,19,23 ;;
+	-p) every= list=1,5,9,13,17,21,25,29,33,37,41,45,49,53,57,61 ;;
+	-s) every= list=1,10,55 ;;
+	-u) every= list=1,12,20,44 ;;
+	-*) usage ;;
+	*) break ;;
+	esac
+	shift
+done
+if [ $# -gt 0 ]; then
+	[ $# = 1 ] && [ -z "$every$list" ] || usage
+	list=$1
+	[ "$list" ] || bad
+elif [ -z "$list" ]; then every=${every:-8}; fi
+
+cols=$(stty size <&1 2>/dev/null)
+cols=${cols#* }
+case $cols in ''|0|*[!0-9]*) cols=80 ;; esac
+stops= last=0
+if [ "$every" ]; then
+	while [ "$every" != 0 ] && [ $((last += every)) -lt $cols ]; do stops="$stops $last"; done
+else
+	set -f
+	IFS=", 	"
+	set -- $list
+	unset IFS
+	[ $# -gt 0 ] || bad
+	for n do
+		by=0
+		case $n in +*) [ $last -gt 0 ] || bad; by=$last n=${n#+} ;; esac
+		case $n in ''|*[!0-9]*) bad ;; esac
+		# a 0 in front would make it octal
+		while :; do case $n in 0?*) n=${n#0} ;; *) break ;; esac; done
+		n=$((n + by))
+		[ $n -gt $last ] || bad
+		last=$n
+		[ $n -ge $cols ] || stops="$stops $n"
+	done
+fi
+# clears all, then goes along the line & sets each
+printf '\r\033[3g'
+last=0
+for n in $stops; do
+	printf '%*s\033H' $((n - last)) ''
+	last=$n
+done
+printf '\r\033[K'

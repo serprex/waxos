@@ -1,4 +1,4 @@
-# xargs [-rtx] [-0] [-E eofstr] [-I replstr] [-L number] [-n number] [-P number] [-s size] [utility [arg ..]]
+# xargs [-prtx] [-0] [-E eofstr] [-I replstr] [-L number] [-n number] [-P number] [-s size] [utility [arg ..]]
 # Runs utility (echo by default) with its args & then args read from stdin, as many times as it takes.
 # Input args are split by blanks & newlines, with '..' & ".." quoting & \ escapes; -0 splits them by
 # NULs alone. A line ending in a blank goes on to the next, for -L.
@@ -8,7 +8,7 @@
 #   -P n       run up to n commands at once, 1024 at most. It waits for all of them before it ends
 #   -r         don't run the utility for no input    -t          write each command to stderr first
 #   -x         end when a command's -n or -L args don't fit in -s
-# -p is left out: it asks on /dev/tty, which waxos doesn't have yet.
+#   -p         as -t, & asks on /dev/tty whether to run it: only for an answer that starts with y
 # Status: 0, 1 to 125 when a command failed, 124 when one gave 255, 126 can't run it, 127 not found
 include "../lib/io.wa"
 
@@ -21,13 +21,18 @@ data notfound ": not found\0"
 data quote "unmatched quote\0"
 data toobig "command line too long\0"
 data gave255 " gave status 255\0"
-data d_nop "-p needs a terminal, which waxos lacks\0"
+data d_tty "/dev/tty\0"
+data d_notty "can't ask on /dev/tty\0"
+data d_ask " ?...\0"
 
 const MAXCMD 131072
 const MAXPROCS 1024
 
 global nul:i32
 global trace:i32
+# -p, & the fd it asks on
+global ask:i32
+global tty:i32
 global exact:i32
 global norun:i32
 global eofstr:i32
@@ -97,6 +102,25 @@ func drain n:i32
 	end
 end
 
+# asks whether to run the command, & reads the answer
+func yes:i32
+	local c:i32 first:i32
+	tty ! if
+		CWD 1 d_tty d_tty strlen 0 i64.const 2 i64.const 0 0 8 path_open if d_notty warn 2 newline 1 quit end
+		8 i32.load =tty
+	end
+	2 d_ask puts
+	loop $l
+		0 NUMBUF i32.store
+		4 1 i32.store
+		tty 0 1 8 fd_read 8 i32.load ! | if 0 return end
+		NUMBUF i32.load8_u =c
+		first ! if c =first end
+		c 10 != br_if $l
+	end
+	first 32 | 'y' ==
+end
+
 # runs the command, then starts the next with the utility & its args
 func run
 	local e:i32 p:i32
@@ -108,7 +132,13 @@ func run
 			2 p puts
 			p p strlen + 1 + =p
 		end
-		2 newline
+		ask if
+			yes ! if
+				base =clen
+				0 =nin
+				return
+			end
+		else 2 newline end
 	end
 	flush
 	cmd clen 0 -1 0 0 (NUMBUF 16 +) spawn :=e
@@ -255,7 +285,7 @@ func main
 		spec getopt :=c
 		-1 != if
 			c '0' == if 1 =nul end
-			c 'p' == if d_nop 0 1 die end
+			c 'p' == if 1 =ask 1 =trace end
 			c 'r' == if 1 =norun end
 			c 't' == if 1 =trace end
 			c 'x' == if 1 =exact end

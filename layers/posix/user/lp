@@ -1,0 +1,86 @@
+#!/bin/sh
+# lp [-c] [-d dest] [-n copies] [-msw] [-o option].. [-t title] [file ..]: prints files, or stdin, also for -.
+# waxos has no printer: what would be printed goes in /var/spool/lp, in a file named by the request's id, which it shows.
+# That's done before it ends, so files are always copied, as -c asks.
+#   -d   where to: only lp is there. Else it's $LPDEST or $PRINTER      -n   this many copies of the files
+#   -m   mails you when it's done, if there's a mailx                   -w   says so on the terminal, or mails you
+#   -o   nobanner leaves out the page in front that says whose it is. Others do nothing
+#   -s   doesn't show the id                                            -t   a title for that page
+# Exits 1 when a file can't be read. The others are still printed
+usage() {
+	echo 'usage: lp [-c] [-d dest] [-n copies] [-msw] [-o option].. [-t title] [file ..]' >&2
+	exit 2
+}
+dest=${LPDEST:-${PRINTER:-lp}} copies=1 mail= quiet= tell= banner=1 title= st=0
+while getopts cd:n:mswo:t: o; do
+	case $o in
+	c) ;;
+	d) dest=$OPTARG ;;
+	n) copies=$OPTARG ;;
+	m) mail=1 ;;
+	s) quiet=1 ;;
+	w) tell=1 ;;
+	o) [ "$OPTARG" != nobanner ] || banner= ;;
+	t) title=$OPTARG ;;
+	*) usage ;;
+	esac
+done
+shift $((OPTIND - 1))
+case $copies in ''|*[!0-9]*) usage ;; esac
+[ "$copies" -gt 0 ] || usage
+if [ "$dest" != lp ]; then
+	echo "lp: no printer $dest: only lp is there" >&2
+	exit 1
+fi
+[ $# -gt 0 ] || set -- -
+
+dir=${WAXBIN:+$WAXBIN/..}/var/spool/lp
+mkdir -p "$dir" || exit 1
+# set -C has only one lp get each number
+set -C
+n=1
+# not : as a redirect it can't do would end this
+until { true >"$dir/lp-$n"; } 2>/dev/null; do
+	if ! [ -e "$dir/lp-$n" ]; then
+		echo "lp: can't write in $dir" >&2
+		exit 1
+	fi
+	n=$((n + 1))
+done
+set +C
+id=lp-$n out=$dir/lp-$n
+trap 'rm -f "$out" "$out.in"; exit 1' HUP INT TERM
+fail() {
+	rm -f "$out" "$out.in"
+	exit 1
+}
+
+# the files as one, so stdin is only read once
+: >"$out.in" || fail
+files=0
+for f do
+	if [ "$f" = - ]; then cat
+	elif [ -d "$f" ]; then echo "lp: $f: is a directory" >&2; false
+	else cat <"$f"; fi >>"$out.in" && files=$((files + 1)) || st=1
+done
+[ $files -gt 0 ] || fail
+{
+	if [ "$banner" ]; then
+		printf '%s\nfrom %s, %s\n' "$id" "$(logname)" "$(date)"
+		[ -z "$title" ] || printf '%s\n' "$title"
+		printf '\f'
+	fi
+	while [ "$copies" -gt 0 ]; do
+		cat "$out.in" || exit 1
+		copies=$((copies - 1))
+	done
+} >>"$out" || fail
+rm -f "$out.in"
+
+[ "$quiet" ] || echo "request id is $id ($files file$([ $files = 1 ] || echo s))"
+if [ "$tell" ]; then { echo "lp: $id is done" >/dev/tty; } 2>/dev/null || mail=1; fi
+if [ "$mail" ]; then
+	if command -v mailx >/dev/null; then echo "$id is done" | mailx -s "lp: $id" root
+	else echo "lp: can't send mail: there's no mailx" >&2; fi
+fi
+exit $st

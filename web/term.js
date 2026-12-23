@@ -26,6 +26,8 @@ export class Term {
 		this.r = this.c = 0;
 		// 1 bold, 4 underlined, 7 standout, as bits
 		this.attr = 0;
+		// the columns tabs go to, once a program has set them. null is every 8
+		this.stops = null;
 		// a program takes each key
 		this.raw = false;
 		// an escape whose end hasn't come
@@ -110,6 +112,10 @@ export class Term {
 				else if (x < 8) this.attr |= 1 << x;
 				else if (x > 20 && x < 28) this.attr &= ~(x === 22 ? 6 : 1 << (x - 20));
 			}
+		} else if (k === 'g') {
+			// 3 takes out all tab stops, 0 the one here
+			if (n[0] === 3) this.stops = [];
+			else if (!n[0]) this.stops = this.eights().filter((x) => x !== this.c);
 		} else if (k === 'K') {
 			const row = this.grid ? this.grid[this.r] : this.line;
 			if (this.grid) for (let i = this.c; i < row.length; i++) row[i] = blank();
@@ -132,6 +138,17 @@ export class Term {
 		}
 	}
 
+	// all the stops there are
+	eights() {
+		return this.stops ?? Array.from({ length: Math.ceil(this.cols / 8) }, (_, i) => i * 8);
+	}
+
+	// where a tab goes from here. Past the last stop it is the last column
+	tab() {
+		if (!this.stops) return this.c + 8 - (this.c % 8);
+		return this.stops.find((x) => x > this.c) ?? Math.max(this.cols - 1, this.c);
+	}
+
 	write(s) {
 		s = this.rest + s;
 		this.rest = '';
@@ -149,7 +166,12 @@ export class Term {
 					continue;
 				}
 				if (m[2]) this.escape(m[1], m[2]);
-				else if (m[0] === '\x1bc') this.escape('2', 'J');
+				else if (m[0] === '\x1bH') this.stops = [...new Set([...this.eights(), this.c])].sort((a, b) => a - b);
+				else if (m[0] === '\x1bc') {
+					this.stops = null;
+					this.attr = 0;
+					this.escape('2', 'J');
+				}
 				i += m[0].length;
 				continue;
 			}
@@ -160,7 +182,7 @@ export class Term {
 			} else if (ch === '\r') this.c = 0;
 			else if (ch === '\b') this.c = Math.max(Math.min(this.c, this.grid ? this.cols - 1 : this.c) - 1, 0);
 			else if (ch === '\t') {
-				const to = this.grid ? Math.min(this.c + 8 - (this.c % 8), this.cols - 1) : this.c + 8 - (this.c % 8);
+				const to = this.grid ? Math.min(this.tab(), this.cols - 1) : this.tab();
 				if (this.grid || this.c < this.line.length) this.c = to;
 				// kept, so it can be copied, with the columns it takes after it
 				else {

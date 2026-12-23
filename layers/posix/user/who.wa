@@ -1,0 +1,108 @@
+# who [-abdHlmpqrstTu], who am i: who's logged in. waxos has one user & one terminal, so that's root on tty, from
+# when the first program started. A line has the name, the terminal & that time, in UTC.
+#   -T            after the name, whether write may send there: +, - or ?. See mesg
+#   -u            after the time, how long it's been idle, which is always ? as nothing keeps it, & the first program's pid
+#   -m, am i      only for the terminal who is on, so nothing when it isn't on one
+#   -q            only the names, & how many
+#   -b            when waxos started                     -H  a line of titles first
+#   -d -l -p -r -t  processes that ended, free terminals, others init started, its level & clock changes: there are none
+#   -a            all of -b -d -l -p -r -t -T -u         -s  is what it does without options
+# A file to read in place of the system's list is an error, as there are no such files
+include "../lib/fs.wa"
+include "../lib/strftime.wa"
+
+import func proc:i32 "waxos" "proc" pid:i32 buf:i32 len:i32 res:i32
+
+data spec "abdHlmpqrstTu\0"
+data w_am "am\0"
+data w_i "i\0"
+data w_I "I\0"
+data f_time "%b %e %H:%M\0"
+data m_file "there's no list in a file: \0"
+data m_noproc "can't tell when it started\0"
+data m_quick "root\n# users=1\n\0"
+data m_boot "reboot \0"
+data m_boot2 "system boot \0"
+data m_name "NAME \0"
+data m_state "S \0"
+data m_line "LINE TIME\0"
+data m_idle " IDLE PID\0"
+data m_root "root \0"
+data m_tty "tty \0"
+data p_tty "/dev/tty\0"
+data m_unk " ? \0"
+# proc's result
+const INFO 65536
+const INFOLEN 65536
+reserve TM 36
+reserve TEXT 32
+
+func isatty:i32 fd:i32
+	fd NUMBUF fd_fdstat_get if 0 return end
+	NUMBUF i32.load8_u 2 ==
+end
+
+# t in ns, as -T has it
+func outtime t:i64
+	TM t i64.const 1000000000 i64.div_u settm
+	TEXT TEXT (TEXT 32 +) f_time TM strftimep putn
+end
+
+func main
+	local c:i32 all:i32 boot:i32 head:i32 here:i32 state:i32 idle:i32 users:i32 other:i32 quick:i32
+	init
+	loop $o
+		spec getopt :=c
+		-1 != if
+			c 'a' == if 1 =boot 1 =state 1 =idle
+			else c 'b' == then 1 =boot 1 =other
+			else c 'H' == then 1 =head
+			else c 'm' == then 1 =here 1 =users
+			else c 'q' == then 1 =quick
+			else c 's' == then 1 =users
+			else c 'T' == then 1 =state 1 =users
+			else c 'u' == then 1 =idle 1 =users
+			else 1 =other end
+			br $o
+		end
+	end
+	argc optind - 2 == if
+		optind arg w_am streq optind 1 + arg w_i streq optind 1 + arg w_I streq | & if
+			1 =here
+			1 =users
+			argc =optind
+		end
+	end
+	argc optind - 1 >s if m_extra 0 2 die end
+	quick if m_quick outs done end
+	optind argc <s if m_file optind arg 1 die end
+	head if
+		m_name outs
+		state if m_state outs end
+		m_line outs
+		idle if m_idle outs end
+		'\n' putc
+	end
+	boot if
+		m_boot outs
+		state if ' ' putc ' ' putc end
+		m_boot2 outs
+		# the time now, less how long it's been on
+		0 now 1 now i64.sub outtime
+		'\n' putc
+	end
+	other users ! & if done end
+	here if 0 isatty 1 isatty | 2 isatty | ! if done end end
+	0 INFO INFOLEN (NUMBUF 64 +) proc if m_noproc 0 1 die end
+	m_root outs
+	state if
+		p_tty 1 stat if:i32 '?' else ST i32.load offset=16 16 & if:i32 '+' else '-' end end putc
+		' ' putc
+	end
+	m_tty outs
+	INFO i64.load offset=16 outtime
+	idle if m_unk outs INFO i64.load32_u outnum end
+	'\n' putc
+	done
+end
+export main "_start"

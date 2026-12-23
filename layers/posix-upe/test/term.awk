@@ -73,7 +73,8 @@ function esc(a, n,   v, k, i) {
 	else if (n == "J") {
 		if (a == "2") for (i = 0; i < R; i++) S[i] = ""
 		else { S[r] = substr(S[r], 1, c); for (i = r + 1; i < R; i++) S[i] = "" }
-	} else if (n == "n") type("\\e[" (r + 1) ";" (c < C ? c + 1 : C) "R")
+	} else if (n == "g") { if (a == "3") { split("", stop); set = 1 } }
+	else if (n == "n") type("\\e[" (r + 1) ";" (c < C ? c + 1 : C) "R")
 }
 function feed(t,   x) {
 	t = rest t
@@ -85,6 +86,7 @@ function feed(t,   x) {
 			if (match(t, /^\033\[[?0-9;]*[@-~]/)) esc(substr(t, 3, RLENGTH - 3), substr(t, RLENGTH, 1))
 			else if (t ~ /^\0337/) { sr = r; sc = c; RLENGTH = 2 }
 			else if (t ~ /^\0338/) { r = sr; c = sc; RLENGTH = 2 }
+			else if (t ~ /^\033H/) { stop[c]; set = 1; RLENGTH = 2 }
 			else if (length(t) < 12) { rest = t; return }
 			else RLENGTH = 1
 			t = substr(t, RLENGTH + 1)
@@ -94,7 +96,7 @@ function feed(t,   x) {
 		if (x == "\r") c = 0
 		else if (x == "\n") down()
 		else if (x == "\b") { if (c >= C) c = C - 1; if (c > 0) c-- }
-		else if (x == "\t") { c += 8 - c % 8; if (c >= C) c = C - 1 }
+		else if (x == "\t") { do c++; while (c < C && (set ? !(c in stop) : c % 8)); if (c >= C) c = C - 1 }
 	}
 }
 # the screen, without blanks at the ends of lines, or empty lines at its end. A test for <row,col> has the cursor after it

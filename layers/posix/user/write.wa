@@ -1,0 +1,117 @@
+# write user [terminal]: sends each line of stdin to the user's terminal, till its end or ^C.
+# waxos has one user, root, & one terminal, tty, so they come out where they're typed. mesg n turns this off, for root too.
+# Characters that can't be shown go as ^X, or \ & 3 octal digits.
+# Exits 1 when the user isn't there or messages are off
+include "../lib/fs.wa"
+include "../lib/strftime.wa"
+include "../../base/utf8.wa"
+include "../../base/wctype.wa"
+include "../../base/signal.wa"
+
+data spec "\0"
+data m_use "usage: write user [terminal]\0"
+data w_root "root\0"
+data w_tty "tty\0"
+data p_tty "/dev/tty\0"
+data m_who "not logged in: \0"
+data m_where "not logged in there: \0"
+data m_off "messages are off for \0"
+data m_notty "can't write to /dev/tty\0"
+data m_from "Message from root (tty) [\0"
+data m_from2 "]...\n\0"
+data f_date "%a %b %e %H:%M:%S UTC %Y\0"
+data m_eot "EOT\n\0"
+data m_stdin "stdin\0"
+reserve TM 36
+reserve TEXT 64
+const IN BUF
+const INLEN 65000
+
+# whether a line was begun
+global mid:i32
+
+# sends the characters in the n bytes at IN. Gives how many bytes are left, of one whose end hasn't come
+func send:i32 n:i32
+	local p:i32 e:i32 k:i32 c:i32
+	IN =p
+	IN n + =e
+	while p e <u do
+		p e u8len :=k
+		0 <s if e p - return end
+		p i32.load8_u =c
+		k if:i32 p k u8char :=c wc_print c 7 - 7 <u | else 0 end if
+			p k putn
+		else k 1 == then '^' putc c 64 ^ putc
+		else
+			k ! if 1 =k end
+			p k octal
+		end
+		c '\n' != =mid
+		p k + =p
+	end
+	0
+end
+
+func octal p:i32 n:i32
+	while n do
+		'\\' putc
+		p i64.load8_u 8 3 '0' outu
+		inc p
+		n 1 - =n
+	end
+end
+
+func eot
+	mid if '\n' putc end
+	m_eot outs
+	done
+end
+
+func main
+	local n:i32 e:i32 got:i32
+	init
+	while spec getopt -1 != do end
+	argc optind - 1 - 2 >=u if m_use 0 2 die end
+	optind arg w_root streq ! if m_who optind arg 1 die end
+	inc optind
+	optind argc <s if
+		optind arg w_tty streq optind arg p_tty streq | ! if m_where optind arg 1 die end
+	end
+	p_tty 1 stat if m_notty 0 1 die end
+	ST i32.load offset=16 16 & ! if m_off w_root 1 die end
+	CWD 1 p_tty p_tty strlen 0 i64.const 64 i64.const 0 0 8 path_open if m_notty 0 1 die end
+	8 i32.load =ofd
+	# not when whoever ran us ignores it
+	SIGINT SIG_CATCH signal SIG_IGN == if SIGINT SIG_IGN signal drop end
+	m_from outs
+	TM 0 now i64.const 1000000000 i64.div_u settm
+	TEXT TEXT (TEXT 64 +) f_date TM strftimep putn
+	m_from2 outs
+	# the sender hears it's there
+	7 putc
+	7 putc
+	flush
+	loop $l
+		0 IN n + i32.store
+		4 INLEN n - i32.store
+		0 0 1 8 fd_read =e
+		e EINTR == if
+			# after the ^C that shows
+			1 =mid
+			eot
+		end
+		e if m_stdin e fail done end
+		8 i32.load =got
+		got ! if
+			n if IN n octal 1 =mid end
+			eot
+		end
+		n got + =e
+		e send =n
+		# IN IN+(e-n): the part of a character that's left goes to the front
+		IN IN e + n - n memory.copy
+		flush
+		br $l
+	end
+end
+export main "_start"

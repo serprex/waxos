@@ -1,11 +1,12 @@
 # uudecode [-o outfile] [file]: makes the file uuencode wrote, in either format, named by its begin
-# line or by -o; /dev/stdout is stdout. The mode in the begin line is left, as waxos has no modes yet
-include "../lib/io.wa"
+# line or by -o; /dev/stdout is stdout. The file gets the mode that line has
+include "../lib/fs.wa"
 
 data spec "o:\0"
 data nobegin "no begin line\0"
 data stdout "/dev/stdout\0"
 data short "no end line\0"
+data m_mode "bad mode: \0"
 data begin "begin \0"
 data begin64 "begin-base64 \0"
 
@@ -45,7 +46,7 @@ func b64:i32 c:i32
 end
 
 func main
-	local c:i32 fd:i32 out:i32 m:i32 p:i32 n:i32 v:i32 bits:i32 i:i32 name:i32
+	local c:i32 fd:i32 out:i32 m:i32 p:i32 n:i32 v:i32 bits:i32 i:i32 mode:i32
 	init
 	loop $o
 		spec getopt :=c
@@ -62,12 +63,21 @@ func main
 		else line begin starts then 6 =p
 		else br $find end
 	end
-	# past the mode to the name
-	line p + =p
+	line p + :=p
+	=mode
 	while p i32.load8_u 0 != p i32.load8_u ' ' != & do inc p end
-	while p i32.load8_u ' ' == do inc p end
+	while p i32.load8_u ' ' == do p 0 i32.store8 inc p end
+	mode 438 0 parsemode :=v
+	0 <s if m_mode mode 1 die end
+	v 511 & =mode
 	out ! if len 1 + alloc =out out p p strlen memory.copy end
-	out stdout streq ! if out 0 openout =ofd ofd -1 == if done end end
+	out stdout streq ! if
+		out 0 openout =ofd
+		ofd -1 == if done end
+		# a device keeps its own. It's no error when it can't be set
+		out 1 stat ! if ST kind S_IFREG == if out mode chmod drop end end
+	end
+	0 =v
 	loop $l
 		getline ! if short 0 1 die end
 		m if
