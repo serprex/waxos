@@ -1,0 +1,45 @@
+# more than one memory, with i64 addresses, shared, & atomics
+memory m 1 16
+memory big:i64 1 0x1_0000_0000 shared
+import memory other "env" "other" 1
+memory last:i32 0
+dataspan 16 64
+data here "in the first"
+data there mem=big at=0x100 "in big"
+data same_ mem=big at=16 "not in the same place as here"
+data later at= base 16 + end "from an expression"
+data where_ mem=big at= i64.const 0x10 end "an i64 one"
+data kept passive "for memory.init"
+import global base:i32 "env" "base" fixed
+type bytes array mut i8
+func f p:i32 q:i64
+	p i32.load mem=other
+	p i32.load mem=m offset=8 +
+	q i32.load mem=big align=1 offset=0xffff_ffff_ffff_ffff +
+	there i32.load8_u offset=0x1_0000_0001 mem=big +
+	here i32.load + drop
+	q p i32.store8 mem=big
+	q v128.const i64x2 0 0 v128.load8_lane mem=big offset=3 7 drop
+end
+func bulk p:i32 q:i64
+	q p 3 memory.copy mem=big,other
+	p p 3 memory.copy
+	q 0 i64.const 9 memory.fill mem=big
+	memory.size mem=big memory.grow mem=big drop
+	memory.size mem=last memory.grow drop
+	p 0 3 memory.init kept
+	q 0 3 memory.init kept mem=big
+	data.drop kept data.drop here
+	0 datalen kept array.new_data bytes kept drop
+end
+func atomics:i32 q:i64
+	q i32.atomic.load mem=big offset=4
+	q 1 i32.atomic.rmw8.add_u mem=big +
+	q 1 i64.const -1 memory.atomic.wait32 mem=big align=4 +
+	atomic.fence
+	q i64.const 1 i64.const 2 i64.atomic.rmw.cmpxchg mem=big i32.wrap_i64 +
+end
+# a load & store wa isn't told how to align
+ops more "=2a2 f32_load =382 f32_store \0"
+func told p:i32 p p f32_load offset=4 f32_store end
+export big "big"

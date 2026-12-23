@@ -125,8 +125,10 @@ local OPERANDS = {
 	TRY = "[:type..] [$label] [catch tag $label | catch_ref tag $label | catch_all $label | catch_all_ref $label]..",
 	TF = "type field", TT = "type type", TN = "type count", TD = "type data", TS = 'type "text"', TI = "type",
 	DL = "data", VT = "valtype", X = "local", G = "global", I32 = "number", I64 = "number", F32 = "number",
-	F64 = "number", M = "[offset=N] [align=N]", ML = "[offset=N] [align=N] lane", LN = "lane", SHUF = "lane x16",
+	F64 = "number", M = "[offset=N] [align=N] [mem=M]", ML = "[offset=N] [align=N] [mem=M] lane", MA = "[offset=N] [mem=M]", LN = "lane", SHUF = "lane x16",
 	V128 = "shape numbers..", H = "heaptype", R = "&type or ?type", BC = "$label reftype reftype",
+	ME = "[mem=M]", MM = "[mem=TO,FROM]", DA = "data", DM = "data [mem=M]", TB = "table", TBB = "table table", TBT = "table type",
+	TBE = "table elem", E = "elem", TE = "type elem",
 }
 local WORDS = {
 	["while"] = "while [$label] cond do .. end\nRuns the body while cond is true",
@@ -143,17 +145,21 @@ local WORDS = {
 	["const"] = "const NAME value",
 	["enum"] = "enum [first] { A B .. }\nConsts counting up from first, or 0",
 	["header"] = "header NAME { funcs.. }\nMakes data NAME_types & NAME_imports, & consts NAME_count & NAME_func",
-	["type"] = "type NAME func:results.. params\ntype NAME struct [open] [sub=SUPER] { [mut] name:type .. }\ntype NAME array [open] [sub=SUPER] [mut] type",
-	["func"] = "func NAME:results.. params code.. end",
-	["import"] = 'import func NAME:results.. "mod" "field" params\nimport global NAME:type "mod" "field" [fixed]\nimport memory NAME "mod" "field" min [max]',
+	["type"] = "type NAME func:results.. [open] [sub=SUPER] params\ntype NAME struct [open] [sub=SUPER] { [mut] name:type .. }\ntype NAME array [open] [sub=SUPER] [mut] type",
+	["rec"] = "rec { types.. }\nA group of types of their own",
+	["func"] = "func NAME:results.. params code.. end\nfunc NAME:FUNCTYPE names.. code.. end",
+	["import"] = 'import func NAME:results.. "mod" "field" params\nimport global NAME:type "mod" "field" [fixed]\nimport memory NAME[:i64] "mod" "field" min [max] [shared]\nimport table NAME:[i64:]type "mod" "field" min [max]\nimport tag NAME "mod" "field" params',
 	["global"] = "global NAME:type [fixed] [= code.. end]",
 	["string"] = 'string NAME TYPE "text"\nA global holding one array of the text\'s bytes',
-	["data"] = "data NAME [at=offset] items..\nItems are strings or bytes",
+	["data"] = "data NAME [mem=M] [at=offset] items..\ndata NAME passive items..\nItems are strings or bytes. at= alone takes code up to its end",
 	["ops"] = "ops NAME [at=offset] \"=6a- i32.add ..\"\nData that's also a table of ops: opcodes from 6a on, & the kind of what follows them",
 	["reserve"] = "reserve NAME bytes\nRoom in dataspan with no data in it",
 	["dataspan"] = "dataspan from to\nWhere data & reserves without at= go",
 	["tag"] = "tag NAME params\nAn exception tag",
-	["memory"] = "memory NAME min [max]",
+	["memory"] = "memory NAME[:i64] min [max] [shared]",
+	["table"] = "table NAME:[i64:]type min [max] [= code.. end]\ntable NAME:[i64:]type { items.. }\nItems are funcs, or = code.. end",
+	["elem"] = "elem NAME:type [table=T at=offset] { items.. }\nItems are funcs, or = code.. end",
+	["custom"] = 'custom "name" [before=section] items..\nItems are strings or bytes',
 	["export"] = 'export NAME ["as"]',
 	["start"] = "start FUNC",
 	["object"] = "object\nMakes a module for a linker: memory is imported, & data & reserves are globals",
@@ -161,7 +167,8 @@ local WORDS = {
 
 -- The kinds in wa.w0's table of ops, as OPERANDS has them
 local KINDS = {
-	["-"] = "", B = "BT", l = "", G = "TG", L = "L", b = "BRT", F = "F", T = "T", Y = "TRY", V = "VT", X = "X", g = "G", M = "M", Z = "Z", z = "ZZ",
+	["-"] = "", B = "BT", l = "", G = "TG", L = "L", b = "BRT", F = "F", T = "T", Y = "TRY", V = "VT", X = "X", g = "G", M = "M", Z = "ME", z = "MM", a = "MA", ["."] = "",
+	["0"] = "M", ["1"] = "M", ["2"] = "M", ["3"] = "M", ["4"] = "M", x = "TB", y = "TBB", k = "TBT", u = "TBE", v = "E", R = "TE", [","] = "DA", [";"] = "DM",
 	I = "I32", J = "I64", Q = "F32", D = "F64", W = "V128", H = "H", P = "TF", A = "TT", N = "TN", d = "TD", C = "R", q = "BC", j = "LN", m = "ML",
 	U = "SHUF", i = "TI", n = "DL", S = "TS",
 }
@@ -193,7 +200,7 @@ local FILES = {}      -- path -> { lines, toks, byline, syms, scoped, order, dec
 local SCOPE = {}      -- cache of scope()
 
 local DECL = {}
-for w in ("macro type func import global string const enum data reserve tag include memory export header dataspan start object ops"):gmatch("%a+") do DECL[w] = true end
+for w in ("macro type func import global string const enum data reserve tag include memory export header dataspan start object ops rec table elem custom"):gmatch("%a+") do DECL[w] = true end
 local OPENER = {}
 for w in ("block loop if try_table while for switch then"):gmatch("[%a_]+") do OPENER[w] = true end
 local SHORT = {}
@@ -299,9 +306,10 @@ local function parse(path, text)
 		while toks[k + 1] and toks[k + 1].l == toks[i].l do k = k + 1 end
 		return k
 	end
+	local recend = 0 -- where the rec we're in ends
 	local function isdecl(i)
 		local tok = toks[i]
-		return DECL[tok.t] and (tok.c == 1 or tok.t == "macro" and f.byline[tok.l][1] == i)
+		return DECL[tok.t] and (tok.c == 1 or tok.t == "macro" and f.byline[tok.l][1] == i or tok.t == "type" and i < recend)
 	end
 	-- names in the func whose tokens are i to j
 	local function inside(i, j, sig)
@@ -345,15 +353,29 @@ local function parse(path, text)
 			i = e + 1
 		elseif w == "func" then
 			local e, sig = n, sigend(n + 1)
+			-- with a func type's name for its results, the names of its params come next
+			local ty = typeof(t(n))
+			ty = ty and f.syms[ty] and f.syms[ty][1]
+			local named = ty and ty.kind == "type" and ty.params or 0
 			while toks[e + 1] and not (isdecl(e + 1) and t(e + 1) ~= "macro") do e = e + 1 end
 			local s = add("func", n, base(t(n)), join(i, sig), doc)
 			s.from, s.to = inside(i, e, sig)
+			for k = n + 1, math.min(n + named, e) do
+				add("local", k, t(k), "param " .. t(k), "", { from = s.from, to = s.to })
+			end
 			-- go on inside, for macros there
+			i = n + 1
+		elseif w == "rec" then
+			recend = close(n)
 			i = n + 1
 		elseif w == "type" then
 			local s = add("type", n, t(n), "", doc)
 			local e
-			if base(t(n + 1)) == "func" then e = sigend(n + 2)
+			if base(t(n + 1)) == "func" then
+				e = n + 2
+				while t(e) == "open" or t(e):find("^sub=") do e = e + 1 end
+				s.params = sigend(e) - e + 1
+				e = e + s.params - 1
 			else
 				e = n + 2
 				while t(e) == "open" or t(e):find("^sub=") do
@@ -380,7 +402,7 @@ local function parse(path, text)
 			i = e + 1
 		elseif w == "import" then
 			local kind, e = t(n), n + 3
-			if kind == "func" then e = sigend(n + 4)
+			if kind == "func" or kind == "tag" then e = sigend(n + 4)
 			else e = lineend(i) end
 			add(kind, n + 1, base(t(n + 1)), join(i, e), doc, { ty = kind == "global" and typeof(t(n + 1)) or nil })
 			i = e + 1
@@ -413,12 +435,15 @@ local function parse(path, text)
 			-- the names listed are funcs, not the consts made from them
 			for k = n + 2, e - 1 do f.declat[toks[k].l .. ":" .. toks[k].c] = nil end
 			i = e + 1
-		elseif w == "data" or w == "ops" or w == "reserve" or w == "memory" then
-			add(w == "memory" and "memory" or "data", n, t(n), join(i, lineend(i)), doc)
+		elseif w == "data" or w == "ops" or w == "reserve" then
+			add("data", n, t(n), join(i, lineend(i)), doc)
+			i = n + 1
+		elseif w == "memory" or w == "table" or w == "elem" then
+			add(w, n, base(t(n)), join(i, lineend(i)), doc)
 			i = n + 1
 		elseif w == "tag" then
 			local e = sigend(n + 1)
-			add("tag", n, t(n), join(i, e), doc)
+			add("tag", n, base(t(n)), join(i, e), doc)
 			i = e + 1
 		elseif w == "include" then
 			local to = t(n):match('^"(.*)"$')
@@ -514,11 +539,13 @@ local function field(path, tname, name)
 end
 
 local VAR = { global = true }
-local ANY = { { macro = true, const = true }, { global = true }, { func = true }, { data = true }, { tag = true, memory = true }, { type = true } }
+local ANY = { { macro = true, const = true }, { global = true }, { func = true }, { data = true }, { tag = true, memory = true, table = true, elem = true }, { type = true } }
 -- what an op's operand names, by its kind & which operand it is
 local WANT = {
 	T = { "type" }, TF = { "type", "field" }, TT = { "type", "type" }, TN = { "type" }, TD = { "type", "data" }, TS = { "type" },
 	TI = { "type" }, F = { "func" }, TG = { "tag" }, X = { "local" }, G = { "global" }, DL = { "data" }, H = { "type" },
+	DA = { "data" }, DM = { "data" }, TB = { "table" }, TBB = { "table", "table" }, TBT = { "table", "type" }, TBE = { "table", "elem" },
+	E = { "elem" }, TE = { "type", "elem" },
 }
 -- what the token at i should name, if the ones before say. For a field, also the type it's in
 local function wanted(f, i)
@@ -590,6 +617,15 @@ local function resolve(f, l, c)
 	end
 	local pre = s:match("^sub=")
 	if pre then want = "type" end
+	local to = s:match("^mem=()") or s:match("^table=()")
+	if to then
+		want = s:sub(1, to - 2) == "mem" and "memory" or "table"
+		-- mem=to,from
+		for at, name in s:sub(to):gmatch("()([^,]+)") do
+			if to + at - 1 <= off and off <= to + at - 1 + #name then return find(path, name, { [want] = true }), tok end
+		end
+		return {}, tok
+	end
 	pre = pre or s:match("^:=") or s:match("^=")
 	if pre then s, off = s:sub(#pre + 1), off - #pre end
 	if s:find("^[&?]") then s, off, want = s:sub(2), off - 1, "type" end
@@ -685,7 +721,7 @@ REQ["textDocument/definition"] = function(params)
 	return #out > 0 and out or NULL
 end
 
-local DOCKIND = { macro = 12, func = 12, type = 23, global = 13, const = 14, data = 19, tag = 24, memory = 19 }
+local DOCKIND = { macro = 12, func = 12, type = 23, global = 13, const = 14, data = 19, tag = 24, memory = 19, table = 18, elem = 18 }
 REQ["textDocument/documentSymbol"] = function(params)
 	local f = docof(params)
 	local out = list()
@@ -699,7 +735,7 @@ REQ["textDocument/documentSymbol"] = function(params)
 	return out
 end
 
-local COMPKIND = { macro = 15, func = 3, type = 22, global = 6, ["local"] = 6, param = 6, const = 21, data = 18, tag = 23, memory = 9, field = 5, label = 18, op = 14 }
+local COMPKIND = { macro = 15, func = 3, type = 22, global = 6, ["local"] = 6, param = 6, const = 21, data = 18, tag = 23, memory = 9, table = 9, elem = 9, field = 5, label = 18, op = 14 }
 REQ["textDocument/completion"] = function(params)
 	local f, l, c = docof(params)
 	local items, seen = list(), {}

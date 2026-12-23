@@ -50,7 +50,7 @@ type t struct { x:i32 x:i32 }
 = 1: declared twice: a
 func f a:i32 local a:i32 end
 = 1: there can only be one
-memory a 1 memory b 1
+dataspan 0 9 dataspan 0 9
 = 1: dataspan ends before it starts
 dataspan 5 5
 = 2: there's no dataspan to put it in: d
@@ -66,11 +66,19 @@ data a at=4 "1234"
 data b at=7 "1"
 = 1: reserve wants a size, got 0
 reserve r 0
-= 1: an object can't have memory, dataspan, start, header or tag
+= 1: an object can't have memory, table, elem, dataspan, start, header or tag
 object memory m 1
-= 2: in an object it can't have at=: d
+= 1: an object can't have memory, table, elem, dataspan, start, header or tag
+object table t:funcref 1
+= 2: in an object it can't be passive, or have at= or mem=: d
 object
 data d at=1 "a"
+= 2: in an object it can't be passive, or have at= or mem=: d
+object
+data d passive "a"
+= 2: in an object it can't be passive, or have at= or mem=: d
+object
+data d at= 1 end "a"
 = 1: type wants func, struct or array, got i32
 type t i32
 = 1: the super type has to be declared first: s
@@ -91,8 +99,8 @@ func f
 end
 = 1: no type t
 func f a:&t end
-= 1: can't import a tag
-import tag t "a" "b"
+= 1: can't import a data
+import data d "a" "b"
 = 1: a tag has no results: t
 tag t:i32
 = 1: not a byte: 256
@@ -211,8 +219,10 @@ func g f64.const x end
 func g 1e309 end
 = 1: expected name:type, got g
 global g
-= 1: not a type: x
+= 1: no type x
 func f:x end
+= 1: not a type: x
+func f:i32:x end
 = 1: no type nope
 func f block:nope end end
 = 1: declared twice: a
@@ -246,3 +256,115 @@ func f (-8 1 >>u) drop end
 func f 0 i32.load offset=(1 2 -) drop end
 = 1: bad float (1 2 +)
 func f f64.const (1 2 +) drop end
+= 1: declared twice: a
+memory a 1 memory a 1
+= 1: an address is i32 or i64, not f32
+memory m:f32 1
+= 1: an address is i32 or i64, not f32
+table t:f32:funcref 1
+= 1: shared memory needs a max: m
+memory m 1 shared
+= 1: bad unsigned number 0x1_0000_0000
+memory m 0x1_0000_0000
+= 1: bad unsigned number -1
+memory m:i64 -1
+= 1: no memory m
+func f 0 i32.load mem=m drop end
+= 1: no memory t
+table t:funcref 1 func f memory.size mem=t drop end
+= 1: bad unsigned number 0x1_0000_0000
+memory m 1 func f 0 i32.load offset=0x1_0000_0000 drop end
+= 1: expected 2 names, as in a,b, got m
+memory m 1 func f 0 0 0 memory.copy mem=m end
+= 1: an atomic is only aligned to its size, not align=1
+memory m 1 1 shared func f 0 i32.atomic.load align=1 drop end
+= 3: no memory big
+memory m 1
+
+data d mem=big at=0 "a"
+= 1: passive data isn't put in memory, so it can't have at= or mem=: d
+data d passive at=0 "a"
+= 1: passive data isn't put in memory, so it can't have at= or mem=: d
+data d passive at= 0 end "a"
+= 1: passive data isn't put in memory, so it can't have at= or mem=: d
+memory m 1 data d mem=m passive "a"
+= 2: dataspan is for the first memory, so it needs at=: d
+memory m 1 memory n 1 dataspan 0 9
+data d mem=n "a"
+= 3: in the same place as c
+memory m 1 memory n 1
+data a mem=n at=4 "1234" data b at=4 "1"
+data c mem=n at=7 "1"
+= 1: the data isn't in memory: d
+data d passive "a" func f d drop end
+= 1: the data's address isn't known yet: d
+memory m 1 data d at= 1 end "a" func f d drop end
+= 1: expected name:type, got t
+table t 1
+= 1: not a type of ref: i32
+table t:i32 1
+= 1: not a type of ref: v128
+elem e:v128 { }
+= 1: a table of this type needs = to start it: t
+table t:&any 1
+= 1: a table of this type needs = to start it: t
+table t:&func { f } func f end
+= 1: an elem has both table= & at=, or none: e
+table t:funcref 1 elem e:funcref table=t { }
+= 1: an elem has both table= & at=, or none: e
+elem e:funcref at=0 { }
+= 1: no table t
+elem e:funcref table=t at=0 { }
+= 1: no func nope
+elem e:funcref { nope }
+= 1: no table e
+elem e:funcref { } func f table.size e drop end
+= 1: no elem t
+table t:funcref 1 func f elem.drop t end
+= 1: expected {, got f
+elem e:funcref f
+= 1: a rec can only name types in it or in one before it: late
+type late struct { } rec { type a struct { x:?late } }
+= 1: a rec can only name types in it or in one before it: b
+rec { type a struct { x:?b } } rec { type b struct { } }
+= 1: a header's types are in one group, so there can't be a rec
+rec { type a struct { } } func f end header h { f }
+= 1: expected a type in a rec, got func
+rec { func f end }
+= 1: expected {, got type
+rec type a struct { }
+= 1: the source ends too soon
+rec { type a struct { }
+= 1: the super type isn't open: a
+type a func type b func sub=a
+= 1: it isn't a func type: s
+type s struct { } func f:s end
+= 2: no type nope
+type s struct { }
+import func f:nope "a" "b"
+= 1: a tag has no results: t
+type cb func:i32 tag t:cb
+= 1: expected a name for each param of the type, got 1
+type cb func i32 func f:cb 1 drop end
+= 1: expected a name for each param of the type, got a:i32
+type cb func i32 func f:cb a:i32 end
+= 1: no section nope
+custom "a" before=nope "b"
+= 1: expected a string, got a
+custom a "b"
+= 1: bad bits for a NaN: nan:0x0
+func f f64.const nan:0x0 drop end
+= 1: bad bits for a NaN: nan:0x800000
+func f f32.const nan:0x800000 drop end
+= 1: bad float nan:0xg
+func f f32.const nan:0xg drop end
+= 1: bad float 0x1p
+func f f32.const 0x1p drop end
+= 1: too big for a float: 1e39
+func f f32.const 1e39 drop end
+= 1: too big for a float: 3.4028235677973367e38
+func f f32.const 3.4028235677973367e38 drop end
+= 1: too big for a float: 0x1p1024
+func f f64.const 0x1p1024 drop end
+= 1: too big for a float: 0x1.ffffffp127
+func f f32.const 0x1.ffffffp127 drop end

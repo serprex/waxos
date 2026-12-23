@@ -18,6 +18,7 @@ module.exports = grammar({
 
     _declaration: $ => choice(
       $.type_declaration,
+      $.rec_declaration,
       $.func_declaration,
       $.import_declaration,
       $.global_declaration,
@@ -30,6 +31,9 @@ module.exports = grammar({
       $.dataspan_declaration,
       $.tag_declaration,
       $.memory_declaration,
+      $.table_declaration,
+      $.elem_declaration,
+      $.custom_declaration,
       $.export_declaration,
       $.start_declaration,
       $.include_declaration,
@@ -39,17 +43,18 @@ module.exports = grammar({
     ),
 
     type_declaration: $ => seq('type', field('name', $.identifier), choice(
-      seq('func', optional($.results), optional($.signature)),
+      seq('func', optional($.results), optional('open'), optional($.super), optional($.signature)),
       seq('struct', optional('open'), optional($.super), '{', repeat($.field), '}'),
       seq('array', optional('open'), optional($.super), optional('mut'), $.value_type),
     )),
+    rec_declaration: $ => seq('rec', '{', repeat($.type_declaration), '}'),
     super: $ => /sub=[^ \t\r\n#]+/,
     field: $ => seq(optional('mut'), $.param),
 
     // name:type, or block:type in code, which can have more than one, or a func type's name
     param: $ => token(prec(2, seq(NAME, repeat1(seq(':', choice(TYPE, NAME)))))),
-    // what follows the name in name:type..
-    results: $ => repeat1(token.immediate(seq(':', TYPE))),
+    // what follows the name in name:type.., or in func name:type's name
+    results: $ => repeat1(token.immediate(seq(':', choice(TYPE, NAME)))),
     value_type: $ => token(prec(2, TYPE)),
     signature: $ => prec.right(repeat1(prec(1, choice($.param, $.value_type)))),
 
@@ -59,7 +64,9 @@ module.exports = grammar({
     import_declaration: $ => seq('import', choice(
       seq('func', field('name', $.identifier), optional($.results), $.string, $.string, optional($.signature)),
       seq('global', field('name', $.identifier), $.results, $.string, $.string, optional('fixed')),
-      seq('memory', field('name', $.identifier), $.string, $.string, $._value, optional($._value)),
+      seq('memory', field('name', $.identifier), optional($.results), $.string, $.string, $._limits, optional('shared')),
+      seq('table', field('name', $.identifier), $.results, $.string, $.string, $._limits),
+      seq('tag', field('name', $.identifier), optional($.results), $.string, $.string, optional($.signature)),
     )),
 
     global_declaration: $ => seq('global', field('name', $.identifier),
@@ -72,8 +79,14 @@ module.exports = grammar({
     ops_declaration: $ => seq('ops', field('name', $.identifier), repeat($._item)),
     reserve_declaration: $ => seq('reserve', field('name', $.identifier), field('size', $._value)),
     dataspan_declaration: $ => seq('dataspan', $._value, $._value),
-    tag_declaration: $ => seq('tag', field('name', $.identifier), optional($.signature)),
-    memory_declaration: $ => seq('memory', field('name', $.identifier), $._value, optional($._value)),
+    tag_declaration: $ => seq('tag', field('name', $.identifier), optional($.results), optional($.signature)),
+    _limits: $ => seq($._value, optional($._value)),
+    memory_declaration: $ => seq('memory', field('name', $.identifier), optional($.results), $._limits, optional('shared')),
+    table_declaration: $ => seq('table', field('name', $.identifier), field('type', $.results),
+      choice($.block, seq($._limits, optional(seq('=', $.body))))),
+    // table=t & at=0 are words
+    elem_declaration: $ => seq('elem', field('name', $.identifier), field('type', $.results), $.body),
+    custom_declaration: $ => seq('custom', field('name', $.string), repeat($._item)),
     export_declaration: $ => seq('export', field('name', $.identifier), optional($.string)),
     start_declaration: $ => seq('start', field('name', $.identifier)),
     include_declaration: $ => seq('include', field('path', $.string)),
@@ -90,7 +103,7 @@ module.exports = grammar({
 
     string: $ => token(prec(1, /"([^"\\\n]|\\.)*"/)),
     char: $ => token(prec(1, /'([^'\\\n]|\\.)*'/)),
-    number: $ => token(prec(1, /-?(0x[0-9a-fA-F]+|[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?)/)),
+    number: $ => token(prec(1, /-?(0x[0-9a-fA-F_]+(\.[0-9a-fA-F_]*)?([pP][+-]?[0-9]+)?|[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?)/)),
     label: $ => /\$[^ \t\r\n#"()]+/,
     identifier: $ => NAME,
     // anything else: ops with a dot, =x, x.f, offset=4, @param

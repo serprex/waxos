@@ -58,18 +58,27 @@ i RECSZ * i32.load offset=(tab 4 +)     # field 4 of record i
 ### Declarations
 
 ```
-type NAME func:results.. params
+type NAME func:results.. [open] [sub=SUPER] params
 type NAME struct [open] [sub=SUPER] { [mut] field:type .. }
 type NAME array [open] [sub=SUPER] [mut] elemtype
+rec { types.. }
 func NAME:results.. p:type ..  code.. end
+func NAME:FUNCTYPE p ..  code.. end
 import func NAME:results.. "module" "field" params
 import global NAME:type "module" "field" [fixed]
-import memory NAME "module" "field" min [max]
+import memory NAME[:i64] "module" "field" min [max] [shared]
+import table NAME:[i64:]type "module" "field" min [max]
+import tag NAME "module" "field" params
 global NAME:type [fixed] [= code.. end]
 string NAME type "text"
 tag NAME params
-memory NAME min [max]
-data NAME [at=offset] "text" or bytes..
+memory NAME[:i64] min [max] [shared]
+data NAME [mem=MEMORY] [at=offset] "text" or bytes..
+data NAME passive "text" or bytes..
+table NAME:[i64:]type min [max] [= code.. end]
+table NAME:[i64:]type { items.. }
+elem NAME:type [table=TABLE at=offset] { items.. }
+custom "name" [before=section] "text" or bytes..
 ops NAME [at=offset] "text" or bytes..
 dataspan FROM TO
 reserve NAME size
@@ -82,21 +91,40 @@ header NAME { f1 f2 .. }
 A type comes after the name it's for & a `:`. Results are types too: `func f:i32 a:i32` gives an i32, `func f:i32:i64` an i32 & an i64,
 & `func f` nothing. Globals can be set, unless they're `fixed`.
 
+Where a func's results go, imported ones & tags included, can be the name of a func type instead, declared anywhere. A func then
+has just a name for each of its params, before its code: `type cb func:i32 i32`, `func f:cb a a 1 + end`. It's how to pick between types
+that look the same.
+
 `data` is put in memory when the module starts. Without `at=` it goes one after another, in the order it's
 declared, in the memory from FROM up to TO of `dataspan`. `reserve` sets aside size
 bytes there, from a multiple of 8, with nothing put in them. Two of these that overlap are an error, but
 addresses in consts aren't checked.
 
+`at=` with nothing after it takes code up to its `end`, as a global does: `data d at= base 16 + end "text"`. That `d` has no address in code. Nor
+has `passive` data, which waits for `memory.init` or `array.new_data`.
+
+There can be many memories. Imported ones come first, then in the order they're declared. The first is the one meant when nothing says which,
+& the one `dataspan` & `reserve` are for. Data in another needs `at=`. A memory with `:i64` has i64 addresses, & so do its data's names in code.
+`shared` memory needs a max.
+
+A table is made of refs, all null unless there's a `=`, which types like `&T` need. `table t:funcref { f g }` is as large as its items, & has them
+from the start. An item is a func's name, or `=` & code up to `end`. An `elem` is a list of items to put in a table, when the module starts if it has
+`table=` & `at=`, & else with `table.init` or `array.new_elem`. `at=` is as in `data`.
+
+`custom` makes a custom section. They come last, but for the name section, or with `before=` go before one of `type import func table memory tag
+global export start elem code data`, even if the module has no such section.
+
 `ops` is data that also adds instructions, for those `wa` doesn't have: `ops more "=fd100- i8x16.relaxed_swizzle \0"`.
 `=fd100` is the first one's opcode in hex, with its prefix, & those after it count up. Then comes a char for what follows them, `-` being nothing.
-The table at the top of `wa.w0` has the rest. Each word ends in a space, & the last is `\0`.
+The table at the top of `wa.w0` has the rest. For loads & stores it's `0` to `4`, for one aligned to 2 to that. Each word ends in a space, & the last is `\0`.
 
 `object` makes a module for a linker, in place of a program. Its memory is imported from `env`, & `data` & `reserve` are
 globals: `__memory_base`, imported too, + a place in the module's own data. So they can't be used in a `const`, & `data at=`,
-`dataspan`, `memory`, `start`, `tag` & `header` can't be used. Custom section `waxlink` has the size & alignment of each. Only what has an
+`dataspan`, `memory`, `table`, `elem`, `passive`, `start`, `tag` & `header` can't be used. Custom section `waxlink` has the size & alignment of each. Only what has an
 `export` can be seen from outside.
 
-Types that name each other, & those of a module with a `header`, are all in one group. A type in a group is only the same as
+`rec` puts types in a group of their own. Those groups come before all other types, so they can only name types in them, or in a `rec` before.
+Other types that name each other, & those of a module with a `header`, are all in one group. A module with a `header` can't have a `rec`. A type in a group is only the same as
 another module's when their whole groups are. Without a group, func types are the same whenever they look the same, so
 modules can share funcs with no wrapper around them.
 
@@ -108,7 +136,8 @@ Value types are `i32 i64 f32 f64 v128`, `&T` for a ref & `?T` for a nullable ref
 `any eq i31 struct array func extern none noextern nofunc exn`, & the short forms `anyref eqref` etc.
 Fields can also be `i8 i16`. A sub struct starts with its super's fields, its own follow.
 
-Types can refer to each other in any order, & func types with the same signature are the same type. A super type comes before its sub types & is marked `open`.
+Types can refer to each other in any order, & func types with the same signature are the same type,
+unless they're in a `rec`, or have `open` or `sub=`. A super type comes before its sub types & is marked `open`.
 
 A global without `=` starts as 0 or null.
 
@@ -121,7 +150,7 @@ Instructions are written as in the text format, `local.get x`, `struct.get node 
 Ops with no `$label` use numbers for depth. On top of those:
 
 - i32 ops have short names: `+ - * /s /u %s %u & | ^ << >>s >>u == != <s <u >s >u <=s <=u >=s >=u`, & `!` is `i32.eqz`. So `a 1 +` is `a 1 i32.add`
-- `5` `-1` `0x10` `'a'` push an i32, `1.5` `1e22` an f64. `'ab'`, up to 4 bytes, is the number a load of
+- `5` `-1` `0x10` `'a'` push an i32, `1.5` `1e22` `0x1.8p3` an f64. `f64.const` & `f32.const` also take `inf`, `nan` & `nan:0x4`, which has the NaN's bits. `'ab'`, up to 4 bytes, is the number a load of
   those bytes gives: `p i32.load16_u '--' ==`
 - `x` gets local or global x, or calls function x, or pushes the address of reserve x, or of data x.
   A local hides data of the same name, a global or function can't share its name
@@ -142,13 +171,16 @@ Ops with no `$label` use numbers for depth. On top of those:
   A catch's label counts from outside the try_table
 - `ref.cast &T` / `ref.cast ?T`, same for `ref.test`, `br_on_cast $l ?eq &T`
 - `select.t type` is typed select
-- loads & stores take `offset=N` `align=N`. For a table at a fixed address, `i 2 << i32.load offset=(tab)`
-- SIMD ops are all there, except relaxed ones. `v128.const i8x16 ..` takes a number for each lane, shapes being
+- `call_indirect TABLE TYPE`. Ops on tables always name theirs: `table.get t`, `table.copy TO FROM`, `table.init TABLE ELEM`, `elem.drop ELEM`,
+  `array.new_elem TYPE ELEM`
+- `memory.size`, `memory.grow`, `memory.fill` & `memory.init DATA` take `mem=M`, & `memory.copy` takes `mem=TO,FROM`. `data.drop DATA`
+- loads & stores take `offset=N` `align=N` `mem=M`. Atomics can't have another `align=` than their size. For a table at a fixed address, `i 2 << i32.load offset=(tab)`
+- SIMD ops are all there, relaxed ones too. `v128.const i8x16 ..` takes a number for each lane, shapes being
   `i8x16 i16x8 i32x4 i64x2 f32x4 f64x2`. `i8x16.extract_lane_u 3`, `i8x16.shuffle` & 16 lanes,
   `v128.load8_lane offset=N 3`. No shorthand for these: `0 i8x16.splat` is 16 zero bytes
 - `typeidx T` & `datalen D` push an i32 of a type's index & a data segment's length
 - `strlit T "text"` makes an array T (of bytes, or wider) from a data segment holding the text.
   To name the text use a const: `const HI "hi"`, then `strlit bytes HI`
 
-The module gets a name section with function, local, type, global, field & tag names, so engine errors &
+The module gets a name section with the names of all that has one, labels & locals too, so engine errors &
 stack traces read in the source's names.

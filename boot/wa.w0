@@ -6,24 +6,27 @@
 #
 # Each word of the source has one record, so words are compared by their address. A record has 64 bytes:
 #   0 text, 4 length, 8 next with the same hash, 12 the word a const stands for, 16 macro
-#   20 type, 24 func, 28 global, 32 local, 40 tag, 44 data: their number + 1. 36 the func the local is in
-#   48 1 if it has an address, at 52. 56 opcode, 60 kind, a char, see ops below. 61 1 if it's the path of a file read
-#   62 1 if something was declared with this name
+#   20 type, 24 func, 28 global, 32 local, 44 data: their number + 1. 36 the func the local is in
+#   40 the number + 1 of a table, memory, tag or elem, & 63 which: 1 2 4 5
+#   48 1 if it has an address, at 52, or 2 if that's an i64. 56 opcode, 60 kind, a char, see ops below
+#   61 1 if it's the path of a file read, 62 1 if something was declared with this name
 #   strings use 44 for the data they're in as a strlit
 
 # =xxK gives the words after it opcodes from hex xx, & kind K. The kinds are what follows the op:
 #   - nothing, B block type, G tag, L label, b labels, F func, T type, Y catches, V types, X local, g global
-#   M offset= & align=, Z a zero, z 2 zeros, I i32, J i64, Q f32, D f64, W v128, H heap type, P type & field, A 2 types, N type & number
-#   d type & data, C ref type, q label & 2 ref types, j lane, m offset=, align= & lane, U 16 lanes, i n S: typeidx datalen strlit
+#   M offset=, align= & mem=, a the same for an atomic, 0 to 4 the same for what's aligned to 2 to that, m the same & lane
+#   Z mem=, z 2 memories, . a zero, I i32, J i64, Q f32, D f64, W v128, H heap type, P type & field, A 2 types, N type & number
+#   d type & data, C ref type, q label & 2 ref types, j lane, U 16 lanes, i n S: typeidx datalen strlit
+#   x table, y 2 tables, k table & type, u table & elem, v elem, R type & elem, "," data, ";" data & mem=
 #   K a catch, r value types, p packed types, h heap types
 #   s c e E l t w o f O: switch case default end else then while do for local
 # Words that start with == are ops too. w0 has no ops of its own but learns them from here, & lsp.lua reads this too
-dataspan 0x1000 0x1300000
+dataspan 0x1000 0x1500000
 ops d_ops
 	"=45- ! == != <s <u >s >u <=s <=u >=s >=u =6a- + - * /s /u %s %u & | ^ << >>s >>u "
-	"=00- unreachable nop =02B block loop if =05l else =08G throw =0cL br br_if =0eb br_table =0f- return =10F call "
-	"=12F return_call =14T call_ref return_call_ref =1a- drop select =1cV select.t =1fY try_table "
-	"=00K catch catch_ref catch_all catch_all_ref =20X local.get local.set local.tee =23g global.get global.set "
+	"=00- unreachable nop =02B block loop if =05l else =08G throw =0a- throw_ref =0cL br br_if =0eb br_table =0f- return =10F call "
+	"=11k call_indirect =12F return_call =13k return_call_indirect =14T call_ref return_call_ref =1a- drop select =1cV select.t =1fY try_table "
+	"=00K catch catch_ref catch_all catch_all_ref =20X local.get local.set local.tee =23g global.get global.set =25x table.get table.set "
 	"=28M i32.load i64.load f32.load f64.load i32.load8_s i32.load8_u i32.load16_s i32.load16_u "
 	"i64.load8_s i64.load8_u i64.load16_s i64.load16_u i64.load32_s i64.load32_u "
 	"i32.store i64.store f32.store f64.store i32.store8 i32.store16 i64.store8 i64.store16 i64.store32 "
@@ -47,13 +50,15 @@ ops d_ops
 	"i32.extend8_s i32.extend16_s i64.extend8_s i64.extend16_s i64.extend32_s "
 	"=d0H ref.null =d1- ref.is_null =d2F ref.func =d3- ref.eq ref.as_non_null =d5L br_on_null br_on_non_null "
 	"=fb00T struct.new struct.new_default =fb02P struct.get struct.get_s struct.get_u struct.set "
-	"=fb06T array.new array.new_default =fb08N array.new_fixed =fb09d array.new_data "
+	"=fb06T array.new array.new_default =fb08N array.new_fixed =fb09d array.new_data =fb0aR array.new_elem "
 	"=fb0bT array.get array.get_s array.get_u array.set =fb0f- array.len =fb10T array.fill =fb11A array.copy "
-	"=fb12d array.init_data =fb14C ref.test =fb16C ref.cast =fb18q br_on_cast br_on_cast_fail "
+	"=fb12d array.init_data =fb13R array.init_elem =fb14C ref.test =fb16C ref.cast =fb18q br_on_cast br_on_cast_fail "
 	"=fb1a- any.convert_extern extern.convert_any ref.i31 i31.get_s i31.get_u "
 	"=fc00- i32.trunc_sat_f32_s i32.trunc_sat_f32_u i32.trunc_sat_f64_s i32.trunc_sat_f64_u "
 	"i64.trunc_sat_f32_s i64.trunc_sat_f32_u i64.trunc_sat_f64_s i64.trunc_sat_f64_u "
-	"=fc0az memory.copy =fc0bZ memory.fill "
+	"=fc08; memory.init =fc09, data.drop =fc0az memory.copy =fc0bZ memory.fill "
+	"=fc0cu table.init =fc0dv elem.drop =fc0ey table.copy =fc0fx table.grow table.size table.fill "
+	"=fc13- i64.add128 i64.sub128 i64.mul_wide_s i64.mul_wide_u "
 	"=fd00M v128.load v128.load8x8_s v128.load8x8_u v128.load16x4_s v128.load16x4_u v128.load32x2_s v128.load32x2_u "
 	"v128.load8_splat v128.load16_splat v128.load32_splat v128.load64_splat v128.store "
 	"=fd0cW v128.const =fd0dU i8x16.shuffle "
@@ -93,6 +98,30 @@ ops d_ops
 	"f64x2.abs f64x2.neg =fdef- f64x2.sqrt f64x2.add f64x2.sub f64x2.mul f64x2.div f64x2.min f64x2.max f64x2.pmin f64x2.pmax "
 	"i32x4.trunc_sat_f32x4_s i32x4.trunc_sat_f32x4_u f32x4.convert_i32x4_s f32x4.convert_i32x4_u "
 	"i32x4.trunc_sat_f64x2_s_zero i32x4.trunc_sat_f64x2_u_zero f64x2.convert_low_i32x4_s f64x2.convert_low_i32x4_u "
+	"=fd100- i8x16.relaxed_swizzle i32x4.relaxed_trunc_f32x4_s i32x4.relaxed_trunc_f32x4_u "
+	"i32x4.relaxed_trunc_f64x2_s_zero i32x4.relaxed_trunc_f64x2_u_zero "
+	"f32x4.relaxed_madd f32x4.relaxed_nmadd f64x2.relaxed_madd f64x2.relaxed_nmadd "
+	"i8x16.relaxed_laneselect i16x8.relaxed_laneselect i32x4.relaxed_laneselect i64x2.relaxed_laneselect "
+	"f32x4.relaxed_min f32x4.relaxed_max f64x2.relaxed_min f64x2.relaxed_max "
+	"i16x8.relaxed_q15mulr_s i16x8.relaxed_dot_i8x16_i7x16_s i32x4.relaxed_dot_i8x16_i7x16_add_s "
+	"=fe00a memory.atomic.notify memory.atomic.wait32 memory.atomic.wait64 =fe03. atomic.fence "
+	"=fe10a i32.atomic.load i64.atomic.load i32.atomic.load8_u i32.atomic.load16_u "
+	"i64.atomic.load8_u i64.atomic.load16_u i64.atomic.load32_u i32.atomic.store i64.atomic.store "
+	"i32.atomic.store8 i32.atomic.store16 i64.atomic.store8 i64.atomic.store16 i64.atomic.store32 "
+	"i32.atomic.rmw.add i64.atomic.rmw.add i32.atomic.rmw8.add_u i32.atomic.rmw16.add_u "
+	"i64.atomic.rmw8.add_u i64.atomic.rmw16.add_u i64.atomic.rmw32.add_u "
+	"i32.atomic.rmw.sub i64.atomic.rmw.sub i32.atomic.rmw8.sub_u i32.atomic.rmw16.sub_u "
+	"i64.atomic.rmw8.sub_u i64.atomic.rmw16.sub_u i64.atomic.rmw32.sub_u "
+	"i32.atomic.rmw.and i64.atomic.rmw.and i32.atomic.rmw8.and_u i32.atomic.rmw16.and_u "
+	"i64.atomic.rmw8.and_u i64.atomic.rmw16.and_u i64.atomic.rmw32.and_u "
+	"i32.atomic.rmw.or i64.atomic.rmw.or i32.atomic.rmw8.or_u i32.atomic.rmw16.or_u "
+	"i64.atomic.rmw8.or_u i64.atomic.rmw16.or_u i64.atomic.rmw32.or_u "
+	"i32.atomic.rmw.xor i64.atomic.rmw.xor i32.atomic.rmw8.xor_u i32.atomic.rmw16.xor_u "
+	"i64.atomic.rmw8.xor_u i64.atomic.rmw16.xor_u i64.atomic.rmw32.xor_u "
+	"i32.atomic.rmw.xchg i64.atomic.rmw.xchg i32.atomic.rmw8.xchg_u i32.atomic.rmw16.xchg_u "
+	"i64.atomic.rmw8.xchg_u i64.atomic.rmw16.xchg_u i64.atomic.rmw32.xchg_u "
+	"i32.atomic.rmw.cmpxchg i64.atomic.rmw.cmpxchg i32.atomic.rmw8.cmpxchg_u i32.atomic.rmw16.cmpxchg_u "
+	"i64.atomic.rmw8.cmpxchg_u i64.atomic.rmw16.cmpxchg_u i64.atomic.rmw32.cmpxchg_u "
 	"=00i typeidx =00n datalen =00S strlit "
 	"=00s switch =00c case =00e default =00E end =04t then =03w while =04o do =03f for =00O local "
 	"=69h exn array struct i31 eq any extern func none noextern nofunc noexn "
@@ -107,7 +136,7 @@ import func path_open:i32 "wasi_snapshot_preview1" "path_open" dir:i32 dirflags:
 import func args_sizes_get:i32 "wasi_snapshot_preview1" "args_sizes_get" n:i32 size:i32
 import func args_get:i32 "wasi_snapshot_preview1" "args_get" argv:i32 buf:i32
 import func proc_exit "wasi_snapshot_preview1" "proc_exit" code:i32
-memory ram 304
+memory ram 336
 export ram "memory"
 export _start
 # memory. 0 to 64 is scratch. Most tables end where the next one starts, so their order matters
@@ -160,26 +189,44 @@ reserve w_envmem 64
 reserve w_base 64
 reserve w_i32 64
 reserve w_ops 64
-reserve m_recs 0xff540      # the rest
+reserve w_rec 64
+reserve w_table 64
+reserve w_elem 64
+reserve w_custom 64
+reserve w_passive 64
+reserve w_shared 64
+reserve w_i64 64
+reserve w_code 64
+reserve w_funcref 64
+reserve w_nullfunc 64
+reserve m_recs 0xff2c0      # the rest
 reserve m_hash 0x10000
 reserve m_pushed 0xe0000    # words to read before the source
 reserve m_words 0x100000    # the words after macros, 4 bytes each
 reserve m_lines 0x1e0000    # the lines of those in m_pushed & m_words
 reserve m_fields 0x80000    # name, type, mut, line
-reserve m_types 0x1ffe0     # kind, super or -1, open, fields, how many, results, name
-reserve m_funcs 0x20000     # name, type, place of the code, fields of the params
+reserve m_types 0x1ffe0     # kind, super or -1, open, fields, how many, results, name, its rec group, -1 when it's never merged, or 0
+reserve m_funcs 0x20000     # name, type, place of the code, fields of the params or 0 when the type is given by name
 reserve m_globals 0xff00    # name, type, mut, place of the code or text, type of a string, line
 reserve m_impfuncs 0xc000   # module, name there, type, name
 reserve m_impglobals 0x3fe8 # name, type, mut, module, name there
 reserve m_exports 0xfff0    # what, name, line
-reserve m_datas 0xfff0      # address or -1, bytes, length
+reserve m_datas 0x1fff0     # address or -1, bytes, length, memory, place of the code for the address, name, line
 reserve m_places 0x7fd0     # name, address, data or -1, length, line
 reserve m_locals 0x8000     # type, name
 reserve m_blocks 0x7fd0     # open blocks, see openb
 reserve m_cases 0x8000      # a switch's: value, group
+reserve m_labels 0x8000    # the labels of the func being written: which block it is, name
 reserve m_args 0x3ff0       # a macro's, see arg
 reserve m_refs 0x2c00       # 1 for each func ref.func names
-reserve m_tags 0x1000       # name, type
+# A thing is a tag, table or memory, 48 bytes: 0 name, 4 module & 8 name there when it's imported, 12 type,
+#   16 1 if it has a max + 2 when shared + 4 for i64 addresses, 20 line, 24 min, 32 max, both 8 bytes, 40 place of the code to start it with
+reserve m_tags 0x6000
+reserve m_tables 0x6000
+reserve m_mems 0x6000
+reserve m_elems 0x20000     # name or 0, type, table or 0, address, place of the code for that, place of the items, how many, 1 if some have code, line
+reserve m_later 0xfff0      # types given by name: where the number goes, the name, line
+reserve m_customs 0x1000    # name, bytes, length, the section it's before
 reserve m_paths 0x4000      # of the files read
 reserve m_macros 0x40000
 reserve m_made 0x40000      # a macro's output
@@ -188,6 +235,7 @@ reserve m_data 0x100000
 reserve m_func 0x100000     # a func
 reserve m_code 0x100000     # all funcs
 reserve m_names 0x100000    # names of locals, as they go in the name section
+reserve m_labnames 0x100000 # names of labels
 reserve m_out 0x500000
 reserve m_end 8
 # A line is kept as the file's number in the top 12 bits & the line in the rest
@@ -207,6 +255,7 @@ global ma:i32 = m_macros end
 global mo:i32 # end of a macro's output
 global dp:i32 = m_data end
 global ln:i32 = m_names end
+global labn:i32 = m_labnames end
 global o:i32 = m_func end # where the next byte goes
 global nty:i32
 global nf:i32
@@ -219,12 +268,24 @@ global nd:i32
 global np:i32
 global nl:i32
 global ntag:i32
+global ntable:i32
+global nmem:i32
+global nelem:i32
+global ncustom:i32
+global nlater:i32
+global nrec:i32 # rec groups. Their types come first
+global group:i32 # the rec group being read
+global nrecty:i32 # how many types those have
+global recfa:i32 # the end of their fields
+global recend:i32 = -1 end # the types from here on can't be named now
+global apart:i32 # not 0 for a func type that's not merged with one like it, see m_types
+global atnum:i32 # what at= gave: a number, or -1
+global atcode:i32 # & the place of its code, or 0
+global noref:i32 # 1 where ref.func doesn't need its func in an elem
+global nblock:i32 # blocks so far in the func
+global nlabel:i32 # & those with labels
+global nlabfn:i32 # funcs with labels
 global uniq:i32
-global mem:i32
-global memmin:i32
-global memmax:i32 = -1 end
-global memmod:i32 # module & name there of an imported memory
-global memfld:i32
 global res:i32 # the types after name: in the last word split
 global startfn:i32
 global startat:i32
@@ -253,10 +314,14 @@ global swc:i32
 data d_words
 	"{ } fixed = mut open macro include const enum header oneof type func import global string data reserve "
 	"dataspan tag memory export start struct array _types _imports _count _ i32.eq i32.or i32.sub "
-	"i32.lt_u i32.shr_u i32.and \"rt\" object env env.memory __memory_base i32 ops \0"
+	"i32.lt_u i32.shr_u i32.and \"rt\" object env env.memory __memory_base i32 ops "
+	"rec table elem custom passive shared i64 code funcref ?func \0"
 # how each load & store is aligned. The SIMD ones are v128.load to v128.store, then from v128.load8_lane on
 data d_aligns 2 3 2 3 0 0 1 1 0 0 1 1 2 2 2 3 2 3 0 1 0 1 2
 data d_valigns 4 3 3 3 3 3 3 0 1 2 3 4 0 1 2 3 0 1 2 3 2 3
+# the atomics: the first 3, then from i32.atomic.load on, over & over
+data d_aligns3 2 2 3
+data d_aligns7 2 3 0 1 0 1 2
 # how many lanes there are, from i8x16.extract_lane_s on
 data d_lanes 16 16 16 8 8 8 4 4 2 2 4 4 2 2
 data s_at "at="
@@ -268,6 +333,10 @@ data s_nan "nan"
 data s_wa "wa"
 data s_waxlink "waxlink"
 data s_name "name"
+data s_nanbits "nan:0x"
+data s_mem "mem="
+data s_table "table="
+data s_before "before="
 data s_shapes "i8x16i16x8i32x4i64x2f32x4f64x2"
 data s_usage "usage: wa FILE [OUT]\n"
 
@@ -291,7 +360,7 @@ data e_fbig "too big for a float:\0"
 data e_str "expected a string, got\0"
 data e_macro "macro defined twice:\0"
 data e_loop "macros expand forever:\0"
-data e_param "the macro has no parameter\0"
+data e_noparam "the macro has no parameter\0"
 data e_braces "an arg in {} is used inside a word:\0"
 data e_oneof "oneof wants one word for its value, got\0"
 data e_consts "oneof wants constants, got\0"
@@ -304,8 +373,24 @@ data e_nospan "there's no dataspan to put it in:\0"
 data e_spanful "no room in dataspan for\0"
 data e_overlap "in the same place as\0"
 data e_size "reserve wants a size, got\0"
-data e_object "an object can't have memory, dataspan, start, header or tag\0"
-data e_objat "in an object it can't have at=:\0"
+data e_object "an object can't have memory, table, elem, dataspan, start, header or tag\0"
+data e_objat "in an object it can't be passive, or have at= or mem=:\0"
+data e_passive "passive data isn't put in memory, so it can't have at= or mem=:\0"
+data e_spanmem "dataspan is for the first memory, so it needs at=:\0"
+data e_addr "an address is i32 or i64, not\0"
+data e_shared "shared memory needs a max:\0"
+data e_reftype "not a type of ref:\0"
+data e_tinit "a table of this type needs = to start it:\0"
+data e_elemat "an elem has both table= & at=, or none:\0"
+data e_rec "a rec can only name types in it or in one before it:\0"
+data e_hdrrec "a header's types are in one group, so there can't be a rec\0"
+data e_rectype "expected a type in a rec, got\0"
+data e_functype "it isn't a func type:\0"
+data e_param "expected a name for each param of the type, got\0"
+data e_section "no section\0"
+data e_two "expected 2 names, as in a,b, got\0"
+data e_atomic "an atomic is only aligned to its size, not\0"
+data e_nanbits "bad bits for a NaN:\0"
 data e_kind "type wants func, struct or array, got\0"
 data e_sup "the super type has to be declared first:\0"
 data e_supkind "the super type is of another kind:\0"
@@ -323,6 +408,9 @@ data e_noglobal "no global\0"
 data e_nolocal "no local\0"
 data e_notag "no tag\0"
 data e_nodata "no data\0"
+data e_notable "no table\0"
+data e_nomem "no memory\0"
+data e_noelem "no elem\0"
 data e_novar "no local or global\0"
 data e_nofield "no field\0"
 data e_nolabel "no label\0"
@@ -333,6 +421,7 @@ data e_packed "the field is packed, so it needs struct.get_s or _u:\0"
 data e_word "unknown word\0"
 data e_cant "can't read the word\0"
 data e_noaddr "the data isn't in memory:\0"
+data e_codeaddr "the data's address isn't known yet:\0"
 data e_inmem "the data is in memory, use strlit:\0"
 data e_nodo "a while or for has no do\0"
 data e_else "else without an if\0"
@@ -400,6 +489,11 @@ func need:i32 t:i32 a:i32 msg:i32
 	if t msg die end
 	a 1 -
 end
+# the same for a table, memory, tag or elem, kind saying which
+func thing:i32 t:i32 kind:i32 msg:i32
+	t i32.load8_u offset=63 kind != if t msg die end
+	t 40 msg need
+end
 
 # writing
 
@@ -415,11 +509,14 @@ func b x:i32
 	o 1 + =o
 end
 func uleb x:i32
-	while x 128 >=u do
-		x 128 | b
-		x 7 >>u =x
+	x i64.extend_i32_u uleb64
+end
+func uleb64 x:i64
+	while x i64.const 128 i64.ge_u do
+		x i32.wrap_i64 128 | b
+		x i64.const 7 i64.shr_u =x
 	end
-	x b
+	x i32.wrap_i64 b
 end
 func sleb x:i64
 	local c:i32
@@ -439,6 +536,12 @@ end
 func putconst x:i32
 	0x41 b
 	x i64.extend_i32_s sleb
+end
+# the same for an address, an i64.const if big
+func putaddr x:i32 big:i32
+	big ! if x putconst return end
+	0x42 b
+	x i64.extend_i32_u sleb
 end
 func puts a:i32 n:i32
 	n grow
@@ -575,35 +678,42 @@ func digits:i32 a:i32 e:i32 u:i32
 	while a e <u a i32.load8_u isdigit a i32.load8_u '_' == u & | & do a 1 + =a end
 	a
 end
+# past the hex digits & _ from a to e
+func hexdigits:i32 a:i32 e:i32
+	while a e <u a i32.load8_u ishex a i32.load8_u '_' == | & do a 1 + =a end
+	a
+end
 # 1 if there's a + or - at a
 func signed:i32 a:i32
 	a i32.load8_u '-' == a i32.load8_u '+' == |
 end
+# 1 if there's a 0x at a
+func ishexnum:i32 a:i32
+	a i32.load8_u '0' == a i32.load8_u offset=1 32 | 'x' == &
+end
 # 1 for an int, 'c' or ( ), 2 for a float, else 0
 func number:i32 t:i32
 	local a:i32 e:i32 x:i32 c:i32
+	'e' =x
 	t i32.load :=a t i32.load offset=4 + =e
 	a i32.load8_u :=c 39 == c '(' == | if 1 return end
 	a signed a + =a
 	a e >=u if 0 return end
 	a i32.load8_u isdigit ! if 0 return end
-	a e 1 digits =x
-	x e >=u if 1 return end
-	a i32.load8_u '0' == a i32.load8_u offset=1 32 | 'x' == &
+	a e 1 digits e >=u if 1 return end
+	a ishexnum
 	if
+		'p' =x
 		a 2 + :=a e >=u if 0 return end
-		while a e <u do
-			a i32.load8_u :=c ishex c '_' == | ! if 0 return end
-			a 1 + =a
-		end
-		1 return
-	end
-	a e 0 digits =a
+		a i32.load8_u '.' == if 0 return end
+		a e hexdigits :=a e >=u if 1 return end
+	else a e 0 digits =a end
 	a i32.load8_u '.' ==
 	if
-		a 1 + e 0 digits :=a e == if 2 return end
+		a 1 + =a
+		x 'p' == if:i32 a e hexdigits else a e 0 digits end :=a e == if 2 return end
 	end
-	a i32.load8_u 32 | 'e' != if 0 return end
+	a i32.load8_u 32 | x != if 0 return end
 	a 1 + =a
 	a e <u a signed & a + =a
 	a e >=u if 0 return end
@@ -764,10 +874,17 @@ func ival:i32 t:i32
 end
 # an int from 0 to 2 to the 32
 func nat:i32 t:i32
-	local x:i64
+	t 0 natural i32.wrap_i64
+end
+# the same, or if big up to 2 to the 64
+func natural:i64 t:i32 big:i32
+	local x:i64 c:i32
 	t val :=x i64.const 32 i64.shr_u i64.eqz !
-	if t e_nat die end
-	x i32.wrap_i64
+	if
+		t first =c
+		big ! c '-' == | c '(' == x i64.const 0 i64.lt_s & | if t e_nat die end
+	end
+	x
 end
 
 # A large number is n words of 4 bytes at m_big, the lowest first
@@ -795,9 +912,74 @@ func bigdiv:i32 n:i32
 	end
 	y i32.wrap_i64
 end
-# the bits of the f64 nearest to the decimal number from a to e, halfway going to the even one
-func decimal:i64 t:i32 a:i32 e:i32
-	local c:i32 dot:i32 x:i32 y:i32 neg:i32 n:i32 i:i32 low:i32 two:i32 s:i32 m:i64 r:i64 q:i64
+# the number after an e or p, from a to e, 0 when that's nothing
+func exponent:i32 a:i32 e:i32
+	local neg:i32 y:i32
+	a e >=u if 0 return end
+	a i32.load8_u '-' == =neg
+	a signed a + =a
+	while a e <u do
+		y 100000 <u if y 10 * a i32.load8_u 15 & + =y end
+		a 1 + =a
+	end
+	0 y - y neg select
+end
+# the bits of infinity, as a float of n bytes
+func infinity:i64 n:i32
+	i64.const 0xff i64.const 23 i64.shl i64.const 0x7ff i64.const 52 i64.shl n 4 == select
+end
+# the bits of the float 1.x times 2 to two, m being the 1.x, from its top bit down, & low not 0 if there's more.
+# Halfway goes to the even one. n is the float's size
+func pack:i64 t:i32 m:i64 low:i32 two:i32 n:i32
+	local s:i32 min:i32 r:i64 q:i64
+	10 =s
+	-1022 =min
+	n 4 == if 39 =s -126 =min end
+	two 1 min - >s if t e_fbig die end
+	m i64.const 1 i64.shr_u m i64.const 1 i64.and i64.or low 0 != i64.extend_i32_u i64.or =m
+	# keep 53 or 24 bits, or less for those under the least exponent
+	two min <s if s min + two - =s end
+	s 63 >s if i64.const 0 return end
+	m s i64.extend_i32_u i64.shr_u =q
+	m q s i64.extend_i32_u i64.shl i64.sub =r
+	i64.const 1 s 1 - i64.extend_i32_u i64.shl =m # half
+	r m i64.gt_u
+	r m i64.eq q i32.wrap_i64 1 & & |
+	i64.extend_i32_u q i64.add =q
+	two min >=s
+	if two min - i64.extend_i32_u 23 52 n 4 == select i64.extend_i32_u i64.shl q i64.add =q end
+	# rounding can take it past the largest
+	q n infinity i64.ge_u if t e_fbig die end
+	q
+end
+# the bits of the hex number from a to e, such as 0x1.8p3, as a float of n bytes
+func hexfloat:i64 t:i32 a:i32 e:i32 n:i32
+	local c:i32 dot:i32 low:i32 two:i32 m:i64
+	a 2 + =a
+	block $done
+		while $l a e <u do
+			a i32.load8_u =c
+			a 1 + =a
+			c '_' == br_if $l
+			c '.' == if 1 =dot br $l end
+			c 32 | 'p' == br_if $done
+			m i64.const 60 i64.shr_u i64.eqz
+			if
+				m i64.const 4 i64.shl c hex i64.extend_i32_u i64.or =m
+				dot 2 << two + =two
+			else
+				c hex low | =low
+				dot 1 - 2 << two + =two
+			end
+		end
+	end
+	m i64.eqz if i64.const 0 return end
+	m i64.clz i32.wrap_i64 =c
+	t m c i64.extend_i32_u i64.shl low 63 c - two - a e exponent + n pack
+end
+# the bits of the float of size bytes nearest to the decimal number from a to e, halfway going to the even one
+func decimal:i64 t:i32 a:i32 e:i32 size:i32
+	local c:i32 dot:i32 x:i32 n:i32 i:i32 low:i32 two:i32 s:i32 m:i64 r:i64
 	e a - 1000 >u if t e_fbig die end
 	block $done
 		while $l a e <u do
@@ -810,16 +992,7 @@ func decimal:i64 t:i32 a:i32 e:i32
 			x dot - =x
 		end
 	end
-	a e <u
-	if # the exponent
-		a i32.load8_u '-' == =neg
-		a signed a + =a
-		while a e <u do
-			y 100000 <u if y 10 * a i32.load8_u 15 & + =y end
-			a 1 + =a
-		end
-		x 0 y - y neg select + =x
-	end
+	x a e exponent + =x
 	n ! x -1500 <s | if i64.const 0 return end
 	x 400 >s if t e_fbig die end
 	while x 0 >s do
@@ -846,32 +1019,32 @@ func decimal:i64 t:i32 a:i32 e:i32
 	r i32.wrap_i64 low | =low
 	0 =i
 	for i n 3 - do i 2 << i32.load offset=(m_big) low | =low end
-	two n 5 << + s - 1 - =two # it's 1.x times 2 to this
-	two 1023 >s if t e_fbig die end
-	m i64.const 1 i64.shr_u m i64.const 1 i64.and i64.or low 0 != i64.extend_i32_u i64.or =m
-	# keep 53 bits, or less for those under the least exponent
-	10 =s
-	two -1022 <s if -1012 two - =s end
-	s 63 >s if i64.const 0 return end
-	m s i64.extend_i32_u i64.shr_u =q
-	m q s i64.extend_i32_u i64.shl i64.sub =r
-	i64.const 1 s 1 - i64.extend_i32_u i64.shl =m # half
-	r m i64.gt_u
-	r m i64.eq q i32.wrap_i64 1 & & |
-	i64.extend_i32_u q i64.add =q
-	two -1022 >=s
-	if two 1022 + i64.extend_i32_u i64.const 52 i64.shl q i64.add =q end
-	q
+	t m low two n 5 << + s - 1 - size pack
 end
 # writes number t as an f32 or f64, n being its size
 func putfloat t:i32 n:i32
-	local a:i32 e:i32 x:i64 k:i32
+	local a:i32 e:i32 x:i64 k:i32 w:i32 y:i64
 	t i32.load :=a t i32.load offset=4 + =e
 	a signed a + =a
+	e a - 6 >u if a s_nanbits 6 same =w end
+	w
+	if
+		a 4 + e a - 4 - intern :=w number 1 != if t e_float die end
+		w val =x
+		i64.const 1 23 52 n 4 == select i64.extend_i32_u i64.shl =y
+		x i64.eqz x y i64.ge_u | if t e_nanbits die end
+		x n infinity i64.or =x
+		1 =k
+	end
+	t number 2 == a ishexnum &
+	if
+		t a e n hexfloat =x
+		1 =k
+	end
 	e a - 3 ==
 	if
-		a s_inf 3 same if i64.const 0x7ff i64.const 52 i64.shl =x 1 =k end
-		a s_nan 3 same if i64.const 0xfff i64.const 51 i64.shl =x 1 =k end
+		a s_inf 3 same if n infinity =x 1 =k end
+		a s_nan 3 same if n infinity i64.const 1 22 51 n 4 == select i64.extend_i32_u i64.shl i64.or =x 1 =k end
 	end
 	k !
 	if
@@ -880,17 +1053,16 @@ func putfloat t:i32 n:i32
 		if
 			t val =x
 			t first '-' == if i64.const 0 x i64.sub =x end
-			x f64.convert_i64_u i64.reinterpret_f64 =x
+			n 4 == if x f32.convert_i64_u i32.reinterpret_f32 i64.extend_i32_u =x
+			else x f64.convert_i64_u i64.reinterpret_f64 =x end
 		else
-			t a e decimal =x
+			t a e n decimal =x
 		end
 	end
 	t first '-' ==
-	if x i64.const 1 i64.const 63 i64.shl i64.or =x end
+	if x i64.const 1 n 3 << 1 - i64.extend_i32_u i64.shl i64.or =x end
 	n grow
-	n 4 ==
-	if o x f64.reinterpret_i64 f32.demote_f64 f32.store
-	else o x i64.store end
+	n 8 == if o x i64.store else o x i64.store32 end
 	o n + =o
 end
 
@@ -1166,7 +1338,7 @@ func subst:i32 t:i32
 		else c isalpha then
 			a 1 + :=a =q
 			while a e <u a i32.load8_u :=c isalpha c isdigit | & do a 1 + =a end
-			q a q - intern :=c arg :=q ! if c e_param die end
+			q a q - intern :=c arg :=q ! if c e_noparam die end
 			q i32.load offset=8 if c e_braces die end
 			q i32.load offset=4 sayw
 		else
@@ -1389,6 +1561,7 @@ end
 func heap t:i32
 	t kind 'h' ==
 	if t i32.load offset=56 b return end
+	t tyidx recend >=u if t e_rec die end
 	t tyidx i64.extend_i32_u sleb
 end
 # writes a value or packed type
@@ -1458,7 +1631,7 @@ func field name:i32 t:i32 mut:i32
 	fa 16 + =fa
 end
 func tyaddr:i32 k:i32
-	k 28 * m_types +
+	k 5 << m_types +
 end
 func newtype:i32 kind:i32 f:i32 n:i32 nr:i32
 	local a:i32
@@ -1481,11 +1654,13 @@ func sametypes:i32 a:i32 f:i32 n:i32
 	end
 	1
 end
-# the func type with n params & nr results from field f on. Equal ones are the same type
+# the func type with n params & nr results from field f on. Equal ones are the same type, but for those kept apart
 func functype:i32 f:i32 n:i32 nr:i32
 	local k:i32 a:i32
+	apart if w_func f n nr newtype return end
 	for k nty do
 		k tyaddr :=a i32.load w_func ==
+		a i32.load offset=28 ! &
 		a i32.load offset=16 n == &
 		a i32.load offset=20 nr == &
 		if a i32.load offset=12 f n nr + sametypes if k return end end
@@ -1521,23 +1696,55 @@ func sig:i32
 	end
 	f n results functype
 end
+# 1 if res is a func type's name
+func byname:i32
+	res ! if 0 return end
+	res isvt res ':' has | !
+end
+# puts the type of a func with results res & the params that follow at a. If res is the name of a func type, that's
+# done when all types are known, & this gives 1
+func sigat:i32 a:i32
+	local e:i32
+	byname
+	if
+		nlater 12 * m_later + :=e m_customs room
+		nlater 1 + =nlater
+		e a i32.store
+		e res i32.store offset=4
+		e at i32.store offset=8
+		1 return
+	end
+	a sig i32.store
+	0
+end
+func latertypes
+	local i:i32 a:i32 t:i32 k:i32
+	for i nlater do
+		i 12 * m_later + =a
+		a i32.load offset=8 =at
+		a i32.load offset=4 :=t tyidx =k
+		k tyaddr i32.load w_func != if t e_functype die end
+		a i32.load k i32.store
+	end
+	0 =i
+	for i ntag do
+		i 48 * m_tags + =a
+		a i32.load offset=20 =at
+		a i32.load offset=12 tyaddr i32.load offset=20 if a i32.load e_tag die end
+	end
+end
 
 # declarations
 
-# type NAME func:results.. params
+# type NAME func:results.. [open] [sub=SUPER] params
 # type NAME struct [open] [sub=SUPER] { [mut] name:type .. }
 # type NAME array [open] [sub=SUPER] [mut] type
 func decltype
-	local name:i32 kind:i32 open_:i32 sup:i32 f:i32 n:i32 t:i32 c:i32 mut_:i32 a:i32
+	local name:i32 kind:i32 open_:i32 sup:i32 f:i32 n:i32 t:i32 c:i32 mut_:i32 a:i32 ret:i32
 	tk :=name i32.load offset=20 if name e_twice die end
-	tk split :=kind w_func ==
-	if
-		sig =t
-		name t 1 + i32.store offset=20
-		t tyaddr :=t i32.load offset=24 ! if t name i32.store offset=24 end
-		return
-	end
-	kind w_struct != kind w_array != & res | if kind e_kind die end
+	tk split =kind
+	res =ret
+	kind w_struct != kind w_array != & ret | kind w_func != & if kind e_kind die end
 	-1 =sup
 	loop $l
 		w_isopen take if 1 =open_ br $l end
@@ -1549,6 +1756,22 @@ func decltype
 			a i32.load offset=8 ! if t e_supopen die end
 			br $l
 		end
+	end
+	kind w_func ==
+	if
+		ret =res
+		group -1 0 sup -1 != open_ | select group select =apart
+		sig =t
+		name t 1 + i32.store offset=20
+		t tyaddr :=t i32.load offset=24 ! if t name i32.store offset=24 end
+		apart
+		if
+			t sup i32.store offset=4
+			t open_ i32.store offset=8
+			t apart i32.store offset=28
+		end
+		0 =apart
+		return
 	end
 	fa =f
 	kind w_array ==
@@ -1585,6 +1808,39 @@ func decltype
 	t tyaddr :=t sup i32.store offset=4
 	t open_ i32.store offset=8
 	t name i32.store offset=24
+	t group i32.store offset=28
+end
+# rec { types.. }. These are read before all else, as they come before the other types
+func recs
+	local from:i32
+	p =from
+	while p nt <u do
+		p i32.load w_rec == p i32.load offset=4 w_open == & p 4 - i32.load w_header != &
+		if
+			p 8 + =p
+			nrec 1 + =nrec
+			nrec =group
+			while w_close take ! do
+				w_type take ! if tk e_rectype die end
+				decltype
+			end
+			0 =group
+		else
+			p 4 + =p
+		end
+	end
+	from =p
+	nty =nrecty
+	fa =recfa
+end
+func skiprec
+	local t:i32 n:i32
+	tk :=t w_open != if t e_brace die end
+	1 =n
+	while n do
+		tk =t
+		n t w_open == + t w_close == - =n
+	end
 end
 func skipbody
 	m_func =o
@@ -1593,26 +1849,168 @@ func skipbody
 	body
 	0 =skips
 end
-# func NAME:results.. params code.. end
+# func NAME:results.. params code.. end, or func NAME:TYPE names.. code.. end
 func declfunc
 	local a:i32
 	nf 4 << m_funcs + :=a m_globals room
 	nf 1 + =nf
 	a newtyped i32.store
 	a fa i32.store offset=12
-	a sig i32.store offset=4
+	a 4 + sigat if a 0 i32.store offset=12 end
 	a p i32.store offset=8
 	skipbody
 end
-# memory's min & max
-func limits
-	mem if 0 e_one die end
-	tk nat =memmin
-	peek number 1 == if tk nat =memmax end
+# a new tag, table or memory in the table a of those, which has n & ends at limit. m & f are 0, or where it's from
+func newthing:i32 a:i32 n:i32 limit:i32 name:i32 m:i32 f:i32
+	a n 48 * + :=a limit room
+	a name i32.store
+	a m i32.store offset=4
+	a f i32.store offset=8
+	a at i32.store offset=20
+	a
+end
+# what a type of an address adds to the limits' flags
+func addrtype:i32 t:i32
+	t w_i64 == if 4 return end
+	t 0 != t w_i32 != & if t e_addr die end
+	0
+end
+# reads the min & max of table or memory e
+func limits e:i32
+	local flags:i32
+	e i32.load offset=16 =flags
+	e tk flags 4 & natural i64.store offset=24
+	peek number 1 ==
+	if
+		e tk flags 4 & natural i64.store offset=32
+		e flags 1 | i32.store offset=16
+	end
+end
+# [import] memory NAME[:i64] ["mod" "field"] min [max] [shared]
+func declmemory name:i32 m:i32 f:i32
+	local e:i32
+	m_mems nmem m_elems name m f newthing =e
+	nmem 1 + =nmem
+	e res addrtype i32.store offset=16
+	e limits
+	w_shared take
+	if
+		e i32.load offset=16 1 & ! if name e_shared die end
+		e e i32.load offset=16 2 | i32.store offset=16
+	end
+end
+func isref:i32 t:i32
+	t isvt
+	t kind 'r' != t i32.load offset=56 0x7b <u | &
+end
+# table NAME:[i64:]type min [max] [= code.. end]
+# table NAME:[i64:]type { items.. }
+# import table NAME:[i64:]type "mod" "field" min [max]
+func decltable name:i32 m:i32 f:i32
+	local e:i32 t:i32 c:i32 n:i32
+	m_tables ntable m_mems name m f newthing =e
+	ntable 1 + =ntable
+	res :=t ! if name e_field die end
+	t ':' find :=c t i32.load offset=4 <u
+	if
+		e t i32.load c intern addrtype i32.store offset=16
+		t c 1 + rest =t
+	end
+	t isref ! if t e_reftype die end
+	e t i32.store offset=12
+	m ! peek w_open == &
+	if
+		0 t newelem =c
+		c name i32.store offset=8
+		c items
+		e e i32.load offset=16 1 | i32.store offset=16
+		e c i64.load32_u offset=24 i64.store offset=24
+		e c i64.load32_u offset=24 i64.store offset=32
+	else
+		e limits
+		m ! if w_eq take if e p i32.store offset=40 skipbody end end
+	end
+	t first '&' == m ! & e i32.load offset=40 ! & if name e_tinit die end
+end
+func newelem:i32 name:i32 t:i32
+	local e:i32
+	nelem 36 * m_elems + :=e m_later room
+	nelem 1 + =nelem
+	e name i32.store
+	e t i32.store offset=4
+	e at i32.store offset=32
+	e
+end
+# the { } of elem e: names of funcs, or = code.. end
+func items e:i32
+	local t:i32 n:i32
+	tk :=t w_open != if t e_brace die end
+	e p i32.store offset=20
+	while tk :=t w_close != do
+		t w_eq == if e 1 i32.store offset=28 skipbody end
+		n 1 + =n
+	end
+	e n i32.store offset=24
+end
+# at=N or at= code.. end
+func takeat
+	local t:i32
+	-1 =atnum
+	0 =atcode
+	tk 3 rest :=t i32.load offset=4 if t nat =atnum return end
+	p =atcode
+	skipbody
+end
+# elem NAME:type [table=T at=offset] { items.. }
+func declelem
+	local name:i32 e:i32 has_:i32
+	newtyped =name
+	name typed
+	res isref ! if res e_reftype die end
+	name res newelem =e
+	name nelem i32.store offset=40
+	name 5 i32.store8 offset=63
+	loop $l
+		peek s_table 6 starts if e tk 6 rest i32.store offset=8 br $l end
+		peek s_at 3 starts if takeat 1 =has_ br $l end
+	end
+	e i32.load offset=8 0 != has_ != if name e_elemat die end
+	e atnum i32.store offset=12
+	e atcode i32.store offset=16
+	e items
+end
+func sectid:i32 t:i32
+	t w_type == if 1 return end
+	t w_import == if 2 return end
+	t w_func == if 3 return end
+	t w_table == if 4 return end
+	t w_memory == if 5 return end
+	t w_tag == if 13 return end
+	t w_global == if 6 return end
+	t w_export == if 7 return end
+	t w_start == if 8 return end
+	t w_elem == if 9 return end
+	t w_code == if 10 return end
+	t w_data == if 11 return end
+	t e_section die
+	0
+end
+# custom "name" [before=section] items..
+func declcustom
+	local name:i32 id:i32 a:i32 e:i32
+	quoted =name
+	peek s_before 7 starts if tk 7 rest sectid =id end
+	bytesof =a
+	ncustom 4 << m_customs + :=e m_paths room
+	ncustom 1 + =ncustom
+	e name i32.store
+	e a i32.store offset=4
+	e dp a - i32.store offset=8
+	e id i32.store offset=12
 end
 # import func NAME:results.. "mod" "field" params
 # import global NAME:type "mod" "field" [fixed]
-# import memory NAME "mod" "field" min [max]
+# import tag NAME "mod" "field" params
 func declimport
 	local a:i32 kind:i32 name:i32 m:i32 f:i32
 	tk =kind
@@ -1626,16 +2024,14 @@ func declimport
 		name ni i32.store offset=24
 		a m i32.store
 		a f i32.store offset=4
-		a sig i32.store offset=8
+		a 8 + sigat drop
 		a name i32.store offset=12
 	else kind w_global == then
 		name typed
 		name res w_fixed take ! m f importglobal
-	else kind w_memory == then
-		limits
-		name =mem
-		m =memmod
-		f =memfld
+	else kind w_memory == then name m f declmemory
+	else kind w_table == then name m f decltable
+	else kind w_tag == then name m f decltag
 	else kind e_import die end
 end
 func importglobal name:i32 t:i32 mut_:i32 m:i32 f:i32
@@ -1681,10 +2077,13 @@ func declstring
 	a s said i32.store offset=4
 	a quoted i32.store offset=12
 end
+func dataaddr:i32 i:i32
+	i 28 * m_datas +
+end
 # new data with bytes from a to dp. Gives its index
 func newdata:i32 a:i32
 	local s:i32
-	nd 12 * m_datas + :=s m_places room
+	nd dataaddr :=s m_places room
 	s -1 i32.store
 	s a i32.store offset=4
 	s dp a - i32.store offset=8
@@ -1702,13 +2101,9 @@ func addplace name:i32 x:i32 i:i32 n:i32
 	a at i32.store offset=16
 	np 1 + =np
 end
-# data NAME [at=offset] items.., items being strings or bytes. Gives where those are here
-func decldata:i32
-	local name:i32 x:i32 a:i32 t:i32 i:i32 l:i32
-	newname =name
-	at =l
-	-1 =x
-	peek s_at 3 starts if tk 3 rest nat =x end
+# strings or bytes, up to something else. Gives where they are here
+func bytesof:i32
+	local a:i32 t:i32 i:i32
 	dp :=a =o
 	loop $l
 		peek :=t first '"' ==
@@ -1723,10 +2118,30 @@ func decldata:i32
 		end
 	end
 	o =dp
-	a newdata =i
+	a
+end
+# data NAME [passive] [mem=M] [at=offset] items.. Gives where those are here
+func decldata:i32
+	local name:i32 a:i32 i:i32 l:i32 pas:i32 m:i32 d_:i32
+	newname =name
+	at =l
+	-1 =atnum
+	0 =atcode
+	loop $l
+		w_passive take if 1 =pas br $l end
+		peek s_mem 4 starts if tk 4 rest =m br $l end
+		peek s_at 3 starts if takeat br $l end
+	end
+	pas atcode atnum -1 != | m | 0 != & if name e_passive die end
+	bytesof :=a newdata :=i dataaddr =d_
 	name i 1 + i32.store offset=44
 	l =at
-	name x i dp a - addplace
+	d_ m i32.store offset=12
+	d_ atcode i32.store offset=16
+	d_ name i32.store offset=20
+	d_ l i32.store offset=24
+	atcode if d_ 0 i32.store end
+	pas atcode | ! if name atnum i dp a - addplace end
 	a
 end
 # reserve NAME bytes: room in dataspan with no data in it
@@ -1748,6 +2163,7 @@ end
 func headerdata name:i32
 	name i32.load offset=44 if name e_twice die end
 	name dp newdata 1 + i32.store offset=44
+	nd 1 - dataaddr name i32.store offset=20
 end
 func declheader
 	local name:i32 t:i32
@@ -1761,18 +2177,15 @@ func declheader
 		t t newexport
 	end
 end
-func decltag
-	local a:i32 t:i32
-	newtyped =t
-	ntag 3 << m_tags + :=a m_paths room
+func decltag name:i32 m:i32 f:i32
+	local a:i32
+	m_tags ntag m_tables name m f newthing =a
 	ntag 1 + =ntag
-	t ntag i32.store offset=40
-	a t i32.store
-	a sig :=t i32.store offset=4
-	t tyaddr i32.load offset=20 if a i32.load e_tag die end
+	a 12 + sigat drop
 end
 func declare
 	local t:i32
+	recs
 	while p nt <u do
 		tk =t
 		t w_type == if decltype
@@ -1787,8 +2200,12 @@ func declare
 			spanto if 0 e_one die end
 			tk nat =span
 			tk nat =spanto spanto span <=u if 0 e_span die end
-		else t w_tag == then decltag
-		else t w_memory == then tk limits =mem
+		else t w_tag == then newtyped 0 0 decltag
+		else t w_memory == then newtyped 0 0 declmemory
+		else t w_table == then newtyped 0 0 decltable
+		else t w_elem == then declelem
+		else t w_rec == then skiprec
+		else t w_custom == then declcustom
 		else t w_export == then
 			tk :=t
 			peek first '"' == if:i32 tk else t end
@@ -1802,23 +2219,44 @@ func declare
 		else t e_decl die end
 	end
 	object if objectdecls end
+	latertypes
 	number_
 	object ! if place end
 end
 # In an object, what links it picks the addresses. So data & reserves are globals there, each __memory_base &
 # a place from there, & waxlink says how large they are
 func objectdecls
-	mem spanto | startfn | hdr | ntag | if 0 e_object die end
-	w_envmem =mem
-	w_env =memmod
-	w_memory =memfld
+	nmem ntable | nelem | spanto | startfn | hdr | ntag | if 0 e_object die end
+	m_mems 0 m_elems w_envmem w_env w_memory newthing drop
+	1 =nmem
 	np ! if return end
 	w_base w_i32 0 w_env w_base importglobal
 	np =nog
 end
-# gives funcs & globals their numbers. Imports come first, then an object's data
+# gives the n things of a kind in table a their numbers, & puts those that are imported first
+func numberthings a:i32 n:i32 kind:i32
+	local i:i32 k:i32 e:i32 pass:i32 name:i32
+	m_out a n 48 * memory.copy
+	for pass 2 do
+		0 =i
+		for i n do
+			i 48 * m_out + :=e i32.load offset=4 0 != pass !=
+			if
+				a e 48 memory.copy
+				a 48 + =a
+				k 1 + =k
+				e i32.load :=name k i32.store offset=40
+				name kind i32.store8 offset=63
+			end
+		end
+	end
+end
+# gives funcs, globals & such their numbers. Imports come first, then an object's data
 func number_
 	local i:i32 n:i32
+	m_tables ntable 1 numberthings
+	m_mems nmem 2 numberthings
+	m_tags ntag 4 numberthings
 	for i nf do
 		i 4 << i32.load offset=(m_funcs)
 		i ni + 1 + i32.store offset=24
@@ -1850,21 +2288,51 @@ func objectplace
 		a i32.load offset=12 =n
 		a i32.load offset=8 -1 ==
 		if x 7 + -8 & =x
-		else a i32.load offset=8 12 * x i32.store offset=(m_datas) end
+		else a i32.load offset=8 dataaddr x i32.store end
 		a x i32.store offset=4
 		x n + n ! + =x
 	end
+	0 =i
+	for i nd do
+		i dataaddr =a
+		a i32.load offset=24 =at
+		a i32.load offset=20 0 !=
+		a i32.load -1 == a i32.load offset=12 | a i32.load offset=16 | 0 != &
+		if a i32.load offset=20 e_objat die end
+	end
+end
+# a memory's number, 0 for no name
+func memnum:i32 t:i32
+	t ! if 0 return end
+	t 2 e_nomem thing
+end
+# 4 if table or memory i in the table a of those has i64 addresses
+func bigaddr:i32 a:i32 i:i32
+	a i 48 * + i32.load offset=16 4 &
+end
+# the memory that place a is in
+func placemem:i32 a:i32
+	a i32.load offset=8 -1 == if 0 return end
+	a i32.load offset=8 dataaddr i32.load offset=12
 end
 # gives data & reserves their addresses, one after another from dataspan's start for those with no at=
 func place
-	local i:i32 a:i32 x:i32 n:i32 e:i32 t:i32
+	local i:i32 a:i32 x:i32 n:i32 e:i32 t:i32 m:i32
+	for i nd do
+		i dataaddr =a
+		a i32.load offset=24 =at
+		a a i32.load offset=12 memnum i32.store offset=12
+	end
+	0 =i
 	span =x
 	for i np do
 		i 20 * m_places + =a
 		a i32.load offset=16 =at
 		a i32.load =t
+		a placemem =m
 		a i32.load offset=4 -1 ==
 		if
+			m if t e_spanmem die end
 			spanto ! if t e_nospan die end
 			a i32.load offset=8 -1 ==
 			if x 7 + -8 & =x end
@@ -1872,11 +2340,11 @@ func place
 			a i32.load offset=12 :=n spanto >u x n + spanto >u | if t e_spanful die end
 			x n + =x
 		end
-		t 1 i32.store offset=48
+		t m_mems m bigaddr 2 >>u 1 + i32.store offset=48
 		t a i32.load offset=4 i32.store offset=52
 		a i32.load offset=8 :=n -1 !=
 		if
-			n 12 * a i32.load offset=4 i32.store offset=(m_datas)
+			n dataaddr a i32.load offset=4 i32.store
 		end
 		# is it in the same place as one before it
 		a i32.load offset=4 :=n a i32.load offset=12 + =e
@@ -1884,6 +2352,7 @@ func place
 		while t a <u do
 			n t i32.load offset=4 t i32.load offset=12 + <u
 			t i32.load offset=4 e <u &
+			t placemem m == &
 			if a i32.load e_overlap die end
 			t 20 + =t
 		end
@@ -1895,6 +2364,15 @@ end
 # f for before its do, o the if in it, y the block in that for a label, i if, & 0 for others
 
 func openb label:i32 kind:i32
+	local a:i32
+	enc label 0 != &
+	if
+		nlabel 3 << m_labels + :=a m_args room
+		a nblock i32.store
+		a label i32.store offset=4
+		nlabel 1 + =nlabel
+	end
+	nblock 1 + =nblock
 	d 20 + =d
 	d m_cases room
 	d label i32.store
@@ -1927,7 +2405,7 @@ end
 func blocktype
 	local f:i32 n:i32 t:i32
 	res ! if 0x40 b return end
-	res isvt res ':' has | !
+	byname
 	if
 		enc if res tyidx i64.extend_i32_u sleb end
 		return
@@ -2063,34 +2541,45 @@ func typedef k:i32
 		f 16 + =f
 	end
 end
-# how many types, & the types
-func typedefs
-	local i:i32
-	nty uleb
-	for i nty do
-		i typedef
-	end
-end
-# 1 if the types go in one group: they name each other, or there's a header, which counts on it.
+# 1 if the types that aren't in a rec go in one group: they name each other, or there's a header, which counts on it.
 # Func types that don't are left as they are, so they're the same as another module's
 func grouped:i32
 	local i:i32 a:i32 t:i32
 	hdr if 1 return end
+	nrecty =i
 	for i nty do
 		i tyaddr i32.load w_func != if 1 return end
 	end
-	m_fields =a
+	recfa =a
 	while a fa <u do
+		a i32.load offset=12 =at
 		a i32.load offset=4 :=t kind 'r' !=
-		if t 1 rest kind 'h' != if 1 return end end
+		if t 1 rest :=t kind 'h' != if t tyidx nrecty >=u if 1 return end end end
 		a 16 + =a
 	end
 	0
 end
-# all the types, in one group
-func typesec
+# types i up to n, in one group
+func typegroup i:i32 n:i32
 	0x4e b
-	typedefs
+	n i - uleb
+	for i n do i typedef end
+end
+func types
+	local i:i32 n:i32 one:i32
+	grouped =one
+	nrec one if:i32 nty nrecty != else nty nrecty - end + uleb
+	while n nrec <u do
+		n 1 + =n
+		i =recend
+		while recend nrecty <u if:i32 recend tyaddr i32.load offset=28 n == else 0 end do recend 1 + =recend end
+		i recend typegroup
+		recend =i
+	end
+	-1 =recend
+	i nty == if return end
+	one if i nty typegroup
+	else for i nty do i typedef end end
 end
 # writes name t with its length, without its quotes
 func name t:i32
@@ -2108,12 +2597,13 @@ func putheader
 	1 =hdrdone
 	nty =hdrnty
 	o =save
-	hdrd 12 * m_datas + =a
+	hdrd dataaddr =a
 	a dp i32.store offset=4
 	dp =o
-	typesec
+	0 nty typegroup
 	a o dp - i32.store offset=8
-	a o i32.store offset=16
+	a 28 + =a # the next one, for imports
+	a o i32.store offset=4
 	o =s
 	hdr =q
 	while q n 2 << + i32.load w_close != do # count them
@@ -2130,7 +2620,7 @@ func putheader
 		q 4 + =q
 		n 1 - =n
 	end
-	a o s - i32.store offset=20
+	a o s - i32.store offset=8
 	o =dp
 	save =o
 end
@@ -2157,7 +2647,7 @@ func putstrlit t:i32 s:i32
 	else c 0x7f == c 0x7d == | then 4 =c
 	else c 0x7b == then 16 =c
 	else 8 =c end
-	i 12 * i32.load offset=(m_datas 8 +) =n
+	i dataaddr i32.load offset=8 =n
 	n c %u if s e_elems die end
 	0 putconst
 	n c /u putconst
@@ -2207,7 +2697,7 @@ func swscan
 			v swmax >s if v =swmax end
 			swmax swmin - 1000 >u if t e_far die end
 			v swfind swn != if t e_casetwo die end
-			swc m_args room
+			swc m_labels room
 			swc v i32.store
 			swc swn i32.store offset=4
 			swc 8 + =swc
@@ -2248,33 +2738,63 @@ func word t:i32
 	t i32.load offset=24
 	if 0x10 b t i32.load offset=24 1 - uleb return end
 	t i32.load offset=48
-	if t i32.load offset=52 putconst return end
-	t i32.load offset=44 if t e_noaddr die end
+	if t i32.load offset=52 t i32.load offset=48 2 == putaddr return end
+	t i32.load offset=44 :=c
+	if t e_codeaddr e_noaddr c 1 - dataaddr i32.load offset=16 select die end
 	t '.' has ! if t e_word die end
 	t fields
 end
 
-# offset=N & align=N, in bytes, for op
-func memarg op:i32
-	local x:i32 y:i32 n:i32
-	op 0xff >u
-	if:i32
-		op 0xff & =x
+# offset=N, align=N in bytes & mem=M, for op of kind k
+func memarg k:i32 op:i32
+	local x:i32 y:i32 n:i32 off:i32 m:i32
+	op 0xff & =x
+	k '0' - 5 <u
+	if:i32 k '0' -
+	else k 'a' == if:i32
+		x 3 <u if:i32 x i32.load8_u offset=(d_aligns3) else x 16 - 7 %u i32.load8_u offset=(d_aligns7) end
+	else op 0xff >u if:i32
 		x 72 - x x 84 >=u select
 		d_valigns + i32.load8_u
-	else op 40 - i32.load8_u offset=(d_aligns) end
+	else op 40 - i32.load8_u offset=(d_aligns) end end end
 	=y
 	loop $l
 		peek :=x s_offset 7 starts
-		if tk 7 rest nat =n br $l end
+		if tk 7 rest =off br $l end
+		x s_mem 4 starts
+		if tk 4 rest =m br $l end
 		x s_align 6 starts
 		if
-			tk 6 rest nat :=y i32.popcnt 1 != if x e_align die end
-			y i32.ctz =y
+			tk 6 rest nat i32.popcnt 1 != if x e_align die end
+			x 6 rest nat i32.ctz =n
+			k 'a' == n y != & if x e_atomic die end
+			n =y
 			br $l
 		end
 	end
-	y uleb n uleb
+	enc ! if return end
+	m memnum =m
+	m if y 64 | uleb m uleb
+	else y uleb end
+	off if off m_mems m bigaddr natural uleb64
+	else 0 b end
+end
+# the memory after mem=, or 0
+func optmem:i32
+	peek s_mem 4 starts if:i32 tk 4 rest else 0 end
+end
+# the part of t up to its comma, or past it when after is 1
+func half:i32 t:i32 after:i32
+	local n:i32
+	t ',' find :=n t i32.load offset=4 >=u if t e_two die end
+	after if t n 1 + rest return end
+	t i32.load n intern
+end
+func tablenum:i32 t:i32
+	t 1 e_notable thing
+end
+func elemnum:i32 t:i32
+	t 5 e_noelem thing
 end
 # a lane's number, less than n
 func lane n:i32
@@ -2333,15 +2853,24 @@ func operands k:i32 op:i32
 	k 'B' ==
 	if optlabel blocktype 'i' 0 op 4 == select openb return end
 	k 'L' == if tk label return end
-	k 'Z' == if 0 b return end
-	k 'z' == if 0 b 0 b return end
+	k 'Z' == if optmem =x enc if x memnum uleb end return end
+	k 'z' ==
+	if
+		optmem =x
+		x ! if 0 b 0 b return end
+		x 1 half =y
+		x 0 half =x
+		enc if x memnum uleb y memnum uleb end
+		return
+	end
+	k '.' == if 0 b return end
 	k 'I' == if tk ival i64.extend_i32_s sleb return end
 	k 'J' == if tk val sleb return end
 	k 'Q' == if tk 4 putfloat return end
 	k 'D' == if tk 8 putfloat return end
 	k 'W' == if lanes return end
-	k 'M' == if op memarg return end
-	k 'm' == if op memarg 16 op 0xff & 72 - i32.load8_u offset=(d_valigns) >>u lane return end
+	k 'M' == k 'a' == | k '0' - 5 <u | if k op memarg return end
+	k 'm' == if k op memarg 16 op 0xff & 72 - i32.load8_u offset=(d_valigns) >>u lane return end
 	k 'j' == if op 0xff & 21 - i32.load8_u offset=(d_lanes) lane return end
 	k 'U' == if for n 16 do 32 lane end return end
 	k 'Y' ==
@@ -2355,7 +2884,7 @@ func operands k:i32 op:i32
 			n n i32.load8_u 1 + i32.store8
 			tk i32.load offset=56 :=y b
 			y 2 <u
-			if tk =y enc if y 40 e_notag need uleb end end
+			if tk =y enc if y 4 e_notag thing uleb end end
 			tk label
 		end
 		x 0 openb
@@ -2376,10 +2905,20 @@ func operands k:i32 op:i32
 	end
 	k 'P' == k 'A' == | # P A N d S take two
 	k 'N' == | k 'd' == |
-	k 'S' == |
+	k 'S' == | k 'k' == | k 'y' == |
+	k 'u' == | k 'R' == |
 	if tk =y end
+	k ';' == if optmem =y end
 	enc ! if return end
-	k 'G' == if x 40 e_notag need uleb return end
+	k 'G' == if x 4 e_notag thing uleb return end
+	k 'x' == if x tablenum uleb return end
+	k 'y' == if x tablenum uleb y tablenum uleb return end
+	k 'k' == if y tyidx uleb x tablenum uleb return end
+	k 'u' == if y elemnum uleb x tablenum uleb return end
+	k 'v' == if x elemnum uleb return end
+	k 'R' == if x tyidx uleb y elemnum uleb return end
+	k ',' == if x 44 e_nodata need uleb return end
+	k ';' == if x 44 e_nodata need uleb y memnum uleb return end
 	k 'b' ==
 	if # $a,$b,$c
 		-1 =n
@@ -2396,7 +2935,7 @@ func operands k:i32 op:i32
 	k 'F' ==
 	if
 		x 24 e_nofunc need :=n uleb
-		op 0xd2 == if n 1 i32.store8 offset=(m_refs) end
+		op 0xd2 == noref ! & if n 1 i32.store8 offset=(m_refs) end
 		return
 	end
 	k 'T' == if x tyidx uleb return end
@@ -2409,15 +2948,16 @@ func operands k:i32 op:i32
 	k 'n' ==
 	if
 		putheader
-		x 44 e_nodata need 12 * i32.load offset=(m_datas 8 +) putconst
+		x 44 e_nodata need dataaddr i32.load offset=8 putconst
 		return
 	end
 	x tyidx :=n uleb # P A N d
 	k 'P' == if n y fieldidx uleb return end
 	k 'A' == if y tyidx uleb return end
 	k 'N' == if y nat uleb return end
-	y i32.load offset=48 if y e_inmem die end
-	y 44 e_nodata need uleb
+	y 44 e_nodata need =n
+	n dataaddr i32.load -1 != if y e_inmem die end
+	n uleb
 end
 
 # code up to its end
@@ -2553,21 +3093,35 @@ func genfunc:i32 i:i32 e:i32
 	fn 1 + =fn
 	0 =nl
 	i 4 << m_funcs + =a
-	a i32.load offset=12 =f
-	a i32.load offset=4 tyaddr i32.load offset=16 =n
-	while nl n <u do
-		f i32.load offset=12 =at
-		f i32.load f i32.load offset=4 addlocal
-		f 16 + =f
-	end
 	a i32.load offset=8 =p
+	a i32.load offset=4 tyaddr :=q i32.load offset=16 =n
+	a i32.load offset=12 :=f
+	if
+		while nl n <u do
+			f i32.load offset=12 =at
+			f i32.load f i32.load offset=4 addlocal
+			f 16 + =f
+		end
+	else # its type is given by name, so the params' names come before the code
+		q i32.load offset=12 =f
+		while nl n <u do
+			tk :=q first isalpha ! q ':' has | q kind | if q e_param die end
+			q f i32.load offset=4 addlocal
+			f 16 + =f
+		end
+	end
 	m_func =o
 	1 =enc
+	0 =nblock
+	0 =nlabel
 	body
 	o m_func - =len
 	ln =o
 	i localnames
 	o =ln
+	labn =o
+	i labelnames
+	o =labn
 	e =o
 	# the locals, runs of one type together
 	o =q
@@ -2598,6 +3152,20 @@ func localnames i:i32
 	for n nl do
 		n 3 << i32.load offset=(m_locals 4 +) :=t
 		if n uleb t name end
+	end
+end
+# the same for its labels, without their $
+func labelnames i:i32
+	local n:i32 t:i32
+	nlabel ! if return end
+	nlabfn 1 + =nlabfn
+	ni i + uleb
+	nlabel uleb
+	for n nlabel do
+		n 3 << i32.load offset=(m_labels) uleb
+		n 3 << i32.load offset=(m_labels 4 +) =t
+		t i32.load offset=4 1 - uleb
+		t i32.load 1 + t i32.load offset=4 1 - puts
 	end
 end
 # __memory_base + x
@@ -2642,6 +3210,14 @@ func zero t:i32
 	end
 	0x0b b
 end
+# the code at place a that a global, table & such starts with
+func constexpr a:i32
+	fn 1 + =fn
+	0 =nl
+	a =p
+	1 =enc
+	body
+end
 # the globals section
 func globals
 	local i:i32 a:i32 t:i32
@@ -2656,12 +3232,7 @@ func globals
 		a i32.load offset=4 :=t vt
 		a i32.load offset=8 b
 		a i32.load offset=16 if a bytesglobal
-		else a i32.load offset=12 then
-			fn 1 + =fn
-			0 =nl
-			a i32.load offset=12 =p
-			1 =enc
-			body
+		else a i32.load offset=12 then a i32.load offset=12 constexpr
 		else t zero end
 	end
 end
@@ -2671,21 +3242,66 @@ func section:i32 id:i32
 	id b
 	o
 end
-func memlimits
-	memmax -1 != b
-	memmin uleb
-	memmax -1 != if memmax uleb end
+# how many of the n things in table a are imported
+func imported:i32 a:i32 n:i32
+	local i:i32
+	while i n <u if:i32 a i32.load offset=4 0 != else 0 end do
+		a 48 + =a
+		i 1 + =i
+	end
+	i
+end
+func putlimits e:i32
+	local flags:i32
+	e i32.load offset=16 :=flags b
+	e i64.load offset=24 uleb64
+	flags 1 & if e i64.load offset=32 uleb64 end
+end
+# what a section or an import has for the n things in table a: the imported ones, or only the others
+func things a:i32 n:i32 kind:i32 imp:i32
+	local m:i32 t:i32
+	while n do
+		n 1 - =n
+		a i32.load offset=20 =at
+		a i32.load offset=4 :=m 0 != imp ==
+		if
+			imp if m name a i32.load offset=8 name kind b end
+			a i32.load offset=12 =t
+			kind 4 == if 0 b t uleb
+			else
+				a i32.load offset=40 if 0x40 b 0 b end
+				kind 1 == if t vt end
+				a putlimits
+				a i32.load offset=40
+				if
+					1 =noref
+					a i32.load offset=40 constexpr
+					0 =noref
+				end
+			end
+		end
+		a 48 + =a
+	end
+end
+# the section of table a's things, those that aren't imported
+func thingsec id:i32 a:i32 n:i32 kind:i32
+	local s:i32 k:i32
+	id customs
+	n a n imported - :=k ! if return end
+	id section =s
+	k uleb
+	a n kind 0 things
+	s close
 end
 func imports
 	local i:i32 a:i32
-	ni nig + memmod 0 != + uleb
 	for i ni do
 		i 4 << m_impfuncs + :=a i32.load name
 		a i32.load offset=4 name
 		0 b
 		a i32.load offset=8 uleb
 	end
-	memmod if memmod name memfld name 2 b memlimits end
+	m_mems nmem 2 1 things
 	0 =i
 	for i nig do
 		i 20 * m_impglobals + :=a i32.load offset=12 name
@@ -2693,6 +3309,61 @@ func imports
 		3 b
 		a i32.load offset=4 vt
 		a i32.load offset=8 b
+	end
+	m_tables ntable 1 1 things
+	m_tags ntag 4 1 things
+end
+# the elems. The bits of their flags: 1 passive, 2 has a table's number, 4 code for each item
+func elems
+	local i:i32 a:i32 n:i32 t:i32 table:i32 flags:i32 code:i32 plain:i32
+	1 =noref
+	for i nelem do
+		i 36 * m_elems + =a
+		a i32.load offset=32 =at
+		a i32.load offset=4 :=t w_funcref == t w_nullfunc == | =plain
+		plain ! a i32.load offset=28 | =code
+		code 2 << =flags
+		0 =table
+		a i32.load offset=8
+		if
+			a i32.load offset=8 tablenum =table
+			table code plain ! & | if flags 2 | =flags end
+		else flags 1 | =flags end
+		flags uleb
+		flags 1 & !
+		if
+			flags 2 & if table uleb end
+			a i32.load offset=16
+			if a i32.load offset=16 constexpr
+			else a i32.load offset=12 m_tables table bigaddr putaddr 0x0b b end
+		end
+		flags 3 & if code if t vt else 0 b end end
+		a i32.load offset=24 :=n uleb
+		a i32.load offset=20 =p
+		while n do
+			n 1 - =n
+			tk :=t w_eq == if p constexpr
+			else
+				code if 0xd2 b end
+				t 24 e_nofunc need uleb
+				code if 0x0b b end
+			end
+		end
+	end
+	0 =noref
+end
+# the custom sections that go before section id
+func customs id:i32
+	local i:i32 a:i32 s:i32
+	for i ncustom do
+		i 4 << m_customs + =a
+		a i32.load offset=12 id ==
+		if
+			0 section =s
+			a i32.load name
+			a i32.load offset=4 a i32.load offset=8 puts
+			s close
+		end
 	end
 end
 func exports
@@ -2704,8 +3375,10 @@ func exports
 		a i32.load :=t i32.load offset=24
 		if 0 b t i32.load offset=24 1 - uleb
 		else t i32.load offset=28 then 3 b t i32.load offset=28 1 - uleb
-		else t mem == then 2 b 0 b
-		else 4 b t 40 e_export need uleb end
+		else
+			t i32.load8_u offset=63 :=a 1 - 4 >=u if t e_export die end
+			a b t i32.load offset=40 1 - uleb
+		end
 	end
 end
 # the size & alignment of an object's data. Then come the weak symbols & pointers in data, which only C has
@@ -2723,13 +3396,22 @@ func waxlink
 	end
 	0 b 0 b
 end
-# writes n numbers from i on, each with the name in a table's entry. The entries are step bytes apart
+# writes the numbers from i up to n that have a name in a table's entry, with that. The entries are step bytes apart
 func names i:i32 n:i32 a:i32 step:i32
 	for i n do
-		i uleb
-		a i32.load name
+		a i32.load if i uleb a i32.load name end
 		a step + =a
 	end
+end
+# part id of the name section, for a table with n entries. None when they have no names
+func namepart id:i32 n:i32 a:i32 step:i32
+	local s:i32 i:i32 k:i32
+	for i n do i step * a + i32.load 0 != k + =k end
+	k ! if return end
+	id section =s
+	k uleb
+	0 n a step names
+	s close
 end
 # the name section, so stack traces & errors use our names
 func namesec
@@ -2746,15 +3428,16 @@ func namesec
 	nf uleb
 	m_names ln m_names - puts
 	s close
-	4 section =s # types
-	for i nty do i tyaddr i32.load offset=24 0 != n + =n end
-	n uleb
-	0 =i
-	for i nty do
-		i tyaddr i32.load offset=24 :=a
-		if i uleb a name end
+	nlabfn
+	if
+		3 section =s
+		nlabfn uleb
+		m_labnames labn m_labnames - puts
+		s close
 	end
-	s close
+	4 nty (m_types 24 +) 32 namepart
+	5 ntable m_tables 48 namepart
+	6 nmem m_mems 48 namepart
 	7 section =s # globals
 	nig nog + =n
 	n ng + uleb
@@ -2762,6 +3445,8 @@ func namesec
 	nig n m_places 20 names
 	n n ng + m_globals 24 names
 	s close
+	8 nelem m_elems 36 namepart
+	9 nd (m_datas 20 +) 28 namepart
 	10 section =s # fields
 	0 =n
 	0 =i
@@ -2783,20 +3468,20 @@ func namesec
 		end
 	end
 	s close
-	ntag if
-		11 section =s
-		ntag uleb
-		0 ntag m_tags 8 names
-		s close
-	end
+	11 ntag m_tags 48 namepart
 end
 func sections code:i32
 	local s:i32 i:i32 a:i32 n:i32
 	o 0x6d736100 i32.store # how wasm files start
 	o 1 i32.store offset=4
 	o 8 + =o
-	nty if 1 section grouped if 1 b typesec else typedefs end close end
-	ni nig + memmod | if 2 section imports close end
+	1 customs
+	nrec 0 != hdr 0 != & if 0 e_hdrrec die end
+	nty nrec | if 1 section types close end
+	2 customs
+	ni nig + m_mems nmem imported + m_tables ntable imported + m_tags ntag imported + :=n
+	if 2 section n uleb imports close end
+	3 customs
 	nf
 	if
 		3 section =s
@@ -2804,46 +3489,55 @@ func sections code:i32
 		for i nf do i 4 << i32.load offset=(m_funcs 4 +) uleb end
 		s close
 	end
-	mem 0 != memmod ! & if 5 section 1 b memlimits close end
-	ntag
-	if
-		13 section =s
-		ntag uleb
-		0 =i
-		for i ntag do 0 b i 3 << i32.load offset=(m_tags 4 +) uleb end
-		s close
-	end
+	4 m_tables ntable 1 thingsec
+	5 m_mems nmem 2 thingsec
+	13 m_tags ntag 4 thingsec
+	6 customs
 	nog ng + if 6 section nog ng + uleb globals close end
+	7 customs
 	nx if 7 section exports close end
+	8 customs
 	startfn if 8 section startat =at startfn 24 e_nofunc need uleb close end
-	# funcs that ref.func names
+	9 customs
+	# funcs that ref.func names have to be in an elem. That one is last, so others keep their numbers
 	0 =i
+	0 =n
 	for i ni nf + do n i i32.load8_u offset=(m_refs) + =n end
-	n
+	n nelem |
 	if
-		9 section
-		1 b 3 b 0 b
-		n uleb
-		0 =i
-		for i ni nf + do i i32.load8_u offset=(m_refs) if i uleb end end
-		close
+		9 section =s
+		nelem n 0 != + uleb
+		elems
+		n
+		if
+			3 b 0 b
+			n uleb
+			0 =i
+			for i ni nf + do i i32.load8_u offset=(m_refs) if i uleb end end
+		end
+		s close
 	end
 	hdrdone hdrnty nty != & if 0 e_hdrty die end
 	putheader
 	nd if 12 section nd uleb close end
+	10 customs
 	nf if 10 section nf uleb m_code code puts close end
+	11 customs
 	nd
 	if
 		11 section =s
 		nd uleb
 		0 =i
 		for i nd do
-			i 12 * m_datas + :=a i32.load -1 ==
+			i dataaddr :=a i32.load -1 ==
 			if 1 b
 			else
-				0 b
-				object if a i32.load objaddr
-				else a i32.load putconst 0x0b b end
+				a i32.load offset=12 :=n 0 != 1 << b
+				n if n uleb end
+				a i32.load offset=16
+				if a i32.load offset=16 constexpr
+				else object then a i32.load objaddr
+				else a i32.load m_mems n bigaddr putaddr 0x0b b end
 			end
 			a i32.load offset=8 uleb
 			a i32.load offset=4 a i32.load offset=8 puts
@@ -2851,6 +3545,7 @@ func sections code:i32
 		s close
 	end
 	nog if 0 section waxlink close end
+	0 customs
 	0 section namesec close
 end
 

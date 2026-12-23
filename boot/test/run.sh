@@ -68,7 +68,7 @@ while [ -f "$tmp/$i.wa" ]; do
 	got=$(cd "$tmp" && "$@" "$i.wa" out2 2>&1 >/dev/null)
 	st=$?
 	if [ "$st" = 1 ] && [ "$got" = "$want" ] && [ ! -e "$tmp/out2" ]; then pass=$((pass + 1))
-	else fail "bad.txt: want $want, got $got, status $st"; fi
+	else fail "bad.txt: want $want, got $got, status $st"; rm -f "$tmp/out2"; fi
 	i=$((i + 1))
 done
 echo "$pass passed, $failed failed"

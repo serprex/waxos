@@ -2,8 +2,8 @@
 #include "tree_sitter/parser.h"
 
 static const char *const words[] = {
-	"const", "data", "dataspan", "enum", "export", "func", "global", "header", "import", "include",
-	"macro", "memory", "object", "ops", "reserve", "start", "string", "tag", "type",
+	"const", "custom", "data", "dataspan", "elem", "enum", "export", "func", "global", "header", "import", "include",
+	"macro", "memory", "object", "ops", "rec", "reserve", "start", "string", "table", "tag", "type",
 };
 
 static bool blank(int c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }
