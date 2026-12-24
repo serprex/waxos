@@ -198,16 +198,18 @@ func net_ready:i32 s:i32
 	net_bytes 0 i32.store
 	s NT_READY net_bytes 0 0 0 net_do
 end
-# Reads from s till there are all bytes of a list. sum are there already. Gives how many it has then, & net_end if there won't be more
-func net_take:i32 s:i32 iov:i32 all:i32 sum:i32 peek:i32
-	local k:i32
+# Reads from s till me's call has all bytes it wants. sum are there already. Gives how many it has then, & net_end if there won't be more
+func net_take:i32 s:i32 all:i32 sum:i32 peek:i32
+	local v:i32 k:i32
 	0 =net_end
+	via =v
+	v ! if s os_err st SO_ERR 1 =net_end sum return end
 	loop $l
 		sum all >=u if sum return end
-		iov sum iov_at
-		s NT_RECV iov_p iov_len peek 0 net_do =k
+		s NT_RECV v all sum - via_most peek 0 net_do =k
 		k 0 >s
 		if
+			sum v k to_call
 			sum k + =sum
 			peek ! br_if $l
 			sum return
@@ -221,14 +223,16 @@ func net_take:i32 s:i32 iov:i32 all:i32 sum:i32 peek:i32
 	sum
 end
 # As pipe_write, for s
-func net_write:i32 s:i32 iov:i32 n:i32 nb:i32 res:i32
-	local sum:i32 all:i32 k:i32
-	iov n iov_total =all
+func net_write:i32 s:i32 all:i32 nb:i32 res:i32
+	local sum:i32 v:i32 k:i32
+	via =v
+	v ! if os_err return end
 	os_me ld8 PC_ST i32.wrap_i64 =sum
 	loop $l
 		sum all >=u if res sum i32.store 0 return end
-		iov sum iov_at
-		s NT_SEND iov_p iov_len 0 0 net_do =k
+		all sum - via_most =k
+		sum v k from_call
+		s NT_SEND v k 0 0 net_do =k
 		k 0 >s if sum k + =sum br $l end
 		k real_e =k
 		k EAGAIN == if sum nb s res write_waits return end
@@ -239,21 +243,16 @@ func net_write:i32 s:i32 iov:i32 n:i32 nb:i32 res:i32
 	end
 	0
 end
-# Sends len bytes of a list to ad_, or with to 0 to who s is connected to
-func net_dgram:i32 s:i32 iov:i32 n:i32 len:i32 nb:i32 to:i32 res:i32
-	local e:i32 m:i32 p:i32
+# Sends all len bytes to ad_, or with to 0 to who s is connected to. There are less than VIASZ
+func net_dgram:i32 s:i32 len:i32 nb:i32 to:i32 res:i32
+	local e:i32 v:i32
 	s net_ours =e
 	e if s e net_waits return end
-	n 1 == if iov i32.load =p
-	else
-		len heap_get =m
-		m ! if ENOMEM return end
-		m iov len iov_copy
-		m =p
-	end
+	via =v
+	v ! if os_err return end
+	0 v len from_call
 	net_at s ld SO_FAMILY ad_put
-	s NT_SEND p len to if:i32 (net_at 4 +) else 0 end net_at i32.load net_do real_e =e
-	m heap_drop
+	s NT_SEND v len to if:i32 (net_at 4 +) else 0 end net_at i32.load net_do real_e =e
 	e EAGAIN ==
 	if
 		nb if e return end

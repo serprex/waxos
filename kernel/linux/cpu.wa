@@ -7,6 +7,10 @@ include "../term.wa"
 func sys:i32 n:i32 a:i32 b:i32 c:i32 d:i32 e:i32 f:i32
 	0
 end
+# the same, with all 64 bits of the first 2
+func sys64:i32 n:i32 a:i64 b:i64 c:i32 d:i32 e:i32 f:i32
+	0
+end
 enum { S_READ S_WRITE }
 const S_POLL 7
 const S_MMAP 9
@@ -18,8 +22,12 @@ const S_SETITIMER 38
 const S_GETPID 39
 const S_FORK 57
 const S_KILL 62
+const S_GETRLIMIT 97
+const S_SYSINFO 99
+const S_GETPPID 110
 const S_SIGALTSTACK 131
 const S_PRCTL 157
+const S_SETRLIMIT 160
 const S_AFFINITY 204
 const S_CLOCK 228
 const S_EXIT 231
@@ -39,6 +47,43 @@ func ram_init end_:i32
 end
 func ram_end:i32
 	0
+end
+func ram_back a:i32 b:i32
+	S_MMAP a GUEST + b a - 7 0x4031 -1 0 sys a GUEST + != if 125 quit end
+end
+reserve info_ 112
+# see ../ranges.wa. Linux gives RAM for them once it's used
+data s_ranges "k1: ulimit -v is too low for programs' memory\n\0"
+const RLIMIT_AS 9
+func ranges_map:i32
+	local most:i64 ram_:i64 n:i32
+	S_SYSINFO info_ GUEST + 0 0 0 0 0 sys drop
+	# half of the RAM, as for a tmpfs. It's told in units
+	info_ i64.load offset=32 info_ i64.load32_u offset=104 i64.mul i64.const 17 i64.shr_u =ram_
+	# ulimit -v is about addresses, & these are far more than what gets used. So the soft limit is for what's used, & is lifted
+	S_GETRLIMIT RLIMIT_AS info_ GUEST + 0 0 0 0 sys drop
+	info_ i64.load i64.const 16 i64.shr_u =most
+	info_ info_ i64.load offset=8 i64.store
+	S_SETRLIMIT RLIMIT_AS info_ GUEST + 0 0 0 0 sys drop
+	S_MMAP i64.const (RANGES) i64.const (RANGESZ) 3 0x4031 -1 0 sys64 if 2 =term_fd s_ranges say 125 quit end
+	most ram_ most ram_ i64.lt_u select i32.wrap_i64 =n
+	ranges_left n i32.store
+	n
+end
+
+func tables_forget
+end
+func range_more:i32 a:i64 have:i32 n:i32
+	local ok:i32
+	RANGELOCK lock_
+	ranges_left i32.load n have - >=u =ok
+	ok if ranges_left ranges_left i32.load n have - - i32.store end
+	RANGELOCK unlock_
+	ok if:i32 n else have end
+end
+func range_empty a:i64 n:i32
+	S_MADVISE a n i64.extend_i32_u i64.const 16 i64.shl 9 0 0 0 sys64 drop
+	ranges_left n add_at drop
 end
 
 func random_init
@@ -174,7 +219,7 @@ func wait_ ns:i64
 	S_SIGMASK 0 sigact GUEST + 0 8 0 0 sys drop
 	core core_at i32.load resized i32.load | !
 	if
-		term_on in_ended ! & in_at in_n == & tty_room & =keys
+		term_on in_ended ! & in_at in_n == & term_room & =keys
 		timespec ns i64.const 1000000000 i64.div_u i64.store
 		timespec ns i64.const 1000000000 i64.rem_u i64.store offset=8
 		sigwas i64.const 0 i64.store
@@ -248,13 +293,13 @@ func window_size
 end
 # With a terminal its keys come as they are, as os/tty.wa does what Linux would. Else what comes goes to os as it is
 func serial_start
-	tty_on 0 i32.store
+	0 os_console
 	in_tty !
 	if
 		S_IOCTL 0 0x5401 tio GUEST + 0 0 0 sys if return end
 		1 =in_tty
 	end
-	tty_on 1 i32.store
+	1 os_console
 	tio_raw tio 36 memory.copy
 	tio_raw 0 i32.store
 	# all but lines, echo, signals & ^V
@@ -264,8 +309,7 @@ func serial_start
 	tio_raw 1 i32.store8 offset=23
 	S_IOCTL 0 0x5402 tio_raw GUEST + 0 0 0 sys drop
 	window_size
-	tty_host sigact i32.load16_u i32.store
-	tty_host sigact i32.load16_u offset=2 i32.store offset=4
+	sigact i32.load16_u sigact i32.load16_u offset=2 os_resized
 end
 func serial_have:i32
 	local n:i32

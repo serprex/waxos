@@ -101,7 +101,7 @@ func copy_insts:i32
 end
 
 func copy_memories:i32
-	local a:i32 b:i32 len:i32
+	local a:i32 b:i32
 	V_TABX 0 copy_list V_TABLES 1 copy_list & V_MEMX 0 copy_list & V_MEMS 1 copy_list & ! if 0 return end
 	while V_TABLES fewer do
 		V_TABLES V_TABLES many_in 16 at_in =a
@@ -112,13 +112,7 @@ func copy_memories:i32
 	end
 	while V_MEMS fewer do
 		V_MEMS V_MEMS many_in 16 at_in =a
-		a i32.load offset=8 =len
-		# not the room it has to grow
-		len heap_get =b
-		b ! if 0 return end
-		b a i32.load GUEST - len memory.copy
-		a b phys i64.store
-		V_MEMX V_MEMS many_in 16 at_in len i32.store offset=8
+		a V_MEMX V_MEMS many_in 16 at_in room_copy ! if 0 return end
 		V_MEMS item_done
 	end
 	1
@@ -169,7 +163,7 @@ func copy_gc:i32
 		a ! if 0 return end
 	end
 	pr PR_GC + =to
-	to from (PR_IOV PR_GC -) memory.copy
+	to from (PR_CORE PR_GC -) memory.copy
 	a
 	if
 		a from i32.load - =a
@@ -229,7 +223,7 @@ func prog_copy:i32 slot:i32 res:i32
 	ok
 	if
 		slot slot_at i64.const 0 i64.store
-		res user 0 i32.store
+		res user_at 0 far_put
 	end
 	was =pr
 	ok ! if p copy_drop 0 return end
@@ -238,22 +232,21 @@ end
 
 # Does the call: gives what do_sys does
 func sys_fork:i32 slot:i32
-	local res:i32 p:i32 m:i32 r:i32
+	local res:i32 p:i32 state_:i32 r:i32
 	arg 0 =res
 	res 4 has ! if t_memory return end
 	EAGAIN =r
 	slot res prog_copy =p
 	p
 	if
-		pr (PR_MSG MS_ARGS +) + =m
-		m p i32.store
-		m res user i32.store offset=8
-		pr OP_FORK i32.store offset=(PR_MSG MS_OP +)
-		MS_CALL ask =r
-		# os puts 0 there once there's a process for it
-		m i32.load if p copy_drop end
-		r if 1 return end
-		pr i32.load offset=(PR_MSG MS_RES +) =r
+		pr p i32.store offset=(PR_KID)
+		OP_FORK slot sys_os =state_
+		os_said =r
+		# it's 0 once there's a process for it
+		pr i32.load offset=(PR_KID) =p
+		pr 0 i32.store offset=(PR_KID)
+		p if p copy_drop end
+		state_ if 1 return end
 	end
 	slot slot_at r i64.extend_i32_u i64.store
 	0

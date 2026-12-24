@@ -44,10 +44,17 @@ data s_store_sync "store_sync\0"
 data s_psci "psci\0"
 data s_timer_off "timer_off\0"
 data s_on_start "on_start\0"
+data s_far_move "far_move\0"
+data s_far_zero "far_zero\0"
+data s_tables_forget "tables_forget\0"
+data s_tables_on "tables_on\0"
 
 const BORNAT (RAM 0x2ff000 + 3072 -)	# as in kernel/pages.wa
 
 # semihosting's exit, with the address of its reason & status in A1. Without it, it's a fault
+macro blo l { 0x54000003 @l to 0x7ffff & 5 << | word }
+macro bz2 l { 0xb4000002 @l to 0x7ffff & 5 << | word }	# if x2 is 0
+macro tlbi { 0xd508871f word }
 macro leave_ { li A0 0x18 0xd45e0000 word }
 
 include "risc.wa"
@@ -93,6 +100,67 @@ func machine
 	barrier
 	pushx T1
 	endfn
+	# x0 to, x1 from, x2 how many. 16 at a time, then the rest. From the end when it's to a place in what's still to copy
+	fn far_move
+	popx A2 mv A2 A2 popx A1 popx A0
+	0xcb010009 word	# sub x9 x0 x1
+	0xeb02013f word	# cmp x9 x2
+	blo f4
+	label 1
+	0xf1004042 word	# subs x2 x2 16
+	blo f2
+	0xa8c12829 word 0xa8812809 word	# ldp & stp x9 x10, & both go on by 16
+	j b1
+	label 2
+	0x91004042 word	# add x2 x2 16
+	label 3
+	bz2 f7
+	0x38401429 word 0x38001409 word	# ldrb & strb w9
+	0xd1000442 word	# sub x2 x2 1
+	j b3
+	label 4
+	0x8b020000 word 0x8b020021 word	# add x2 to both
+	label 5
+	0xf1004042 word
+	blo f6
+	0xa9ff2829 word 0xa9bf2809 word
+	j b5
+	label 6
+	0x91004042 word
+	label 8
+	bz2 f7
+	0x385ffc29 word 0x381ffc09 word
+	0xd1000442 word
+	j b8
+	label 7
+	endfn
+	fn far_zero
+	popx A2 mv A2 A2 popx A0
+	label 1
+	0xf1004042 word
+	blo f2
+	0xa8817c1f word	# stp xzr xzr
+	j b1
+	label 2
+	0x91004042 word
+	label 3
+	bz2 f4
+	0x3800141f word	# strb wzr
+	0xd1000442 word
+	j b3
+	label 4
+	endfn
+	fn tables_forget settle_ tlbi settle_ endfn
+	# it can't change while it's in use, so it's off for a moment
+	fn tables_on
+	popx T0 mv T0 T0
+	li T1 0x30d00800 li T2 0x800010
+	settle_
+	msr 0xd5181000 T1 isb
+	msr 0xd5182040 T2 msr 0xd5182000 T0 isb
+	tlbi settle_
+	li T1 0x30d00801 msr 0xd5181000 T1 isb
+	endfn
 	fn relax 0xd503203f word endfn	# yield
 	fn store_sync settle_ endfn
 	# hvc, with 32 bit args
@@ -128,7 +196,7 @@ func machine
 	s_on_start dbegin
 	irq_off
 	li T0 0x44 msr 0xd518a200 T0
-	li T0 0x800020 msr 0xd5182040 T0
+	li T0 0x800010 msr 0xd5182040 T0	# addresses of 48 bits
 	msr 0xd5182000 A0
 	0xd508871f word	# tlbi
 	fresh_

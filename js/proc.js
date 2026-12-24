@@ -276,7 +276,16 @@ function run({ module, wasm, args, env, pid, exec }) {
       let fixed = FIXED;
       let at = DATA;
       // see call in kernel.js
-      const m = { op, size: 0, all: 0, ptrs: 0, iov: 0, count: 0, unit: 1 };
+      const m = {
+        op,
+        size: 0,
+        all: 0,
+        ptrs: 0,
+        data: 0,
+        len: 0,
+        count: 0,
+        unit: 1,
+      };
       const room = (n) => {
         const p = at;
         if (p + n > b8.length) grow(p + n, p);
@@ -309,7 +318,7 @@ function run({ module, wasm, args, env, pid, exec }) {
       };
       // i is the arg, which is also its slot
       let i = 0;
-      let list, total;
+      let list, total, fill;
       try {
         for (let k = 0; k < kinds.length; k++) {
           const kind = kinds[k][0];
@@ -334,7 +343,7 @@ function run({ module, wasm, args, env, pid, exec }) {
             ptr(i++, bring(p, n * 8, room(n * 8)));
             set(i++, n);
           } else if (kind === "r" || kind === "w") {
-            // os gets it in one piece
+            // os only gets how many bytes that is, & copies them itself
             if (n < 0) return EINVAL;
             within(p, n * 8);
             list = [];
@@ -347,22 +356,9 @@ function run({ module, wasm, args, env, pid, exec }) {
               total += len;
             }
             total = Math.min(total, kind === "r" ? MAXREAD : MAXWRITE);
-            const data = kind === "r" ? last(total) : room(total);
-            to[i] = data;
-            if (kind === "w") {
-              let done = 0;
-              for (const [q, len] of list) {
-                const c = Math.min(len, total - done);
-                bring(q, c, data + done);
-                done += c;
-              }
-            }
-            m.iov = word(8);
-            b32[m.iov / 4] = data;
-            b32[m.iov / 4 + 1] = total;
-            m.ptrs |= 1 << i;
-            set(i++, m.iov);
-            set(i++, 1);
+            fill = kind === "w";
+            set(i++, total);
+            set(i++, 0);
           } else if (kind === "p") {
             const count = x[i + 2] >>> 0;
             if (!count || count > MAXREAD / 48) return EINVAL;
@@ -394,13 +390,24 @@ function run({ module, wasm, args, env, pid, exec }) {
             ptr(i++, q);
           }
         }
+        m.all = at;
+        m.size ||= at;
+        if (list) {
+          m.data = room(total);
+          m.len = total;
+          let done = 0;
+          if (fill)
+            for (const [q, len] of list) {
+              const c = Math.min(len, total - done);
+              bring(q, c, m.data + done);
+              done += c;
+            }
+        }
       } catch (e) {
         // no room for that much
         if (e instanceof RangeError) return ENOMEM;
         throw e;
       }
-      m.all = at;
-      m.size ||= at;
       // for these a last >1 says how many
       if (kinds.some((k) => k === "r" || k === "p")) m.count = to[x.length - 1];
       if (b8.buffer !== sent) m.buf = sent = b8.buffer;
@@ -425,7 +432,7 @@ function run({ module, wasm, args, env, pid, exec }) {
         else if (kind === "o" || kind === "b") back(x[i], to[i], used);
         else if (kind === "p") back(x[i + 1], to[i + 1], count * 32);
         else if (kind === "r") {
-          let from = to[i];
+          let from = m.data;
           let left = count;
           for (const [q, len] of list) {
             const c = Math.min(len, left);

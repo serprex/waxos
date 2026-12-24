@@ -36,9 +36,9 @@ Each layer's `root/` goes in as is, `user/*.wa` are built with `wa` to `/bin`, s
   A file in `/lib/sh` is a builtin sh finds in the plugin it names. `sh layers/posix-upe/test/term` tests what needs a terminal
 - posix-sw-dev: needs posix. `ar`, `make`, `nm` & `strip`, POSIX's Software Development option
 - posix-c-dev: needs posix-sw-dev. `c17`, a C compiler & linker that builds itself, `yacc`, `lex`, `ctags` & a C library with sockets: `AF_UNIX`, TCP & UDP.
-  127.0.0.1 is waxos itself, not the computer it runs on. All else is reached through that computer, with `CPU=linux` & `CPU=wasm`; QEMU & the page have no network yet.
+  127.0.0.1 is waxos itself, not the computer it runs on. All else is reached through that computer, with `CPU=linux`, `CPU=wasm` & in QEMU, where waxos has its own TCP/IP; the page has no network yet.
   What listens on 0.0.0.0 can be reached from outside too. Names are looked up in `/etc/hosts`, then by DNS, see `/etc/resolv.conf`.
-  `sh kernel/tests/net.sh` tests it on Linux & in node
+  `sh kernel/tests/net.sh` tests it on Linux, in node & in QEMU
 - posix-xsi: needs posix-upe posix-c-dev. What XSI adds: `cal`, `compress`, `fuser`, `ipcs` & `ipcrm`, `link` & `unlink`, `nl`, its C functions, & an `echo` that knows `\n` & replaces posix's
 - posix-xsi-dev: needs posix-xsi. SCCS (`admin`, `get`, `delta`, `sccs` & the rest), `cflow` & `cxref`
 - self: needs posix. What `build.sh` needs to build the layers inside waxos: this repo's source in `/src/waxos`, & a `waxrun` script that runs the tools it's told to.

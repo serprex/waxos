@@ -1,5 +1,6 @@
 # k1, the kernel in .wa, as far as it is. k0 runs it, as the last program on its tape.
-# The files are those of the tar after it, & os/ does all with files, processes & the like. host.wa is what goes between
+# The files are those of the tar after it, & os/ does all with files, processes & the like. It's a module k1 makes from its source in the tar: see os.wa
+# host.wa is what goes between programs & os
 # Its text is a list of commands, one a line, that run one after another. In a word '..' keeps blanks & all else as is, & \ the next char.
 # Each is the first process of a system of its own, but all have
 # the same files. With no commands but cd & real there's a terminal, & what runs is the command in /etc/waxos/init.
@@ -23,7 +24,7 @@
 
 include "cpu.wa"
 include "heap.wa"
-include "../os/os.wa"
+include "../os/layout.wa"
 include "load.wa"
 include "inst.wa"
 include "cores.wa"
@@ -34,6 +35,7 @@ include "host.wa"
 include "run.wa"
 include "sys.wa"
 include "fork.wa"
+include "os.wa"
 include "prof.wa"
 
 const TEXTSZ 0x10000
@@ -69,7 +71,8 @@ func cache_inuse:i32
 	for i NMODS do
 		i 2 >u if n cache_mods i MSZ * + i32.load offset=(M_USERS) 0 != + =n end
 	end
-	n
+	# but os
+	n 1 -
 end
 
 global sets:i32	# the command only sets something for others
@@ -78,9 +81,9 @@ global sets:i32	# the command only sets something for others
 func real_dir n:i32
 	local at_:i32 an:i32
 	line n + 0 i32.store8
-	line 5 + text_n =n
+	line 5 + text_len =n
 	line 6 + n + =at_
-	at_ text_n =an
+	at_ text_len =an
 	line 5 + n at_ an os_real =an
 	an ! if return end
 	s_real say line 5 + say s_error say an saynum s_line say
@@ -98,8 +101,8 @@ func redirect:i32
 		p 0 != e ! &
 		if
 			line p + 1 - =p
-			k p p text_n cwd cwd_n os_redirect =e
-			e if s_k1 say p say s_error say e saynum s_line say boot_drop end
+			k p p text_len cwd cwd_n os_redirect =e
+			e if s_k1 say p say s_error say e saynum s_line say end
 		end
 	end
 	e
@@ -107,8 +110,7 @@ end
 
 func terminal
 	1 =term_on
-	tty_on 1 i32.store
-	tty_ended 0 i32.store
+	1 os_console
 	serial_start
 end
 
@@ -137,7 +139,7 @@ func command:i32 n:i32
 		cache_words i32.load offset=(c_top) 10 >>u saynum s_code say
 		cache_inuse saynum s_used say
 		n_pages i32.load 2 * saynum s_pages say
-		heap_left saynum s_free say
+		free_all saynum s_free say
 		0 return
 	end
 	n 4 >u if:i32 line c_cd 3 cache_same else 0 end
@@ -157,7 +159,7 @@ func command:i32 n:i32
 end
 
 func _start
-	local p:i32 c:i32 n:i32 in:i32 r:i32 failed:i32 any_:i32 many:i32
+	local p:i32 c:i32 n:i32 in:i32 r:i32 failed:i32 any_:i32 many:i32 late:i64
 	iov text i32.store
 	iov (TEXTSZ 1 -) i32.store offset=4
 	0 iov 1 iov 8 + k0_read drop
@@ -169,24 +171,21 @@ func _start
 	LOOKS core_state
 	HEAPAT n heap_init
 	16 CODESZ cache_init
-	# what's after the tar, if there's one
-	ram_end =n
-	p iov i32.load + 31 + -16 & =c
-	iov i32.load 0 != n c 4096 + >u & if c n -16 & heap_add end
-	0 =n 0 =c
 	random_init
 	clock_init
 	timer_init
 	sys_init
-	0 os_init
-	p iov i32.load fs_tar drop
-	fs_devs
-	cores_start
+	p iov i32.load n os_start
+	# os has a copy of the tar, so that & what's after it is free. Not on Linux, where only what's before it is shared by all cores
+	ram_end -16 & =c
+	iov i32.load 0 != c n >u & if n c heap_add end
 	# with 2 GiB that is 128 MiB
-	heap_left 4 >>u =fs_spare
+	heap_left 4 >>u =os_spare
+	0 =n 0 =c
+	cores_start
 	many if s_many say 1 quit end
 	# with commands there's nothing to read
-	tty_ended 1 i32.store
+	os_eof
 	text =p
 	-1 =words_n
 	loop $l
@@ -231,6 +230,9 @@ func _start
 		terminal
 		0 0 env ENVSZ cwd cwd_n core_run =failed
 	end
+	# what programs sent still goes out, but not for more than 5 s
+	now i64.const 5000000000 i64.add =late
+	while net_turn now late i64.lt_u & do i64.const 10000000 idle end
 	prof_end
 	# QEMU has 7 bits for it
 	failed 0x7f >u if 0x7f =failed end

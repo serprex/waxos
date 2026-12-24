@@ -15,11 +15,13 @@
 #
 # It's a Linux program too, `x86 TAPE`: that gets memory, puts the tape at its end & makes what QEMU would give.
 # Code that both run looks at cs, whose low bits are 3 in a Linux program
+# The ELF header says 64 bits, as Linux gives others no addresses over 4 GiB. So it starts in 64 bit mode there, & goes to 32 bit mode
 include "ins.wa"
 
 # An instruction in optab: its byte, what writes its operand, then `bytes` before the operand & after
 macro inst c f { @c byte @f place half }
 # bytes with their count
+func long8 v:i32 v word 0 word end
 func n0 0 byte end
 func n1 a:i32 1 byte a byte end
 func n2 a:i32 b:i32 2 byte a byte b byte end
@@ -51,34 +53,48 @@ const MEM 0x1000000	# the program's memory
 const MEMLEN 0x3000000
 const INFOL (VARS 64 +)	# on Linux, the hvm_start_info we make, & its list of modules 48 bytes on
 const PROT 7	# mmap's: read, write & run
+const ARGS (B 4088 +)	# on Linux, where argc & argv are, 8 bytes. It's at the end of our first page, & our first stack is under it
 
 enum 16 {
 	start ph note next section run trap leb sleb sects
 	s_type s_import s_func s_global constant s_export s_data none s_code
 	ifres op find bytes c_const c_local c_global c_call c_mem c_more skip2 skip1
 	c_block open slot blocktype c_loop c_if c_else toelse patch c_end c_return c_br leave jump
-	fdread fdwrite memcopy memfill conds optab opend hexmod hexend linux pvh end_
+	fdread fdwrite memcopy memfill conds optab opend hexmod hexend linux linuxat pvh end_
 }
 
 func seed
 	B base
-	0x464c457f word 0x010101 word 0 word 0 word	# elf, little endian
-	2 half 3 half	# a program, for an Intel CPU
-	1 word start at word ph place word 0 word 0 word	# start, program headers
-	52 half 32 half 2 half 0 half 0 half 0 half	# header sizes, two program headers
+	0x464c457f word 0x010102 word 0 word 0 word	# elf, little endian
+	2 half 62 half	# a program, for an AMD or Intel CPU
+	1 word start at long8 ph place long8 0 long8 0 word	# start, program headers
+	64 half 56 half 2 half 0 half 0 half 0 half	# header sizes, two program headers
 	label ph
-	1 word 0 word B word B word end_ place word end_ place word 7 word 4096 word	# load all of it at one MiB
-	4 word note place word note at word note at word 20 word 20 word 4 word 4 word	# the note
+	1 word 7 word 0 long8 B long8 B long8 end_ place long8 4096 long8 4096 long8	# load all of it at one MiB, a page
+	4 word 4 word note place long8 note at long8 note at long8 24 long8 24 long8 4 long8	# the note
 	label note
-	4 word 4 word 18 word 0x6e6558 word	# Xen, says where to start in PVH
-	start at word
+	4 word 8 word 18 word 0x6e6558 word	# Xen, says where to start in PVH
+	pvh at long8
 
+# Linux starts here, in 64 bit mode
 	label start
-	cld
-	fromcs eax
-	testal 3	# is it Linux
-	jne linux
+	0x48 byte 0x89 byte 0x24 byte 0x25 byte ARGS word	# keep rsp
+	0x48 byte 0x8b byte 0x7c byte 0x24 byte 0x10 byte	# open the tape. Its name can be at any address
+	xor esi esi
+	movi eax 2
+	0x0f byte 0x05 byte
+	test eax eax
+	js trap
+	movi ecx 0x2b	# ds and es for all of memory
+	0x8e byte 0xd9 byte
+	0x8e byte 0xc1 byte
+	movi esp ARGS
+	0xff byte 0x2c byte 0x25 byte linuxat at word	# jump to linux, in a segment of code for the old mode
+	label linuxat
+	linux at word 0x23 half
+
 	label pvh
+	cld
 	movi esp STACK
 	st { ABS INFO } ebx
 	cmpmi { ebx 12 } 0	# is there a tape
@@ -704,14 +720,8 @@ func seed
 	inst 0xeb skip1 toabs memfill n0	# memory.fill. call it
 	label opend
 
-# as a Linux program, with argc & argv on the stack
+# as a Linux program, with the tape open as eax
 	label linux
-	ld ebx { esp 8 }	# open the tape
-	xor ecx ecx
-	movi eax 5
-	int80
-	test eax eax
-	js trap
 	mov edi eax
 	mov ebx eax	# lseek says how long it is
 	movi edx 2
@@ -753,7 +763,10 @@ func seed
 	jne trap
 	sti { ABS (INFOL 12 +) } 1
 	sti { ABS (INFOL 16 +) } (INFOL 48 +)
-	st { ABS (INFOL 24 +) } esp	# the command line
+	ld eax { ABS ARGS }	# the command line
+	st { ABS (INFOL 24 +) } eax
+	ld eax { ABS (ARGS 4 +) }
+	st { ABS (INFOL 28 +) } eax
 	st { ABS (INFOL 48 +) } ebx
 	st { ABS (INFOL 56 +) } ecx
 	movi ebx INFOL

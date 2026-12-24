@@ -5,12 +5,14 @@
 #   cache_gone m    frees what M_TEXT & M_INFO point to. m can be used for another module after that
 #   cache_sync      has all cores run what they need to before code can be where other code was
 #
-# To start a program whose file has the u32 at slot, 0 at first:
-#   slot cache_file :=m     it's there: wait while its state is BUSY. If it's BAD then, drop it
-#   slot 0 0 want cache_new =m      it isn't: compile it for M_AT, put the code there, then call cache_ready or cache_failed
+# A file's module has a number, M_NUM, which no other gets till its place in cache_mods was used 4 million times. Who has the file keeps that. 0 is none
+# To start a program whose file has number num:
+#   num cache_file :=m      it's there: wait while its state is BUSY. If it's BAD then, drop it
+#   0 0 want cache_new =m   it isn't: compile it for M_AT, put the code there, then call cache_ready or cache_failed. The file's number is M_NUM now
 # When the program ends: m cache_drop
-# For module_new cache_text looks for the same bytes, & cache_new gets a copy of those in place of a slot
+# For module_new cache_text looks for the same bytes, & cache_new gets a copy of those
 export cache_init
+export cache_num
 export cache_file
 export cache_text
 export cache_new
@@ -32,7 +34,7 @@ const M_OLD 20	# whether other code may have been there before
 const M_LIST 24	# FILES or TEXTS, or 0 when it can't be found any more
 const M_PREV 28	# in that list, which has those with no users. The last one used is first
 const M_NEXT 32
-const M_SLOT 36	# where its file points to it
+const M_NUM 36	# its place in cache_mods, + NMODS for each time that was used
 const M_TEXT 40	# its bytes. module_new's are compared with them
 const M_TLEN 44
 const M_HASH 48	# or why it's BAD, for the kernel
@@ -99,7 +101,7 @@ end
 func cache_hide m:i32
 	local p:i32 l:i32
 	m i32.load offset=(M_LIST) =l
-	l FILES == if m i32.load offset=(M_SLOT) 0 i32.store end
+
 	l TEXTS ==
 	if
 		m i32.load offset=(M_HASH) 24 >>u 2 << (cache_hash M_CHAIN -) + =p
@@ -212,10 +214,16 @@ func cache_drop m:i32
 	end
 end
 
-# These give a module with one more user, or 0
-func cache_file:i32 slot:i32
+# the file's module with this number, or 0 when it's gone
+func cache_num:i32 num:i32
 	local m:i32
-	slot i32.load =m
+	num (NMODS 1 -) & MSZ * cache_mods + =m
+	m i32.load offset=(M_NUM) num == m i32.load offset=(M_LIST) FILES == & if:i32 m else 0 end
+end
+# These give a module with one more user, or 0
+func cache_file:i32 num:i32
+	local m:i32
+	num cache_num =m
 	m if m cache_use end
 	m
 end
@@ -233,14 +241,16 @@ func cache_text:i32 a:i32 n:i32
 	0
 end
 
-# A module that's BUSY, with one user & room for want bytes of code. It's of the file with that slot, or with slot 0 of the n bytes at a.
+# A module that's BUSY, with one user & room for want bytes of code. It's of the n bytes at a, or with a 0 of a file.
 # Those have to stay until cache_gone. Gives 0 when there's no room: then nothing was made, & the bytes are still the caller's
-func cache_new:i32 slot:i32 a:i32 n:i32 want:i32
+func cache_new:i32 a:i32 n:i32 want:i32
 	local m:i32 h:i32
 	cache_words i32.load offset=(c_free) ! if cache_evict ! if 0 return end end
 	cache_words i32.load offset=(c_free) =m
 	cache_words m i32.load offset=(M_CHAIN) i32.store offset=(c_free)
+	m i32.load offset=(M_NUM) NMODS + (NMODS -1 *) & =h
 	m 0 MSZ memory.fill
+	m h m cache_mods - MSZ /u | i32.store offset=(M_NUM)
 	m want cache_room !
 	if
 		m cache_words i32.load offset=(c_free) i32.store offset=(M_CHAIN)
@@ -248,11 +258,7 @@ func cache_new:i32 slot:i32 a:i32 n:i32 want:i32
 		0 return
 	end
 	m 1 i32.store offset=(M_USERS)
-	slot
-	if
-		m FILES i32.store offset=(M_LIST)
-		m slot i32.store offset=(M_SLOT)
-		slot m i32.store
+	a ! if m FILES i32.store offset=(M_LIST)
 	else
 		a n cache_sum =h
 		m TEXTS i32.store offset=(M_LIST)
@@ -287,10 +293,10 @@ func cache_failed m:i32
 	m BAD i32.store
 end
 
-# The file with this slot was written to or removed. Those who run it keep the old one
-func cache_forget slot:i32
+# The file with this number was written to or removed. Those who run it keep the old one
+func cache_forget num:i32
 	local m:i32
-	slot i32.load =m
+	num cache_num =m
 	m ! if return end
 	m i32.load offset=(M_USERS) if m cache_hide return end
 	m cache_unlink

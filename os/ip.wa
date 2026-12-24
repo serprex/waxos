@@ -1,0 +1,717 @@
+# Packets, for a host with a network card & nothing else: Ethernet, ARP, IPv4, ICMP & UDP. tcp.wa has streams.
+# ip_call is a host_net, see NT_ in layout.wa, so to the rest of os/ it's like Linux's. The host has
+#   packet_put p n     sends a frame. Gives 0 if it can't now
+#   packet_take p n    puts the next frame at p, & gives its length, or 0
+#   net_mac            the card's address
+# & calls ip_turn when there may be packets, & each few ms.
+# The address isn't asked for: it's what QEMU's -netdev user has. IPv6 isn't there yet
+
+global ip_me:i32 = 0x0a00020f end
+global ip_gate:i32 = 0x0a000202 end	# who takes what's for outside
+global ip_names:i32 = 0x0a000203 end	# a name server
+const IP_MASK 0xffffff00
+global ip_now:i32	# in ms. Only good to compare
+const MTU 1500
+reserve ip_buf 1520	# a frame to send
+const IPB (ip_buf 14 +)
+reserve ip_got 1520	# one that came
+global ip_id:i32
+
+# One of host_net's sockets. A handle is its address / 16
+const NS_NEXT 0
+const NS_TYPE 4
+const NS_CHANGED 8	# for NT_NEXT
+const NS_ERR 12
+const NS_LIP 16	# our address, or 0 for any, & port
+const NS_LPORT 20
+const NS_RIP 24	# the other end's
+const NS_RPORT 28
+const NS_OPTS 32
+const NS_GONE 36	# os closed it
+const NS_MSGS 40	# datagrams that came, the last of them, & how many bytes they are
+const NS_LAST 44
+const NS_HELD 48
+# from here on it's tcp.wa's
+const NS_SZ 192
+# NS_OPTS
+const NO_REUSE 1
+const NO_BROADCAST 2
+const NO_NODELAY 4
+const NO_ALIVE 8
+const NO_CUT 16	# closing it cuts it off
+global ns_first:i32
+const UDPMOST 0x20000	# more than this isn't kept
+
+# A frame that waits: the next, how long, & its bytes
+const FR_NEXT 0
+const FR_N 4
+const FR_DATA 8
+# For who has which address on the wire
+const AR_IP 0	# or 0
+const AR_KNOWN 4
+const AR_AT 8	# when it was asked for, or learned
+const AR_TRIES 12
+const AR_WAITS 16	# frames to send once it's known
+const AR_MAC 24
+const AR_SZ 32
+const NARP 8
+const ARPLIFE 60000
+reserve arps (NARP AR_SZ *)
+reserve ip_self 4	# frames to ourselves
+# A datagram that came in parts
+const RS_NEXT 0
+const RS_SRC 4
+const RS_ID 8
+const RS_PROTO 12
+const RS_N 16	# how long it is, once the last part came
+const RS_GOT 20	# how many 8 bytes came
+const RS_AT 24
+const RS_BITS 32	# a bit for each 8 bytes
+const RS_DATA (RS_BITS 1024 +)
+const RS_SZ (RS_DATA 65536 +)
+const NPARTED 4
+reserve parted 4
+
+# Numbers in packets have the high byte first
+func be16:i32 p:i32
+	p i32.load8_u 8 << p i32.load8_u offset=1 |
+end
+func be16_put p:i32 v:i32
+	p v 8 >>u i32.store8
+	p v i32.store8 offset=1
+end
+func be32:i32 p:i32
+	p be16 16 << p 2 + be16 |
+end
+func be32_put p:i32 v:i32
+	p v 16 >>u be16_put
+	p 2 + v be16_put
+end
+# The internet's checksum: ip_add for each part, all but the last of an even length, then ip_fold, which is stored as it is.
+# With the sum itself in there it's 0 if all is right
+func ip_add:i64 sum:i64 p:i32 n:i32
+	while n 4 >=u do
+		sum p i64.load32_u i64.add =sum
+		p 4 + =p
+		n 4 - =n
+	end
+	n 2 & if sum p i64.load16_u i64.add =sum p 2 + =p end
+	n 1 & if sum p i64.load8_u i64.add =sum end
+	sum
+end
+func ip_fold:i32 sum:i64
+	local s:i32
+	sum i64.const 0xffffffff i64.and sum i64.const 32 i64.shr_u i64.add =sum
+	sum i64.const 0xffffffff i64.and sum i64.const 32 i64.shr_u i64.add i32.wrap_i64 =s
+	s 0xffff & s 16 >>u + =s
+	s 0xffff & s 16 >>u + 0xffff ^
+end
+# what UDP & TCP have in their sum besides their own bytes
+reserve pseudo 16
+func ip_sum:i32 src:i32 dst:i32 proto:i32 p:i32 n:i32
+	pseudo src be32_put
+	pseudo 4 + dst be32_put
+	pseudo 8 + proto be16_put
+	pseudo 10 + n be16_put
+	i64.const 0 pseudo 12 ip_add p n ip_add ip_fold
+end
+
+func fr_add at_:i32 p:i32 n:i32
+	local f:i32 k:i32
+	# a list that's too long loses the new one
+	while at_ i32.load do at_ i32.load =at_ k 1 + =k end
+	k 64 >=u if return end
+	n FR_DATA + heap_get =f
+	f ! if return end
+	f 0 st FR_NEXT
+	f n st FR_N
+	f FR_DATA + p n memory.copy
+	at_ f i32.store
+end
+
+# ARP
+
+data arp_head "\0\x01\x08\0\x06\x04\0"
+reserve arp_buf 64
+func arp_send op:i32 mac:i32 ip:i32
+	arp_buf 0xff 6 memory.fill
+	op 2 == if arp_buf mac 6 memory.copy end
+	arp_buf 6 + net_mac 6 memory.copy
+	arp_buf 12 + 0x806 be16_put
+	arp_buf 14 + arp_head 7 memory.copy
+	arp_buf op i32.store8 offset=21
+	arp_buf 22 + net_mac 6 memory.copy
+	arp_buf 28 + ip_me be32_put
+	arp_buf 32 + 0 6 memory.fill
+	op 2 == if arp_buf 32 + mac 6 memory.copy end
+	arp_buf 38 + ip be32_put
+	arp_buf 60 packet_put drop
+end
+func arp_find:i32 ip:i32
+	local i:i32
+	for i NARP do
+		i AR_SZ * arps + ld AR_IP ip == if i AR_SZ * arps + return end
+	end
+	0
+end
+func arp_free e:i32
+	local f:i32
+	while e ld AR_WAITS :=f do
+		e f ld FR_NEXT st AR_WAITS
+		f heap_drop
+	end
+	e 0 st AR_IP
+end
+# room for ip, of what's oldest if there's none
+func arp_new:i32 ip:i32
+	local i:i32 e:i32 o:i32
+	for i NARP do
+		i AR_SZ * arps + =e
+		o ! if e =o
+		else o ld AR_IP 0 != e ld AR_IP ! o ld AR_AT e ld AR_AT - 0 >s | &
+		then e =o
+		end
+	end
+	o arp_free
+	o 0 AR_SZ memory.fill
+	o ip st AR_IP
+	o ip_now st AR_AT
+	o
+end
+func arp_known e:i32 mac:i32
+	local f:i32
+	e AR_MAC + mac 6 memory.copy
+	e 1 st AR_KNOWN
+	e 0 st AR_TRIES
+	e ip_now st AR_AT
+	while e ld AR_WAITS :=f do
+		e f ld FR_NEXT st AR_WAITS
+		f FR_DATA + mac 6 memory.copy
+		f FR_DATA + f ld FR_N packet_put drop
+		f heap_drop
+	end
+end
+func arp_in p:i32 n:i32
+	local ip:i32 e:i32
+	n 28 <u if return end
+	p arp_head 7 ip_same ! if return end
+	p 14 + be32 =ip
+	ip ! ip ip_me == | if return end
+	ip arp_find =e
+	p 24 + be32 ip_me ==
+	if
+		# who asks for us will be sent something soon
+		e ! if ip arp_new =e end
+		p i32.load8_u offset=7 1 == if 2 p 8 + ip arp_send end
+	end
+	e if e p 8 + arp_known end
+end
+func ip_same:i32 a:i32 b:i32 n:i32
+	while n do
+		n 1 - =n
+		a n + i32.load8_u b n + i32.load8_u != if 0 return end
+	end
+	1
+end
+# asks again for who didn't answer, & gives up after 3 times
+func arp_turn
+	local i:i32 e:i32 ip:i32 s:i32
+	for i NARP do
+		i AR_SZ * arps + =e
+		ip_now e ld AR_AT - =s
+		e ld AR_IP =ip
+		ip if e ld AR_KNOWN
+			if s ARPLIFE >s if e arp_free end
+			else s 1000 >=s
+			then
+				e e ld AR_TRIES 1 + st AR_TRIES
+				e ip_now st AR_AT
+				e ld AR_TRIES 3 >=u
+				if
+					e arp_free
+					ip tcp_nobody
+				else 1 0 ip arp_send end
+			end
+		end
+	end
+end
+
+# Sending
+
+# whether it goes to all on our wire
+func ip_all:i32 ip:i32
+	ip -1 == ip ip_me 0xff | == |
+end
+# sends the n bytes at IPB, a packet with its header
+func ip_route:i32 dst:i32 n:i32
+	local e:i32
+	ip_buf 6 + net_mac 6 memory.copy
+	ip_buf 12 + 0x800 be16_put
+	n 14 + =n
+	dst ip_me == if ip_self ip_buf n fr_add 1 return end
+	dst ip_all if ip_buf 0xff 6 memory.fill ip_buf n packet_put return end
+	dst ip_me ^ IP_MASK & if ip_gate =dst end
+	dst arp_find =e
+	e ! if dst arp_new =e 1 0 dst arp_send end
+	e ld AR_KNOWN !
+	if
+		e AR_WAITS + ip_buf n fr_add
+		1 return
+	end
+	ip_buf e AR_MAC + 6 memory.copy
+	ip_buf n packet_put
+end
+# n bytes at p, in parts if it's too long for one packet. Gives 0 if not all could be sent
+func ip_send:i32 dst:i32 proto:i32 p:i32 n:i32
+	local at_:i32 k:i32 more:i32
+	ip_id 1 + =ip_id
+	loop $l
+		n at_ - =k
+		k (MTU 20 -) >u =more
+		more if (MTU 20 -) =k end
+		IPB 0x45 i32.store
+		IPB 2 + k 20 + be16_put
+		IPB 4 + ip_id be16_put
+		IPB 6 + at_ 3 >>u more 13 << | be16_put
+		IPB 64 i32.store8 offset=8
+		IPB proto i32.store8 offset=9
+		IPB 0 i32.store16 offset=10
+		IPB 12 + ip_me be32_put
+		IPB 16 + dst be32_put
+		IPB i64.const 0 IPB 20 ip_add ip_fold i32.store16 offset=10
+		IPB 20 + p at_ + k memory.copy
+		dst k 20 + ip_route ! if 0 return end
+		at_ k + =at_
+		more br_if $l
+	end
+	1
+end
+
+# What came
+
+global ip_head:i32	# the header of the packet that's looked at
+func ip_in p:i32 n:i32
+	local h:i32 len:i32 dst:i32 frag:i32
+	n 20 <u if return end
+	p i32.load8_u 4 >>u 4 != if return end
+	p i32.load8_u 15 & 2 << =h
+	p 2 + be16 =len
+	h 20 <u len h <u | len n >u | if return end
+	i64.const 0 p h ip_add ip_fold if return end
+	p 16 + be32 =dst
+	dst ip_me != dst ip_all ! & if return end
+	p =ip_head
+	p 6 + be16 0x3fff & =frag
+	frag if p p h + len h - frag ip_part return end
+	p i32.load8_u offset=9 p 12 + be32 dst p h + len h - ip_give
+end
+func ip_give proto:i32 src:i32 dst:i32 p:i32 n:i32
+	proto 6 == if src dst p n tcp_in return end
+	proto 17 == if src dst p n udp_in return end
+	proto 1 == if src dst p n icmp_in end
+end
+# a part of a datagram. frag is where it goes / 8, & 0x2000 if there's more after it
+func ip_part h:i32 p:i32 n:i32 frag:i32
+	local r:i32 at_:i32 k:i32 i:i32 b:i32 src:i32 id:i32 proto:i32 prev:i32
+	h 12 + be32 =src
+	h 4 + be16 =id
+	h i32.load8_u offset=9 =proto
+	frag 0x1fff & 3 << =at_
+	at_ n + 65535 >u n ! | if return end
+	frag 0x2000 & 0 != n 7 & 0 != & if return end
+	parted i32.load =r
+	while r if:i32 r ld RS_SRC src == r ld RS_ID id == & r ld RS_PROTO proto == & ! else 0 end do
+		r ld RS_NEXT =r
+		k 1 + =k
+	end
+	r !
+	if
+		k NPARTED >=u if return end
+		RS_SZ heap_get =r
+		r ! if return end
+		r 0 RS_DATA memory.fill
+		r parted i32.load st RS_NEXT
+		r src st RS_SRC
+		r id st RS_ID
+		r proto st RS_PROTO
+		r ip_now st RS_AT
+		parted r i32.store
+	end
+	r RS_DATA + at_ + p n memory.copy
+	frag 0x2000 & ! if r at_ n + st RS_N end
+	at_ 3 >>u =i
+	n 7 + 3 >>u i + =k
+	while i k <u do
+		r RS_BITS + i 3 >>u + =b
+		b i32.load8_u i 7 & >>u 1 & !
+		if
+			b b i32.load8_u 1 i 7 & << | i32.store8
+			r r ld RS_GOT 1 + st RS_GOT
+		end
+		i 1 + =i
+	end
+	r ld RS_N =n
+	n ! r ld RS_GOT n 7 + 3 >>u != | if return end
+	r part_out
+	proto src h 16 + be32 r RS_DATA + n ip_give
+	r heap_drop
+end
+func part_out r:i32
+	local p:i32
+	parted =p
+	while p i32.load r != do p i32.load =p end
+	p r ld RS_NEXT i32.store
+end
+func parts_turn
+	local r:i32 next_:i32
+	parted i32.load =r
+	while r do
+		r ld RS_NEXT =next_
+		ip_now r ld RS_AT - 30000 >s if r part_out r heap_drop end
+		next_ =r
+	end
+end
+
+# ICMP
+
+reserve icmp_buf 64
+func icmp_in src:i32 dst:i32 p:i32 n:i32
+	local kind:i32 code:i32 e:i32 s:i32
+	n 8 <u if return end
+	i64.const 0 p n ip_add ip_fold if return end
+	p i32.load8_u =kind
+	p i32.load8_u offset=1 =code
+	# an echo
+	kind 8 == dst ip_me == &
+	if
+		p 0 i32.store
+		p i64.const 0 p n ip_add ip_fold i32.store16 offset=2
+		src 1 p n ip_send drop
+		return
+	end
+	# it couldn't go where we sent it. The start of what we sent comes after 8 bytes. Code 4 is only that it was too long for one packet
+	kind 3 != code 4 == | n 36 <u | if return end
+	p 8 + =p
+	p i32.load8_u 0x45 != p 12 + be32 ip_me != | if return end
+	ECONNREFUSED EHOSTUNREACH code 2 == code 3 == | select =e
+	p i32.load8_u offset=9 =kind
+	ns_first =s
+	while s do
+		s ld NS_RIP p 16 + be32 == s ld NS_LPORT p 20 + be16 == & s ld NS_RPORT p 22 + be16 == & s ld NS_GONE ! &
+		if
+			kind 17 == s ld NS_TYPE SOCK_DGRAM == & if s e ns_error return end
+			kind 6 == s ld NS_TYPE SOCK_STREAM == & if s e tcp_unreached return end
+		end
+		s ld NS_NEXT =s
+	end
+end
+# nobody has the port that p was for
+func icmp_noport src:i32 p:i32
+	icmp_buf 0x0303 i64.extend_i32_u i64.store
+	icmp_buf 8 + ip_head 20 memory.copy
+	icmp_buf 0x45 i32.store8 offset=8
+	icmp_buf 28 + p 8 memory.copy
+	icmp_buf i64.const 0 icmp_buf 36 ip_add ip_fold i32.store16 offset=2
+	src 1 icmp_buf 36 ip_send drop
+end
+
+# UDP
+
+# A datagram that waits: the next, how long, who it's from, & its bytes
+const UD_NEXT 0
+const UD_N 4
+const UD_IP 8
+const UD_PORT 12
+const UD_DATA 16
+func udp_in src:i32 dst:i32 p:i32 n:i32
+	local s:i32 best:i32 port:i32 from_:i32 m:i32 len:i32
+	n 8 <u if return end
+	p 4 + be16 =len
+	len 8 <u len n >u | if return end
+	# 0 is none
+	p i32.load16_u offset=6 if src dst 17 p len ip_sum if return end end
+	p be16 =from_
+	p 2 + be16 =port
+	ns_first =s
+	while s do
+		s ld NS_TYPE SOCK_DGRAM == s ld NS_LPORT port == & s ld NS_LIP ! s ld NS_LIP dst == | &
+		if
+			s ld NS_RPORT !
+			if best ! if s =best end
+			else s ld NS_RIP src == s ld NS_RPORT from_ == &
+			then s =best
+			end
+		end
+		s ld NS_NEXT =s
+	end
+	best ! if dst ip_me == if src p icmp_noport end return end
+	best =s
+	len 8 - =len
+	s ld NS_HELD UDPMOST >=u if return end
+	len UD_DATA + heap_get =m
+	m ! if return end
+	m 0 st UD_NEXT
+	m len st UD_N
+	m src st UD_IP
+	m from_ st UD_PORT
+	m UD_DATA + p 8 + len memory.copy
+	s ld NS_MSGS if s ld NS_LAST m st UD_NEXT else s m st NS_MSGS end
+	s m st NS_LAST
+	s s ld NS_HELD len + UD_DATA + st NS_HELD
+	s 1 st NS_CHANGED
+end
+func udp_drop s:i32
+	local m:i32
+	s ld NS_MSGS =m
+	s m ld UD_NEXT st NS_MSGS
+	s s ld NS_HELD m ld UD_N - UD_DATA - st NS_HELD
+	m heap_drop
+end
+func udp_send:i32 s:i32 p:i32 n:i32 to:i32 tolen:i32
+	local ip:i32 port:i32 m:i32 e:i32
+	s ns_err =e
+	e if e return end
+	s ld NS_RIP =ip
+	s ld NS_RPORT =port
+	to if to tolen ns_addr =e e if e return end na_ip =ip na_port =port end
+	port ! if (0 EDESTADDRREQ -) return end
+	n 65507 >u if (0 EMSGSIZE -) return end
+	ip ip_all s ld NS_OPTS NO_BROADCAST & ! & if (0 EACCES -) return end
+	s ld NS_LPORT ! if s ns_port end
+	n 8 + heap_get =m
+	m ! if (0 ENOMEM -) return end
+	m s ld NS_LPORT be16_put
+	m 2 + port be16_put
+	m 4 + n 8 + be16_put
+	m 0 i32.store16 offset=6
+	m 8 + p n memory.copy
+	ip_me ip 17 m n 8 + ip_sum =e
+	m e 0xffff e select i32.store16 offset=6
+	# what the card has no room for is lost, as on any network
+	ip 17 m n 8 + ip_send drop
+	m heap_drop
+	n
+end
+func udp_recv:i32 s:i32 p:i32 n:i32 peek:i32 name:i32
+	local m:i32 e:i32
+	s ns_err =e
+	e if e return end
+	s ld NS_MSGS =m
+	m ! if (0 EAGAIN -) return end
+	n m ld UD_N n m ld UD_N <u select =n
+	p m UD_DATA + n memory.copy
+	name if name m ld UD_IP m ld UD_PORT ns_name end
+	peek ! if s udp_drop end
+	n
+end
+
+# Sockets
+
+func ns_new:i32 type_:i32
+	local s:i32
+	NS_SZ heap_new =s
+	s if
+		s ns_first st NS_NEXT
+		s type_ st NS_TYPE
+		s =ns_first
+	end
+	s
+end
+func ns_free s:i32
+	local p:i32
+	ns_first s == if s ld NS_NEXT =ns_first
+	else
+		ns_first =p
+		while p ld NS_NEXT s != do p ld NS_NEXT =p end
+		p s ld NS_NEXT st NS_NEXT
+	end
+	while s ld NS_MSGS do s udp_drop end
+	s heap_drop
+end
+func ns_error s:i32 e:i32
+	s e st NS_ERR
+	s 1 st NS_CHANGED
+end
+# the error it has, as host_net gives it, which is gone then
+func ns_err:i32 s:i32
+	0 s ld NS_ERR -
+	s 0 st NS_ERR
+end
+# what's in a sockaddr. Gives 0, or what's wrong with it
+global na_ip:i32
+global na_port:i32
+func ns_addr:i32 p:i32 n:i32
+	n 8 <u if (0 EINVAL -) return end
+	p i32.load16_u AF_INET != if (0 EAFNOSUPPORT -) return end
+	p 2 + be16 =na_port
+	p 4 + be32 =na_ip
+	0
+end
+func ns_name p:i32 ip:i32 port:i32
+	p 16 i32.store
+	p AF_INET i32.store offset=4
+	p 6 + port be16_put
+	p 8 + ip be32_put
+	p i64.const 0 i64.store offset=12
+end
+# Whether another has this port, for s at address ip. With SO_REUSEADDR only one that listens is in the way of a stream
+func ns_taken:i32 s:i32 ip:i32 port:i32
+	local o:i32
+	ns_first =o
+	while o do
+		o s != o ld NS_TYPE s ld NS_TYPE == & o ld NS_LPORT port == & ip ! o ld NS_LIP ! | ip o ld NS_LIP == | &
+		if
+			s ld NS_OPTS o ld NS_OPTS & NO_REUSE & ! if 1 return end
+			o ld NS_TYPE SOCK_STREAM == if o tcp_listens if 1 return end end
+		end
+		o ld NS_NEXT =o
+	end
+	0
+end
+# gives it a port that's free
+reserve ns_rand 8
+func ns_port s:i32
+	local p:i32 k:i32
+	ns_rand ip_now i32.store
+	ns_rand 4 random drop
+	ns_rand i32.load =p
+	loop $l
+		p 0x3fff & 0xc000 + =k
+		p 1 + =p
+		s s ld NS_LIP k ns_taken br_if $l
+	end
+	s k st NS_LPORT
+end
+func ns_bind:i32 s:i32 p:i32 n:i32
+	p n ns_addr =n
+	n if n return end
+	na_ip 0 != na_ip ip_me != & na_ip ip_all ! & if (0 EADDRNOTAVAIL -) return end
+	na_port if s na_ip na_port ns_taken if (0 EADDRINUSE -) return end end
+	s na_ip st NS_LIP
+	s na_port st NS_LPORT
+	na_port ! if s ns_port end
+	0
+end
+func ns_opt:i32 s:i32 opt:i32 v:i32 w:i32
+	local b:i32
+	opt OPT_REUSE == if NO_REUSE =b end
+	opt OPT_BROADCAST == if NO_BROADCAST =b end
+	opt OPT_NODELAY == if NO_NODELAY =b end
+	opt OPT_ALIVE == if NO_ALIVE =b end
+	# with a time what's left is still sent, as Linux does when it can't wait
+	opt OPT_LINGER == if v 0 != w ! & =v NO_CUT =b end
+	s s ld NS_OPTS b -1 ^ & v if:i32 b else 0 end | st NS_OPTS
+	0
+end
+func ns_named:i32 s:i32 p:i32 its:i32
+	its
+	if
+		s ld NS_RPORT ! if (0 ENOTCONN -) return end
+		p s ld NS_RIP s ld NS_RPORT ns_name
+	else
+		s ld NS_LIP =its
+		its ! s ld NS_RPORT 0 != & if ip_me =its end
+		p its s ld NS_LPORT ns_name
+	end
+	0
+end
+# ip as text, with a line's end. Gives how long that is
+func ip_text:i32 p:i32 ip:i32
+	local i:i32 v:i32 at_:i32
+	p =at_
+	for i 4 do
+		ip 24 i 3 << - >>u 0xff & =v
+		i if at_ '.' i32.store8 at_ 1 + =at_ end
+		v 100 >=u if at_ v 100 /u '0' + i32.store8 at_ 1 + =at_ end
+		v 10 >=u if at_ v 10 /u 10 %u '0' + i32.store8 at_ 1 + =at_ end
+		at_ v 10 %u '0' + i32.store8
+		at_ 1 + =at_
+	end
+	at_ 10 i32.store8
+	at_ 1 + p -
+end
+
+func ip_call:i32 op:i32 h:i32 p:i32 n:i32 q:i32 r:i32
+	local s:i32 stream:i32
+	ip_clock
+	switch op
+	case NT_SOCK
+		n AF_INET != if (0 EAFNOSUPPORT -) return end
+		q ns_new =s
+		s ! if (0 ENOMEM -) return end
+		s 4 >>u return
+	case NT_NEXT
+		ns_first =s
+		while s do
+			s ld NS_CHANGED s ld NS_GONE ! & if s 0 st NS_CHANGED s 4 >>u return end
+			s ld NS_NEXT =s
+		end
+		(0 EAGAIN -) return
+	case NT_NAMES
+		n 16 <u if (0 EINVAL -) return end
+		p ip_names ip_text return
+	end
+	h 4 << =s
+	s ld NS_TYPE SOCK_STREAM == =stream
+	switch op
+	case NT_CLOSE stream if s tcp_close else s ns_free end 0 return
+	case NT_SET s n q r ns_opt return
+	case NT_BIND s p n ns_bind return
+	case NT_CONNECT
+		n if
+			p n ns_addr =n
+			n if n return end
+			na_ip ! if ip_me =na_ip end
+			na_ip ip_all if
+				stream if (0 ENETUNREACH -) return end
+				s ld NS_OPTS NO_BROADCAST & ! if (0 EACCES -) return end
+			end
+			stream if s tcp_connect return end
+		else 0 =na_ip 0 =na_port end
+		s na_ip st NS_RIP
+		s na_port st NS_RPORT
+		s ld NS_LPORT ! if s ns_port end
+		0 return
+	case NT_LISTEN s n tcp_listen return
+	case NT_ACCEPT s p tcp_accept return
+	case NT_NAME s p q ns_named return
+	case NT_SEND stream if s p n tcp_put return end s p n q r udp_send return
+	case NT_RECV stream if s p n q tcp_take return end s p n q r udp_recv return
+	case NT_SHUT s tcp_shut 0 return
+	case NT_READY
+		stream if s p tcp_ready return end
+		p s ld NS_MSGS if:i32 s ld NS_MSGS ld UD_N else 0 end i32.store
+		s ld NS_MSGS 0 != 2 | s ld NS_ERR 0 != 3 << | return
+	case NT_ERR s ns_err return
+	end
+	(0 ENOSYS -)
+end
+
+func ip_clock
+	now i64.const 1000000 i64.div_u i32.wrap_i64 =ip_now
+end
+func frame_in p:i32 n:i32
+	n 14 <u if return end
+	p 12 + be16 0x800 == if p 14 + n 14 - ip_in return end
+	p 12 + be16 0x806 == if p 14 + n 14 - arp_in end
+end
+# Takes what came, & does what's due. Gives 1 while something is still to be sent for sockets os closed
+func ip_turn:i32
+	local n:i32 k:i32 f:i32
+	ip_clock
+	# not too many, as others wait
+	while k 256 <u if:i32 ip_got 1518 packet_take :=n else 0 end do
+		ip_got n frame_in
+		k 1 + =k
+	end
+	0 =k
+	while k 256 <u if:i32 ip_self i32.load :=f else 0 end do
+		ip_self f ld FR_NEXT i32.store
+		f FR_DATA + f ld FR_N frame_in
+		f heap_drop
+		k 1 + =k
+	end
+	arp_turn
+	parts_turn
+	tcp_turn ip_self i32.load 0 != |
+end

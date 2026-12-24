@@ -1,0 +1,174 @@
+# Tests ../virtio.wa in QEMU with -netdev user, see virtio.sh: asks 10.0.2.2, which QEMU plays, for its address, & has it echo packets of all lengths.
+# virtio-x86.wa & such include this, with what differs. Says what failed & ends with 1, or with 0. The text it's given is `none` when there's no card
+
+global term_cr:i32
+global argsat:i32
+# their code is in ops.wa, which wants all of these
+func stack_born:i32 at_:i32 0 end
+func stack_go save:i32 to:i32 end
+func stop end
+func mark:i32 0 end
+func prog_stop end
+func prog_mark:i32 0 end
+func enter:i32 at_:i32 x:i32 0 end
+func term_put c:i32 c serial_put end
+func term_write p:i32 n:i32
+	while n do p i32.load8_u term_put p 1 + =p n 1 - =n end
+end
+func text_len:i32 s:i32
+	local n:i32
+	while s n + i32.load8_u do n 1 + =n end
+	n
+end
+func say s:i32 s s text_len term_write end
+func saynum n:i32
+	n 9 >u if n 10 /u saynum end
+	n 10 %u '0' + term_put
+end
+func heap_lock end
+func heap_unlock end
+func heap_more:i32 n:i32 0 end
+func phys:i64 a:i32 a GUEST + i64.extend_i32_u end
+
+data s_ok "ok\n\0"
+data s_bad "failed: \0"
+func check n:i32 good:i32
+	good if return end
+	s_bad say n saynum 10 term_put
+	1 quit
+end
+func be16:i32 p:i32
+	p i32.load8_u 8 << p i32.load8_u offset=1 |
+end
+func be16_put p:i32 v:i32
+	p v 8 >>u i32.store8
+	p v i32.store8 offset=1
+end
+# the internet's checksum
+func sum:i32 p:i32 n:i32
+	local s:i32 i:i32
+	while i n <u do
+		s p i + i32.load8_u i 1 & if:i32 0 else 8 end << + =s
+		i 1 + =i
+	end
+	while s 16 >>u do s 0xffff & s 16 >>u + =s end
+	s 0xffff ^
+end
+
+reserve text 64
+reserve iov 16
+reserve out 2048
+reserve in 2048
+reserve gate 8	# its address on the wire
+# who has 10.0.2.2, asks 10.0.2.15
+data arp "\xff\xff\xff\xff\xff\xff......\x08\x06\0\x01\x08\0\x06\x04\0\x01......\x0a\0\x02\x0f\0\0\0\0\0\0\x0a\0\x02\x02"
+data ip "\x45\0\0\0\0\0\0\0\x40\x01\0\0\x0a\0\x02\x0f\x0a\0\x02\x02"
+
+# Waits for a packet with only the card's interrupt to end the wait. When it never comes virtio.sh's timeout ends it
+func next:i32
+	no_timer
+	while packet_have ! do halt end
+	timer_on
+	in 2048 packet_take
+end
+# the next of this type, for us. QEMU can have questions of its own
+func next_of:i32 type_:i32
+	local n:i32
+	loop $l
+		next =n
+		in 12 + be16 type_ != br_if $l
+		in net_mac 6 same ! br_if $l
+	end
+	n
+end
+func same:i32 a:i32 b:i32 n:i32
+	while n do
+		n 1 - =n
+		a n + i32.load8_u b n + i32.load8_u != if 0 return end
+	end
+	1
+end
+func ask
+	out arp 42 memory.copy
+	out 6 + net_mac 6 memory.copy
+	out 22 + net_mac 6 memory.copy
+	10 out 42 packet_put check
+	11 0x806 next_of 42 >=u check
+	12 in 20 + be16 2 == check
+	13 in 28 + arp 38 + 4 same check
+	gate in 22 + 6 memory.copy
+end
+# asks for an echo, number k, of n bytes
+func ping k:i32 n:i32
+	local i:i32
+	out gate 6 memory.copy
+	out 6 + net_mac 6 memory.copy
+	out 12 + 0x800 be16_put
+	out 14 + ip 20 memory.copy
+	out 16 + n 28 + be16_put
+	out 24 + out 14 + 20 sum be16_put
+	out 34 + 8 i32.store
+	out 38 + 1 be16_put
+	out 40 + k be16_put
+	for i n do out 42 + i + i k * k + i32.store8 end
+	out 36 + out 34 + n 8 + sum be16_put
+	# a busy computer can take a while to send what's before it. If it never does virtio.sh's timeout ends it
+	while out n 42 + packet_put ! do 100000 i64.extend_i32_u idle end
+end
+func pong k:i32 n:i32
+	local i:i32 len:i32
+	0x800 next_of =len
+	# short ones are filled up
+	21 len n 42 + >=u check
+	22 in 34 + i32.load8_u ! check
+	23 in 40 + be16 k == check
+	24 in 16 + be16 n 28 + == check
+	for i n do 25 in 42 + i + i32.load8_u i k * k + 0xff & == check end
+end
+
+func _start
+	local i:i32 k:i32
+	iov text i32.store
+	iov 63 i32.store offset=4
+	0 iov 1 iov 8 + k0_read drop
+	HEAPAT HEAPEND heap_init
+	clock_init
+	timer_init
+	net_init =i
+	text i32.load8_u offset=1 'o' ==
+	if 1 i ! check
+	else
+		2 i check
+		3 net_mac i32.load 0 != check
+		4 packet_have ! check
+		5 in 2048 packet_take ! check
+		6 out (PACKETMAX 1 +) packet_put ! check
+		ask
+		# every length, & more packets than the 16 bits of how many there were
+		0 =i
+		for i 1473 do i i ping i i pong end
+		0 =i
+		for i 65536 do i 9 ping i 9 pong end
+		# many at once
+		for k 100 do
+			0 =i
+			for i 32 do i 40 i * ping end
+			0 =i
+			for i 32 do i 40 i * pong end
+		end
+		# more than there are buffers for, with nobody taking them. It goes on after that
+		0 =i
+		for i 1000 do
+			out arp 42 memory.copy
+			out 6 + net_mac 6 memory.copy
+			out 22 + net_mac 6 memory.copy
+			out 42 packet_put drop
+		end
+		while in 2048 packet_take do end
+		20000000 i64.extend_i32_u idle
+		while in 2048 packet_take do end
+		77 1000 ping 77 1000 pong
+	end
+	s_ok say
+	0 quit
+end

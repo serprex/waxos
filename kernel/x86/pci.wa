@@ -1,0 +1,142 @@
+# Finding virtio's devices on a PC, & their registers, for ../virtio.wa, which comes first. The BIOS gave them their addresses. Only bus 0 is
+# looked at, where QEMU has them
+
+const VIRTIO 0x1af4	# who makes them
+const CAP_VIRTIO 9
+const CAP_INTS 17
+
+# In V_REGS
+const VC_DEVSEL 0
+const VC_DEV 4	# what it can do, 32 bits at a time
+const VC_DRVSEL 8
+const VC_DRV 12	# which of those we use
+const VC_STATUS 20
+const VC_QSEL 22
+const VC_QSIZE 24
+const VC_QINT 26
+const VC_QON 28
+const VC_QNOTIFY 30
+const VC_QDESC 32
+const VC_QAVAIL 40
+const VC_QUSED 48
+
+# d is a device's number << 11, at_ a multiple of 4
+func pci_load:i32 d:i32 at_:i32
+	0xcf8 0x80000000 d | at_ | port_out4
+	0xcfc port_in4
+end
+func pci_store d:i32 at_:i32 v:i32
+	0xcf8 0x80000000 d | at_ | port_out4
+	0xcfc v port_out4
+end
+# where its memory number i is to us, or 0 if we can't reach it
+func pci_bar:i32 d:i32 i:i32
+	local a:i32
+	i 5 >u if 0 return end
+	d i 2 << 16 + pci_load =a
+	a 1 & if 0 return end
+	a 6 & 4 == if d i 2 << 20 + pci_load if 0 return end end
+	a -16 & =a
+	a GUEST <=u if 0 return end
+	a GUEST -
+end
+func vio_find:i32 v:i32 kind:i32
+	local d:i32 id:i32 k:i32
+	for k 32 do
+		k 11 << =d
+		d 0 pci_load =id
+		id 0xffff & VIRTIO ==
+		if
+			id 16 >>u =id
+			# those that can do the old way too have a number of their own
+			id 0x1040 kind + == kind VIO_NET == id 0x1000 == & |
+			if v d vio_caps if 1 return end end
+		end
+	end
+	0
+end
+func vio_caps:i32 v:i32 d:i32
+	local at_:i32 c:i32 kind:i32 a:i32 left:i32
+	v 0 V_SZ memory.fill
+	# it can read & write our memory, & we its registers
+	d 4 d 4 pci_load 0xffff & 6 | pci_store
+	d 0x34 pci_load 0xfc & =at_
+	48 =left
+	while at_ 0 != left 0 != & do
+		left 1 - =left
+		d at_ pci_load =c
+		c 0xff & CAP_VIRTIO ==
+		if
+			c 24 >>u =kind
+			d d at_ 4 + pci_load 0xff & pci_bar =a
+			a if a d at_ 8 + pci_load + =a end
+			# the first of each is the best
+			kind 1 == a 0 != & v i32.load offset=(V_REGS) ! & if v a i32.store offset=(V_REGS) end
+			kind 2 == a 0 != & v i32.load offset=(V_NOTIFY) ! &
+			if
+				v a i32.store offset=(V_NOTIFY)
+				v d at_ 16 + pci_load i32.store offset=(V_NOTIFYMUL)
+			end
+			kind 4 == a 0 != & v i32.load offset=(V_CONFIG) ! & if v a i32.store offset=(V_CONFIG) end
+		end
+		c 0xff & CAP_INTS == if v d at_ | i32.store offset=(V_INT) end
+		c 8 >>u 0xfc & =at_
+	end
+	v i32.load 0 != v i32.load offset=(V_NOTIFY) 0 != & v i32.load offset=(V_CONFIG) 0 != & v i32.load offset=(V_INT) 0 != &
+end
+# Its first interrupt does what core_wake does to core 0: ticked goes up, & a halt ends
+func vio_int:i32 v:i32
+	local d:i32 at_:i32 a:i32 off:i32
+	v i32.load offset=(V_INT) =at_
+	at_ 0xff00 & =d
+	at_ 0xff & =at_
+	d at_ 4 + pci_load =off
+	d off 7 & pci_bar =a
+	a ! if 0 return end
+	a off -8 & + =a
+	a APIC i32.load offset=0x20 24 >>u 12 << 0xfee00000 | i32.store
+	a 0 i32.store offset=4
+	a TIMER_INT i32.store offset=8
+	a 0 i32.store offset=12
+	d at_ d at_ pci_load 0x3fffffff & 0x80000000 | pci_store
+	1
+end
+# its interrupts are messages, each one by itself
+func vio_ack v:i32
+end
+func vio_status:i32 v:i32
+	v i32.load offset=(V_REGS) i32.load8_u offset=(VC_STATUS)
+end
+func vio_status_put v:i32 s:i32
+	v i32.load offset=(V_REGS) s i32.store8 offset=(VC_STATUS)
+end
+func vio_can:i32 v:i32 k:i32
+	v i32.load offset=(V_REGS) =v
+	v k i32.store offset=(VC_DEVSEL)
+	v i32.load offset=(VC_DEV)
+end
+func vio_use v:i32 k:i32 bits:i32
+	v i32.load offset=(V_REGS) =v
+	v k i32.store offset=(VC_DRVSEL)
+	v bits i32.store offset=(VC_DRV)
+end
+func vio_queue:i32 v:i32 k:i32 q:i32 in:i32
+	local c:i32
+	v i32.load offset=(V_REGS) =c
+	c k i32.store16 offset=(VC_QSEL)
+	c i32.load16_u offset=(VC_QSIZE) QN <u if 0 return end
+	q v i32.load offset=(V_NOTIFY) c i32.load16_u offset=(VC_QNOTIFY) v i32.load offset=(V_NOTIFYMUL) * + i32.store offset=(Q_BELL)
+	c QN i32.store16 offset=(VC_QSIZE)
+	c 0 0xffff in select i32.store16 offset=(VC_QINT)
+	c q phys i64.store32 offset=(VC_QDESC)
+	c 0 i32.store offset=(VC_QDESC 4 +)
+	c q Q_AVAIL + phys i64.store32 offset=(VC_QAVAIL)
+	c 0 i32.store offset=(VC_QAVAIL 4 +)
+	c q Q_USED + phys i64.store32 offset=(VC_QUSED)
+	c 0 i32.store offset=(VC_QUSED 4 +)
+	c 1 i32.store16 offset=(VC_QON)
+	1
+end
+func vio_bell q:i32
+	q i32.load offset=(Q_BELL) q i32.load offset=(Q_NUM) i32.store16
+end

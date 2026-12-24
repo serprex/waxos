@@ -3,29 +3,37 @@
 
 reserve cpu_set 128
 
+# the 8 bytes at a, one of the CPU's addresses
+reserve far_in 8
+func far8:i64 a:i64
+	far_in phys a 8 far_copy
+	far_in i64.load
+end
 # the number after CPUS= in the environment, or 0
 func cpus_set:i32
-	local a:i32 s:i32 n:i32
-	k0_info i32.load offset=24 GUEST - =a
-	a a i32.load 2 + 2 << + =a	# past argc & argv
-	while a i32.load :=s do
-		s GUEST - =s
-		s i32.load 'CPUS' == s i32.load8_u offset=4 '=' == &
+	local a:i64 s:i64 p:i32 n:i32
+	k0_info i64.load offset=24 =a
+	a a far8 i64.const 2 i64.add i64.const 3 i64.shl i64.add =a	# past argc & argv
+	while a far8 :=s i64.eqz ! do
+		# a number has 3 digits at most
+		s far8 drop
+		far_in i32.load 'CPUS' == far_in i32.load8_u offset=4 '=' == &
 		if
-			s 5 + =s
-			while s i32.load8_u '0' - 10 <u n 1000 <u & do
-				n 10 * s i32.load8_u + '0' - =n
-				s 1 + =s
+			far_in 5 + =p
+			while p i32.load8_u '0' - 10 <u p far_in 8 + <u & do
+				n 10 * p i32.load8_u + '0' - =n
+				p 1 + =p
 			end
 			n return
 		end
-		a 4 + =a
+		a i64.const 8 i64.add =a
 	end
 	0
 end
 # as many as CPUS says, or as Linux lets us use, but no more than one for each 32 MiB
 func cores_start
 	local n:i32 k:i32 most:i32 i:i32 p:i32
+	ranges_init
 	cpus_set =n
 	n !
 	if
@@ -47,6 +55,7 @@ func cores_start
 				k =core
 				# it ends when core 0 does
 				S_PRCTL 1 9 0 0 0 0 sys drop
+				S_GETPPID 0 0 0 0 0 0 sys p != if 0 quit end	# it already did
 				core_main
 			end
 			i 0 >s

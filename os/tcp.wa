@@ -1,0 +1,699 @@
+# TCP, for ip.wa: RFC 9293, with 5681 & 6582 for how much is sent, & 6298 for how long to wait. What it doesn't do: urgent data, windows over 64 KiB,
+# SACK, & keeping what came too early, which is dropped & sent again.
+# A number of a byte only counts by how far it is from others, as they wrap. Byte q is at q & 0xffff in its buffer
+
+# In a NS_, from 52 on
+const TC_STATE 52
+const TC_PARENT 56	# the one that listens, until accept took it
+const TC_MOST 60	# how many can wait for accept
+const TC_OUT 64	# the buffers, 64 KiB each, or 0
+const TC_IN 68
+const TC_UNA 72	# the first that the other end doesn't have yet
+const TC_NXT 76	# the next to send. It goes back to TC_UNA when all has to be sent again
+const TC_MAX 80	# after the last that was ever sent
+const TC_END 84	# after the last there is. A FIN is one more
+const TC_FIN 88	# there will be no more, so a FIN goes after it
+const TC_WND 92	# how many the other end has room for, & by which packet we know
+const TC_WL1 96
+const TC_WL2 100
+const TC_MSS 104	# the most in one packet
+const TC_CWND 108	# how many can be on their way
+const TC_SSTH 112
+const TC_RCV 116	# the next we want
+const TC_RD 120	# the next the program wants
+const TC_ADV 124	# where the room ends that we told of
+const TC_ACK 128	# we have to say what came
+const TC_FINGOT 132	# the other end sends no more
+const TC_LAST 136	# we ended after the other did, so there's no need to wait
+const TC_DUPS 140
+const TC_RECOVER 144	# until here is what was lost at once, if TC_LOST
+const TC_LOST 148
+const TC_RTO 152	# how long to wait for an answer, in ms
+const TC_SRTT 156	# how long that took so far, * 8, & by how much it differs, * 4
+const TC_VAR 160
+const TC_TIMED 164	# whether a packet is timed: when it went out, & what answers it
+const TC_TAT 168
+const TC_TSEQ 172
+const TC_TIMER 176	# whether something is due, & when
+const TC_DUE 180
+const TC_TRIES 184
+const TC_HEARD 188	# when something came last
+
+enum { TS_CLOSED TS_LISTEN TS_SYN TS_SYNGOT TS_OPEN TS_WAIT }	# TS_WAIT: all is done, but the other end may not know
+const F_FIN 1
+const F_SYN 2
+const F_RST 4
+const F_PSH 8
+const F_ACK 16
+
+const RING 65536
+const MSS (MTU 40 -)
+const WAITMS 60000	# for TS_WAIT, & for a FIN when nobody reads any more
+const RTOMOST 60000
+const TRIES 12
+const SYNTRIES 6
+const ALIVEMS 7200000
+const ALIVEGAP 75000
+
+# Sending
+
+reserve tcp_buf 1480
+# n bytes from number seq on in ring go with it
+func tcp_raw:i32 ip:i32 from_:i32 to:i32 seq:i32 ack:i32 flags:i32 room:i32 ring:i32 n:i32
+	local h:i32 k:i32
+	tcp_buf from_ be16_put
+	tcp_buf 2 + to be16_put
+	tcp_buf 4 + seq be32_put
+	tcp_buf 8 + ack be32_put
+	20 =h
+	# how much we take in one packet
+	flags F_SYN & if 24 =h tcp_buf 20 + 0x2040000 MSS | be32_put end
+	tcp_buf 12 + h 10 << flags | be16_put
+	tcp_buf 14 + room be16_put
+	tcp_buf 0 i32.store offset=16
+	seq (RING 1 -) & =seq
+	n RING seq - n RING seq - <u select =k
+	k if tcp_buf h + ring seq + k memory.copy end
+	n k - if tcp_buf h + k + ring n k - memory.copy end
+	tcp_buf ip_me ip 6 tcp_buf h n + ip_sum i32.store16 offset=16
+	ip 6 tcp_buf h n + ip_send
+end
+# how much room there is for what comes
+func tcp_room:i32 t:i32
+	local w:i32 told:i32
+	(RING 1 -) t ld TC_RCV t ld TC_RD - - =w
+	t ld TC_ADV t ld TC_RCV - =told
+	# a little more isn't worth telling
+	w MSS <s if told 0 told 0 >s select return end
+	w
+end
+# n bytes from seq on, & flags
+func tcp_seg:i32 t:i32 seq:i32 flags:i32 n:i32
+	local w:i32
+	t tcp_room =w
+	t ld NS_RIP t ld NS_LPORT t ld NS_RPORT seq t ld TC_RCV flags w t ld TC_OUT n tcp_raw ! if 0 return end
+	t t ld TC_RCV w + st TC_ADV
+	t 0 st TC_ACK
+	1
+end
+func tcp_ack t:i32
+	t t ld TC_NXT F_ACK 0 tcp_seg ! if t 1 st TC_ACK end
+end
+func tcp_syn t:i32
+	t t ld TC_UNA t ld TC_STATE TS_SYN == if:i32 F_SYN else (F_SYN F_ACK |) end 0 tcp_seg drop
+end
+func tcp_wait t:i32 ms:i32
+	t 1 st TC_TIMER
+	t ip_now ms + st TC_DUE
+end
+# what goes with n bytes from seq on: a FIN if they're the last
+func tcp_flags:i32 t:i32 seq:i32 n:i32
+	seq n + t ld TC_END != if F_ACK return end
+	t ld TC_FIN if:i32 (F_ACK F_PSH | F_FIN |) else (F_ACK F_PSH |) end
+end
+func tcp_went t:i32 seq:i32
+	t seq st TC_NXT
+	seq t ld TC_MAX - 0 >s
+	if
+		t seq st TC_MAX
+		t ld TC_TIMED !
+		if
+			t 1 st TC_TIMED
+			t ip_now st TC_TAT
+			t seq st TC_TSEQ
+		end
+	end
+	t ld TC_TIMER ! if t t ld TC_RTO tcp_wait end
+end
+# sends what can be sent now
+func tcp_out t:i32
+	local seq:i32 way:i32 have:i32 room:i32 n:i32 flags:i32
+	t ld TC_STATE TS_OPEN != if t ld TC_ACK if t tcp_ack end return end
+	loop $l
+		t ld TC_NXT =seq
+		seq t ld TC_UNA - =way
+		t ld TC_END seq - =have
+		# the FIN went out too
+		have 0 >=s
+		if
+			t ld TC_WND t ld TC_CWND t ld TC_WND t ld TC_CWND <u select way - =room
+			room 0 <s if 0 =room end
+			have =n
+			n t ld TC_MSS >u if t ld TC_MSS =n end
+			n room >u if room =n end
+			t seq n tcp_flags =flags
+			# a short one waits while others are on their way, unless it's the last
+			n t ld TC_MSS <u way 0 != & flags F_FIN & ! & n have != t ld NS_OPTS NO_NODELAY & ! | & if 0 =n end
+			n flags F_FIN & |
+			if
+				t seq flags n tcp_seg
+				if
+					t seq n + flags F_FIN & + tcp_went
+					br $l
+				end
+			end
+		end
+	end
+	t ld TC_ACK if t tcp_ack end
+	# there's no room at the other end. If it doesn't say when there is, we ask
+	have 0 >s t ld TC_WND ! & t ld TC_TIMER ! & if t t ld TC_RTO tcp_wait end
+end
+# sends the first that's missing again
+func tcp_again t:i32
+	local n:i32 k:i32 flags:i32
+	t ld TC_END t ld TC_UNA - =n
+	n t ld TC_MSS >s if t ld TC_MSS =n end
+	n 0 <s if 0 =n end
+	t t ld TC_UNA n tcp_flags =flags
+	t t ld TC_UNA flags n tcp_seg drop
+	t 0 st TC_TIMED
+	# it can be the first time, when it asks for room
+	t ld TC_UNA n + flags F_FIN & + =k
+	k t ld TC_MAX - 0 >s if t k st TC_MAX end
+end
+
+# A stream's life
+
+func tcp_new t:i32
+	t MSS st TC_MSS
+	t 1000 st TC_RTO
+	t (MSS 10 *) st TC_CWND
+	t 0x7fffffff st TC_SSTH
+	ns_rand ip_now i32.store
+	ns_rand 4 random drop
+	ns_rand i32.load =ns_seq
+	t ns_seq st TC_UNA
+	t ns_seq st TC_NXT
+	t ns_seq 1 + st TC_MAX
+	t ns_seq 1 + st TC_END
+end
+global ns_seq:i32
+# what's left when it's over
+func tcp_empty t:i32 in:i32
+	t ld TC_OUT if t ld TC_OUT heap_drop t 0 st TC_OUT end
+	in if t ld TC_IN if t ld TC_IN heap_drop t 0 st TC_IN end end
+	t 0 st TC_TIMER
+	t 0 st TC_ACK
+end
+func tcp_free t:i32
+	t 1 tcp_empty
+	t ns_free
+end
+# It's over. t may be gone after this
+func tcp_die t:i32 e:i32
+	t ld NS_GONE t ld TC_STATE TS_SYNGOT == | if t tcp_free return end
+	t 0 tcp_empty
+	t TS_CLOSED st TC_STATE
+	t e ns_error
+end
+func tcp_cut t:i32
+	t ld NS_RIP t ld NS_LPORT t ld NS_RPORT t ld TC_NXT t ld TC_RCV (F_RST F_ACK |) 0 0 0 tcp_raw drop
+end
+# has the buffers, & goes on from its SYN. Gives 0 if there's no memory
+func tcp_open:i32 t:i32
+	t RING heap_get st TC_OUT
+	t RING heap_get st TC_IN
+	t ld TC_OUT ! t ld TC_IN ! | if t tcp_cut t ENOMEM tcp_die 0 return end
+	t TS_OPEN st TC_STATE
+	t t ld TC_UNA 1 + st TC_UNA
+	t t ld TC_UNA st TC_NXT
+	t t ld TC_UNA st TC_MAX
+	t 0 st TC_TIMER
+	t 0 st TC_TRIES
+	t 1 st NS_CHANGED
+	t ld TC_PARENT if t ld TC_PARENT 1 st NS_CHANGED end
+	1
+end
+# Whether both ends are done. t may be gone after this
+func tcp_over t:i32
+	t ld TC_STATE TS_OPEN != t ld TC_FIN ! | t ld TC_UNA t ld TC_END 1 + != | if return end
+	t ld TC_FINGOT !
+	if
+		t ld NS_GONE t ld TC_TIMER ! & if t WAITMS tcp_wait end
+		return
+	end
+	t ld TC_ACK if t tcp_ack end
+	t 0 tcp_empty
+	t 1 st NS_CHANGED
+	t ld TC_LAST
+	if
+		t ld NS_GONE if t tcp_free return end
+		t TS_CLOSED st TC_STATE
+		return
+	end
+	t TS_WAIT st TC_STATE
+	t WAITMS tcp_wait
+end
+
+# What came
+
+func tcp_find:i32 ip:i32 from_:i32 to:i32
+	local t:i32
+	ns_first =t
+	while t do
+		t ld NS_RPORT from_ == t ld NS_LPORT to == & t ld NS_RIP ip == & t ld NS_TYPE SOCK_STREAM == & t ld TC_STATE TS_LISTEN >u & if t return end
+		t ld NS_NEXT =t
+	end
+	0
+end
+func tcp_listens:i32 t:i32
+	t ld TC_STATE TS_LISTEN ==
+end
+func tcp_server:i32 ip:i32 port:i32
+	local t:i32
+	ns_first =t
+	while t do
+		t ld NS_TYPE SOCK_STREAM == t tcp_listens & t ld NS_LPORT port == & t ld NS_LIP ! t ld NS_LIP ip == | & if t return end
+		t ld NS_NEXT =t
+	end
+	0
+end
+# there's no such stream
+func tcp_refuse ip:i32 from_:i32 to:i32 seq:i32 ack:i32 flags:i32 n:i32
+	flags F_RST & if return end
+	flags F_ACK & if ip to from_ ack 0 F_RST 0 0 0 tcp_raw drop return end
+	ip to from_ 0 seq n + flags F_SYN & 0 != + flags F_FIN & + (F_RST F_ACK |) 0 0 0 tcp_raw drop
+end
+# the most in a packet, as a SYN's options have it
+func tcp_mss t:i32 p:i32 n:i32
+	local k:i32 v:i32
+	536 =v
+	loop $l
+		n 0 >s
+		if
+			p i32.load8_u 1 == if p 1 + =p n 1 - =n br $l end
+			n 4 >=s p i32.load8_u 2 == & if:i32 p i32.load8_u offset=1 4 == else 0 end if p 2 + be16 =v end
+			n 2 >=s p i32.load8_u 0 != &
+			if
+				p i32.load8_u offset=1 =k
+				k 2 >=u if p k + =p n k - =n br $l end
+			end
+		end
+	end
+	v 64 <u if 64 =v end
+	v MSS >u if MSS =v end
+	t v st TC_MSS
+	t v 10 * st TC_CWND
+end
+func tcp_waiting:i32 l:i32
+	local t:i32 n:i32
+	ns_first =t
+	while t do
+		t ld NS_TYPE SOCK_STREAM == if t ld TC_PARENT l == n + =n end
+		t ld NS_NEXT =t
+	end
+	n
+end
+func tcp_welcome l:i32 ip:i32 from_:i32 seq:i32 room:i32 p:i32 h:i32
+	local t:i32
+	# it asks again
+	l tcp_waiting l ld TC_MOST >u if return end
+	SOCK_STREAM ns_new =t
+	t ! if return end
+	t ip_me st NS_LIP
+	t l ld NS_LPORT st NS_LPORT
+	t ip st NS_RIP
+	t from_ st NS_RPORT
+	t l ld NS_OPTS st NS_OPTS
+	t l st TC_PARENT
+	t tcp_new
+	t p 20 + h 20 - tcp_mss
+	t seq tcp_from
+	t room st TC_WND
+	t TS_SYNGOT st TC_STATE
+	t tcp_syn
+	t t ld TC_RTO tcp_wait
+end
+# the other end's first number
+func tcp_from t:i32 seq:i32
+	t seq 1 + st TC_RCV
+	t seq 1 + st TC_RD
+	t seq 1 + st TC_ADV
+	t seq st TC_WL1
+	t ip_now st TC_HEARD
+end
+func tcp_timed t:i32 ack:i32
+	local m:i32 s:i32 v:i32 d:i32
+	t ld TC_TIMED ! ack t ld TC_TSEQ - 0 <s | if return end
+	t 0 st TC_TIMED
+	ip_now t ld TC_TAT - =m
+	t ld TC_SRTT =s
+	t ld TC_VAR =v
+	s ! if m 3 << 1 | =s m 1 << =v
+	else
+		m s 3 >>s - =d
+		s d + =s
+		s 1 <s if 1 =s end
+		d 0 <s if 0 d - =d end
+		v d v 2 >>s - + =v
+	end
+	t s st TC_SRTT
+	t v st TC_VAR
+	s 3 >>s v + =m
+	m 200 <s if 200 =m end
+	m RTOMOST >s if RTOMOST =m end
+	t m st TC_RTO
+end
+# half of what's on its way, for when some was lost
+func tcp_less t:i32
+	local n:i32 m:i32
+	t ld TC_MAX t ld TC_UNA - 1 >>u =n
+	t ld TC_MSS 1 << =m
+	t n m n m >u select st TC_SSTH
+end
+func tcp_acked t:i32 seq:i32 ack:i32 room:i32 n:i32
+	local a:i32 w:i32 mss:i32
+	ack t ld TC_UNA - =a
+	t ld TC_MSS =mss
+	t ld TC_CWND =w
+	a 0 >s
+	if
+		t ack tcp_timed
+		t ack st TC_UNA
+		ack t ld TC_NXT - 0 >s if t ack st TC_NXT end
+		t 0 st TC_DUPS
+		t 1 st NS_CHANGED
+		t ld TC_LOST
+		if
+			# there's more that was lost
+			ack t ld TC_RECOVER - 0 <s if t tcp_again else t 0 st TC_LOST end
+		else
+			w t ld TC_SSTH <u if:i32 a mss 1 << a mss 1 << <u select else mss mss * w /u 1 | end =a
+			w a + =w
+			t w 0x100000 w 0x100000 <u select st TC_CWND
+		end
+		t ld TC_MAX ack == if t 0 st TC_TIMER else t t ld TC_RTO tcp_wait end
+	else a ! n ! & room t ld TC_WND == & t ld TC_MAX ack != & room 0 != &
+	then
+		t t ld TC_DUPS 1 + st TC_DUPS
+		t ld TC_DUPS 3 == t ld TC_LOST ! &
+		if
+			t tcp_less
+			t t ld TC_SSTH st TC_CWND
+			t 1 st TC_LOST
+			t t ld TC_MAX st TC_RECOVER
+			t tcp_again
+		end
+	end
+	# an old packet doesn't know how much room there is
+	a 0 >=s t ld TC_WL1 seq - 0 <s t ld TC_WL1 seq == t ld TC_WL2 ack - 0 <=s & | &
+	if
+		# it had none
+		t ld TC_WND ! room 0 != & if t t ld TC_UNA st TC_NXT t 0 st TC_TIMER end
+		t room st TC_WND
+		t seq st TC_WL1
+		t ack st TC_WL2
+	end
+end
+func tcp_in ip:i32 dst:i32 p:i32 n:i32
+	local t:i32 from_:i32 to:i32 seq:i32 ack:i32 h:i32 flags:i32 room:i32 off:i32 len:i32 k:i32
+	n 20 <u dst ip_me != | if return end
+	ip dst 6 p n ip_sum if return end
+	p be16 =from_
+	p 2 + be16 =to
+	p 4 + be32 =seq
+	p 8 + be32 =ack
+	p i32.load8_u offset=12 4 >>u 2 << =h
+	p i32.load8_u offset=13 =flags
+	p 14 + be16 =room
+	h 20 <u h n >u | from_ ! | to ! | if return end
+	n h - =n
+	ip from_ to tcp_find =t
+	# a new one in place of one that's over
+	t if:i32 t ld TC_STATE TS_WAIT == flags (F_SYN F_ACK | F_RST |) & F_SYN == & seq t ld TC_RCV - 0 >s & else 0 end
+	if
+		t ld NS_GONE if t tcp_free else t TS_CLOSED st TC_STATE t 0 st TC_TIMER end
+		0 =t
+	end
+	t !
+	if
+		dst to tcp_server =t
+		t ! flags F_ACK & | if ip from_ to seq ack flags n tcp_refuse return end
+		flags (F_SYN F_RST |) & F_SYN == if t ip from_ seq room p h tcp_welcome end
+		return
+	end
+	t ip_now st TC_HEARD
+	t ld TC_STATE TS_SYN ==
+	if
+		flags F_ACK & 0 != ack t ld TC_END != & if ip from_ to seq ack flags n tcp_refuse return end
+		flags F_RST & if flags F_ACK & if t ECONNREFUSED tcp_die end return end
+		flags (F_SYN F_ACK |) & (F_SYN F_ACK |) != if return end
+		t p 20 + h 20 - tcp_mss
+		t seq tcp_from
+		t room st TC_WND
+		t ack st TC_WL2
+		t tcp_open if t 1 st TC_ACK end
+		return
+	end
+	flags F_SYN & 1 >>u n + flags F_FIN & + =len
+	seq t ld TC_RCV - =off
+	off 0 <s off len + 0 <=s & off t ld TC_ADV t ld TC_RCV - >s |
+	if
+		flags F_RST & if return end
+		t ld TC_STATE TS_SYNGOT == if t tcp_syn else t tcp_ack end
+		return
+	end
+	flags F_RST &
+	if
+		off if t tcp_ack else t ECONNRESET tcp_die end
+		return
+	end
+	flags F_SYN & if t tcp_ack return end
+	flags F_ACK & ! if return end
+	t ld TC_STATE TS_SYNGOT ==
+	if
+		ack t ld TC_END != if ip from_ to seq ack flags n tcp_refuse return end
+		t room st TC_WND
+		t ack st TC_WL2
+		t tcp_open ! if return end
+	else
+		ack t ld TC_MAX - 0 >s if t tcp_ack return end
+		t 0 st TC_TRIES
+		t seq ack room len tcp_acked
+	end
+	p h + =p
+	flags F_FIN & =flags
+	off 0 <s if p off - =p n off + =n 0 =off end
+	n 0 <s if 0 =n end
+	t ld TC_FINGOT if 0 =n 0 =flags end
+	# some before it are missing. Three of these have them sent again
+	off 0 != n flags | 0 != & if t tcp_ack return end
+	(RING 1 -) t ld TC_RCV t ld TC_RD - - =k
+	n k >u if k =n 0 =flags t 1 st TC_ACK end
+	n
+	if
+		# nobody will read it
+		t ld NS_GONE if t tcp_cut t tcp_free return end
+		t ld TC_IN t ld TC_RCV p n ring_put
+		t t ld TC_RCV n + st TC_RCV
+		t 1 st TC_ACK
+		t 1 st NS_CHANGED
+	end
+	flags
+	if
+		t t ld TC_RCV 1 + st TC_RCV
+		t 1 st TC_FINGOT
+		t t ld TC_FIN ! t ld TC_MAX t ld TC_END - 0 <=s | st TC_LAST
+		t 1 st TC_ACK
+		t 1 st NS_CHANGED
+	end
+	t tcp_over
+end
+func ring_put ring:i32 seq:i32 p:i32 n:i32
+	local k:i32
+	seq (RING 1 -) & =seq
+	RING seq - =k
+	n k <u if n =k end
+	ring seq + p k memory.copy
+	ring p k + n k - memory.copy
+end
+
+# What's due. Gives 1 while something is still to be sent for those os closed
+func tcp_turn:i32
+	local t:i32 next_:i32 busy:i32
+	ns_first =t
+	while t do
+		t ld NS_NEXT =next_
+		t ld NS_TYPE SOCK_STREAM == t ld TC_STATE TS_LISTEN >u &
+		if
+			t tcp_out
+			t ld NS_GONE t ld TC_STATE TS_OPEN == & t ld TC_UNA t ld TC_END - 0 <=s & if 1 =busy end
+			t tcp_due
+		end
+		next_ =t
+	end
+	busy
+end
+func tcp_due t:i32
+	local s:i32 tries:i32
+	t ld TC_STATE =s
+	t ld TC_TIMER ! ip_now t ld TC_DUE - 0 <s |
+	if
+		s TS_OPEN == t ld NS_OPTS NO_ALIVE & 0 != & t ld TC_TIMER ! & ! if return end
+		# is it still there
+		t ld TC_TRIES =tries
+		ip_now t ld TC_HEARD - tries ALIVEGAP * ALIVEMS + <s if return end
+		tries 9 >=u if t tcp_cut t ETIMEDOUT tcp_die return end
+		t tries 1 + st TC_TRIES
+		t t ld TC_UNA 1 - F_ACK 0 tcp_seg drop
+		return
+	end
+	t 0 st TC_TIMER
+	s TS_WAIT == if t ld NS_GONE if t tcp_free else t TS_CLOSED st TC_STATE end return end
+	s TS_OPEN == t ld TC_UNA t ld TC_END - 0 >s & if t ld NS_GONE if t tcp_free end return end
+	t ld TC_TRIES 1 + =tries
+	t tries st TC_TRIES
+	tries s TS_OPEN == if:i32 TRIES else SYNTRIES end >u if t ETIMEDOUT tcp_die return end
+	t ld TC_RTO 1 << =s
+	t s RTOMOST s RTOMOST <u select st TC_RTO
+	t t ld TC_RTO tcp_wait
+	t 0 st TC_TIMED
+	t ld TC_STATE TS_OPEN != if t tcp_syn return end
+	t ld TC_WND ! t ld TC_END t ld TC_UNA != &
+	if
+		# one byte asks if there's room
+		t t ld TC_UNA F_ACK 1 tcp_seg drop
+		t ld TC_MAX t ld TC_UNA == if t t ld TC_UNA 1 + st TC_MAX end
+		return
+	end
+	# all of it again, slowly
+	t tcp_less
+	t t ld TC_MSS st TC_CWND
+	t 0 st TC_DUPS
+	t 0 st TC_LOST
+	t t ld TC_UNA st TC_NXT
+	t tcp_out
+end
+# no one has this address on the wire
+func tcp_nobody ip:i32
+	local t:i32
+	ns_first =t
+	while t do
+		t ld NS_TYPE SOCK_STREAM == if:i32 t ld TC_STATE TS_SYN == else 0 end
+		if t ld NS_RIP ip == ip ip_gate == t ld NS_RIP ip_me ^ IP_MASK & 0 != & | if t EHOSTUNREACH st NS_ERR t TS_CLOSED st TC_STATE t 0 st TC_TIMER t 1 st NS_CHANGED end end
+		t ld NS_NEXT =t
+	end
+end
+func tcp_unreached t:i32 e:i32
+	t ld TC_STATE TS_SYN == if t e tcp_die end
+end
+
+# What os asks for, see ip_call
+
+func tcp_connect:i32 t:i32
+	t ld TC_STATE if (0 EISCONN -) return end
+	t ld NS_LPORT if:i32 na_ip na_port t ld NS_LPORT tcp_find else 0 end if (0 EADDRINUSE -) return end
+	t ld NS_LPORT ! if t ns_port end
+	t na_ip st NS_RIP
+	t na_port st NS_RPORT
+	t tcp_new
+	t 0 st TC_RCV
+	t 0 st TC_RD
+	t 0 st TC_ADV
+	t TS_SYN st TC_STATE
+	t tcp_syn
+	t t ld TC_RTO tcp_wait
+	(0 EINPROGRESS -)
+end
+func tcp_listen:i32 t:i32 most:i32
+	t ld TC_STATE TS_LISTEN >u if (0 EINVAL -) return end
+	t ld NS_LPORT ! if t ns_port end
+	t TS_LISTEN st TC_STATE
+	t most st TC_MOST
+	0
+end
+# the oldest that's there
+func tcp_ripe:i32 l:i32
+	local t:i32 r:i32
+	ns_first =t
+	while t do
+		t ld NS_TYPE SOCK_STREAM == if t ld TC_PARENT l == t ld TC_STATE TS_SYNGOT != & if t =r end end
+		t ld NS_NEXT =t
+	end
+	r
+end
+func tcp_accept:i32 l:i32 name:i32
+	local t:i32
+	l tcp_ripe =t
+	t ! if (0 EAGAIN -) return end
+	t 0 st TC_PARENT
+	name t ld NS_RIP t ld NS_RPORT ns_name
+	t 4 >>u
+end
+func tcp_put:i32 t:i32 p:i32 n:i32
+	local room:i32
+	t ld NS_ERR if t ns_err return end
+	t ld TC_STATE TS_SYN == if (0 EAGAIN -) return end
+	t ld TC_STATE TS_OPEN != t ld TC_FIN | if (0 EPIPE -) return end
+	RING t ld TC_END t ld TC_UNA - - =room
+	n if room ! if (0 EAGAIN -) return end end
+	n room >u if room =n end
+	t ld TC_OUT t ld TC_END p n ring_put
+	t t ld TC_END n + st TC_END
+	t tcp_out
+	n
+end
+func tcp_take:i32 t:i32 p:i32 n:i32 peek:i32
+	local have:i32 at_:i32 k:i32
+	t ld TC_RCV t ld TC_RD - t ld TC_FINGOT - =have
+	t ld TC_IN ! if 0 =have end
+	have !
+	if
+		t ld NS_ERR if t ns_err return end
+		t ld TC_FINGOT t ld TC_STATE ! | if 0 return end
+		(0 EAGAIN -) return
+	end
+	n have >u if have =n end
+	t ld TC_RD (RING 1 -) & =at_
+	RING at_ - =k
+	n k <u if n =k end
+	p t ld TC_IN at_ + k memory.copy
+	p k + t ld TC_IN n k - memory.copy
+	peek if n return end
+	t t ld TC_RD n + st TC_RD
+	# there's much more room than it knows of
+	t ld TC_STATE TS_OPEN == t ld TC_FINGOT ! & t ld TC_RD (RING 1 -) + t ld TC_ADV - (MSS 2 *) >=s &
+	if t tcp_ack end
+	n
+end
+func tcp_ready:i32 t:i32 p:i32
+	local n:i32 r:i32 s:i32
+	p 0 i32.store
+	t ld TC_STATE =s
+	t ld NS_ERR 0 != 3 << =r
+	s TS_LISTEN == if t tcp_ripe 0 != r | return end
+	s TS_SYN == if r return end
+	t ld TC_IN if t ld TC_RCV t ld TC_RD - t ld TC_FINGOT - =n end
+	p n i32.store
+	s TS_OPEN != if r 7 | return end
+	n t ld TC_FINGOT | 0 != r | =r
+	t ld TC_FIN RING t ld TC_END t ld TC_UNA - - 2048 >=u | if r 2 | =r end
+	t ld TC_FIN t ld TC_FINGOT & if r 4 | =r end
+	r
+end
+# nothing more will be sent
+func tcp_shut t:i32
+	t ld TC_STATE TS_OPEN != t ld TC_FIN | if return end
+	t 1 st TC_FIN
+	t tcp_out
+end
+func tcp_close t:i32
+	local o:i32 next_:i32 s:i32
+	t ld TC_STATE =s
+	s TS_LISTEN ==
+	if
+		ns_first =o
+		while o do
+			o ld NS_NEXT =next_
+			o ld NS_TYPE SOCK_STREAM == if:i32 o ld TC_PARENT t == else 0 end if o tcp_cut o tcp_free end
+			next_ =o
+		end
+	end
+	s TS_SYN <=u if t tcp_free return end
+	t 1 st NS_GONE
+	s TS_WAIT == if t 1 tcp_empty t WAITMS tcp_wait return end
+	# what came & wasn't read is lost, which the other end has to know
+	t ld TC_RCV t ld TC_RD - t ld TC_FINGOT != t ld NS_OPTS NO_CUT & | if t tcp_cut t tcp_free return end
+	t tcp_shut
+	t tcp_over
+end

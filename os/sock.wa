@@ -28,7 +28,6 @@ const OPT_BROADCAST 0x10006
 const OPT_SNDBUF 0x10007
 const OPT_RCVBUF 0x10008
 const OPT_ALIVE 0x10009
-const OPT_LINGER 0x1000d
 const OPT_RCVLOW 0x10012
 const OPT_SNDLOW 0x10013
 const OPT_RCVTIME 0x10014
@@ -684,7 +683,7 @@ func op_sockname:i32 f:i32 its:i32 res:i32 addr:i32
 	local s:i32
 	f ! if os_err return end
 	f ld OF_SO =s
-	its s ld SO_STATE SS_JOINED != & if ENOTCONN return end
+	its 0 != s ld SO_STATE SS_JOINED != & if ENOTCONN return end
 	s SO_IT SO_ME its select + =s
 	res s i32.load i32.store
 	addr s 4 + 128 memory.copy
@@ -722,22 +721,13 @@ func dg_add r:i32 m:i32
 	r r ld SO_HELD m ld MG_LEN + MG_DATA + st SO_HELD
 	r pc_wake
 end
-# puts all n bytes of a list at to
-func iov_copy to:i32 iov:i32 n:i32
-	local k:i32
-	while k n <u do
-		iov k iov_at
-		to k + iov_p iov_len memory.copy
-		k iov_len + =k
-	end
-end
-# the n bytes of a list become r's last message, from nobody yet. Gives it, or 0
-func dg_put:i32 r:i32 iov:i32 n:i32
+# the n bytes that me's call has become r's last message, from nobody yet. Gives it, or 0
+func dg_put:i32 r:i32 n:i32
 	local m:i32
 	MG_DATA n + heap_new =m
 	m ! if ENOMEM fs_fail return end
 	m n st MG_LEN
-	m MG_DATA + iov n iov_copy
+	0 m MG_DATA + n from_call
 	r m dg_add
 	m
 end
@@ -777,10 +767,8 @@ func dg_from:i32 s:i32
 	ENETUNREACH 0 src_hi src_lo is4 ad_hi ad_lo is4 != select
 end
 # n is -1 when no address is given. nb: not to wait
-func dg_send:i32 s:i32 iov:i32 len:i32 nb:i32 p:i32 n:i32 res:i32
-	local r:i32 m:i32 e:i32 many:i32
-	len =many
-	iov len iov_total =len
+func dg_send:i32 s:i32 len:i32 nb:i32 p:i32 n:i32 res:i32
+	local r:i32 m:i32 e:i32
 	s ld SO_SHUT SHUT_WRITE & if EPIPE return end
 	s ld SO_ERR =e
 	e if s 0 st SO_ERR e return end
@@ -805,7 +793,7 @@ func dg_send:i32 s:i32 iov:i32 len:i32 nb:i32 p:i32 n:i32 res:i32
 			r pc_key
 			os_me ld8 PC_DUE pc_wait return
 		end
-		r iov len dg_put =m
+		r len dg_put =m
 		m ! if os_err return end
 		s ld SO_BOUND if m MG_FROM + s SO_ME + NAMESZ memory.copy end
 	else
@@ -819,7 +807,7 @@ func dg_send:i32 s:i32 iov:i32 len:i32 nb:i32 p:i32 n:i32 res:i32
 		end
 		# what fits in a packet
 		len 65507 65527 ad_hi ad_lo is4 select >u if EMSGSIZE return end
-		ad_hi ad_lo is_loop ! if s iov many len nb n -1 != res net_dgram return end
+		ad_hi ad_lo is_loop ! if s len nb n -1 != res net_dgram return end
 		s dg_from =e
 		e if e return end
 		0 SOCK_DGRAM ad_find =r
@@ -828,7 +816,7 @@ func dg_send:i32 s:i32 iov:i32 len:i32 nb:i32 p:i32 n:i32 res:i32
 			# with no room it's lost
 			r dg_full !
 			if
-				r iov len dg_put =m
+				r len dg_put =m
 				m ! if os_err return end
 				src_hi =ad_hi
 				src_lo =ad_lo
@@ -846,8 +834,8 @@ func dg_send:i32 s:i32 iov:i32 len:i32 nb:i32 p:i32 n:i32 res:i32
 	0
 end
 # addr is 0 when only how many bytes is asked for
-func dg_recv:i32 s:i32 iov:i32 n:i32 flags_:i32 nb:i32 res:i32 addr:i32
-	local m:i32 all:i32 k:i32 len:i32
+func dg_recv:i32 s:i32 all:i32 flags_:i32 nb:i32 res:i32 addr:i32
+	local m:i32 k:i32
 	s net_pull
 	s ld SO_ERR =k
 	k if s 0 st SO_ERR k return end
@@ -859,15 +847,8 @@ func dg_recv:i32 s:i32 iov:i32 n:i32 flags_:i32 nb:i32 res:i32 addr:i32
 		s pc_key
 		os_me ld8 PC_DUE pc_wait return
 	end
-	iov n iov_total =all
 	all m ld MG_LEN >u if m ld MG_LEN =all end
-	while k all <u do
-		iov k iov_at
-		iov_len =len
-		len all k - >u if all k - =len end
-		iov_p m MG_DATA + k + len memory.copy
-		k len + =k
-	end
+	0 m MG_DATA + all to_call
 	res all i32.store
 	addr
 	if
@@ -957,33 +938,29 @@ func so_moves:i32 s:i32
 	s ld SO_STATE SS_JOINED != if ENOTCONN return end
 	0
 end
-func op_recv:i32 f:i32 iov:i32 n:i32 flags_:i32 res:i32 addr:i32
-	local s:i32 q:i32 e:i32 all:i32 sum:i32 nb:i32 head:i32 size:i32 len:i32 end_:i32
+# all is how many bytes there's room for
+func op_recv:i32 f:i32 all:i32 flags_:i32 res:i32 addr:i32
+	local s:i32 q:i32 e:i32 sum:i32 nb:i32 head:i32 size:i32 end_:i32
 	f ! if os_err return end
 	f ld OF_SO =s
 	flags_ MSG_OOB & if EOPNOTSUPP return end
 	f ld OF_NB flags_ MSG_DONTWAIT & | =nb
-	s ld SO_TYPE SOCK_DGRAM == if s iov n flags_ nb res addr dg_recv return end
+	s ld SO_TYPE SOCK_DGRAM == if s all flags_ nb res addr dg_recv return end
 	s so_moves =e
 	e if e return end
 	s ld SO_RP =q
-	iov n iov_total =all
 	# PC_ST is how much MSG_WAITALL has so far
 	os_me ld8 PC_ST i32.wrap_i64 =sum
 	s ld SO_H
 	if
-		s iov all sum flags_ MSG_PEEK & 0 != net_take =sum
+		s all sum flags_ MSG_PEEK & 0 != net_take =sum
 		sum ! s ld SO_ERR 0 != & if s so_moves return end
 		net_end =end_
 		s =q
 	else
 		q ld PI_HEAD =head
 		q ld PI_SIZE =size
-		while sum all <u q ld PI_SIZE 0 != & do
-			iov sum iov_at
-			q iov_p iov_len pipe_take =len
-			sum len + =sum
-		end
+		q sum all sum - pipe_take sum + =sum
 		flags_ MSG_PEEK & if q head st PI_HEAD q size st PI_SIZE end
 		q ld PI_W ! =end_
 	end
@@ -999,18 +976,19 @@ func op_recv:i32 f:i32 iov:i32 n:i32 flags_:i32 res:i32 addr:i32
 	os_me ld8 PC_DUE pc_wait
 end
 # p is an address of len bytes, or len is -1. Only datagrams look at it
-func op_send:i32 f:i32 iov:i32 n:i32 flags_:i32 p:i32 len:i32 res:i32
+# n is how many bytes, & p & len are who they're for
+func op_send:i32 f:i32 n:i32 flags_:i32 p:i32 len:i32 res:i32
 	local s:i32 e:i32 nb:i32
 	f ! if os_err return end
 	f ld OF_SO =s
 	flags_ MSG_OOB & if EOPNOTSUPP return end
 	f ld OF_NB flags_ MSG_DONTWAIT & | if:i32 1 else s s ld8 SO_STIME so_late end =nb
-	s ld SO_TYPE SOCK_DGRAM == if s iov n nb p len res dg_send return end
+	s ld SO_TYPE SOCK_DGRAM == if s n nb p len res dg_send return end
 	s so_moves =e
 	e if e return end
 	s ld SO_SHUT SHUT_WRITE & if EPIPE return end
-	s ld SO_H if s iov n nb res net_write return end
-	s ld SO_WP iov n nb 1 res pipe_write
+	s ld SO_H if s n nb res net_write return end
+	s ld SO_WP n nb 1 res pipe_write
 end
 # for op_ready. There ready_gone is 1 when no bytes can go either way any more, & 2 with an error
 func so_ready:i32 s:i32 write_:i32

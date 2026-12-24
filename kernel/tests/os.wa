@@ -1,0 +1,130 @@
+# What os.sh runs. os-test N does umask N, which the os made for the test takes for something to do wrong.
+# Without N it reads & writes lists of all kinds, & says ok
+import func fd_write:i32 "wasi_snapshot_preview1" "fd_write" fd:i32 iov:i32 n:i32 res:i32
+import func fd_read:i32 "wasi_snapshot_preview1" "fd_read" fd:i32 iov:i32 n:i32 res:i32
+import func fd_pread:i32 "wasi_snapshot_preview1" "fd_pread" fd:i32 iov:i32 n:i32 at_:i64 res:i32
+import func path_open:i32 "wasi_snapshot_preview1" "path_open" dir:i32 dirflags:i32 path:i32 len:i32 oflags:i32 rights:i64 inherit:i64 fdflags:i32 res:i32
+import func args_sizes_get:i32 "wasi_snapshot_preview1" "args_sizes_get" n:i32 size:i32
+import func args_get:i32 "wasi_snapshot_preview1" "args_get" av:i32 buf:i32
+import func proc_exit "wasi_snapshot_preview1" "proc_exit" code:i32
+import func pipe:i32 "waxos" "pipe" res:i32
+import func umask:i32 "waxos" "umask" mask:i32
+import func getcwd:i32 "waxos" "getcwd" p:i32 n:i32 res:i32
+dataspan 0x1000 0x4000
+memory ram 40
+export ram "memory"
+export _start
+reserve res 16
+reserve av 64
+reserve argbuf 256
+reserve fds 8
+data s_ok "ok\n"
+data s_bad "wrong: 00\n"
+data name_ "list.tmp"
+const LIST 0x20000	# 8 bytes each: address, length
+const FROM 0x40000
+const TO 0x100000
+const PARTS 1024
+
+func write_:i32 fd:i32 l:i32 n:i32
+	fd l n res fd_write if -1 return end
+	res i32.load
+end
+func read_:i32 fd:i32 l:i32 n:i32
+	fd l n res fd_read if -1 return end
+	res i32.load
+end
+func say p:i32 n:i32
+	LIST p i32.store
+	LIST n i32.store offset=4
+	1 LIST 1 write_ drop
+end
+# ends it, if ok_ is 0
+func must ok_:i32 k:i32
+	ok_ if return end
+	s_bad k 10 /u '0' + i32.store8 offset=7
+	s_bad k 10 %u '0' + i32.store8 offset=8
+	s_bad 10 say
+	1 proc_exit
+end
+# n parts from p on, of 0 1 .. most - 1 bytes in turn. Gives how many bytes
+func list_:i32 p:i32 n:i32 most:i32
+	local i:i32 sum:i32
+	for i n do
+		LIST i 3 << + p sum + i32.store
+		LIST i 3 << + i most %u i32.store offset=4
+		i most %u sum + =sum
+	end
+	sum
+end
+func same:i32 n:i32
+	local i:i32
+	for i n do FROM i + i32.load8_u TO i + i32.load8_u != if 0 return end end
+	1
+end
+func lists
+	local i:i32 n:i32 fd:i32
+	for i 0x40000 do FROM i + i 7 * i 8 >>u + i32.store8 end
+	fds pipe ! 1 must
+	# as many parts as there can be, both ways, but not the same ones
+	FROM PARTS 60 list_ =n
+	fds i32.load offset=4 LIST PARTS write_ n == 2 must
+	TO PARTS 97 list_ drop
+	fds i32.load LIST PARTS read_ n == 3 must
+	n same 4 must
+	# nothing, in no parts, in one & in many
+	fds i32.load offset=4 LIST 0 write_ ! 5 must
+	LIST 0 i32.store LIST 0 i32.store offset=4
+	fds i32.load offset=4 LIST 1 write_ ! 6 must
+	FROM PARTS 1 list_ ! 7 must
+	fds i32.load offset=4 LIST PARTS write_ ! 8 must
+	# a list with more room than there's to read has the rest left as it was
+	LIST FROM i32.store LIST 5 i32.store offset=4
+	fds i32.load offset=4 LIST 1 write_ 5 == 9 must
+	TO 0 64 memory.fill
+	TO 5 + 0x55 i32.store8
+	LIST TO i32.store LIST 3 i32.store offset=4
+	LIST TO 3 + i32.store offset=8 LIST 0 i32.store offset=12
+	LIST TO 3 + i32.store offset=16 LIST 61 i32.store offset=20
+	fds i32.load LIST 3 read_ 5 == 10 must
+	5 same 11 must
+	TO i32.load8_u offset=5 0x55 == 12 must
+	# up to the last byte of memory, & past it
+	LIST FROM i32.store LIST 16 i32.store offset=4
+	fds i32.load offset=4 LIST 1 write_ 16 == 13 must
+	LIST (40 16 << 16 -) i32.store
+	fds i32.load LIST 1 read_ 16 == 14 must
+	(40 16 << 16 -) i64.load FROM i64.load i64.eq 15 must
+	# a file, larger each time
+	3 0 name_ 8 9 i64.const 0x42 i64.const 0 0 res path_open ! 16 must
+	res i32.load =fd
+	FROM 1000 256 list_ =n
+	0 =i
+	for i 200 do fd LIST 1000 write_ n == 17 must end
+	TO 1000 200 list_ =i
+	fd LIST 1000 i64.const 199 n i64.extend_i32_u i64.mul res fd_pread ! 18 must
+	res i32.load i n i n <u select == 19 must
+	i n i n <u select same 20 must
+	# nothing is left past the end
+	fd LIST 1000 i64.const 200 n i64.extend_i32_u i64.mul res fd_pread ! 21 must
+	res i32.load ! 22 must
+	# too little room for what's given back
+	TO 0x77 16 memory.fill
+	TO 0 res getcwd 0 != 23 must
+	TO i32.load8_u 0x77 == 24 must
+end
+func _start
+	local p:i32 n:i32
+	res res 4 + args_sizes_get drop
+	av argbuf args_get drop
+	res i32.load 1 >u
+	if
+		av i32.load offset=4 =p
+		while p i32.load8_u do n 10 * p i32.load8_u + '0' - =n p 1 + =p end
+		n umask drop
+		s_ok 3 say
+		return
+	end
+	lists
+	s_ok 3 say
+end

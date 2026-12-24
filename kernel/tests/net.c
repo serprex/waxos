@@ -1,7 +1,8 @@
 // Both sides of net.sh, which runs them in waxos, & on Linux itself: they must see the same
 //   net addr                this computer's address, or nothing if it has no network
-//   net serve FILE          puts its TCP & UDP ports in FILE. A UDP message "quit" ends it
-//   net talk ADDR TCP UDP   says what goes wrong. The server is somewhere else, but on this computer
+//   net serve FILE [PORT]   puts its TCP & UDP ports in FILE. Both are PORT if that's given. A UDP message "quit" ends it
+//   net talk ADDR TCP UDP [ME [forwarded]]   says what goes wrong. The server is somewhere else, but on this computer, unless ME is there:
+//                           this one's address. forwarded is for one behind QEMU's hostfwd, which makes a plain end of a reset
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -46,8 +47,8 @@ static int all(int fd, const char *b, int n) {
 }
 
 // By the first byte: e adds 1 to each after it & sends them back, s only counts them, & r is cut off at once
-static int serve(const char *file) {
-	struct sockaddr_in any = in4("0.0.0.0", 0);
+static int serve(const char *file, int port) {
+	struct sockaddr_in any = in4("0.0.0.0", port);
 	int l = socket(AF_INET, SOCK_STREAM, 0), u = socket(AF_INET, SOCK_DGRAM, 0), n = 2, last = -1;
 	struct { int kind, sum; } c[64];
 	struct pollfd p[64] = { { l, POLLIN }, { u, POLLIN } };
@@ -57,6 +58,7 @@ static int serve(const char *file) {
 	fprintf(f, "%d %d\n", ntohs(name(l, 0).sin_port), ntohs(name(u, 0).sin_port));
 	fclose(f);
 	rename("ports", file);
+	if (port) puts("serving"), fflush(stdout);
 	signal(SIGPIPE, SIG_IGN);
 	for (;;) {
 		if (poll(p, n, 30000) <= 0) return puts("the server waited too long"), 1;
@@ -96,7 +98,8 @@ static int serve(const char *file) {
 }
 
 static struct sockaddr_in tcp, udp;
-static const char *ip;
+static const char *ip, *mine;
+static int far, forwarded;
 static int dial(char kind) {
 	int s = socket(AF_INET, SOCK_STREAM, 0);
 	T(!connect(s, AT(tcp)) && write(s, &kind, 1) == 1);
@@ -107,7 +110,7 @@ static void streams(void) {
 	int s = dial('e'), st;
 	pid_t p;
 	struct sockaddr_in me = name(s, 0), it = name(s, 1);
-	T(it.sin_port == tcp.sin_port && it.sin_addr.s_addr == tcp.sin_addr.s_addr && me.sin_port && me.sin_addr.s_addr == tcp.sin_addr.s_addr);
+	T(it.sin_port == tcp.sin_port && it.sin_addr.s_addr == tcp.sin_addr.s_addr && me.sin_port && me.sin_addr.s_addr == in4(mine, 0).sin_addr.s_addr);
 	// all of it both ways at once
 	for (int i = 0; i < MANY; i++) b[i] = i * 7 + i / 1000;
 	fflush(stdout);
@@ -135,7 +138,7 @@ static void streams(void) {
 	// one that's cut off
 	s = dial('r');
 	T(events(s, POLLIN, 5000) & POLLIN);
-	FAILS(read(s, x, 1), ECONNRESET);
+	if (!forwarded) FAILS(read(s, x, 1), ECONNRESET);
 	T(read(s, x, 1) == 0);
 	close(s);
 
@@ -171,7 +174,7 @@ static void ports(void) {
 	int l = socket(AF_INET, SOCK_STREAM, 0), s = socket(AF_INET, SOCK_STREAM, 0), k, w;
 	// the server has it, wherever that is
 	any.sin_port = tcp.sin_port;
-	FAILS(bind(l, AT(any)), EADDRINUSE);
+	if (!far) FAILS(bind(l, AT(any)), EADDRINUSE);
 	any.sin_port = 0;
 	a = in4("192.0.2.1", 0);
 	FAILS(bind(l, AT(a)), EADDRNOTAVAIL);
@@ -185,7 +188,7 @@ static void ports(void) {
 	close(s);
 	close(k);
 	s = socket(AF_INET, SOCK_STREAM, 0);
-	a = in4(ip, port);
+	a = in4(mine, port);
 	T(!connect(s, AT(a)) && events(l, POLLIN, 5000) == POLLIN && (k = accept(l, NULL, NULL)) >= 0 && name(k, 1).sin_port == name(s, 0).sin_port);
 	T(write(s, "out", 3) == 3 && read(k, &w, 4) == 3 && write(k, "x", 1) == 1 && read(s, &w, 4) == 1);
 	close(k);
@@ -227,7 +230,7 @@ static void messages(void) {
 	T(sendto(s, "in", 2, 0, AT(a)) == 2 && recvfrom(in, b, 9, 0, (struct sockaddr *)&a, &n) == 2 && a.sin_port == name(s, 0).sin_port);
 	close(in);
 	// connected
-	T(!connect(s, AT(udp)) && name(s, 0).sin_addr.s_addr == udp.sin_addr.s_addr && name(s, 1).sin_port == udp.sin_port);
+	T(!connect(s, AT(udp)) && name(s, 0).sin_addr.s_addr == in4(mine, 0).sin_addr.s_addr && name(s, 1).sin_port == udp.sin_port);
 	T(write(s, "c", 1) == 1 && read(s, b, 9) == 1 && *b == 'd');
 	struct sockaddr none = { AF_UNSPEC };
 	T(!connect(s, &none, sizeof none));
@@ -236,7 +239,7 @@ static void messages(void) {
 	// nobody's there
 	k = socket(AF_INET, SOCK_DGRAM, 0);
 	T(!bind(k, AT(any)));
-	a = in4(ip, ntohs(name(k, 0).sin_port));
+	a = in4(mine, ntohs(name(k, 0).sin_port));
 	close(k);
 	s = socket(AF_INET, SOCK_DGRAM, 0);
 	T(!connect(s, AT(a)) && send(s, "x", 1, 0) == 1 && events(s, POLLIN, 5000) & POLLERR);
@@ -260,9 +263,12 @@ int main(int c, char **v) {
 		int s = socket(AF_INET, SOCK_DGRAM, 0);
 		return connect(s, AT(a)) || puts(inet_ntoa(name(s, 0).sin_addr)) < 0;
 	}
-	if (c == 3 && !strcmp(v[1], "serve")) return serve(v[2]);
-	if (c != 5) return 2;
+	if (c > 2 && !strcmp(v[1], "serve")) return serve(v[2], c > 3 ? atoi(v[3]) : 0);
+	if (c < 5) return 2;
+	far = c > 5;
+	forwarded = c > 6;
 	tcp = in4(ip = v[2], atoi(v[3]));
+	mine = far ? v[5] : ip;
 	udp = in4(ip, atoi(v[4]));
 	alarm(40);
 	streams();

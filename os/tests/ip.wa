@@ -1,0 +1,685 @@
+# Tests ip.wa & tcp.wa, see test.sh: two of them, with a wire between that loses, doubles, delays, swaps & damages frames.
+# Time isn't real, & what's random always comes out the same. Stops at the first check that fails, after saying which
+import func fd_write:i32 "wasi_snapshot_preview1" "fd_write" fd:i32 iov:i32 n:i32 res:i32
+dataspan 0x1000 0x20000
+const HEAP 0x20000
+const HEAPSZ 0x3e0000
+memory ram 64
+export ram "memory"
+export _start
+const heap_list 1024
+include "../layout.wa"
+include "../../kernel/heap.wa"
+# as sock.wa has them
+const AF_INET 2
+const SOCK_STREAM 1
+const SOCK_DGRAM 2
+const OPT_REUSE 0x10002
+const OPT_BROADCAST 0x10006
+const OPT_ALIVE 0x10009
+const OPT_LINGER 0x1000d
+const OPT_NODELAY 0x60001
+func heap_lock end
+func heap_unlock end
+func heap_more:i32 n:i32 0 end
+reserve net_mac 8
+include "../ip.wa"
+include "../tcp.wa"
+
+data t_ok "ok\n"
+reserve text 32
+func write p:i32 n:i32
+	0 p i32.store
+	4 n i32.store
+	2 0 1 8 fd_write drop
+end
+func say_num n:i32
+	local i:i32
+	10 =i
+	text 10 + 32 i32.store8
+	loop $l
+		i 1 - =i
+		text i + n 10 %u '0' + i32.store8
+		n 10 /u =n
+		n br_if $l
+	end
+	text i + 11 i - write
+end
+global part:i32
+func check n:i32 good:i32
+	good if return end
+	part say_num n say_num seed say_num clock i64.const 1000000 i64.div_u i32.wrap_i64 say_num
+	unreachable
+end
+global clock:i64
+func now:i64 clock end
+global seed:i32
+func rnd:i32 n:i32
+	seed 1103515245 * 12345 + =seed
+	seed 16 >>u n %u
+end
+# where numbers of bytes start: soon before they wrap
+func random:i32 p:i32 n:i32
+	p seed 0x3fff & 0x10000 - i32.store
+	1
+end
+
+# The two. What's of the one that runs is where ip.wa has it, & the other's is in side
+global me:i32
+const SIDESZ (NARP AR_SZ * 32 +)
+reserve side (SIDESZ 2 *)
+func side_keep p:i32
+	p ip_me i32.store
+	p ip_id i32.store offset=4
+	p ns_first i32.store offset=8
+	p ip_self i32.load i32.store offset=12
+	p parted i32.load i32.store offset=16
+	p net_mac i64.load i64.store offset=24
+	p 32 + arps (NARP AR_SZ *) memory.copy
+end
+func side_have p:i32
+	p i32.load =ip_me
+	p i32.load offset=4 =ip_id
+	p i32.load offset=8 =ns_first
+	ip_self p i32.load offset=12 i32.store
+	parted p i32.load offset=16 i32.store
+	net_mac p i64.load offset=24 i64.store
+	arps p 32 + (NARP AR_SZ *) memory.copy
+end
+func be n:i32
+	n me == if return end
+	me SIDESZ * side + side_keep
+	n =me
+	n SIDESZ * side + side_have
+end
+
+# The wire. A frame on it: the next, for whom, when it's there, how long, & its bytes
+reserve wire 4
+global lose:i32	# of 1000
+global twice:i32
+global hurt:i32
+global slow:i32	# ms at most
+global cut:i32	# nothing gets through
+global puts:i32
+func wire_add p:i32 n:i32
+	local f:i32 at_:i32
+	n 32 + heap_get =f
+	50 f 0 != check
+	f 0 i32.store
+	f me 1 ^ i32.store offset=4
+	f ms 1 + slow if:i32 slow rnd else 0 end + i32.store offset=8
+	f n i32.store offset=12
+	f 16 + p n memory.copy
+	1000 rnd hurt <u if f 16 + n rnd + =p p p i32.load8_u 1 8 rnd << ^ i32.store8 end
+	wire =at_
+	while at_ i32.load do at_ i32.load =at_ end
+	at_ f i32.store
+end
+func ms:i32 clock i64.const 1000000 i64.div_u i32.wrap_i64 end
+func packet_put:i32 p:i32 n:i32
+	51 n 1514 <=u check
+	puts 1 + =puts
+	cut 1000 rnd lose <u | if 1 return end
+	p n wire_add
+	1000 rnd twice <u if p n wire_add end
+	1
+end
+func packet_take:i32 p:i32 n:i32
+	local at_:i32 f:i32 k:i32
+	wire =at_
+	while at_ i32.load :=f do
+		f i32.load offset=4 me == ms f i32.load offset=8 - 0 >=s &
+		if
+			at_ f i32.load i32.store
+			f i32.load offset=12 =k
+			p f 16 + k memory.copy
+			f heap_drop
+			k return
+		end
+		f =at_
+	end
+	0
+end
+func wire_empty
+	local f:i32
+	while wire i32.load :=f do wire f i32.load i32.store f heap_drop end
+end
+# a step for both, of a ms if not set
+global step:i32 = 1 end
+func tick
+	clock step i64.extend_i32_u i64.const 1000000 i64.mul i64.add =clock
+	0 be ip_turn drop
+	1 be ip_turn drop
+end
+func ticks n:i32
+	while n do tick n 1 - =n end
+end
+# n seconds, in larger steps
+func rest n:i32
+	50 =step
+	n 20 * ticks
+	1 =step
+end
+
+reserve addr 16
+reserve got 160
+func at_ip p:i32 ip:i32 port:i32
+	p AF_INET i32.store
+	p 2 + port be16_put
+	p 4 + ip be32_put
+end
+const A 0x0a00020f
+const B 0x0a000210
+func ask:i32 what:i32 h:i32 p:i32 n:i32 q:i32 r:i32
+	what h p n q r ip_call
+end
+func new:i32 type_:i32
+	NT_SOCK 0 0 AF_INET type_ 0 ask
+end
+func op:i32 o:i32 h:i32
+	o h 0 0 0 0 ask
+end
+# B listens at port, & gives its handle
+func server:i32 port:i32 most:i32
+	local l:i32
+	1 be
+	SOCK_STREAM new =l
+	NT_SET l 0 OPT_REUSE 1 0 ask drop
+	addr 0 port at_ip
+	52 NT_BIND l addr 16 0 0 ask ! check
+	53 NT_LISTEN l 0 most 0 0 ask ! check
+	l
+end
+func dial:i32 ip:i32 port:i32
+	local s:i32
+	0 be
+	SOCK_STREAM new =s
+	addr ip port at_ip
+	54 NT_CONNECT s addr 16 0 0 ask (0 EINPROGRESS -) == check
+	s
+end
+func ready:i32 h:i32
+	NT_READY h got 0 0 0 ask
+end
+# closes all this one has
+func close_all
+	local s:i32 next_:i32
+	ns_first =s
+	while s do
+		s ld NS_NEXT =next_
+		s ld NS_GONE ! if NT_CLOSE s 4 >>u op drop end
+		next_ =s
+	end
+end
+# all is gone, after a while
+global free0:i32
+func clean n:i32
+	0 =lose 0 =twice 0 =hurt 0 =slow 0 =cut
+	200 rest
+	wire_empty
+	n heap_list i32.load free0 == check
+	0 be n ns_first ! check
+	1 be n ns_first ! check
+end
+
+# streams both ways, as a program would read & write them, in pieces of any size & with pauses
+const CHUNK 5000
+reserve chunk (CHUNK)
+reserve moved 16	# how many each sent, & how many it got
+func byte_:i32 who:i32 i:i32
+	i 7 * i 8 >>u + who 100 * + 0xff &
+end
+func give who:i32 h:i32 all:i32
+	local at_:i32 n:i32 i:i32 r:i32
+	who be
+	moved who 2 << + i32.load =at_
+	all at_ - =n
+	n ! if return end
+	n CHUNK >u if CHUNK =n end
+	n rnd 1 + =n
+	for i n do chunk i + who at_ i + byte_ i32.store8 end
+	NT_SEND h chunk n 0 0 ask =r
+	r (0 EAGAIN -) == if return end
+	60 r 0 >s r n <=s & check
+	at_ r + =at_
+	moved who 2 << + at_ i32.store
+	at_ all == if NT_SHUT h op drop end
+end
+# gives 1 at the end
+func have:i32 who:i32 h:i32
+	local at_:i32 r:i32 i:i32 n:i32
+	who be
+	moved 8 + who 2 << + i32.load =at_
+	h ready drop
+	got i32.load =n
+	NT_RECV h chunk CHUNK rnd 1 + 0 0 ask =r
+	r (0 EAGAIN -) == if 61 n ! check 0 return end
+	r ! if 1 return end
+	62 r 0 >s check
+	for i r do 63 chunk i + i32.load8_u who 1 ^ at_ i + byte_ == check end
+	moved 8 + who 2 << + at_ r + i32.store
+	0
+end
+func talk n:i32 m:i32
+	local l:i32 s:i32 t:i32 k:i32 ends:i32 busy0:i32 busy1:i32
+	moved i64.const 0 i64.store
+	moved i64.const 0 i64.store offset=8
+	80 5 server =l
+	B 80 dial =s
+	0 be
+	while s ready ! do tick k 1 + =k 64 k 100000 <u check 0 be end
+	65 NT_ERR s op ! check
+	0 =k
+	loop $l
+		1 be
+		NT_ACCEPT l got 0 0 0 ask =t
+		t 0 <s if k 1 + =k 66 k 300000 <u check tick br $l end
+	end
+	67 got 8 + be32 A == check
+	m ! if 1 be NT_SHUT t op drop end
+	n ! if 0 be NT_SHUT s op drop end
+	0 =k
+	while ends 3 != do
+		tick
+		k 1 + =k
+		68 k 6000000 <u check
+		0 s n give
+		1 t m give
+		# each stops reading now & then, long enough for the other to have no room
+		busy0 if busy0 1 - =busy0 else
+			ends 1 & ! if 0 s have if ends 1 | =ends end end
+			3000 rnd ! if 3000 rnd =busy0 end
+		end
+		busy1 if busy1 1 - =busy1 else
+			ends 2 & ! if 1 t have if ends 2 | =ends end end
+			3000 rnd ! if 3000 rnd =busy1 end
+		end
+	end
+	69 moved i32.load offset=8 m == moved i32.load offset=12 n == & check
+	0 be NT_CLOSE s op drop
+	1 be NT_CLOSE t op drop
+	NT_CLOSE l op drop
+	70 clean
+end
+
+func errors
+	local s:i32 l:i32 t:i32 i:i32 k:i32
+	# nobody listens
+	B 81 dial =s
+	20 ticks
+	0 be
+	1 s ready 15 == check
+	2 NT_ERR s op (0 ECONNREFUSED -) == NT_ERR s op ! & check
+	NT_CLOSE s op drop
+	3 clean
+	# nobody has the address
+	0x0a000299 80 dial =s
+	5 rest
+	0 be
+	4 NT_ERR s op (0 EHOSTUNREACH -) == check
+	NT_CLOSE s op drop
+	5 clean
+	# no answer
+	80 5 server =l
+	B 80 dial =s
+	20 ticks
+	1 =cut
+	B 80 dial =t
+	0 be
+	6 t ready ! check
+	200 rest
+	0 be
+	# it asked for the address again meanwhile
+	7 NT_ERR t op (0 EHOSTUNREACH -) == check
+	NT_CLOSE t op drop
+	# & none while it sends
+	8 NT_SEND s chunk 100 0 0 ask 100 == check
+	900 rest
+	0 be
+	9 NT_RECV s chunk 9 0 0 ask (0 ETIMEDOUT -) == check
+	10 NT_RECV s chunk 9 0 0 ask ! check
+	11 NT_SEND s chunk 9 0 0 ask (0 EPIPE -) == check
+	NT_CLOSE s op drop
+	0 =cut
+	1 be
+	NT_CLOSE l op drop
+	12 clean
+	# one that's cut off, with something to read before that
+	80 5 server =l
+	B 80 dial =s
+	20 ticks
+	1 be
+	NT_ACCEPT l got 0 0 0 ask =t
+	NT_SEND t chunk 10 0 0 ask drop
+	20 ticks
+	1 be
+	NT_SET t 0 OPT_LINGER 1 0 ask drop
+	NT_CLOSE t op drop
+	20 ticks
+	0 be
+	13 NT_RECV s chunk 100 0 0 ask 10 == check
+	14 NT_RECV s chunk 100 0 0 ask (0 ECONNRESET -) == check
+	15 NT_RECV s chunk 100 0 0 ask ! check
+	NT_CLOSE s op drop
+	# closed with something it didn't read
+	B 80 dial =s
+	20 ticks
+	1 be
+	NT_ACCEPT l got 0 0 0 ask =t
+	0 be
+	NT_SEND s chunk 10 0 0 ask drop
+	20 ticks
+	1 be NT_CLOSE t op drop
+	20 ticks
+	0 be
+	16 NT_ERR s op (0 ECONNRESET -) == check
+	NT_CLOSE s op drop
+	# more than can wait. The rest get in when some were taken
+	for i 8 do B 80 dial drop end
+	50 ticks
+	0 =i
+	1 be
+	for i 6 do NT_ACCEPT l got 0 0 0 ask =t 17 t 0 >s check NT_CLOSE t op drop end
+	18 NT_ACCEPT l got 0 0 0 ask (0 EAGAIN -) == check
+	5 rest
+	1 be
+	0 =i
+	for i 2 do NT_ACCEPT l got 0 0 0 ask =t 19 t 0 >s check NT_CLOSE t op drop end
+	# one that listens goes, with those that wait
+	B 80 dial drop
+	20 ticks
+	1 be
+	NT_CLOSE l op drop
+	20 ticks
+	0 be
+	20 ns_first 4 >>u =s NT_ERR s op (0 ECONNRESET -) == check
+	close_all
+	21 clean
+	# both close at once
+	80 5 server =l
+	B 80 dial =s
+	20 ticks
+	1 be
+	NT_ACCEPT l got 0 0 0 ask =t
+	NT_CLOSE t op drop
+	NT_CLOSE l op drop
+	0 be
+	NT_CLOSE s op drop
+	22 clean
+	# the other end is gone, which only SO_KEEPALIVE finds out
+	80 5 server =l
+	B 80 dial =s
+	NT_SET s 0 OPT_ALIVE 1 0 ask drop
+	20 ticks
+	7100 rest
+	0 be
+	23 s ready 2 == check
+	200 rest
+	0 be
+	24 s ready 2 == check
+	1 =cut
+	8000 rest
+	0 be
+	25 NT_ERR s op (0 ETIMEDOUT -) == check
+	NT_CLOSE s op drop
+	0 =cut
+	1 be
+	NT_CLOSE l op drop
+	close_all
+	26 clean
+	# to ourselves
+	0 be
+	SOCK_STREAM new =l
+	addr 0 90 at_ip
+	NT_BIND l addr 16 0 0 ask drop
+	NT_LISTEN l 0 5 0 0 ask drop
+	A 90 dial =s
+	20 ticks
+	0 be
+	27 NT_ACCEPT l got 0 0 0 ask =t t 0 >s check
+	28 NT_SEND s chunk 5000 0 0 ask 5000 == check
+	20 ticks
+	0 be
+	29 NT_RECV t chunk 5000 0 0 ask 5000 == check
+	NT_CLOSE s op drop NT_CLOSE t op drop NT_CLOSE l op drop
+	30 clean
+	# what answers a connect has to be for it, or anyone could end or open it
+	# the first one has both learn the other's address, so that the second is lost at once
+	B 83 dial =s
+	20 ticks
+	0 be
+	NT_CLOSE s op drop
+	1 =cut
+	B 82 dial =s
+	0 =cut
+	0 be
+	s 4 << ld NS_LPORT =i
+	1 be
+	A 82 i 0 0x1234 (F_RST F_ACK |) 0 0 0 tcp_raw drop
+	20 ticks
+	0 be
+	31 s ready ! check
+	1 be
+	A 82 i 0 0x1234 (F_SYN F_ACK |) 1000 0 0 tcp_raw drop
+	20 ticks
+	0 be
+	32 s ready ! check
+	NT_CLOSE s op drop
+	33 clean
+end
+
+# what the rest would get over without
+func exact
+	local l:i32 s:i32 t:i32 n:i32 r:i32 k:i32
+	80 5 server =l
+	B 80 dial =s
+	20 ticks
+	1 be
+	NT_ACCEPT l got 0 0 0 ask =t
+	# as much as the other end has room for, & then our buffer
+	0 be
+	while NT_SEND s chunk CHUNK 0 0 ask :=r 0 >s do n r + =n 20 ticks 0 be end
+	1 r (0 EAGAIN -) == n 131071 == & check
+	2 s ready ! check
+	# it reads all, but we aren't told that there's room again, so we have to ask
+	1 =cut
+	1 be
+	while NT_RECV t chunk CHUNK 0 0 ask :=r 0 >s do n r - =n end
+	3 n 65536 == check
+	5 ticks
+	0 =cut
+	70 rest
+	1 be
+	while NT_RECV t chunk CHUNK 0 0 ask :=r 0 >s do n r - =n 20 ticks 1 be end
+	4 n ! check
+	# one is lost, & those after it have it sent again before its time is up
+	0 be
+	NT_SEND s chunk 1460 0 0 ask drop
+	20 ticks
+	0 be
+	1 =cut
+	NT_SEND s chunk 1460 0 0 ask drop
+	0 =cut
+	0 =k
+	for k 3 do NT_SEND s chunk 1460 0 0 ask drop end
+	10 ticks
+	1 be
+	5 t ready 1 & check
+	6 got i32.load 2920 >u check
+	while NT_RECV t chunk CHUNK 0 0 ask 0 >s do end
+	1 rest
+	# a reset counts only if its number is the next one
+	1 be
+	t 4 << =k
+	A 80 k ld NS_RPORT k ld TC_NXT 5 + k ld TC_RCV (F_RST F_ACK |) 0 0 0 tcp_raw drop
+	5 ticks
+	0 be
+	7 s ready 2 & check
+	8 s ready 8 & ! check
+	1 be
+	A 80 k ld NS_RPORT k ld TC_NXT k ld TC_RCV (F_RST F_ACK |) 0 0 0 tcp_raw drop
+	5 ticks
+	0 be
+	9 NT_ERR s op (0 ECONNRESET -) == check
+	close_all
+	1 be
+	close_all
+	10 clean
+end
+
+const BIG 60000
+func datagrams
+	local s:i32 t:i32 b:i32 i:i32 n:i32 r:i32
+	BIG heap_get =b
+	0 be
+	SOCK_DGRAM new =s
+	1 be
+	SOCK_DGRAM new =t
+	addr 0 53 at_ip
+	NT_BIND t addr 16 0 0 ask drop
+	while i 40 <u do
+		# all lengths, & parts that come in any order
+		10 =slow
+		i 20 <u if:i32 i 74 * else BIG 1 - rnd end =n
+		0 =r
+		for r n do b r + r i + i32.store8 end
+		addr B 53 at_ip
+		0 be
+		1 NT_SEND s b n addr 16 ask n == check
+		b 0 n memory.fill
+		30 ticks
+		1 be
+		2 t ready 3 == got i32.load n == & check
+		3 NT_RECV t b n 1 + 0 got ask n == check
+		4 got 8 + be32 A == check
+		0 =r
+		for r n do 5 b r + i32.load8_u r i + 0xff & == check end
+		# & back
+		6 NT_SEND t b 3 got 4 + 16 ask 3 == check
+		20 ticks
+		0 be
+		7 NT_RECV s b 9 0 0 ask 3 == check
+		i 1 + =i
+	end
+	# a part that's lost
+	300 =lose
+	0 =i
+	for i 30 do 0 be addr B 53 at_ip NT_SEND s b BIG addr 16 ask drop 20 ticks end
+	0 =lose
+	100 ticks
+	1 be
+	while NT_RECV t b BIG 0 0 ask 0 >=s do end
+	# nobody has the port
+	0 be
+	addr B 54 at_ip
+	8 NT_CONNECT s addr 16 0 0 ask ! check
+	9 NT_SEND s b 1 0 0 ask 1 == check
+	30 ticks
+	0 be
+	10 s ready 10 == NT_RECV s b 1 0 0 ask (0 ECONNREFUSED -) == & check
+	11 NT_CONNECT s 0 0 0 0 ask ! NT_SEND s b 1 0 0 ask (0 EDESTADDRREQ -) == & check
+	12 NT_SEND s b 65508 addr 16 ask (0 EMSGSIZE -) == check
+	addr -1 53 at_ip
+	13 NT_SEND s b 1 addr 16 ask (0 EACCES -) == check
+	NT_SET s 0 OPT_BROADCAST 1 0 ask drop
+	14 NT_SEND s b 7 addr 16 ask 7 == check
+	20 ticks
+	1 be
+	15 NT_RECV t b 9 0 0 ask 7 == check
+	NT_CLOSE t op drop
+	0 be NT_CLOSE s op drop
+	b heap_drop
+	16 clean
+end
+# frames that are nearly right, with sums that are. Nothing may go wrong but what's in them
+func nonsense
+	local l:i32 s:i32 i:i32 k:i32 n:i32 p:i32 h:i32
+	80 5 server =l
+	SOCK_DGRAM new =k
+	addr 0 53 at_ip
+	NT_BIND k addr 16 0 0 ask drop
+	B 80 dial =s
+	20 ticks
+	for i 300000 do
+		1 be
+		60 rnd 34 + =n
+		0 =k
+		for k n do ip_got k + 256 rnd i32.store8 end
+		ip_got 12 + 0x800 be16_put
+		ip_got 14 + =p
+		4 rnd 0 != 5 9 rnd 5 + select =h
+		p 0x40 h | i32.store8
+		h 2 << =h
+		p 2 + 8 rnd if:i32 n 14 - else 0x10000 rnd end be16_put
+		p 6 + 4 rnd if:i32 0 else 0x4000 rnd end be16_put
+		p 9 + 6 17 3 rnd select i32.store8
+		20 rnd ! if p 1 i32.store8 offset=9 end
+		p 10 + 0 i32.store16
+		p 12 + A be32_put
+		p 16 + B be32_put
+		h n 14 - <=u
+		if
+			p i64.const 0 p h ip_add ip_fold i32.store16 offset=10
+			n 14 - h - =k
+			k 20 >=u p i32.load8_u offset=9 6 == &
+			if
+				p h + 2 + 80 be16_put
+				2 rnd ns_first 0 != & if p h + ns_first ld NS_RPORT be16_put p h + 4 + ns_first ld TC_RCV 70000 rnd + 1000 - be32_put
+					p h + 8 + ns_first ld TC_UNA 100 rnd + 50 - be32_put end
+				p h + 0 i32.store16 offset=16
+				p h + A B 6 p h + k ip_sum i32.store16 offset=16
+			end
+			k 8 >=u p i32.load8_u offset=9 17 == &
+			if
+				p h + 2 + 53 be16_put
+				p h + 4 + 2 rnd if:i32 k else 100 rnd end be16_put
+				p h + 0 i32.store16 offset=6
+			end
+			k 8 >=u p i32.load8_u offset=9 1 == &
+			if
+				p h + 3 8 2 rnd select i32.store8
+				p h + 0 i32.store16 offset=2
+				p h + i64.const 0 p h + k ip_add ip_fold i32.store16 offset=2
+			end
+		end
+		ip_clock
+		ip_got n frame_in
+		64 rnd ! if tick end
+	end
+	0 be
+	close_all
+	1 be
+	close_all
+	1 clean
+end
+
+data macs "\x52\x54\0\0\0\x0a\0\0\x52\x54\0\0\0\x0b\0\0"
+func _start
+	local i:i32
+	HEAP HEAP HEAPSZ + heap_init
+	clock i64.const 1000000000 i64.add =clock
+	side A i32.store
+	side macs i64.load i64.store offset=24
+	side (SIDESZ) + B i32.store
+	side (SIDESZ) + macs 8 + i64.load i64.store offset=24
+	side side_have
+	heap_list i32.load =free0
+	1 =part errors
+	2 =part datagrams
+	3 =part exact
+	10 =part 300000 200000 talk
+	11 =part 1 0 talk
+	12 =part 0 0 talk
+	for i 6 do
+		i 20 + =part
+		i 1000 * 7 + =seed
+		20 =slow 10 =lose 10 =twice 10 =hurt
+		200000 100000 talk
+		100 =lose 100 =slow 100 =twice
+		60000 90000 talk
+		300 =lose
+		20000 20000 talk
+	end
+	30 =part nonsense
+	t_ok 3 write
+end

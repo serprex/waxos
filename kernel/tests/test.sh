@@ -35,8 +35,8 @@ boot() {
 	case $a in
 	x86) timeout 300 qemu-system-x86_64 $accel -smp "${CPUS:-4}" -device isa-debug-exit,iobase=0xf4,iosize=1 "$@" || st=$? ;;
 	arm64) timeout 300 qemu-system-aarch64 -M virt -cpu cortex-a72 -smp "${CPUS:-4}" -semihosting "$@" || st=$? ;;
-	# with as much memory as QEMU has
-	linux) (ulimit -v 300000; export CPUS=${CPUS:-4}; exec timeout 300 "$t/seed-linux" "$t/$n.tape" </dev/null >"$t/$n.serial" 2>&1) || st=$? ;;
+	# with as much memory as QEMU has. k1 lifts the soft limit for addresses it only sets aside
+	linux) (ulimit -Sv 300000; export CPUS=${CPUS:-4}; exec timeout 300 "$t/seed-linux" "$t/$n.tape" </dev/null >"$t/$n.serial" 2>&1) || st=$? ;;
 	riscv) timeout 300 qemu-system-riscv64 -M virt -bios none "$@" || st=$? ;;
 	wasm) MEMORY=256 timeout 300 boot/seed/js/node.js "$t/$n.tape" </dev/null >"$t/$n.serial" 2>&1 || st=$? ;;
 	esac
@@ -149,6 +149,7 @@ plain() { sed 's,^/bin/,,'; }
 mkdir -p "$t/prog/bin" "$t/slow.out" "$t/shake.out"
 "$host" wa kernel/tests/link.wa "$t/prog/bin/link-test"
 "$host" wa kernel/tests/fork.wa "$t/prog/bin/fork-test"
+"$host" wa kernel/tests/range.wa "$t/prog/bin/range-test"
 cp "$t/main/bin/multi-test" "$t/prog/bin"
 cp kernel/tests/link-types.wa "$t"
 awk -v t="$t" '/^== / { f = t "/" $2 ".wa"; print "include \"link-types.wa\"" >f; next } f { print >f }' kernel/tests/link.txt
@@ -165,7 +166,10 @@ multi-test k
 multi-test c
 multi-test t
 multi-test e
-fork-test" >>"$t/again"
+fork-test
+range-test 40
+range-test 3
+range-test 40" >>"$t/again"
 cp "$out/bin/wawk" "$t/prog/bin/awk"
 cp layers/wawk/test/run/*.awk layers/wawk/test/run/*.in "$t/prog/bin"
 cp kernel/tests/math.awk "$t/prog/bin/math-test.awk"
@@ -266,13 +270,13 @@ main() {
 	echo "ok $1 main: $(($(grep -vc "^cache$\|^cd " "$t/cmds"))) programs give what they do in node"
 	grep 'bytes free$' "$t/main-$1.serial" >"$t/counts"
 	# How often it compiled, found & freed. The 2nd & 3rd have to be the same but for that, with nothing in use: else something leaks.
-	# Then code & after that memory is short, so modules nobody uses go
-	awk '
+	# Then code & after that memory is short, so modules nobody uses go. On Linux programs' memory isn't in the heap, so there they stay
+	awk -v ranges=$([ $1 != linux ] || echo 1) '
 		$11 != 0 { bad = 1 }
 		NR == 1 { if ($1 != 11 || $3 != 14 || $5 != 6) bad = 1 }
 		NR == 3 { if ($14 != left) bad = 1 }
 		NR == 4 { if ($5 < freed + 10) bad = 1 }
-		NR == 5 { if ($5 < freed + 50) bad = 1 }
+		NR == 5 { if (ranges ? $5 != freed : $5 < freed + 50) bad = 1 }
 		{ freed = $5; left = $14 }
 		END { exit bad || NR != 5 }
 	' "$t/counts" || { echo "$1 main: wrong counts"; cat "$t/counts"; return 1; }

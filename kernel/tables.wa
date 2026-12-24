@@ -1,0 +1,190 @@
+# RAM for programs' memories through page tables, for a CPU with no OS under it. x86/cores.wa & arm64/cores.wa include this, after pages.wa.
+# See ranges.wa for what it's for. The tables for ranges are the same for all cores: each core's top table points to them.
+#
+# A memory's first 2 MiB come in parts of 64 KiB, so small programs don't need much, & each 2 MiB after that is one page of a real 2 MiB.
+# A range keeps its tables for good, as a core can still look at them when it reads ahead.
+#
+# Who includes this has
+#   TOP             where in our tables the top one is, whose entries are 512 GiB each
+#   SMALLBITS       what's in an entry of 4 KiB besides the address
+#   top_init        makes the top table, if there's none yet
+#   tables_forget   this core forgets what page tables said
+
+const TABLEBITS 3
+const PART 0x10000
+const FRAMEPARTS 32	# parts in a frame
+const NFRAMES 2048	# in 4 GiB
+global part_bits:i32	# for each frame that's cut up, a bit for each part that's free
+global gib_tables:i32	# the tables for 1 GiB each, one after another
+
+func frame_get:i32
+	local f:i32
+	loop $again
+		1 frames =f
+		f if f return end
+		FRAME heap_more br_if $again
+	end
+	0
+end
+func frame_drop f:i32
+	f f FRAME + heap_add
+end
+# the word of part_bits for what's at a
+func bits_of:i32 a:i32
+	a phys i32.wrap_i64 21 >>u 2 << part_bits +
+end
+# 64 KiB, or 0
+func part_get:i32
+	local i:i32 b:i32 v:i32 f:i32
+	0 =f
+	loop $again
+		PARTLOCK lock_
+		f if f bits_of -1 i32.store parts_at f phys i32.wrap_i64 21 >>u i32.store end
+		# the last one that had some
+		parts_at i32.load =i
+		0 =b
+		for b NFRAMES do
+			i 2 << part_bits + i32.load =v
+			v
+			if
+				i 2 << part_bits + v v 1 - & i32.store
+				parts_at i i32.store
+				PARTLOCK unlock_
+				i 21 << GUEST - v i32.ctz 16 << + return
+			end
+			i 1 + (NFRAMES 1 -) & =i
+		end
+		PARTLOCK unlock_
+		frame_get =f
+		f br_if $again
+	end
+	0
+end
+func part_drop a:i32
+	local w:i32 v:i32
+	a bits_of =w
+	PARTLOCK lock_
+	w i32.load 1 a phys i32.wrap_i64 16 >>u (FRAMEPARTS 1 -) & << | =v
+	v -1 == if 0 =v end
+	w v i32.store
+	PARTLOCK unlock_
+	v ! if a (0 FRAME -) & frame_drop end
+end
+# 4 KiB for good, all 0, or 0. They have frames of their own, as they'd keep other parts' from being given back
+func table_new:i32
+	local t:i32 p:i32
+	loop $again
+		PARTLOCK lock_
+		tables_free i32.load =t
+		t
+		if
+			t 0x1ff000 & 0x1ff000 == if:i32 0 else t 0x1000 + end =p
+			tables_free p i32.store
+		else p
+		then
+			p =t
+			tables_free t 0x1000 + i32.store
+			0 =p
+		end
+		PARTLOCK unlock_
+		t ! if frame_get =p p br_if $again 0 return end
+	end
+	t 0 0x1000 memory.fill
+	t
+end
+# the table that the entry at e points to, which is made if there's none. Or 0
+func table_at:i32 e:i32
+	local t:i32
+	e i32.load =t
+	t if t -0x1000 & GUEST - return end
+	table_new =t
+	t ! if 0 return end
+	store_sync
+	e t phys i64.const (TABLEBITS) i64.or i64.store
+	t
+end
+# the entry for the 2 MiB that page n of the range at a is in, or 0
+func big_entry:i32 a:i64 n:i32
+	local t:i32
+	a i64.const (RANGES) i64.sub i64.const 30 i64.shr_u i32.wrap_i64 n 14 >>u + 3 << gib_tables + table_at =t
+	t if:i32 n 5 >>u 511 & 3 << t + else 0 end
+end
+# the first of 16 entries for page n, which is less than 32, or 0
+func small_entry:i32 a:i64 n:i32
+	local t:i32
+	a 0 big_entry =t
+	t if t table_at =t end
+	t if:i32 n 7 << t + else 0 end
+end
+
+# see ranges.wa
+func ranges_map:i32
+	local a:i32 i:i32
+	NFRAMES 4 * heap_new =part_bits
+	(NRANGES 32 * 4096 +) heap_new =a
+	part_bits a & ! if 125 quit end
+	a phys i32.wrap_i64 4095 + -4096 & GUEST - =gib_tables
+	top_init
+	for i (NRANGES 7 >>u) do
+		TABLES (TOP RANGES 39 >>u 3 << +) + i 3 << + gib_tables i 12 << + phys i64.const (TABLEBITS) i64.or i64.store
+	end
+	store_sync
+	heap_left 16 >>u
+end
+func range_more:i32 a:i64 have:i32 n:i32
+	local e:i32 p:i32 i:i32
+	while have n <u do
+		have FRAMEPARTS <u
+		if
+			a have small_entry =e
+			e if:i32 part_get else 0 end =p
+			p ! if have return end
+			p 0 PART memory.fill
+			store_sync
+			0 =i
+			for i 16 do e i 3 << + p i 12 << + phys i64.const (SMALLBITS) i64.or i64.store end
+			have 1 + =have
+		else
+			a have big_entry =e
+			e if:i32 frame_get else 0 end =p
+			p ! if have return end
+			p 0 FRAME memory.fill
+			store_sync
+			e p phys i64.const (PAGEBITS) i64.or i64.store
+			have FRAMEPARTS + =have
+		end
+	end
+	store_sync
+	have
+end
+# In parts, as what's forgotten has to be before the RAM is free
+func range_empty a:i64 n:i32
+	local i:i32 e:i32 list:i32 p:i32 k:i32
+	# each one's first word is the next
+	while i n <u do
+		i FRAMEPARTS <u
+		if
+			a i small_entry =e
+			e i32.load -4096 & GUEST - =p
+			0 =k
+			for k 16 do e k 3 << + i64.const 0 i64.store end
+			p 1 i32.store offset=4
+			i 1 + =i
+		else
+			a i big_entry =e
+			e i32.load (0 FRAME -) & GUEST - =p
+			e i64.const 0 i64.store
+			p 0 i32.store offset=4
+			i FRAMEPARTS + =i
+		end
+		p list i32.store
+		p =list
+	end
+	store_sync
+	RANGESYNC 1 add_at drop
+	while list do
+		list =p
+		p i32.load =list
+		p i32.load offset=4 if p part_drop else p frame_drop end
+	end
+end

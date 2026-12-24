@@ -1,0 +1,151 @@
+# Each of programs' memories has 4 GiB of addresses for itself, all a 32 bit address can reach, so it never moves when it grows.
+# See blocks.wa for the funcs. The addresses are over 4 GiB, so only far_copy & far_zero reach them.
+#
+# One that's dropped keeps its RAM, up to ranges_most pages in all, as getting that is slow. So what the next one gets isn't 0, up to R_DIRTY
+# Who includes this has
+#   far_move & far_zero, in its ops.wa
+#   RANGEHEAP                 whether that RAM is from the heap. It's set before this is included
+#   ranges_map:i32            makes the addresses usable, for all cores. Gives how many pages of 64 KiB there may be in all, more or less
+#   range_more:i32 a have n   the range at a has RAM for its first have pages. Gives it more, all 0, so it's for n or a few more. Gives for how many
+#                             it is now, less than n when there's no RAM
+#   range_empty a n           gives back the RAM of the n pages from a on that it has
+#   tables_forget             this core forgets what page tables said
+
+const RANGES 0x100000000000	# where the first is
+const NRANGES 4096
+const RANGESZ 0x100000000000	# of all of them
+const MAXPAGES 0xffff	# so that a length has 32 bits
+const KEEPMOST 2048
+global ranges_most:i32
+# for each of them, at range_list: the next free one + 1, how many pages have RAM, & how many of them may not be 0
+const R_HAVE 4
+const R_DIRTY 6
+const RSZ 8
+
+# as far_copy, but it doesn't look whether a range was emptied
+func far_move to:i64 from:i64 n:i32 end
+func far_zero to:i64 n:i32 end
+# A range that's used again has other RAM than before. So a core does this before it uses one
+global ranges_seen:i32
+func range_sync
+	RANGESYNC i32.load ranges_seen != if RANGESYNC i32.load =ranges_seen tables_forget end
+end
+func far_copy to:i64 from:i64 n:i32
+	range_sync
+	to from n far_move
+end
+
+func range_at:i64 i:i32
+	i i64.extend_i32_u i64.const 32 i64.shl i64.const (RANGES) i64.add
+end
+# the item of the one at a
+func range_of:i32 a:i64
+	a i64.const (RANGES) i64.sub i64.const 32 i64.shr_u i32.wrap_i64 RSZ * range_list +
+end
+func ranges_init
+	ranges_map 4 >>u =ranges_most
+	ranges_most KEEPMOST >u if KEEPMOST =ranges_most end
+end
+func range_new:i64
+	local i:i32
+	RANGELOCK lock_
+	ranges_free i32.load =i
+	i
+	if
+		i 1 - =i
+		ranges_free i RSZ * range_list + i32.load i32.store
+		ranges_kept ranges_kept i32.load i RSZ * range_list + i32.load16_u offset=(R_HAVE) - i32.store
+	else ranges_used i32.load NRANGES <u
+	then
+		ranges_used i32.load =i
+		ranges_used i 1 + i32.store
+	else -1 =i end
+	RANGELOCK unlock_
+	i -1 == if:i64 i64.const 0 else i range_at end
+end
+# takes the RAM of free ones, & gives how many pages that was
+func ranges_trim:i32
+	local i:i32 r:i32 n:i32 all_:i32
+	ranges_kept i32.load ! if 0 return end
+	RANGELOCK lock_
+	ranges_free i32.load =i
+	while i do
+		i 1 - RSZ * range_list + =r
+		r i32.load16_u offset=(R_HAVE) =n
+		n
+		if
+			i 1 - range_at n range_empty
+			r 0 i32.store offset=(R_HAVE)
+			all_ n + =all_
+		end
+		r i32.load =i
+	end
+	ranges_kept 0 i32.store
+	RANGELOCK unlock_
+	all_
+end
+# n pages of the one at a can be used from now on. Gives 0 when there's not enough RAM
+func range_has:i32 a:i64 n:i32
+	local r:i32 have:i32
+	a range_of =r
+	loop $again
+		r i32.load16_u offset=(R_HAVE) =have
+		have n >=u if 1 return end
+		a have n range_more =have
+		have MAXPAGES >u if MAXPAGES =have end
+		r have i32.store16 offset=(R_HAVE)
+		have n >=u if 1 return end
+		ranges_trim br_if $again
+	end
+	0
+end
+# n pages may not be 0 any more
+func range_dirty r:i32 n:i32
+	r i32.load16_u offset=(R_DIRTY) n <u if r n i32.store16 offset=(R_DIRTY) end
+end
+func room_spare:i32
+	RANGEHEAP if:i32 ranges_trim else 0 end
+end
+func room_to:i32 m:i32 x:i32 len:i32
+	local a:i64 new_:i32 old:i32 had:i32 r:i32
+	m i64.load =a
+	a i64.eqz =new_
+	new_ if range_new =a a i64.eqz if 0 return end end
+	a len 16 >>u range_has ! if new_ if a room_drop end 0 return end
+	a range_of =r
+	m i32.load offset=8 =old
+	r i32.load16_u offset=(R_DIRTY) 16 << =had
+	had len >u if len =had end
+	had old >u if range_sync a old i64.extend_i32_u i64.add had old - far_zero end
+	r len 16 >>u range_dirty
+	m a i64.store
+	1
+end
+func room_copy:i32 m:i32 x:i32
+	local a:i64 len:i32
+	m i32.load offset=8 =len
+	range_new =a
+	a i64.eqz if 0 return end
+	a len 16 >>u range_has ! if a room_drop 0 return end
+	a m i64.load len far_copy
+	a range_of len 16 >>u range_dirty
+	m a i64.store
+	1
+end
+func room_drop a:i64
+	local r:i32 n:i32
+	# wa's while it makes os is in the heap, see os_mem_to
+	a i64.const (RANGES) i64.lt_u if a i32.wrap_i64 GUEST - heap_drop return end
+	a range_of =r
+	r i32.load16_u offset=(R_HAVE) =n
+	n ranges_kept i32.load + ranges_most >u
+	if
+		n if a n range_empty end
+		r 0 i32.store offset=(R_HAVE)
+	end
+	RANGELOCK lock_
+	ranges_kept ranges_kept i32.load r i32.load16_u offset=(R_HAVE) + i32.store
+	r ranges_free i32.load i32.store
+	ranges_free r range_list - RSZ /u 1 + i32.store
+	RANGELOCK unlock_
+end

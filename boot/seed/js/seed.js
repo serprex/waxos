@@ -64,11 +64,16 @@ export async function seed(tape, host) {
     return t;
   };
   let wasm = unhex(next());
-  while (at < texts.length) wasm = await program(wasm, next(), tar, host);
+  let maker = wasm;
+  while (at < texts.length) {
+    const made = await program(wasm, next(), tar, host, maker);
+    maker = wasm;
+    wasm = made;
+  }
 }
 
-// Runs one with its text. Gives what it wrote
-async function program(wasm, text, tar, host) {
+// Runs one with its text. maker is the program that wrote it. Gives what it wrote
+async function program(wasm, text, tar, host, maker) {
   let x;
   const u8 = () => new Uint8Array(x.memory.buffer);
   const view = () => new DataView(x.memory.buffer);
@@ -176,6 +181,11 @@ async function program(wasm, text, tar, host) {
       u8().set(tar, p);
       put(len, tar.length);
       return p;
+    },
+    // puts the program that wrote this one at p, if that's not 0. Gives its length
+    maker(p) {
+      if (p) u8().set(maker, p);
+      return maker.length;
     },
     code(p, n) {
       try {

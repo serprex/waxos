@@ -1,0 +1,129 @@
+#!/bin/sh
+# Tests how k1 & os/alone.wa share memory:
+#   - an os that traps, or gives k1 an address it doesn't have, ends all with a message & 125. Each has its own tape, with os/alone.wa changed
+#   - lists of parts to read & write, with an os whose memory grows as little as it can each time. As is, & with shake, which moves it
+#   sh kernel/tests/os.sh [x86 linux wasm ..]     from the top dir
+set -e
+host=$PWD/boot/js/host.js out=$PWD/out/boot
+sh boot/boot.sh "$host" "$out"
+export LC_ALL=C WAXBIN="$out/bin"
+t=$(mktemp -d "$PWD/out/ostest.XXXXXX")
+trap 'rm -rf "$t"' EXIT
+accel="-accel kvm -cpu host"
+[ -w /dev/kvm ] || accel="-cpu max"
+cpus=${*:-x86 linux wasm}
+mkdir "$t/bin"
+"$host" wa kernel/tests/os.wa "$t/bin/os-test"
+
+# what umask N does in the os of the first kind, & what k1 says of it
+cat >"$t/bad.wa" <<'E1'
+func bad_ n:i32
+	local end_:i32
+	memory.size 16 << =end_
+	switch $s n
+	case 1 end_ i32.load drop
+	case 2 -4 0 i32.store
+	case 3 unreachable
+	case 4 1 0 end_ 1 host_in
+	case 5 1 0 end_ 4 - 8 host_out
+	case 6 1 0 16 -1 host_in
+	case 7 1 -1 4 con_out
+	case 8 end_ 1 random drop
+	case 9 RL_READ 0 end_ 2 - 4 0 0 0 i64.const 0 host_real drop
+	case 10 RL_STAT 0 end_ 8 - 0 0 0 0 i64.const 0 host_real drop
+	case 11 99 0 0 0 0 0 0 i64.const 0 host_real drop
+	case 12 NT_SEND 0 0 4 end_ 4 net_theirs drop
+	case 13 99 0 0 0 0 0 net_theirs drop
+	case 14 end_ 1 packet_put drop
+	case 15 end_ 1 packet_take drop
+	end
+end
+E1
+cat >"$t/want" <<'E2'
+1 k1: os: wasm trap: out of bounds memory access in call
+2 k1: os: wasm trap: out of bounds memory access in call
+3 k1: os: wasm trap: unreachable in call
+4 k1: os: bad address in call
+5 k1: os: bad address in call
+6 k1: os: bad address in call
+7 k1: os: bad address in call
+8 k1: os: bad address in call
+9 k1: os: bad address in call
+10 k1: os: bad address in call
+11 k1: os: bad address in call
+12 k1: os: bad address in call
+13 k1: os: bad address in call
+14 k1: os: bad address in call
+15 k1: os: bad address in call
+E2
+for k in bad small; do
+	mkdir "$t/$k"
+	cp -r kernel jit os boot "$t/$k"
+	mv "$t/$k/os/alone.wa" "$t/alone.wa"
+	case $k in
+	bad) awk -v f="$t/bad.wa" '
+		/^# Does a call of process pid/ { while ((getline l <f) > 0) print l; n++ }
+		{ print }
+		/^func call:/ { c = 1 }
+		c && /^\tos_enter/ { print "\top OP_UMASK == if a i32.load bad_ end"; c = 0; n++ }
+		END { exit n != 2 }' "$t/alone.wa" ;;
+	small) awk '
+		/^\tn 0x20000 \+ 16 >>u =want/ { sub(/0x20000/, "0x1001f"); n++ }
+		/^\tpages 2 >>u want >u if/ { n++; next }
+		{ print }
+		END { exit n != 2 }' "$t/alone.wa" ;;
+	esac >"$t/$k/os/alone.wa"
+done
+
+# tape CPU KIND COMMANDS: makes $t/KIND-CPU-NAME.tape
+tape() {
+	for f in boot/hex.hex boot/h1.hex boot/w0.h1; do cat $f; printf '\0'; done
+	d=boot/seed/$1
+	[ $1 != linux ] || d=boot/seed/x86
+	[ $1 = wasm ] || { cat boot/seed/k0.w0 $d/k0.w0; printf '\0\0'; }
+	cat boot/wa.w0
+	printf '\0kernel/%s/main.wa\0%s\0' $1 "$3"
+	tar --format=ustar -cf - -C "$t/$2" kernel jit os boot/wa.w0 -C "$t" bin
+}
+# run CPU NAME: how it ended goes to NAME.st
+run() {
+	st=0
+	set -- $1 "$t/$2"
+	case $1 in
+	x86) timeout 60 qemu-system-x86_64 $accel -smp 4 -m 256M -no-reboot -display none -monitor none -serial "file:$2.serial" -kernel "$t/seed-x86" -initrd "$2.tape" \
+		-device isa-debug-exit,iobase=0xf4,iosize=1 || st=$?
+		# QEMU says it so
+		st=$((st / 2)) ;;
+	arm64) timeout 100 qemu-system-aarch64 -M virt -cpu cortex-a72 -smp 4 -semihosting -m 256M -no-reboot -display none -monitor none -serial "file:$2.serial" -kernel "$t/seed-arm64" -initrd "$2.tape" || st=$? ;;
+	riscv) timeout 100 qemu-system-riscv64 -M virt -bios none -m 256M -no-reboot -display none -monitor none -serial "file:$2.serial" -kernel "$t/seed-riscv" -initrd "$2.tape" || st=$? ;;
+	linux) CPUS=4 timeout 60 "$t/seed-linux" "$2.tape" </dev/null >"$2.serial" 2>&1 || st=$? ;;
+	wasm) MEMORY=256 timeout 60 boot/seed/js/node.js "$2.tape" </dev/null >"$2.serial" 2>&1 || st=$? ;;
+	esac
+	echo $st >"$2.st"
+}
+for a in $cpus; do
+	d=boot/seed/$a
+	[ $a != linux ] || d=boot/seed/x86
+	[ $a = wasm ] || { "$host" hex <$d/seed.hex >"$t/seed-$a"; chmod +x "$t/seed-$a"; }
+	while read -r n rest; do tape $a bad "/bin/os-test $n" >"$t/$a-$n.tape"; done <"$t/want"
+	tape $a small "$(printf '/bin/os-test\n/bin/os-test\nshake\n/bin/os-test\n')" >"$t/$a-small.tape"
+	# 5 at a time
+	n=0
+	for i in small $(cut -d' ' -f1 "$t/want"); do
+		run $a $a-$i &
+		n=$((n + 1))
+		[ $((n % 5)) != 0 ] || wait
+	done
+	wait
+done
+bad=0
+for a in $cpus; do
+	while read -r n want; do
+		have=$(tr -d '\r' <"$t/$a-$n.serial" | tail -n 1)
+		[ "$have" = "$want" ] && [ "$(cat "$t/$a-$n.st")" = 125 ] || { echo "$a: os-test $n ended with $(cat "$t/$a-$n.st"), & said: $have"; bad=1; }
+	done <"$t/want"
+	have=$(tr -d '\r' <"$t/$a-small.serial" | tr '\n' ' ')
+	[ "$have" = "ok ok ok " ] && [ "$(cat "$t/$a-small.st")" = 0 ] || { echo "$a: lists ended with $(cat "$t/$a-small.st"), & said: $have"; bad=1; }
+	[ $bad = 1 ] || echo "ok $a os's memory"
+done
+exit $bad

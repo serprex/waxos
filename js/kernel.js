@@ -19,9 +19,13 @@ import {
 // idle workers kept ready, as starting one takes a while
 const IDLE = 3;
 // events, as EV_ in os/ has them
-const [START, EXEC, HALT, MODES, WANT, TICK, OUT, KILL, FORGET] = [
-  1, 2, 3, 4, 5, 6, 7, 8, 9,
+const [START, EXEC, HALT, MODES, WANT, TICK, KILL, FORGET] = [
+  1, 2, 3, 4, 5, 6, 7, 8,
 ];
+// with this many bytes not shown yet on the console, programs that write there wait
+const FULL = 1 << 18;
+// a time in ns, for os
+const ns = (t) => BigInt(Math.round(t));
 const INT = 2;
 const ENOMEM = 48;
 const ENOSYS = 52;
@@ -51,14 +55,37 @@ export class Kernel {
     // compiled programs, by the number os keeps with their file
     this.modules = new Map();
     this.nmodule = 0;
+    // what os wrote to the console & the host doesn't have yet: [fd, bytes]. held: a program waits till there's less
+    this.out = [];
+    this.held = false;
     this.os = new WebAssembly.Instance(module, {
       host: {
-        now: () => performance.timeOrigin + performance.now(),
-        random: (p, n) => void random(this.u8.subarray(p, p + n)),
+        // to the us
+        now: () =>
+          BigInt(
+            Math.round((performance.timeOrigin + performance.now()) * 1000),
+          ) * 1000n,
+        random: (p, n) => (random(this.u8.subarray(p, p + n)), 1),
         answer: (n, ...a) => this.answer(this.workers.get(n), ...a),
-        signaled: (n, on) => Atomics.store(this.workers.get(n).ctl, SIG, on),
+        copy_in: (n, at, p, len) => this.u8.set(this.data(n, at, len), p),
+        copy_out: (n, at, p, len) =>
+          this.data(n, at, len).set(this.u8.subarray(p, p + len)),
+        signaled: (n, on) => {
+          const w = this.workers.get(n);
+          if (w) Atomics.store(w.ctl, SIG, on);
+        },
+        // os keeps back the answers of one that's stopped, & the engine sees to memory & who runs
+        stopped() {},
+        limits() {},
+        // proc.js never asks for a fork
+        forked: () => 0,
+        out: (fd, p, n) => void this.out.push([fd, this.u8.slice(p, p + n)]),
+        full: () => +(this.held ||= this.unshown() > FULL),
         real: (...a) => this.host.real?.(this.u8, ...a) ?? -ENOSYS,
         net: (...a) => this.host.net?.(this.u8, ...a) ?? -ENOSYS,
+        // there's no card
+        packet_put: () => 0,
+        packet_take: () => 0,
       },
     }).exports;
     this.os.init(+!!host.tty);
@@ -144,9 +171,16 @@ export class Kernel {
     this.events();
   }
 
-  // n of the bytes os gave were taken, & more of the console's may have been shown
-  wrote(n = 0) {
-    this.os.shown(n, this.host.busy?.() ?? 0);
+  // how many bytes for the console aren't shown yet
+  unshown() {
+    return this.out.reduce(
+      (n, [, b]) => n + b.length,
+      this.host.busy?.() ?? 0,
+    );
+  }
+
+  // more of the console's bytes may have been shown
+  wrote() {
     this.events();
   }
 
@@ -167,7 +201,9 @@ export class Kernel {
   }
 
   tick() {
-    const ms = this.os.tick();
+    const ms =
+      Number(this.os.tick()) / 1e6 -
+      (performance.timeOrigin + performance.now());
     clearTimeout(this.timer);
     // a longer time than setTimeout takes is waited for in parts
     if (ms < 2 ** 42)
@@ -179,7 +215,7 @@ export class Kernel {
   }
 
   worker() {
-    // at & room are its part of os's memory. sys is the ns its program's calls took
+    // at & room are its part of os's memory. sys is the ns its program's calls took, & told what os knows of its CPU time
     const w = {
       n: ++this.nworker,
       pid: 0,
@@ -188,13 +224,15 @@ export class Kernel {
       at: 0,
       room: 0,
       sys: 0,
+      told: [0n, 0n],
     };
     const on = (m) => {
       if (!this.workers.has(w.n)) return;
       if (m.say) this.say(w.pid, m.say);
-      else if (m.exit !== undefined)
-        this.os.exit(w.n, w.pid, m.exit, m.user, w.sys);
-      else this.call(w, m);
+      else if (m.exit !== undefined) {
+        if (this.os.exit(w.pid, m.exit, ...this.spent(w, m.user)) !== WAIT)
+          this.answer(w, GONE, 0, 0);
+      } else this.call(w, m);
       this.events();
     };
     const bad = (e) => {
@@ -208,8 +246,16 @@ export class Kernel {
     return w;
   }
 
+  // the CPU time of w's process since the last call, in its own code, where it's user so far, & for its calls
+  spent(w, user) {
+    const now = [ns(user), ns(w.sys)];
+    const d = now.map((t, i) => t - w.told[i]);
+    w.told = now;
+    return d;
+  }
+
   // Does a call. m has its number, op, the CPU time so far, user, & what's in the buffer: size bytes to copy, & all with those
-  // that os fills. ptrs has a bit for each arg that's a place in there, & at iov is one more.
+  // that os fills. ptrs has a bit for each arg that's a place in there. What it reads to or writes from, len bytes, is at data.
   // How many bytes os put after size is in the word at count, times unit, or without count os knows
   call(w, m) {
     const t = performance.now();
@@ -229,10 +275,23 @@ export class Kernel {
     u8.set(w.buf.subarray(0, m.size), at);
     for (let i = 0; m.ptrs >> i; i++)
       if ((m.ptrs >> i) & 1) i32[at / 4 + 2 * i] += at;
-    if (m.iov) i32[(at + m.iov) / 4] += at;
     w.m = m;
-    this.os.call(w.n, w.pid, m.op, at, m.user, w.sys);
+    const [state, r, used] = this.os.call(
+      w.pid,
+      m.op,
+      at,
+      ...this.spent(w, m.user),
+    );
+    if (state !== WAIT) this.answer(w, state, r, used);
     w.sys += (performance.now() - t) * 1e6;
+  }
+
+  // len bytes of what worker n's call reads to or writes from, at bytes in
+  data(n, at, len) {
+    const { buf, m } = this.workers.get(n);
+    if (at < 0 || len < 0 || at + len > m.len)
+      throw new Error("os copies more than a call has");
+    return buf.subarray(m.data + at, m.data + at + len);
   }
 
   // Answers w's call & wakes it. Doesn't call os, which may be halfway through something
@@ -272,14 +331,14 @@ export class Kernel {
   // writes b to a process's stderr
   say(pid, b) {
     const p = this.put(b);
-    this.os.say(pid, p, b.length);
+    this.os.say(pid, p, b.length, 0n, 0n);
     this.os.drop(p);
   }
 
   // Ends a program that can't go on, after saying why, & its worker w if it has one
-  fail(pid, why, w) {
+  fail(pid, why, w, status = 1) {
     this.say(pid, new TextEncoder().encode(why));
-    this.os.exit(0, pid, 1, 0, 0);
+    this.os.exit(pid, status, 0n, 0n);
     // not sooner, as os may still look at its args
     if (w) this.kill(w);
     this.events();
@@ -291,8 +350,18 @@ export class Kernel {
     if (this.doing) return;
     this.doing = true;
     try {
-      for (let kind; (kind = this.os.event()); )
-        this.event(kind, this.os.event_a(), this.os.event_b());
+      for (;;) {
+        for (;;) {
+          const [kind, a] = this.os.event();
+          if (!kind) break;
+          this.event(kind, a);
+        }
+        // the host may write at once, or take its time
+        for (const [fd, b] of this.out.splice(0)) this.host.write(fd, b);
+        if (!this.held || this.unshown() > FULL) break;
+        this.held = false;
+        this.os.wrote();
+      }
       while (this.idle.length > IDLE) this.kill(this.idle[0]);
       for (const w of this.workers.values()) {
         if (w.room > KEEP && Atomics.load(w.ctl, STATE) !== WAIT) {
@@ -305,7 +374,7 @@ export class Kernel {
     }
   }
 
-  event(kind, a, b) {
+  event(kind, a) {
     switch (kind) {
       case START:
       case EXEC:
@@ -313,24 +382,19 @@ export class Kernel {
       case HALT:
         return this.host.exit(a);
       case MODES: {
-        const p = this.os.modes() / 4;
-        const c = this.os.chars();
-        return this.host.modes?.(
-          [...this.i32.subarray(p, p + 3)],
-          this.u8.slice(c, c + 12),
+        const p = this.os.new(24);
+        if (!p) return;
+        this.os.modes(p);
+        this.host.modes?.(
+          [...this.i32.subarray(p / 4, p / 4 + 3)],
+          this.u8.slice(p + 12, p + 24),
         );
+        return this.os.drop(p);
       }
       case WANT:
         return this.host.want();
       case TICK:
         return this.tick();
-      case OUT: {
-        const n = this.i32[b / 4];
-        const out = this.u8.slice(b + 8, b + 8 + n);
-        this.os.drop(b);
-        this.host.write(a, out);
-        return this.wrote(n);
-      }
       case KILL:
         return this.workers.has(a) && this.kill(this.workers.get(a));
       case FORGET:
@@ -343,7 +407,7 @@ export class Kernel {
     const at = this.os.new(36);
     if (!at) throw new Error("no memory");
     this.os.program(p, at);
-    const [pid, file, len, slot, args, argz, env, envz, n] = this.i32.slice(
+    const [pid, file, len, num, args, argz, env, envz, n] = this.i32.slice(
       at / 4,
       at / 4 + 9,
     );
@@ -354,7 +418,7 @@ export class Kernel {
         .slice(0, -1);
     const m = { args: list(args, argz), env: list(env, envz), pid, exec };
     let w = this.workers.get(n);
-    let prog = this.modules.get(this.i32[slot / 4]);
+    let prog = this.modules.get(num);
     if (!prog) {
       prog = {};
       try {
@@ -372,15 +436,19 @@ export class Kernel {
         return this.fail(
           pid,
           `${m.args[0]}: not a wasm program or a #! script: ${e.message}\n`,
+          null,
+          126,
         );
       }
-      this.modules.set((this.i32[slot / 4] = ++this.nmodule), prog);
+      this.modules.set(++this.nmodule, prog);
+      this.os.compiled(p, this.nmodule);
     }
     if (!exec) {
       w = this.idle.shift() ?? this.worker();
       // it may have ended meanwhile
       if (!this.os.bind(pid, w.n)) return void this.idle.push(w);
       w.sys = 0;
+      w.told = [0n, 0n];
       // the next command won't have to wait for a worker to start
       if (!this.idle.length) this.idle.push(this.worker());
     }

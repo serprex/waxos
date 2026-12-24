@@ -7,6 +7,28 @@ const PAGEBITS 0x701	# as the seed has them
 include "../pages.wa"
 
 const L1 0x10000	# in a core's first page: a table with 1 GiB each
+const TOP 0x12000
+const SMALLBITS 0x703
+include "../tables.wa"
+
+func tables_forget
+end
+# in the page at f, all of memory 1:1. The first GiB has devices
+func gibs_new f:i32
+	f i64.const 0x60000000000405 i64.store offset=(L1)
+	f i64.const 0x80000701 i64.store offset=(L1 16 +)
+	f i64.const 0xc0000701 i64.store offset=(L1 24 +)
+end
+# has this core use the top table at a, for addresses of 48 bits. The seed's are 32, with no such table
+func tables_on a:i32
+end
+func top_init
+	(TABLES TOP +) 0 4096 memory.fill
+	(TABLES) gibs_new
+	(TABLES L1 +) i64.const 0x40000701 i64.store offset=8
+	(TABLES TOP +) (TABLES L1 +) phys i64.const (TABLEBITS) i64.or i64.store
+	(TABLES TOP + GUEST +) tables_on
+end
 const MOST 8	# as many as this GIC can have
 
 # see ../cpu.wa for what these are
@@ -21,13 +43,12 @@ end
 func core_sync
 end
 
-# The first GiB has devices, the next one RAM, 2 MiB at a time
+# The GiB after the devices is RAM, 2 MiB at a time here
 func tables_new f:i32
 	local i:i32
-	f i64.const 0x60000000000405 i64.store offset=(L1)
+	f f (L1) + phys i64.const (TABLEBITS) i64.or i64.store offset=(TOP)
+	f gibs_new
 	f f (ENTRIES) + phys i64.const 3 i64.or i64.store offset=(L1 8 +)
-	f i64.const 0x80000701 i64.store offset=(L1 16 +)
-	f i64.const 0xc0000701 i64.store offset=(L1 24 +)
 	for i 512 do f i LOW i 21 << + map_page end
 end
 
@@ -41,7 +62,7 @@ reserve start_code 256
 # Starts the other cores, once all else is set up. There are as many as it finds, but no more than one for each 32 MiB
 func cores_start
 	local k:i32 f:i32 most:i32
-	(COMPILEREND) =pages_have
+	ranges_init
 	start_code on_start 256 memory.copy
 	code_new
 	heap_left 25 >>u =most
@@ -51,7 +72,7 @@ func cores_start
 		k most <u if:i32 CPU_STATE k 0 0 psci 1 == else 0 end
 		if
 			k core_new =f
-			f if:i32 store_sync CPU_ON k start_code GUEST + f (L1 GUEST +) + psci ! else 0 end
+			f if:i32 store_sync CPU_ON k start_code GUEST + f (TOP GUEST +) + psci ! else 0 end
 			if k 1 + =k br $l end
 		end
 	end

@@ -28,15 +28,16 @@ macro fresh_ { fresh }
 macro csr op r { @op @r 15 << | word }
 
 data s_vectors "vectors\0"
+data s_store_sync "store_sync\0"
 
 include "risc.wa"
 
 func machine
-	# vectors at state: mtvec & mscratch. & the timer's interrupt is let through, once they're on
+	# vectors at state: mtvec & mscratch. & interrupts of the timer & of devices are let through, once they're on
 	fn vectors
 	topop T0 csr 0x34001073 T0
 	topop T0 csr 0x30501073 T0
-	li T0 0x80 csr 0x30402073 T0
+	li T0 0x880 csr 0x30402073 T0
 	endfn
 	# compiled code has SP go on from our stack, at a multiple of 16
 	fn enter
@@ -53,9 +54,11 @@ func machine
 	endfn
 	# an interrupt that comes right before wfi ends it too
 	fn halt 0x10500073 word irq_on irq_off endfn
+	fn store_sync 0x0ff0000f word endfn	# fence
 
 	# adds 1 to ticked, which mscratch has the address of, & sets the timer to go off when it has gone on by what's after that.
-	# Then there's room for 2 registers. A fault ends QEMU with 255
+	# Then there's room for 2 registers. If a device interrupts, it takes that from the PLIC, see irq_done in riscv/mmio.wa.
+	# A fault ends QEMU with 255
 	s_on_tick dbegin
 	0x34001073 T0 7 << | T0 15 << | word	# csrrw, swaps them
 	sdx T1 T0 16
@@ -71,6 +74,8 @@ func machine
 	ldx T1 T0 0
 	addi T1 T1 1
 	sdx T1 T0 0
+	li T1 0x0c200004
+	lw T1 T1 0
 	li T1 0x0200c000
 	ldx T2 T1 -8	# mtime
 	ldx T1 T0 8

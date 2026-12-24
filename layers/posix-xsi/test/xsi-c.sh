@@ -181,6 +181,29 @@ static void files(void) {
 	char x[3] = { 0 }, y[4] = { 0 };
 	T(!pipe(p) && writev(p[1], (struct iovec[]){ { "ab", 2 }, { "", 0 }, { "cde", 3 } }, 3) == 5);
 	T(readv(p[0], (struct iovec[]){ { x, 2 }, { y, 3 } }, 2) == 5 && !strcmp(x, "ab") && !strcmp(y, "cde"));
+	/* as many parts as there can be, & what's past the end of an answer stays as it was */
+	{
+		static struct iovec v[1025];
+		static char from[1025], to[1025];
+		int i;
+		for (i = 0; i < 1025; i++) from[i] = i * 7, v[i].iov_base = from + i, v[i].iov_len = 1;
+		T(writev(p[1], v, 1024) == 1024 && writev(p[1], v, 1025) == -1 && errno == EINVAL);
+		for (i = 0; i < 1025; i++) v[i].iov_base = to + i;
+		T(readv(p[0], v, 1024) == 1024 && !memcmp(from, to, 1024));
+		memset(to, 'x', 9);
+		T(write(p[1], "abc", 3) == 3 && read(p[0], to, 9) == 3 && !memcmp(to, "abcxxxxxx", 9));
+	}
+	/* large parts, split elsewhere when they're read */
+	{
+		static char from[200000], to[200000];
+		int i, f = open("parts", O_RDWR | O_CREAT | O_TRUNC, 0600);
+		for (i = 0; i < 200000; i++) from[i] = i * 7 + i / 999;
+		T(writev(f, (struct iovec[]){ { from, 1 }, { from + 1, 0 }, { from + 1, 70000 }, { from + 70001, 129999 } }, 4) == 200000);
+		T(lseek(f, 0, SEEK_SET) == 0 && readv(f, (struct iovec[]){ { to, 65537 }, { to + 65537, 65535 }, { to, 0 }, { to + 131072, 68928 } }, 4) == 200000);
+		T(!memcmp(from, to, 200000));
+		T(pwrite(f, "end", 3, 300000) == 3 && pread(f, to, 200000, 199999) == 100004 && to[0] == from[199999] && !to[1] && !to[100000] && !memcmp(to + 100001, "end", 3));
+		T(!close(f) && !unlink("parts"));
+	}
 	T(writev(p[1], NULL, 0) == -1 && errno == EINVAL && writev(99, (struct iovec[]){ { "", 0 } }, 1) == -1 && errno == EBADF);
 	// a datagram stays whole
 	T(!socketpair(AF_UNIX, SOCK_DGRAM, 0, p) && writev(p[0], (struct iovec[]){ { "ab", 2 }, { "", 0 }, { "cde", 3 } }, 3) == 5 && read(p[1], y, 4) == 4 && !memcmp(y, "abcd", 4));

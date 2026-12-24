@@ -16,7 +16,7 @@ const UNITS 64
 reserve owner 512
 reserve ever 512
 const NFILES 24
-reserve slots 128
+reserve slots 128	# the number each has for its module
 reserve vers 128	# which code a file should have
 const NTEXTS 48
 reserve texts 4096	# 64 bytes each
@@ -86,11 +86,15 @@ func whole:i32 m:i32 v:i32
 	end
 	1
 end
+func slot_mod:i32 slot:i32 slot i32.load cache_num end
+func slot_file:i32 slot:i32 slot i32.load cache_file end
+func slot_forget slot:i32 slot i32.load cache_forget end
 func made:i32 slot:i32 a:i32 n:i32 units:i32
 	local m:i32
-	slot a n units 4 << cache_new =m
+	a n units 4 << cache_new =m
 	m
 	if
+		slot if slot m i32.load offset=(M_NUM) i32.store end
 		ver 1 + =ver
 		m ver i32.store offset=(M_INFO)
 	end
@@ -108,16 +112,16 @@ end
 func files
 	local a:i32 b:i32 c:i32
 	reset
-	1 slots cache_file ! check
+	1 slots slot_file ! check
 	slots 0 0 40 made =a
 	2 a 0 != check
 	3 a i32.load BUSY == check
-	4 slots cache_file a == check	# a second one that wants it waits
+	4 slots slot_file a == check	# a second one that wants it waits
 	a 10 fill	# less than it asked for, so the rest is free
 	a cache_drop
 	a cache_drop
 	5 gones ! check
-	6 slots cache_file a == check
+	6 slots slot_file a == check
 	a cache_drop
 	slots 4 + 0 0 54 made =b
 	7 b 0 != gones ! & check
@@ -126,41 +130,41 @@ func files
 	# a has no users, b has. So a goes, & its place is used again
 	slots 8 + 0 0 10 made =c
 	9 c 0 != gones 1 == & check
-	10 slots i32.load ! check
+	10 slots slot_mod ! check
 	c 10 fill
 	11 syncs 1 == check
 	# both have users now
 	12 slots 0 0 1 made ! check
-	13 slots i32.load ! check
+	13 slots slot_mod ! check
 	# the file of b changes while it runs
-	slots 4 + cache_forget
-	14 slots 4 + cache_file ! gones 1 == & check
+	slots 4 + slot_forget
+	14 slots 4 + slot_file ! gones 1 == & check
 	15 b b i32.load offset=(M_INFO) whole check
 	b cache_drop
 	16 gones 2 == check
 	# & one's that doesn't
 	c cache_drop
-	slots 8 + cache_forget
-	17 gones 3 == slots 8 + i32.load ! & check
-	slots 8 + cache_forget
+	slots 8 + slot_forget
+	17 gones 3 == slots 8 + slot_mod ! & check
+	slots 8 + slot_forget
 	# never enough room, so nothing is freed for it
 	slots 0 0 4 made :=a 4 fill
 	a cache_drop
 	18 slots 4 + 0 0 65 made ! check
-	19 slots 4 + 0 0 -1 cache_new ! check
-	20 slots i32.load a == check
+	19 0 0 -1 cache_new ! check
+	20 slots slot_mod a == check
 	# more room than it asked for
 	slots 4 + 0 0 1 made =b
 	21 b 1024 cache_more check
-	22 slots i32.load ! check
+	22 slots slot_mod ! check
 	b 64 fill
 	b cache_drop
 	# it fails while another waits
 	slots 0 0 1 made =a
-	slots cache_file drop
+	slots slot_file drop
 	23 a 1040 cache_more ! check
 	a cache_failed
-	24 a i32.load BAD == slots cache_file ! & check
+	24 a i32.load BAD == slots slot_file ! & check
 	gones =c
 	a cache_drop
 	25 gones c == check
@@ -173,13 +177,13 @@ func order
 	reset
 	for i 4 do
 		slots i 2 << + 0 0 16 made 16 fill
-		slots i 2 << + i32.load cache_drop
+		slots i 2 << + slot_mod cache_drop
 	end
-	slots cache_file cache_drop
+	slots slot_file cache_drop
 	slots 16 + 0 0 32 made drop
-	40 slots i32.load 0 != check
-	41 slots 4 + i32.load ! slots 8 + i32.load ! & check
-	42 slots 12 + i32.load 0 != check
+	40 slots slot_mod 0 != check
+	41 slots 4 + slot_mod ! slots 8 + slot_mod ! & check
+	42 slots 12 + slot_mod 0 != check
 	# all go when asked, but the one with a user
 	43 cache_evict cache_evict & cache_evict ! & check
 end
@@ -198,7 +202,7 @@ func same_
 		b cache_drop
 	end
 	# module_new's push out only their own
-	52 gones (40 MAXTEXTS -) == slots i32.load a == & check
+	52 gones (40 MAXTEXTS -) == slots slot_mod a == & check
 	for n 40 do
 		texts n cache_text =b
 		53 b 0 != n (40 MAXTEXTS -) >=s == check
@@ -274,10 +278,10 @@ func sound
 	end
 	0 =i
 	for i NFILES do
-		i 2 << i32.load offset=(slots) =m
+		i 2 << slots + slot_mod =m
 		m
 		if
-			108 m i32.load offset=(M_SLOT) i 2 << slots + == check
+			108 m i32.load offset=(M_LIST) FILES == check
 			109 m i 2 << i32.load offset=(vers) whole check
 		end
 	end
@@ -298,10 +302,10 @@ func random times:i32
 			m cache_drop
 			u 0 i32.store
 		else 8 rnd ! then
-			f slots + cache_forget
+			f slots + slot_forget
 		else
 			2 rnd =n
-			n if:i32 f slots + cache_file else NTEXTS rnd 6 << texts + =f f 10 cache_text end =m
+			n if:i32 f slots + slot_file else NTEXTS rnd 6 << texts + =f f 10 cache_text end =m
 			m !
 			if
 				6 rnd 1 + =want

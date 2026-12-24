@@ -1,5 +1,5 @@
 #!/bin/sh
-# Tests os by itself: test.wa in node, then in QEMU, where the seed & k0 build & run it.
+# Tests os by itself: ip.wa in node, & test.wa in node, then in QEMU, where the seed & k0 build & run it.
 # The layers' tests, in node, test the rest of it, see readme.md
 #   sh os/tests/test.sh     from the top dir
 set -e
@@ -17,6 +17,9 @@ if command -v wasm-tools >/dev/null; then wasm-tools validate --features all "$t
 # it goes to 2
 [ "$(WAXBIN=$t "$host" os-test 2>&1 >/dev/null)" = ok ] || { WAXBIN=$t "$host" os-test >/dev/null; exit 1; }
 echo "ok os"
+"$host" wa os/tests/ip.wa "$t/ip-test"
+[ "$(WAXBIN=$t "$host" ip-test 2>&1 >/dev/null)" = ok ] || { WAXBIN=$t "$host" ip-test >/dev/null; exit 1; }
+echo "ok ip & tcp"
 
 sh boot/seed/k0.sh "$host" "$out"
 "$host" hex <boot/seed/x86/seed.hex >"$t/seed"

@@ -1,0 +1,678 @@
+# os, which is a module: os/alone.wa. wa makes it from its source in the tar each time k1 starts, & then it's compiled as programs are.
+# So it only reaches its own memory, & what k1 does for it: see os_import. Only core 0 has it, & runs it between programs, one call at a time.
+#
+# It has a program's record, os_pr, but no thread. k1 calls it with os_run, which doesn't give others a turn.
+# k1 keeps no address of ours in its memory from one call to the next, as that moves when it grows. os_at gives one, & checks it.
+# If os traps, or gives an address it doesn't have, that's the end: all processes & files were in it
+
+global os_pr:i32	# also wa's, while that makes os
+global os_m:i32	# its module
+global os_more:i32	# whether it may have events
+global os_doing:i32	# the name of what it does, for os_fail
+global os_spare:i32	# how much of the heap os leaves for programs
+
+# the exports k1 uses, by number
+data os_exports "new\0drop\0init\0left\0card\0turn\0tar\0real\0redirect\0boot\0name\0call\0exit\0say\0event\0program\0compiled\0bind\0net\0"
+	"console\0typed\0room\0keyed\0eof\0key\0resized\0tick\0modes\0\0"
+enum { OX_NEW OX_DROP OX_INIT OX_LEFT OX_CARD OX_TURN OX_TAR OX_REAL OX_REDIRECT OX_BOOT OX_NAME OX_CALL OX_EXIT OX_SAY OX_EVENT OX_PROGRAM OX_COMPILED OX_BIND OX_NET
+	OX_CONSOLE OX_TYPED OX_ROOM OX_KEYED OX_EOF OX_KEY OX_RESIZED OX_TICK OX_MODES OXN }
+reserve os_funcs (OXN 8 *)	# func, name
+data s_os "k1: os: \0"
+data s_in " in \0"
+data w_address "bad address\0"
+data w_export "it has no export\0"
+
+func os_fail why:i32
+	2 =term_fd
+	s_os say why say
+	os_doing if s_in say os_doing say end
+	10 term_put
+	125 quit
+end
+# our address for n bytes at a of os's
+func os_at:i32 a:i32 n:i32
+	local m:i32 len:i32
+	os_pr i32.load offset=(V_MEMS) =m
+	m i32.load offset=8 =len
+	n len <=u if:i32 a len n - <=u else 0 end ! if w_address os_fail end
+	m i32.load GUEST - a +
+end
+
+# Calls it
+
+func os_arg8 k:i32 v:i64
+	os_pr i32.load offset=(PR_STACK) k 3 << + v i64.store
+end
+func os_arg k:i32 v:i32
+	k v i64.extend_i32_u os_arg8
+end
+# what it gave
+func os_res:i32 k:i32
+	os_pr i32.load offset=(PR_STACK) k 3 << + i32.load
+end
+# export k, with the args that os_arg put. Gives its first result
+func os_run:i32 k:i32
+	local was_:i32 why:i32
+	pr =was_
+	os_pr =pr
+	k 3 << os_funcs + =k
+	k i32.load offset=4 =os_doing
+	1 =os_more
+	pr ticked i64.load i64.store offset=(X_SEEN)
+	k i32.load 0 first_func =why
+	why ! if go =why end
+	why if why os_fail end
+	was_ =pr
+	0 os_res
+end
+func os_new:i32 n:i32
+	0 n os_arg
+	OX_NEW os_run
+end
+func os_drop a:i32
+	0 a os_arg
+	OX_DROP os_run drop
+end
+# a copy of ours in its memory
+func os_put:i32 p:i32 n:i32
+	local a:i32
+	n os_new =a
+	a ! if w_room os_fail end
+	a n os_at p n memory.copy
+	a
+end
+# a copy of its bytes in ours, or 0
+func os_get:i32 a:i32 n:i32
+	local p:i32
+	n heap_get =p
+	p if p a n os_at n memory.copy end
+	p
+end
+# room for what's passed on at once
+const LENTSZ 1024
+global os_lent:i32
+
+# These are what os/os.wa says of them
+
+func os_real:i32 p:i32 n:i32 at_:i32 an:i32
+	local a:i32 b:i32 e:i32
+	p n os_put =a
+	at_ an os_put =b
+	0 a os_arg 1 n os_arg 2 b os_arg 3 an os_arg
+	OX_REAL os_run =e
+	a os_drop
+	b os_drop
+	e
+end
+func os_redirect:i32 fd:i32 p:i32 n:i32 cwd:i32 cwdn:i32
+	local a:i32 b:i32 e:i32
+	p n os_put =a
+	cwd cwdn os_put =b
+	0 fd os_arg 1 a os_arg 2 n os_arg 3 b os_arg 4 cwdn os_arg
+	OX_REDIRECT os_run =e
+	a os_drop
+	b os_drop
+	e
+end
+func os_boot args:i32 n:i32 env:i32 envz:i32 cwd:i32 cwdn:i32
+	local a:i32 b:i32 c:i32
+	args n os_put =a
+	env envz os_put =b
+	cwd cwdn os_put =c
+	0 a os_arg 1 n os_arg 2 b os_arg 3 envz os_arg 4 c os_arg 5 cwdn os_arg
+	OX_BOOT os_run drop
+	a os_drop
+	b os_drop
+	c os_drop
+end
+func os_say pid:i32 p:i32 n:i32 user:i64 sys_:i64
+	n LENTSZ >u if LENTSZ =n end
+	os_lent n os_at p n memory.copy
+	0 pid os_arg 1 os_lent os_arg 2 n os_arg 3 user os_arg8 4 sys_ os_arg8
+	OX_SAY os_run drop
+end
+func os_exit:i32 pid:i32 status:i32 user:i64 sys_:i64
+	0 pid os_arg 1 status os_arg 2 user os_arg8 3 sys_ os_arg8
+	OX_EXIT os_run
+end
+global ev_a:i32
+func os_event:i32
+	OX_EVENT os_run =os_more
+	1 os_res =ev_a
+	os_more
+end
+func os_program p:i32 to:i32
+	0 p os_arg 1 os_lent os_arg
+	OX_PROGRAM os_run drop
+	to os_lent PG_SZ os_at PG_SZ memory.copy
+end
+func os_compiled p:i32 num:i32
+	0 p os_arg 1 num os_arg
+	OX_COMPILED os_run drop
+end
+func os_bind pid:i32 h:i32
+	0 pid os_arg 1 h os_arg
+	OX_BIND os_run drop
+end
+func os_net
+	OX_NET os_run drop
+end
+func os_turn:i32
+	OX_TURN os_run
+end
+func os_card mac:i32
+	os_lent 6 os_at mac 6 memory.copy
+	0 os_lent os_arg
+	OX_CARD os_run drop
+end
+func os_console on:i32
+	0 on os_arg
+	OX_CONSOLE os_run drop
+end
+func os_typed p:i32 n:i32
+	local a:i32
+	p n os_put =a
+	0 a os_arg 1 n os_arg
+	OX_TYPED os_run drop
+	a os_drop
+end
+func os_room:i32
+	OX_ROOM os_run
+end
+func os_keyed c:i32
+	0 c os_arg
+	OX_KEYED os_run drop
+end
+func os_eof
+	OX_EOF os_run drop
+end
+func os_key n:i32
+	0 n os_arg
+	OX_KEY os_run drop
+end
+func os_resized rows:i32 cols:i32
+	0 rows os_arg 1 cols os_arg
+	OX_RESIZED os_run drop
+end
+func os_tick:i64
+	OX_TICK os_run drop
+	os_pr i32.load offset=(PR_STACK) i64.load
+end
+func os_modes to:i32
+	0 os_lent os_arg
+	OX_MODES os_run drop
+	to os_lent 24 os_at 24 memory.copy
+end
+
+# A program's call. What it's given is copied to a block of os's, which stays till it's answered: the args, then what they point to
+
+const OSROOM (ARGSZ COPYSZ +)
+# blocks of that size no program has, & larger ones to be dropped
+reserve os_blocks (PROGMAX 4 *)
+global os_nblocks:i32
+reserve os_junk (PROGMAX 4 *)
+global os_njunk:i32
+# can be called halfway through one of os's
+func os_junked a:i32
+	a ! if return end
+	os_njunk 2 << a i32.store offset=(os_junk)
+	os_njunk 1 + =os_njunk
+end
+func os_clean
+	while os_njunk do
+		os_njunk 1 - =os_njunk
+		os_njunk 2 << i32.load offset=(os_junk) os_drop
+	end
+end
+# p makes no more calls
+func call_end p:i32
+	local a:i32
+	p i32.load offset=(PR_OSBIG) os_junked
+	p 0 i32.store offset=(PR_OSBIG)
+	p i32.load offset=(PR_OSAT) =a
+	a ! if return end
+	p 0 i32.store offset=(PR_OSAT)
+	os_nblocks 2 << a i32.store offset=(os_blocks)
+	os_nblocks 1 + =os_nblocks
+end
+global os_r:i32
+global os_n:i32
+# Has os do the call in p's message. Gives one of OS_, with the result in os_r & how many bytes went in a buffer it gave in os_n
+func os_call:i32 p:i32 user:i64 sys_:i64
+	local size:i32 a:i32 to:i32 bits:i32 at_:i32 gap:i32
+	p i32.load offset=(PR_CSIZE) =size
+	size COPYSZ >u
+	if
+		size ARGSZ + os_new =a
+		p a i32.store offset=(PR_OSBIG)
+	else
+		p i32.load offset=(PR_OSAT) =a
+		a !
+		if
+			os_nblocks if os_nblocks 1 - =os_nblocks os_nblocks 2 << i32.load offset=(os_blocks) =a
+			else OSROOM os_new =a end
+			p a i32.store offset=(PR_OSAT)
+		end
+	end
+	a ! if ENOMEM =os_r 0 =os_n OS_DONE return end
+	a size ARGSZ + os_at =to
+	to p (PR_MSG MS_ARGS +) + ARGSZ memory.copy
+	p i32.load offset=(PR_CPTRS) =bits
+	to =at_
+	while bits do
+		bits 1 & if at_ at_ i32.load a + i32.store end
+		at_ 8 + =at_
+		bits 1 >>u =bits
+	end
+	# all but the room for what it writes
+	to ARGSZ + =to
+	p i32.load offset=(PR_CAT) =at_
+	p i32.load offset=(PR_CGAP) =gap
+	to at_ gap if:i32 p i32.load offset=(PR_CGAPN) else size end memory.copy
+	gap
+	if
+		p i32.load offset=(PR_CGAPN) gap + =gap
+		to gap + at_ gap + size gap - memory.copy
+	end
+	0 p i32.load offset=(PR_PID) os_arg
+	1 p i32.load offset=(PR_MSG MS_OP +) os_arg
+	2 a os_arg
+	3 user os_arg8
+	4 sys_ os_arg8
+	OX_CALL os_run =bits
+	1 os_res =os_r
+	2 os_res =os_n
+	3 os_res =os_more
+	bits ! os_r ! & if p os_n call_back end
+	bits OS_WAIT != p i32.load offset=(PR_OSBIG) 0 != &
+	if
+		p i32.load offset=(PR_OSBIG) os_drop
+		p 0 i32.store offset=(PR_OSBIG)
+	end
+	bits
+end
+# p's call went well, so it gets what os wrote. n of that are in a buffer it gave
+func call_back p:i32 n:i32
+	local size:i32 from:i32 at_:i32 gap:i32
+	p i32.load offset=(PR_CSIZE) =size
+	size ! if return end
+	p i32.load offset=(PR_OSBIG) =from
+	from ! if p i32.load offset=(PR_OSAT) =from end
+	# its process ended meanwhile
+	from ! if return end
+	from ARGSZ + size os_at =from
+	p i32.load offset=(PR_CAT) =at_
+	p i32.load offset=(PR_CGAP) =gap
+	gap ! if at_ from size memory.copy return end
+	n gap >u if gap =n end
+	at_ from p i32.load offset=(PR_CGAPN) n + memory.copy
+	p i32.load offset=(PR_CGAPN) gap + =gap
+	at_ gap + from gap + size gap - memory.copy
+end
+
+# What it imports. The names are in the order of the cases, see sysnames
+
+data hostnames "hnow :I\0" "hrandom ii:i\0" "hanswer iiii:\0" "hcopy_in iiii:\0" "hcopy_out iiii:\0" "hsignaled ii:\0" "hstopped ii:\0" "hlimits iiII:\0"
+	"hforked ii:i\0" "hout iii:\0" "hfull :i\0" "hreal iiiiiiiI:i\0" "hnet iiiiii:i\0" "hpacket_put ii:i\0" "hpacket_take ii:i\0" "\0"
+macro arg8 n { argsat i64.load offset=(@n 8 *) }
+# how many bytes RL_ & NT_ use at p, by number: 255 is n, & 254 is 16 KiB
+data real_bytes "\x00\xff\xff\x00\x50\xff\xff\xfe\x00\xff\xff\x00\x00\xff\xff\xff\xff\x00\x00\x10\x30"
+data net_uses "\x00\x00\x00\x00\xff\xff\x00\x84\x84\xff\xff\x00\x04\x00\x00\xff"
+# our address for arg 2 of a call whose n is arg 3
+func os_bytes:i32 uses:i32 most:i32
+	local n:i32
+	arg 0 most >u if w_address os_fail end
+	uses arg 0 + i32.load8_u =n
+	n ! if 0 return end
+	n 255 == if arg 3 =n end
+	n 254 == if 0x4000 =n end
+	arg 2 n os_at
+end
+func os_import k:i32
+	local a:i32 b:i32 r:i32
+	switch $s k
+	case 0 argsat now i64.store return
+	case 1 arg 0 arg 1 os_at arg 1 random =r br $s
+	case 2 arg 1 OS_DONE == if arg 0 arg 2 arg 3 host_woke else arg 0 1 host_end end return
+	case 3 arg 0 arg 1 arg 2 arg 3 os_at arg 3 host_in return
+	case 4 arg 0 arg 1 arg 2 arg 3 os_at arg 3 host_out return
+	case 5 arg 0 arg 1 host_sig return
+	case 6 arg 0 arg 1 host_stop return
+	case 7 arg 0 arg 1 arg8 2 arg8 3 host_limit return
+	case 8 arg 0 arg 1 host_fork =r br $s
+	case 9 arg 0 arg 1 arg 2 os_at arg 2 con_out return
+	# never, as whoever writes to it waits for the serial port
+	case 10 br $s
+	case 11
+		real_bytes RL_FREE os_bytes =a
+		arg 5 =b
+		arg 0 RL_MAKE == arg 0 RL_MOVE == | if b arg 6 os_at =b end
+		arg 0 arg 1 a arg 3 arg 4 b arg 6 arg8 7 host_real =r
+		br $s
+	case 12
+		net_uses NT_NAMES os_bytes =a
+		arg 4 =b
+		arg 5 =r
+		arg 0 NT_SEND == b 0 != & if b r os_at =b end
+		arg 0 NT_RECV == r 0 != & if r NAMESZ os_at =r end
+		arg 0 arg 1 a arg 3 b r host_net =r
+		br $s
+	case 13 arg 0 arg 1 os_at arg 1 packet_put =r br $s
+	case 14 arg 0 arg 1 os_at arg 1 packet_take =r
+	end
+	r give
+end
+
+# Its memory. It's in the middle of the heap at first, where it can mostly grow without moving, as programs' things go in from the start
+
+# n bytes at a, if they're free, or 0. For who has the lock
+func heap_at:i32 a:i32 n:i32
+	local p:i32 b:i32 end_:i32 next_:i32
+	n 31 + -16 & =n
+	a 16 - =a
+	heap_list =p
+	while p i32.load offset=(B_NEXT) :=b do
+		b b i32.load + =end_
+		b a <=u if:i32 end_ a - n >=u a end_ <u & else 0 end
+		if
+			b i32.load offset=(B_NEXT) =next_
+			end_ a n + !=
+			if
+				a n + end_ a - n - i32.store
+				a n + next_ i32.store offset=(B_NEXT)
+				a n + =next_
+			end
+			b a == if p next_ i32.store offset=(B_NEXT)
+			else
+				b a b - i32.store
+				b next_ i32.store offset=(B_NEXT)
+			end
+			a n i32.store
+			heap_list heap_list i32.load n - i32.store
+			a 16 + return
+		end
+		b =p
+	end
+	0
+end
+# has block a room for n bytes where it is, or gives 0
+func heap_extend:i32 a:i32 n:i32
+	local b:i32 more:i32
+	a 16 - =b
+	n 31 + -16 & b i32.load - =more
+	more 0 <=s if 1 return end
+	heap_lock
+	b b i32.load + 16 + more 16 - heap_at =a
+	a if b b i32.load a 16 - i32.load + i32.store end
+	heap_unlock
+	a 0 !=
+end
+func heap_room:i32 a:i32
+	a 16 - i32.load 16 -
+end
+global os_middle:i32	# where it goes at first, if that's not 0
+# its memory has n pages from now on, or gives 0
+func os_mem_to:i32 n:i32
+	local m:i32 a:i32 b:i32 len:i32 had:i32
+	V_MEMS 0 16 at_in =m
+	n 0x7fff >u if 0 return end
+	n 16 << =len
+	m i32.load offset=8 =had
+	m i32.load :=a !
+	if
+		heap_lock
+		os_middle if os_middle len heap_at =a end
+		heap_unlock
+		a ! if len heap_get =a end
+		a ! if 0 return end
+	else
+		a GUEST - =a
+		while heap_left len had - os_spare + <u do 0 heap_more ! if 0 return end end
+		a len heap_extend !
+		if
+			# half more, so it isn't copied often
+			len len 1 >>u + heap_find =b
+			b ! if len heap_get =b end
+			b ! if 0 return end
+			b a had memory.copy
+			a heap_drop
+			b =a
+		end
+	end
+	a had + 0 len had - memory.fill
+	m a phys i64.store
+	m len i32.store offset=8
+	1
+end
+# for tests, see shake in run.wa: its memory, stack & frames move
+global os_shakes:i32
+func os_shake
+	local m:i32 a:i32 b:i32
+	pr i32.load offset=(PR_NSLOTS) stack_to pr i32.load offset=(PR_NFRAMES) frames_to & drop
+	os_shakes 1 + =os_shakes
+	# there's much of it
+	os_shakes 63 & if return end
+	V_MEMS 0 16 at_in =m
+	m i32.load offset=8 heap_find =b
+	b ! if return end
+	m i32.load GUEST - =a
+	b a m i32.load offset=8 memory.copy
+	a heap_drop
+	m b phys i64.store
+	moved
+end
+# all that's free, in k1's & in os's
+func free_all:i32
+	OX_LEFT os_run heap_left +
+	os_pr i32.load offset=(V_MEMS) i32.load GUEST - heap_room + os_pr i32.load offset=(V_MEMS) i32.load offset=8 -
+	os_nblocks OSROOM 31 + -16 & * +
+end
+
+# Making it
+
+# wa reads the tar, & writes to memory. It's the only program that runs without os
+data filenames "wfd_read iiii:i\0" "wfd_write iiii:i\0" "wfd_close i:i\0" "wfd_prestat_get ii:i\0" "wpath_open iiiiiIIii:i\0" "\0"
+const TARFD 3	# the tar's top
+const FILESMAX 32
+reserve files (FILESMAX 8 *)	# those that are open, from TARFD + 1 on: where the rest is, or 0, & its length
+global made_text:i32	# what it wrote, & how much that is
+global made_n:i32
+global tar_from:i32
+global tar_end:i32
+global tar_name:i32	# what tar_find found
+global tar_len:i32
+global tar_size:i32
+# Where the file with this name is, or the first whose name ends so, or 0
+func tar_find:i32 name:i32 n:i32 ends:i32
+	local h:i32 i:i32 p:i32 k:i32
+	tar_from =h
+	while h 512 + tar_end <=u if:i32 h i32.load8_u else 0 end do
+		0 =tar_size
+		124 =i
+		while i 135 <u do
+			h i + i32.load8_u '0' - =k
+			k 8 <u if tar_size 3 << k + =tar_size end
+			i 1 + =i
+		end
+		h =p
+		p i32.load16_u './' == if p 2 + =p end
+		0 =k
+		while p k + h 100 + <u if:i32 p k + i32.load8_u else 0 end do k 1 + =k end
+		h 512 + =h
+		k n == ends k n >u & |
+		if
+			p k + n - name n cache_same if p =tar_name k =tar_len h return end
+		end
+		h tar_size 511 + -512 & + =h
+	end
+	0
+end
+func wa_open:i32
+	local i:i32 a:i32
+	arg 2 arg 3 has ! arg 8 4 has ! | if ASTRAY return end
+	arg 4 if 69 return end	# EROFS
+	while i FILESMAX <u if:i32 files i 3 << + i32.load else 0 end do i 1 + =i end
+	i FILESMAX == if EMFILE return end
+	arg 2 user arg 3 0 tar_find =a
+	a ! if ENOENT return end
+	files i 3 << + =i
+	i a i32.store
+	i tar_size i32.store offset=4
+	arg 8 user i files - 3 >>u (TARFD 1 +) + i32.store
+	0
+end
+# reads to the parts of a list, or writes them
+func wa_move:i32 write_:i32
+	local f:i32 l:i32 n:i32 p:i32 len:i32 sum:i32 a:i32
+	arg 1 arg 2 3 << has ! arg 3 4 has ! | if ASTRAY return end
+	write_
+	if arg 0 1 - 1 >u if EBADF return end
+	else
+		arg 0 (TARFD 1 +) - =f
+		f FILESMAX >=u if EBADF return end
+		files f 3 << + =f
+		f i32.load ! if EBADF return end
+	end
+	arg 1 user =l
+	arg 2 =n
+	while n do
+		l i32.load =p
+		l i32.load offset=4 =len
+		p len has ! if ASTRAY return end
+		write_
+		if
+			arg 0 2 == if 2 =term_fd p user len term_write
+			else
+				made_n len + heap_get =a
+				a ! if ENOMEM return end
+				a made_text made_n memory.copy
+				a made_n + p user len memory.copy
+				made_text heap_drop
+				a =made_text
+				made_n len + =made_n
+			end
+		else
+			len f i32.load offset=4 >u if f i32.load offset=4 =len end
+			p user f i32.load len memory.copy
+			f f i32.load len + i32.store
+			f f i32.load offset=4 len - i32.store offset=4
+		end
+		sum len + =sum
+		l 8 + =l
+		n 1 - =n
+	end
+	arg 3 user sum i32.store
+	0
+end
+func wa_call:i32 k:i32
+	local f:i32
+	switch k
+	case 0 0 wa_move return
+	case 1 1 wa_move return
+	case 2
+		arg 0 (TARFD 1 +) - =f
+		f FILESMAX <u if files f 3 << + 0 i32.store end
+		0 return
+	case 3
+		arg 1 8 has ! if ASTRAY return end
+		arg 0 TARFD != if EBADF return end
+		arg 1 user i64.const 0x100000000 i64.store
+		0 return
+	end
+	wa_open
+end
+
+data t_source "os/alone.wa"
+data w_source "its source isn't in the tar\0"
+data w_wa "wa failed\0"
+data t_wa "wa\0"
+data t_load "its start\0"
+# Has os_pr & pr be a new record with an instance of the wasm at a. That's for good, or till prog_free
+func inline_new a:i32 n:i32
+	local m:i32 why:i32
+	NOFILE a n mod_find =m
+	m ! if load_err os_fail end
+	PRSZ heap_new =pr
+	pr ! if w_room os_fail end
+	pr =os_pr
+	gc_init
+	0 =evp
+	pr -1 i32.store offset=(PR_MEMMOST)
+	pr -1 i32.store offset=(PR_SLOTMOST)
+	pr m i32.store offset=(PR_MODULE)
+	pr mod_mine i32.store offset=(PR_MINE)
+	pr ticked i64.load i64.store offset=(X_SEEN)
+	prog_load =why
+	why ! if go =why end
+	why if why os_fail end
+end
+func os_make
+	local a:i32 n:i32 why:i32
+	t_wa =os_doing
+	t_source 11 1 tar_find ! if w_source os_fail end
+	made_by =a
+	a made_n inline_new
+	a heap_drop
+	0 =made_n
+	# "wa", & the name
+	tar_len 4 + =n
+	n heap_new =a
+	a ! if w_room os_fail end
+	a t_wa 3 memory.copy
+	a 3 + tar_name tar_len memory.copy
+	pr a i32.store offset=(PR_ARGS)
+	pr n i32.store offset=(PR_ARGZ)
+	prog_first =why
+	why ! if go =why end
+	why 1 >u if why os_fail end
+	pr i32.load offset=(PR_EXIT) made_n ! | if w_wa os_fail end
+	prog_free
+	pr heap_drop
+	0 =pr
+	0 =os_pr
+	cache_lock
+	cache_evict drop
+	cache_unlock
+end
+# Makes os & starts it, with the files of the tar at p, of n bytes. k1 has the memory up to top. Other cores aren't there yet
+func os_start p:i32 n:i32 top:i32
+	local i:i32 s:i32 a:i32
+	p =tar_from
+	p n + =tar_end
+	os_make
+	t_load =os_doing
+	HEAPAT top HEAPAT - 1 >>u + -16 & =os_middle
+	made_text made_n inline_new
+	made_text heap_drop
+	0 inst i32.load offset=(N_M) =os_m
+	os_exports =s
+	for i OXN do
+		0 s s text_len 0 find_export ! if s =os_doing w_export os_fail end
+		i 3 << os_funcs + =a
+		a found i32.store
+		a s i32.store offset=4
+		s s text_len + 1 + =s
+	end
+	0 =pr
+	0 0 os_arg
+	OX_INIT os_run drop
+	LENTSZ os_new =os_lent
+	os_lent ! if w_room os_fail end
+	# the names of its calls stay in ours. An empty one is the last
+	OX_NAME os_run 1 os_at =s
+	s =a
+	while a i32.load8_u do a a text_len + 1 + =a end
+	a s - 1 + =i
+	i heap_get =a
+	a ! if w_room os_fail end
+	a s i memory.copy
+	a OSCALLS sys_add
+	n os_new =a
+	a if a n os_at p n memory.copy
+	else w_room os_fail end
+	0 a os_arg 1 n os_arg
+	OX_TAR os_run drop
+	n_compiled 0 i32.store
+	n_found 0 i32.store
+	n_freed 0 i32.store
+end

@@ -1,0 +1,40 @@
+# Memory that grows a page at a time: what's there stays, & what's new is 0, also when another program had that RAM before & left it full
+#   range-test N     grows by N pages, & says how many bytes were wrong. With x after that, it then reads past the end, which is a trap
+import func args_sizes_get:i32 "wasi_snapshot_preview1" "args_sizes_get" n:i32 size:i32
+import func args_get:i32 "wasi_snapshot_preview1" "args_get" p:i32 text:i32
+import func fd_write:i32 "wasi_snapshot_preview1" "fd_write" fd:i32 iov:i32 n:i32 res:i32
+memory ram 1
+export ram "memory"
+export _start
+func _start
+	local n:i32 p:i32 e:i32 bad:i32 i:i32
+	0 4 args_sizes_get drop
+	64 256 args_get drop
+	68 i32.load =p
+	while p i32.load8_u :=e do n 10 * e + '0' - =n p 1 + =p end
+	0 =i
+	while i n <u do
+		1 memory.grow =p
+		p -1 == if unreachable end
+		p 16 << =p
+		p 0x10000 + =e
+		while p e <u do
+			p i64.load i64.eqz ! if bad 1 + =bad end
+			p i64.const -1 i64.store
+			p 8 + =p
+		end
+		i 1 + =i
+	end
+	# all but the first page is still full
+	0x10000 =p
+	while p e <u do
+		p i64.load i64.const -1 i64.ne if bad 1 + =bad end
+		p 8 + =p
+	end
+	0 i32.load 2 >u if memory.size 16 << i32.load8_u drop end
+	32 bad 9 bad 9 <u select '0' + i32.store8
+	33 10 i32.store8
+	40 32 i32.store
+	44 2 i32.store
+	1 40 1 48 fd_write drop
+end

@@ -15,24 +15,42 @@ const FRAME 0x200000
 const TABLES (LOW 0x200000 +)	# of who runs this
 const STACKTOP (LOW GUEST + 0x2ff000 +)	# where cores start, as the CPU has it
 const BORNAT (STACKTOP 3072 -)	# what stack_go would take off that stack is here
-global pages_have:i32	# how much of the compiler's memory there is
+global pages_have:i32 = COMPILEREND end	# how much of the compiler's memory there is. Core 0 has all
 reserve born 8
 
-# n pages of 2 MiB in a row, for good, or 0
+# n pages of 2 MiB in a row, or 0. heap_add gives them back
 func frames:i32 n:i32
-	local a:i32 f:i32 e:i32 end_:i32
+	local p:i32 b:i32 f:i32 e:i32 end_:i32 rest:i32
+	n 21 << =n
 	heap_lock
-	n 1 + 21 << heap_cut =a
+	heap_list =p
+	loop $l
+		p i32.load offset=(B_NEXT) =b
+		b
+		if
+			b b i32.load + =end_
+			b (FRAME 1 -) + (0 FRAME -) & =f
+			f n + =e
+			e end_ >u if b =p br $l end
+			# what's before & after stays
+			b i32.load offset=(B_NEXT) =rest
+			e end_ !=
+			if
+				e end_ e - i32.store
+				e rest i32.store offset=(B_NEXT)
+				e =rest
+			end
+			f b !=
+			if
+				b f b - i32.store
+				b =p
+			end
+			p rest i32.store offset=(B_NEXT)
+			heap_list heap_list i32.load n - i32.store
+		end
+	end
 	heap_unlock
-	a ! if 0 return end
-	a 16 - =a
-	a a i32.load + =end_
-	a 16 + (FRAME 1 -) + (0 FRAME -) & =f
-	f n 21 << + =e
-	# what's before & after goes back
-	end_ e - 16 >u if e end_ heap_add end
-	f a - 16 >u if a f heap_add end
-	f
+	b if:i32 f else 0 end
 end
 # page number i, from where RAM starts, is at f, one of ours
 func map_page tables:i32 i:i32 f:i32

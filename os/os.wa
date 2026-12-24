@@ -1,23 +1,26 @@
 # The system programs run on: files, fds, pipes, processes, signals & the terminal. The same for all hosts, a host being what
-# runs the wasm. A host includes this, or uses alone.wa, & has these funcs:
+# runs the wasm. alone.wa makes a module of this, which all hosts run. What includes this has these funcs:
 #   now:i64                 ns since 1970
 #   random:i32 p n          puts n random bytes at p, or gives 0 when it has none that nobody can guess
 #   heap_new:i32 n:i32      n bytes, all 0, or gives 0. heap_drop p frees them, & p can be 0. As in heap.wa
-#   heap_left:i32           how much is free, & heap_more:i32 n:i32, as heap.wa wants it. A host whose memory doesn't grow sets fs_spare, see fs.wa
-#   file_changed slot:i32   a file changed, so what's compiled of it is out of date. The slot isn't 0
+#   heap_left:i32           how much is free, & heap_more:i32 n:i32, as heap.wa wants it. It can set fs_spare, see fs.wa
+#   file_changed num:i32    the file for whose module the host gave os_compiled this number changed, so that's out of date
 #   con_out fd:i32 p:i32 n:i32, & con_full:i32, whether the console has too much to show yet. It calls os_wrote once it hasn't
-# & these, which only note it, & don't call os:
-#   host_woke p:i32 r:i32   process p's call that waited is done & gives r
-#   host_sig p:i32 on:i32   whether there's a caught signal for p to take
-#   host_end p:i32 asleep:i32   p ended, though it didn't ask for that. asleep: it's in a call, which won't be answered
-#   host_stop p:i32 on:i32  p stopped, or goes on. os keeps its answers back meanwhile, so this can do nothing
+# & these, which only note it, & don't call os. h is a number the host gave a process's program, see os_bind. It can be out of date, or 0
+# when there's none yet, & then they do nothing:
+#   host_woke h:i32 r:i32 n:i32     its call that waited is done & gives r, with n bytes in a buffer it gave
+#   host_sig h:i32 on:i32   whether there's a caught signal for it to take
+#   host_end h:i32 asleep:i32   its process ended, though it didn't ask for that. asleep: it's in a call, which won't be answered
+#   host_in h:i32 at_:i32 to:i32 n:i32      copies n bytes of what its call has to write to `to`. They start at_ bytes in
+#   host_out h:i32 at_:i32 from:i32 n:i32   copies n bytes from `from` to what its call reads to, at_ bytes in
+#   host_stop h:i32 on:i32  it stopped, or goes on. os keeps its answers back meanwhile, so this can do nothing
+#   host_limit h:i32 nice:i32 mem:i64 stack:i64     its nice value, & how many bytes of memory & of stack it can have, -1 for any. This can do nothing
+#   host_fork:i32 h:i32 pid:i32     its call is for a copy of it, which is process pid's from now on. Gives the copy's number, or 0 when there can't be one
 # & one for the computer's own files, which can give -ENOSYS for all it's asked. os only asks once os_real was called:
-#   host_fork p:i32         p is a copy of the process that asks, & its PC_HOST is what the host gave for it, see op_fork
 #   host_real:i32 op:i32 h:i32 p:i32 n:i32 q:i32 r:i32 s:i32 at_:i64    see RL_ROOT in layout.wa, & real.wa
 # & one for sockets to what's outside, which can give -ENOSYS too. It calls os_net when something may have happened to one:
 #   host_net:i32 op:i32 h:i32 p:i32 n:i32 q:i32 r:i32    see NT_SOCK in layout.wa, & net.wa
-# & one that can do nothing:
-#   host_limit p:i32        p's PC_NICE or PC_LIMITS changed
+
 # What else the host has to do is in a queue, see os_event.
 #
 # A call never blocks here. One that can't be done yet is tried again when what it waits for changes.
@@ -40,7 +43,8 @@ include "tty.wa"
 #   s       the address of bytes it reads, & how many
 #   e       as s, or how many is -1 for none
 #   b       the address of bytes it writes, & how many there's room for. os_used is how many it wrote
-#   r w     a list of addresses & lengths, for it to write to or read from, & how many
+#   r w     a list of addresses & lengths, for it to write to or read from, & how many. os only gets how many bytes that is in all, up to
+#           2^31 - 1, & host_out & host_in copy them. The arg after it isn't used
 #   >N <N   the address of N words it writes or reads, =N does both. Of o3 it writes os_used bytes, 12 at most
 #   f       pairs of words, & how many pairs
 #   p       WASI's subscriptions, where to put events, & how many
@@ -77,20 +81,60 @@ func os_put n:i32 v:i32
 	n os_a v i32.store
 end
 
-func op_read:i32 f:i32 iov:i32 n:i32 at_:i64 seeks:i32 res:i32
-	local i:i32 q:i32 p:i32 len:i32 sum:i32 e:i32 pos:i64 dev:i32 have:i32
+# Bytes of me's call, by where they are in all that it reads or writes
+func to_call at_:i32 p:i32 n:i32
+	n if os_me ld PC_HOST at_ p n host_out end
+end
+func from_call at_:i32 p:i32 n:i32
+	n if os_me ld PC_HOST at_ p n host_in end
+end
+# The same as from_call, but from own if that's not 0: then they're ours
+func bring at_:i32 own:i32 p:i32 n:i32
+	own if p own at_ + n memory.copy else at_ p n from_call end
+end
+# What goes to or comes from the host's files, sockets, or console goes through here, as the host only gets addresses of ours
+const VIASZ 0x10000
+reserve via_at 4
+# where that is, or 0
+func via:i32
+	via_at i32.load ! if via_at VIASZ heap_new i32.store end
+	via_at i32.load ! if ENOMEM fs_fail drop end
+	via_at i32.load
+end
+func via_most:i32 n:i32
+	n VIASZ n VIASZ <u select
+end
+# puts n bytes of 0, or random ones. Gives an errno
+func fill_call:i32 at_:i32 n:i32 any_:i32
+	local v:i32 k:i32
+	n ! if 0 return end
+	via =v
+	v ! if os_err return end
+	v 0 n via_most memory.fill
+	while n do
+		n via_most =k
+		any_ if v k random ! if EIO return end end
+		at_ v k to_call
+		at_ k + =at_
+		n k - =n
+	end
+	0
+end
+
+# n is how many bytes there's room for
+func op_read:i32 f:i32 n:i32 at_:i64 seeks:i32 res:i32
+	local i:i32 q:i32 v:i32 sum:i32 e:i32 pos:i64 dev:i32 have:i32
 	f ! if os_err return end
 	f ld OF_R ! if EBADF return end
 	at_ i64.const 0 i64.lt_s seeks & if EINVAL return end
 	res 0 i32.store
-	f ld OF_SO if f iov n 0 res 0 op_recv return end
+	f ld OF_SO if f n 0 res 0 op_recv return end
 	f ld OF_PIPE =q
 	f ld OF_IN =i
 	f of_istty =dev
 	q if:i32 q ld PI_SIZE ! else 0 end
 	if
-		while n 0 != len ! & do iov i32.load offset=4 =len iov 8 + =iov n 1 - =n end
-		len ! q ld PI_W ! | if 0 return end
+		n ! q ld PI_W ! | if 0 return end
 		f ld OF_NB if EAGAIN return end
 		q pc_key
 		i64.const 0 pc_wait return
@@ -100,79 +144,55 @@ func op_read:i32 f:i32 iov:i32 n:i32 at_:i64 seeks:i32 res:i32
 		seeks if:i64 at_ else f ld8 OF_POS end =pos
 		i os_now st8 IN_ATIME
 	end
-	while n do
-		iov i32.load =p
-		iov i32.load offset=4 =len
-		dev
+	n ! if 0 return end
+	dev
+	if
+		n f ld OF_NB tty_read =e
+		os_state if 0 return end
+		e if e return end
+		tty_n =sum
+	else q
+	then q 0 n pipe_take =sum
+	else i ld IN_KIND S_CHR ==
+	then
+		i ld IN_BUF DEV_NULL !=
 		if
-			p len f ld OF_NB tty_read =e
-			os_state if 0 return end
+			0 n i ld IN_BUF DEV_RANDOM == fill_call =e
 			e if e return end
-			tty_n =e
-		else q
-		then q p len pipe_take =e
-		else i ld IN_KIND S_CHR ==
-		then
-			i ld IN_BUF DEV_NULL == if 0 =len end
-			i ld IN_BUF DEV_RANDOM == if p len random ! if EIO return end else p 0 len memory.fill end
-			len =e
-		else f ld OF_H
-		then
-			f RL_READ p len pos of_move =e
-			e 0 <s if sum ! if e real_e return end 0 =e end
-			pos e i64.extend_i32_u i64.add =pos
-		else
-			0 =e
-			pos i i64.load32_u offset=(IN_SIZE) i64.lt_u
-			if
-				i ld IN_SIZE pos i32.wrap_i64 - =e
-				e len >u if len =e end
-				# what it has, then zeros
-				0 =have
-				pos i i64.load32_u offset=(IN_HAVE) i64.lt_u
-				if
-					i ld IN_HAVE pos i32.wrap_i64 - =have
-					have e >u if e =have end
-					p i ld IN_BUF pos i32.wrap_i64 + have memory.copy
-				end
-				p have + 0 e have - memory.fill
-				pos e i64.extend_i32_u i64.add =pos
-			end
+			n =sum
 		end
-		sum e + =sum
-		# the terminal gives one line
-		e len != dev e 0 != & | if 1 =n end
-		iov 8 + =iov
-		n 1 - =n
+	else f ld OF_H
+	then
+		via =v
+		v ! if os_err return end
+		loop $more
+			f RL_READ v n sum - via_most pos of_move =e
+			e 0 <s if sum ! if e real_e return end 0 =e end
+			sum v e to_call
+			pos e i64.extend_i32_u i64.add =pos
+			sum e + =sum
+			e VIASZ == sum n <u & br_if $more
+		end
+	else
+		pos i i64.load32_u offset=(IN_SIZE) i64.lt_u
+		if
+			i ld IN_SIZE pos i32.wrap_i64 - =sum
+			sum n >u if n =sum end
+			# what it has, then zeros
+			pos i i64.load32_u offset=(IN_HAVE) i64.lt_u
+			if
+				i ld IN_HAVE pos i32.wrap_i64 - =have
+				have sum >u if sum =have end
+				0 i ld IN_BUF pos i32.wrap_i64 + have to_call
+			end
+			have sum have - 0 fill_call =e
+			e if e return end
+			pos sum i64.extend_i32_u i64.add =pos
+		end
 	end
 	i if:i32 i ld IN_KIND S_REG == seeks ! & else 0 end if f pos st8 OF_POS end
 	res sum i32.store
 	0
-end
-
-func iov_sum:i64 iov:i32 n:i32
-	local s:i64
-	while n do
-		s iov i64.load32_u offset=4 i64.add =s
-		iov 8 + =iov
-		n 1 - =n
-	end
-	s
-end
-global iov_p:i32
-global iov_len:i32
-# what comes after the first n bytes of a list: iov_len bytes at iov_p
-func iov_at iov:i32 n:i32
-	while n iov i32.load offset=4 >=u do n iov i32.load offset=4 - =n iov 8 + =iov end
-	iov i32.load n + =iov_p
-	iov i32.load offset=4 n - =iov_len
-end
-# iov_sum, or as many as a call can say
-func iov_total:i32 iov:i32 n:i32
-	local all:i64
-	iov n iov_sum =all
-	all i64.const 0x7fffffff i64.gt_u if 0x7fffffff return end
-	all i32.wrap_i64
 end
 # A write that has sum bytes in so far can't go on till k is woken
 func write_waits:i32 sum:i32 nb:i32 k:i32 res:i32
@@ -183,10 +203,9 @@ func write_waits:i32 sum:i32 nb:i32 k:i32 res:i32
 	os_me ld8 PC_DUE pc_wait
 end
 # nb: not to wait. part: a little can go in partly too, as a socket has it
-func pipe_write:i32 q:i32 iov:i32 n:i32 nb:i32 part:i32 res:i32
-	local sum:i32 all:i32 room_:i32 len:i32
+func pipe_write:i32 q:i32 all:i32 nb:i32 part:i32 res:i32
+	local sum:i32 room_:i32 len:i32
 	# PC_ST is how much went in so far
-	iov n iov_total =all
 	os_me ld8 PC_ST i32.wrap_i64 =sum
 	loop $more
 		sum all >=u if res sum i32.store 0 return end
@@ -197,10 +216,9 @@ func pipe_write:i32 q:i32 iov:i32 n:i32 nb:i32 part:i32 res:i32
 		if
 			sum nb q res write_waits return
 		end
-		iov sum iov_at
-		iov_len =len
+		all sum - =len
 		len room_ >u if room_ =len end
-		q iov_p len pipe_put ! if os_err return end
+		q sum 0 len pipe_put ! if os_err return end
 		sum len + =sum
 		br $more
 	end
@@ -215,29 +233,13 @@ func file_most:i64 pos:i64 n:i64
 	n most pos i64.sub i64.gt_u if most pos i64.sub return end
 	n
 end
-# Has a list end after its first n bytes, of which it has more. Gives how many items that leaves
-func iov_first:i32 iov:i32 n:i64
-	local k:i32 len:i64
-	loop $l
-		k 1 + =k
-		iov i64.load32_u offset=4 =len
-		len n i64.lt_u
-		if
-			n len i64.sub =n
-			iov 8 + =iov
-			br $l
-		end
-	end
-	iov n i64.store32 offset=4
-	k
-end
-func op_write:i32 f:i32 iov:i32 n:i32 at_:i64 seeks:i32 res:i32
-	local i:i32 p:i32 len:i32 sum:i32 e:i32 all:i64 pos:i64 most:i64
+func op_write:i32 f:i32 n:i32 at_:i64 seeks:i32 res:i32
+	local i:i32 v:i32 k:i32 sum:i32 e:i32 pos:i64 most:i64
 	f ! if os_err return end
 	f ld OF_W ! if EBADF return end
 	at_ i64.const 0 i64.lt_s seeks & if EINVAL return end
-	f ld OF_SO if f iov n 0 0 -1 res op_send return end
-	f ld OF_PIPE if f ld OF_PIPE iov n f ld OF_NB 0 res pipe_write return end
+	f ld OF_SO if f n 0 0 -1 res op_send return end
+	f ld OF_PIPE if f ld OF_PIPE n f ld OF_NB 0 res pipe_write return end
 	f ld OF_IN =i
 	f of_istty
 	if
@@ -248,13 +250,13 @@ func op_write:i32 f:i32 iov:i32 n:i32 at_:i64 seeks:i32 res:i32
 			K_OUT pc_key
 			i64.const 0 pc_wait return
 		end
-		while n do
-			iov i32.load =p
-			iov i32.load offset=4 =len
-			len if f ld OF_T OF_CON == if:i32 f ld OF_N else 1 end p len con_out end
-			sum len + =sum
-			iov 8 + =iov
-			n 1 - =n
+		via =v
+		v ! if os_err return end
+		while sum n <u do
+			n sum - via_most =k
+			sum v k from_call
+			f ld OF_T OF_CON == if:i32 f ld OF_N else 1 end v k con_out
+			sum k + =sum
 		end
 		res sum i32.store
 		0 return
@@ -262,31 +264,19 @@ func op_write:i32 f:i32 iov:i32 n:i32 at_:i64 seeks:i32 res:i32
 	i ld IN_KIND S_CHR ==
 	if
 		i ld IN_BUF DEV_FULL == if ENOSPC return end
-		res iov n iov_sum i32.wrap_i64 i32.store
+		res n i32.store
 		0 return
 	end
-	os_me LM_FSIZE pc_limit i64.const -1 i64.ne f ld OF_H & if i in_load end
+	os_me LM_FSIZE pc_limit i64.const -1 i64.ne f ld OF_H 0 != & if i in_load end
 	seeks if at_ =pos else f ld OF_APPEND then i in_size =pos else f ld8 OF_POS =pos end
-	iov n iov_sum =all
-	pos all file_most =most
+	pos n i64.extend_i32_u file_most =most
 	most i64.const 0 i64.lt_s if EFBIG return end
-	most all i64.lt_u if iov most iov_first =n end
-	f ld OF_H if f iov n at_ seeks res real_write return end
-	# room for all of it at once
-	iov n iov_sum pos i64.add =all
-	all i64.const 0xffffffff i64.gt_u if EFBIG return end
-	n 1 >u all i i64.load32_u offset=(IN_HAVE) i64.gt_u & if i all i32.wrap_i64 in_room ! if os_err return end end
-	while n do
-		iov i32.load offset=4 =len
-		i pos iov i32.load len in_write =e
-		e if e return end
-		pos len i64.extend_i32_u i64.add =pos
-		sum len + =sum
-		iov 8 + =iov
-		n 1 - =n
-	end
-	seeks ! if f pos st8 OF_POS end
-	res sum i32.store
+	most i32.wrap_i64 =n
+	f ld OF_H if f n at_ seeks res real_write return end
+	i pos 0 n in_write =e
+	e if e return end
+	seeks ! if f pos n i64.extend_i32_u i64.add st8 OF_POS end
+	res n i32.store
 	0
 end
 
@@ -766,7 +756,7 @@ func op_textfd:i32 p:i32 n:i32 res:i32
 	local q:i32
 	PI_SZ heap_new =q
 	q ! if ENOMEM return end
-	q p n pipe_put ! if q heap_drop os_err return end
+	q 0 p n pipe_put ! if q heap_drop os_err return end
 	res q op_pipe
 end
 # what: 0 to read it, 1 to write it, 2 nothing. how: 0 asks, 1 sets it or fails, 2 waits, & 4 the open file has it, not the process
@@ -864,7 +854,7 @@ func op_exec:i32 argv:i32 n:i32 env:i32 envz:i32 list:i32 pairs:i32
 	os_me 0 st PC_CAUGHT
 	os_me os_me ld PC_PEND SIGS_NONE -1 ^ & st PC_PEND
 	os_me -2 tm_stop
-	os_me 0 host_sig
+	os_me ld PC_HOST 0 host_sig
 	os_me ld PC_PROG in_drop
 	os_me 0 st PC_PROG
 	os_me pc_load =k
@@ -875,14 +865,15 @@ func op_exec:i32 argv:i32 n:i32 env:i32 envz:i32 list:i32 pairs:i32
 	0
 end
 
-# Makes a process that's a copy of me. The host copied the program first: arg 0 is that, for PC_HOST, & 0 from when a process has it
+# Makes a process that's a copy of me. The host copied the program before it asked
 func op_fork:i32 res:i32
-	local p:i32 k:i32 f:i32 fds:i32 args:i32 env:i32
+	local p:i32 k:i32 f:i32 fds:i32 args:i32 env:i32 h:i32
 	PC_SZ heap_new =p
 	os_me ld PC_FDS os_me ld PC_NFDS 4 * copy_of =fds
 	os_me ld PC_ARGS os_me ld PC_ARGZ copy_of =args
 	os_me ld PC_ENV os_me ld PC_ENVZ copy_of =env
-	p 0 != fds 0 != & args 0 != & env 0 != & !
+	p 0 != fds 0 != & args 0 != & env 0 != & if os_me ld PC_HOST pc_next host_fork =h end
+	h !
 	if
 		p heap_drop
 		fds heap_drop
@@ -917,10 +908,8 @@ func op_fork:i32 res:i32
 	p os_me ld PC_KIDHELD st PC_KIDHELD
 	p os_me ld PC_NOSTOP st PC_NOSTOP
 	p pc_add
-	p 0 os_a st PC_HOST
-	os_args 0 i32.store
+	p h st PC_HOST
 	res p ld PC_PID i32.store
-	p host_fork
 	0
 end
 
@@ -963,7 +952,7 @@ func op_nice:i32 which:i32 who:i32 how:i32 v:i32 res:i32
 			how 2 == if n v + =n end
 			n -20 <s if -20 =n end
 			n 19 >s if 19 =n end
-			n o ld PC_NICE != if o n st PC_NICE o host_limit end
+			n o ld PC_NICE != if o n st PC_NICE o pc_limited end
 			n least <s if n =least end
 		end
 		o ld PC_NEXT =o
@@ -982,7 +971,7 @@ func op_limit:i32 k:i32 set_:i32 p:i32
 	# only root is here, so the most can go up, but not past what there's room for
 	k LM_FILES == p i64.load offset=8 i64.const FDMAX i64.gt_u & if EPERM return end
 	at_ p 16 memory.copy
-	os_me host_limit
+	os_me pc_limited
 	0
 end
 func op_setpgid:i32 pid:i32 g:i32
@@ -1112,10 +1101,10 @@ end
 func op_sigtake:i32
 	local b:i32
 	os_me ld PC_PEND os_me ld PC_CAUGHT & =b
-	b ! if os_me 0 host_sig 0 return end
+	b ! if os_me ld PC_HOST 0 host_sig 0 return end
 	b i32.ctz =b
 	os_me os_me ld PC_PEND 1 b << -1 ^ & st PC_PEND
-	os_me ld PC_PEND os_me ld PC_CAUGHT & ! if os_me 0 host_sig end
+	os_me ld PC_PEND os_me ld PC_CAUGHT & ! if os_me ld PC_HOST 0 host_sig end
 	b
 end
 func op_hold:i32 mask_:i32 kids:i32
@@ -1212,10 +1201,10 @@ func os_do:i32 op:i32
 	local r:i32 p:i32
 	os_me =p
 	switch op
-	case OP_READ p 0 os_a fd_get 1 os_a 2 os_a i64.const 0 0 3 os_a op_read return
-	case OP_WRITE p 0 os_a fd_get 1 os_a 2 os_a i64.const 0 0 3 os_a op_write return
-	case OP_PREAD p 0 os_a fd_seekable 1 os_a 2 os_a 3 os_a8 1 4 os_a op_read return
-	case OP_PWRITE p 0 os_a fd_seekable 1 os_a 2 os_a 3 os_a8 1 4 os_a op_write return
+	case OP_READ p 0 os_a fd_get 1 os_a i64.const 0 0 3 os_a op_read return
+	case OP_WRITE p 0 os_a fd_get 1 os_a i64.const 0 0 3 os_a op_write return
+	case OP_PREAD p 0 os_a fd_seekable 1 os_a 3 os_a8 1 4 os_a op_read return
+	case OP_PWRITE p 0 os_a fd_seekable 1 os_a 3 os_a8 1 4 os_a op_write return
 	case OP_SEEK p 0 os_a fd_seekable 1 os_a8 2 os_a 3 os_a op_seek return
 	case OP_TELL p 0 os_a fd_seekable i64.const 0 1 1 os_a op_seek return
 	case OP_SYNC case OP_DATASYNC
@@ -1376,19 +1365,19 @@ func os_do:i32 op:i32
 		r ld IN_H if RL_FREE r real_h 2 os_a 0 real_do real_e return end
 		2 os_a op_statvfs return
 	case OP_GETPID p ld PC_PID return
-	case OP_FORK 1 os_a op_fork return
+	case OP_FORK 0 os_a op_fork return
 	case OP_SOCK 0 os_a 1 os_a 2 os_a 3 os_a op_sock return
 	case OP_SOCKPAIR 0 os_a 1 os_a 2 os_a 3 os_a op_sockpair return
 	case OP_BIND 0 os_a so_get 1 os_a 2 os_a op_bind return
 	case OP_CONNECT 0 os_a so_get 1 os_a 2 os_a op_connect return
 	case OP_LISTEN 0 os_a so_get 1 os_a op_listen return
 	case OP_ACCEPT 0 os_a so_get 1 os_a 2 os_a 3 os_a op_accept return
-	case OP_SEND 0 os_a so_get 1 os_a 2 os_a 3 os_a 4 os_a 5 os_a 6 os_a op_send return
+	case OP_SEND 0 os_a so_get 1 os_a 3 os_a 4 os_a 5 os_a 6 os_a op_send return
 	case OP_RECV
 		# how many bytes, MSG_TRUNC & how long the address is. A stream gives only the first
 		5 os_a 0 12 memory.fill
 		4 os_a 0 128 memory.fill
-		0 os_a so_get 1 os_a 2 os_a 3 os_a 5 os_a 4 os_a op_recv return
+		0 os_a so_get 1 os_a 3 os_a 5 os_a 4 os_a op_recv return
 	case OP_SHUTDOWN 0 os_a so_get 1 os_a op_shutdown return
 	case OP_SOCKNAME 0 os_a so_get 1 os_a 2 os_a 3 os_a op_sockname return
 	case OP_SOCKGET 0 os_a so_get 1 os_a 2 os_a op_sockget return
@@ -1418,7 +1407,7 @@ func ev_add kind:i32 a:i32 b:i32
 end
 global ev_a:i32
 global ev_b:i32
-# Gives the next event's kind, or 0. For START & EXEC ev_a is the process. The host looks at PC_PROG, PC_ARGS & PC_ENV
+# Gives the next event's kind, or 0. For START & EXEC ev_a is the process, for os_program
 func os_event:i32
 	local e:i32 kind:i32 p:i32
 	loop $again
@@ -1476,7 +1465,7 @@ func os_settle
 				p ld PC_RESUME =how
 				# one that ends sleeps until then, see pc_end
 				how PC_RESUME_EXIT != if p 0 st PC_RESUME end
-				how PC_RESUME_ANS == if p p ld PC_RES host_woke end
+				how PC_RESUME_ANS == if p ld PC_HOST p ld PC_RES p ld PC_USED host_woke end
 				how PC_RESUME_CALL == if p os_retry end
 				how PC_RESUME_EXIT == if p p ld PC_STATUS 0 1 pc_end 0 =bits end
 			end
@@ -1508,9 +1497,45 @@ func os_intr p:i32
 	p r pc_answer
 end
 
+# The CPU time process pid had since the last of these, in ns: in its own code, & for its calls
+func os_spent pid:i32 user:i64 sys:i64
+	pid pc_find =pid
+	pid ! if return end
+	pid pid ld8 PC_USER user i64.add st8 PC_USER
+	pid pid ld8 PC_SYS sys i64.add st8 PC_SYS
+end
+# Puts what the host needs to run process p's program at to, see PG_. p is what os_event gave. All of it is only there till the next call into here
+func os_program p:i32 to:i32
+	local i:i32
+	p ld PC_PROG =i
+	to p ld PC_PID st PG_PID
+	to i ld IN_BUF st PG_FILE
+	to i ld IN_HAVE st PG_LEN
+	to i ld IN_SLOT st PG_NUM
+	to p ld PC_ARGS st PG_ARGS
+	to p ld PC_ARGZ st PG_ARGZ
+	to p ld PC_ENV st PG_ENV
+	to p ld PC_ENVZ st PG_ENVZ
+	to p ld PC_HOST st PG_HOST
+end
+# The host's number for the module of p's file is num. It's given back with that file till it changes
+func os_compiled p:i32 num:i32
+	p ld PC_PROG num st IN_SLOT
+end
+# Process pid's program is the host's number h from now on. Tells it of signals & limits it has already. Gives 0 if it has ended
+func os_bind:i32 pid:i32 h:i32
+	pid pc_find =pid
+	pid ! if 0 return end
+	pid h st PC_HOST
+	h pid ld PC_PEND pid ld PC_CAUGHT & 0 != host_sig
+	pid pc_limited
+	1
+end
+
 # Does call op of process pid, with args at a, where they have to stay with all they point to until it's done.
-# Gives OS_DONE, & os_r is the result, OS_WAIT if host_woke will follow, OS_GONE if it ended, or OS_EXEC if another program follows
+# Gives OS_DONE, & os_r is the result & os_n how many bytes went in a buffer it gave, OS_WAIT if host_woke will follow, OS_GONE if it ended, or OS_EXEC if another program follows
 global os_r:i32
+global os_n:i32
 func os_call:i32 pid:i32 op:i32 a:i32
 	local p:i32 state_:i32
 	pid pc_find =p
@@ -1530,7 +1555,8 @@ func os_call:i32 pid:i32 op:i32 a:i32
 	op os_do =os_r
 	os_state =state_
 	0 =os_me
-	state_ ! if p os_used st PC_USED p os_now st8 PC_SINCE end
+	os_used =os_n
+	state_ ! if p os_n st PC_USED p os_now st8 PC_SINCE end
 	# it may have stopped or ended itself
 	state_ ! if p ld PC_STOPPED if p os_r st PC_RES p PC_RESUME_ANS st PC_RESUME OS_WAIT =state_ end end
 	os_settle
@@ -1555,6 +1581,7 @@ func os_say pid:i32 p:i32 n:i32
 end
 
 func os_init tty:i32
+	via_at 0 i32.store
 	tty_on tty i32.store
 	os_next i64.const 0x7fffffffffffffff i64.store
 	fs_init
@@ -1685,6 +1712,16 @@ func os_eof
 	tty_ended 1 i32.store
 	K_TTY pc_wake
 	os_settle
+end
+# whether the console is a terminal from now on. There's more to come, whatever os_eof said
+func os_console on:i32
+	tty_on on i32.store
+	tty_ended 0 i32.store
+end
+# puts tty_modes & then tty_chars at to, for EV_MODES
+func os_modes to:i32
+	to tty_modes 12 memory.copy
+	to 12 + tty_chars 12 memory.copy
 end
 func os_wrote
 	K_OUT pc_wake

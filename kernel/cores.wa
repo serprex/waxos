@@ -1,7 +1,7 @@
 # The cores. Each has a kernel of its own: what's declared in k1, its globals & the compiler's memory are private to each core,
 # at the same addresses. So nearly all of k1 is as it would be with one core. The heap, the code area & what's at SHARED are one for all.
 #
-# Core 0 has os. The others only run programs. A program stays on the core it started on.
+# Core 0 has os. The others only run programs. One that waits for its turn can move to a core with nothing to do, but never to core 0: see runs_share.
 # A core owns the records of its programs. Core 0 tells it what's new for one with bits at PR_TOLD: see tell.
 # Programs send core 0 what they ask of os: see ask in host.wa. Both go in a mailbox, a list others add to & its owner takes whole.
 # Locks are only held for a moment, with interrupts off: one for the heap's list & one for cache.wa. Who has cache's can take the heap's.
@@ -55,6 +55,7 @@ func cache_sync
 end
 func core_synced
 	SYNCS i32.load synced != if SYNCS i32.load =synced core_sync end
+	range_sync
 end
 
 # Adds the letter at m, whose first word is for the next one, to core k's mail. urgent: even if it runs a program
@@ -88,18 +89,19 @@ func core_state v:i32
 end
 # looks for mail for a while, as waking up takes longer than most waits
 const LOOKNS 50000
-func core_look
+const ASKNS 5000	# the same, for an answer while others wait for their turn
+func core_look most:i64
 	local t:i64 c:i32
 	core core_at =c
 	cpu_ticks =t
-	while cpu_ticks t i64.sub ns_of i64.const (LOOKNS) i64.lt_u do
+	while cpu_ticks t i64.sub ns_of most i64.lt_u do
 		c i32.load if return end
 		relax
 	end
 end
 # with nothing to do
 func core_rest
-	core_look
+	i64.const (LOOKNS) core_look
 	HALTS core_state
 	core core_at i32.load ! if core_halt end
 	LOOKS core_state
@@ -122,8 +124,8 @@ func tell p:i32 bits:i32 clear:i32
 		p i32.load offset=(PR_TOLD) =old
 		p PR_TOLD + old old clear -1 ^ & bits | cas old != br_if $l
 	end
-	# with bits there already, it's in the mail
-	old ! if p i32.load offset=(PR_CORE) p PR_LINK + bits (TO_GONE TO_STOP |) & mail_add end
+	# with bits there already, it's in the mail. A core that runs another program is interrupted, so that who has an answer goes on at once
+	old ! if p i32.load offset=(PR_CORE) p PR_LINK + bits (TO_GONE TO_STOP | TO_ANSWER | TO_WOKE |) & 0 != mail_add end
 end
 # on the program's own core
 func told p:i32 bits:i32
@@ -138,8 +140,13 @@ func told p:i32 bits:i32
 	if
 		core core_at C_ASLEEP + =a
 		a a i32.load p i32.load offset=(PR_WEIGHT) - i32.store
-		# it goes on at once if its time isn't up, after an answer
-		p p i64.load offset=(PR_SLICE) ticked i64.load i64.eq bits TO_ANSWER & 0 != & ready_add
+		# it goes on at once if its time isn't up
+		p p slice_left ready_add
 	end
-	bits TO_NEW & if p 0 ready_add end
+	bits TO_NEW &
+	if
+		# it can have been here before, & have other types since
+		0 =typesof
+		p 0 ready_add
+	end
 end

@@ -12,7 +12,7 @@ const V_GSLOTS 316	# 8: globals' values
 const V_TABLES 328	# 16: address, length
 const V_TABX 340	# 16: type, whether there's a max, max, room
 const V_MEMS 352	# 16: address, length
-const V_MEMX 364	# 16: whether there's a max, max in pages, room
+const V_MEMX 364	# 16: whether there's a max, max in pages, & a word of blocks.wa's
 const V_INSTS 376	# 128: see N_M
 const V_TYPES 388	# TYPESZ: as the compiler has them, but heap types are numbers in this list
 const V_CASTS 400	# 16: what compiled code knows of types: supertypes, how many, kind
@@ -45,28 +45,41 @@ const PR_ENDED 668	# it did, & needs its kernel stack no more
 const PR_SIG 672	# a signal waits for sigtake
 const PR_PID 676
 const PR_MODULE 680	# of its file, until there is an instance of it
-const PR_LIST 684	# a list of addresses & lengths for os, when PR_IOV is too small
+const PR_LIST 684	# the same when PR_COPY is too small
 const PR_USER 688	# CPU time in cpu_ticks since it last asked for something: in its own code, & in ours
 const PR_SYS 696
 const PR_SINCE 704	# up to when that is counted
-const PR_SLICE 712	# ticked when it went on
+const PR_SLICE 712	# cpu_ticks it ran for since its turn began
 const PR_STOPS 720	# where prog_stop goes, see stacks.wa
 const PR_GC 744	# see gc_save
 const PR_SEEN 784
-const PR_IOV 912	# 12 pairs
-const PR_CORE 1008	# where it runs, see cores.wa
-const PR_TOLD 1012	# what core 0 has told that core & it hasn't seen yet
-const PR_LINK 1016	# in that core's mail
-const PR_MINE 1020	# whether it's the one to compile PR_MODULE
-const PR_BUCKETS 1024	# the compiler's buckets, for V_TYPES
-const PR_SAID 2048	# a message for os to show
-const PR_STARTS 2560	# how many start funcs instantiate waits for
-const PR_NICE 2564	# -20 to 19. Core 0 changes these four while the program runs, see host_limit
-const PR_MEMMOST 2568	# bytes its memories & GC heap can have, & slots its stack can. -1 is any
-const PR_SLOTMOST 2572
-const PR_SKIPS 2576	# how often others went before it, see ready_take
-const PR_WEIGHT 2580	# what it counts for when a new program gets a core. From its nice value at the start, 1 to 40
-const PRSZ 2584
+const PR_CORE 912	# where it runs, see cores.wa
+const PR_TOLD 916	# what core 0 has told that core & it hasn't seen yet
+const PR_LINK 920	# in that core's mail
+const PR_MINE 924	# whether it's the one to compile PR_MODULE
+const PR_BUCKETS 928	# the compiler's buckets, for V_TYPES
+const PR_SAID 1952	# a message for os to show
+const PR_STARTS 2464	# how many start funcs instantiate waits for
+const PR_NICE 2468	# -20 to 19. Core 0 changes these four while the program runs, see host_limit
+const PR_MEMMOST 2472	# bytes its memories & GC heap can have, & slots its stack can. -1 is any
+const PR_SLOTMOST 2476
+const PR_SKIPS 2480	# how often others went before it, see ready_take
+const PR_WEIGHT 2484	# what it counts for when a new program gets a core. From its nice value at the start, 1 to 40
+const PR_COPY 2488	# what a call of os is given & what it writes, see sys_os
+const COPYSZ 512
+const PR_PARTS (PR_COPY COPYSZ +)	# the list of what its call of os reads to or writes from, & how many that has. See host_in
+const PR_NPARTS (PR_PARTS 4 +)
+const PR_NUM (PR_PARTS 8 +)	# what os knows it by, or 0, see prog_of
+const PR_KID (PR_PARTS 12 +)	# the copy a fork made, till that has a process
+const PR_OSAT (PR_PARTS 16 +)	# core 0's, see os_call: its block in os's memory, & one for a call that needs more, or 0
+const PR_OSBIG (PR_PARTS 20 +)
+const PR_CAT (PR_PARTS 24 +)	# the copy of what its call was given, how many bytes that is, & a bit for each arg that says where in it something is
+const PR_CSIZE (PR_PARTS 28 +)
+const PR_CPTRS (PR_PARTS 32 +)
+const PR_CGAPN (PR_PARTS 36 +)	# where in it the room of a b starts, which only os writes to, & how much that is, or 0
+const PR_CGAP (PR_PARTS 40 +)
+const PR_BASE (PR_PARTS 48 +)	# where the memory is that those are in, for far_copy
+const PRSZ (PR_PARTS 56 +)
 enum { PH_LOAD PH_START PH_MAIN }	# it has no instance yet, runs its first one's start func, or _start
 global pr:i32
 
@@ -342,25 +355,15 @@ func table_fill i:i32 from:i32 n:i32 v:i32
 end
 # memory i has n pages in all
 func mem_to:i32 i:i32 n:i32
-	local m:i32 x:i32 len:i32 cap:i32 a:i32
+	local m:i32 x:i32 len:i32
 	V_MEMS i 16 at_in =m
 	V_MEMX i 16 at_in =x
 	n x i32.load if:i32 x i32.load offset=4 else 0x10000 end >u if 0 return end
-	n 0x2000 >u if 0 return end	# more than the computer has
+	n MAXPAGES >u if 0 return end
+	pr os_pr == if n os_mem_to return end
 	n 16 << =len
 	len m i32.load offset=8 >u if:i32 len m i32.load offset=8 - mem_allowed else 1 end ! if 0 return end
-	x i32.load offset=8 =cap
-	len cap >u m i32.load ! |
-	if
-		# half more, so growing a little is quick
-		cap if:i32 len 1 >>u else 0 end len + =cap
-		cap heap_new =a
-		a ! if len =cap cap heap_new =a end
-		a ! if 0 return end
-		m i32.load if a m i32.load GUEST - m i32.load offset=8 memory.copy m i32.load GUEST - heap_drop end
-		m a phys i64.store
-		x cap i32.store offset=8
-	end
+	m x len room_to ! if 0 return end
 	m len i32.store offset=8
 	1
 end
@@ -881,7 +884,7 @@ func data_in:i32 at_:i32 i:i32 to:i32 from:i32 n:i32
 	to m i32.load offset=8 n - >u if 0 return end
 	at_ i from n data_at =from
 	from ! if 0 return end
-	m i32.load GUEST - to + from n memory.copy
+	m i64.load to i64.extend_i32_u i64.add from phys n far_copy
 	1
 end
 # where n bytes of data segment i are, or 0

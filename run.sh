@@ -16,7 +16,9 @@
 #   CPU=arm64 ./run.sh ..         or riscv, emulated by QEMU. x86 if not set
 #   CPU=linux ./run.sh ..         without QEMU: the x86 seed runs as a program, with all else the same. ^C goes to waxos there too
 #   CPU=wasm ./run.sh ..          in node, where k1 is wasm & so is what it compiles programs to. -r works there too
-# CPU=linux & wasm have this computer's network. What listens on 0.0.0.0 in waxos can be reached from outside
+# CPU=linux & wasm have this computer's network. What listens on 0.0.0.0 in waxos can be reached from outside.
+# x86, arm64 & riscv have the one QEMU makes, where 10.0.2.2 is this computer
+#   HOSTFWD=,hostfwd=tcp::8080-:80 ./run.sh ..   what listens on port 80 there can be reached at 8080 here
 #   CPUS=1 ./run.sh ..             how many cores, all of this computer's if not set. arm64 has 8 at most, & riscv & wasm 1 so far
 #   QEMUFLAGS=.. ./run.sh ..       more flags for QEMU, as -monitor or -s
 set -e
@@ -108,18 +110,21 @@ if [ $cpu = linux ]; then
 	else "$out/$seed" "$tape" || st=$?; fi
 	exit $st
 fi
-set -- $QEMUFLAGS -m 2G -no-reboot -display none -serial mon:stdio -kernel "$out/$seed" -initrd "$tape"
+set -- $QEMUFLAGS -m 2G -no-reboot -display none -serial mon:stdio -netdev "user,id=net$HOSTFWD" -kernel "$out/$seed" -initrd "$tape"
+# the virt machines have the card without PCI, & by default as it was before virtio 1.0
+mmio="-global virtio-mmio.force-legacy=false -device virtio-net-device,netdev=net"
 case $cpu in
 x86)
 	accel="-accel kvm -cpu host"
 	[ -w /dev/kvm ] || accel="-cpu max"
-	qemu-system-x86_64 $accel -smp "${CPUS:-$(nproc)}" -device isa-debug-exit,iobase=0xf4,iosize=1 "$@" || st=$?
+	# with -nic the card has no interrupts
+	qemu-system-x86_64 $accel -device virtio-net-pci,netdev=net,romfile= -smp "${CPUS:-$(nproc)}" -device isa-debug-exit,iobase=0xf4,iosize=1 "$@" || st=$?
 	# isa-debug-exit makes QEMU exit with (status << 1) | 1
 	[ $((st & 1)) = 1 ] && st=$((st >> 1)) ;;
 arm64)
 	n=${CPUS:-$(nproc)}
 	[ "$n" -le 8 ] || n=8
-	qemu-system-aarch64 -M virt -cpu cortex-a72 -smp "$n" -semihosting "$@" || st=$? ;;
-riscv) qemu-system-riscv64 -M virt -bios none "$@" || st=$? ;;
+	qemu-system-aarch64 -M virt -cpu cortex-a72 -smp "$n" -semihosting $mmio "$@" || st=$? ;;
+riscv) qemu-system-riscv64 -M virt -bios none $mmio "$@" || st=$? ;;
 esac
 exit $st

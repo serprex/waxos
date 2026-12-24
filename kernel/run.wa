@@ -22,6 +22,7 @@ data w_nosys " isn't done yet\0"
 global die_why:i32
 # ends the program from anywhere, see stacks.wa
 func die why:i32
+	pr os_pr == if why os_fail end
 	why =die_why
 	prog_stop
 end
@@ -581,13 +582,23 @@ func go_on:i32
 			br $go
 		end
 		pr gbase phys i64.store offset=(X_HEAP)
-		time_sys
 		core_synced
+		pr os_pr !=
+		if
+			time_sys
+			# what came before we saw ticked last doesn't interrupt us, so have it leave at the first chance
+			core core_at i32.load if pr i64.const -1 i64.store offset=(X_SEEN) end
+		end
 		pr i32.load offset=(X_INST) inst i32.load offset=(N_M) i32.load offset=(M_AT) CODEAT + phys i32.wrap_i64 pr phys i32.wrap_i64 enter =why
-		time_user
-		PROFILING i32.load if why 0xff & PROFOPS + 1 - prof_count end
-		# with all its time left, or a slow CPU would do little else
-		shakes if shake timer_on end
+		pr os_pr ==
+		if
+			shakes if os_shake end
+		else
+			time_user
+			PROFILING i32.load if why 0xff & PROFOPS + 1 - prof_count end
+			# with all its time left, or a slow CPU would do little else
+			shakes if shake timer_on end
+		end
 		switch $s why 0xff &
 		case RETURN
 			pop_frame
@@ -597,7 +608,8 @@ func go_on:i32
 			r if r return end
 			br $go
 		case TICK
-			thread_yield
+			# os goes on till it's done
+			pr os_pr != if thread_tick end
 			pr i32.load offset=(PR_GONE) if 1 return end
 			pr ticked i64.load i64.store offset=(X_SEEN)
 			br $go
@@ -631,7 +643,7 @@ func prog_free
 	0 =i
 	while i V_TABLES many_in <u do V_TABLES i 16 at_in i32.load :=a if a GUEST - heap_drop end i 1 + =i end
 	0 =i
-	while i V_MEMS many_in <u do V_MEMS i 16 at_in i32.load :=a if a GUEST - heap_drop end i 1 + =i end
+	while i V_MEMS many_in <u do V_MEMS i 16 at_in i32.load offset=4 V_MEMS i 16 at_in i32.load | if V_MEMS i 16 at_in i64.load room_drop end i 1 + =i end
 	0 =i
 	while i V_INSTS many_in <u do
 		i inst =a

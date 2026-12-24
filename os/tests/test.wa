@@ -32,8 +32,7 @@ func random:i32 p:i32 n:i32
 end
 func heap_more:i32 n:i32 0 end
 global changes:i32
-func file_changed slot:i32
-	slot 0 i32.store
+func file_changed num:i32
 	changes 1 + =changes
 end
 global shown_:i32
@@ -46,13 +45,19 @@ global woke_r:i32
 global signaled:i32
 global ended:i32
 global forked:i32
-func host_woke p:i32 r:i32 p ld PC_PID =woke r =woke_r end
-func host_sig p:i32 on:i32 on =signaled end
-func host_end p:i32 asleep:i32 p ld PC_PID =ended end
-func host_stop p:i32 on:i32 end
-func host_fork p:i32 p ld PC_PID =forked end
+# a program's number here is its pid
+func host_woke h:i32 r:i32 n:i32 h =woke r =woke_r end
+func host_sig h:i32 on:i32 on =signaled end
+func host_end h:i32 asleep:i32 h =ended end
+func host_stop h:i32 on:i32 end
+global forks:i32 = 1 end	# whether there's a copy
+func host_fork:i32 h:i32 pid:i32
+	forks ! if 0 return end
+	pid =forked
+	pid
+end
 global limited:i32
-func host_limit p:i32 p ld PC_PID =limited end
+func host_limit h:i32 nice:i32 mem:i64 stack:i64 h =limited end
 func host_real:i32 op:i32 h:i32 p:i32 n:i32 q:i32 r:i32 s:i32 at_:i64 -52 end
 # A network, when net_on is 1. It has handles 5 on, a peer that's 10.0.0.9 port 9, & what's asked is answered from these
 global net_on:i32
@@ -141,6 +146,12 @@ func z p:i32
 end
 global state:i32
 # has pid do the call with the args given. Its result, or -1 & what became of it is in state
+# has a program for pid, as it would once the host took its START
+func bound pid:i32
+	local p:i32
+	pid pc_find =p
+	p if p ld PC_HOST ! if pid pid os_bind drop end end
+end
 func does:i32 pid:i32 op:i32
 	local mine:i32
 	# each pid has a place for its args, as they have to stay
@@ -148,6 +159,7 @@ func does:i32 pid:i32 op:i32
 	mine args 128 memory.copy
 	0 =nargs
 	os_enter
+	pid bound
 	pid op mine os_call =state
 	state if:i32 -1 else os_r end
 end
@@ -181,12 +193,24 @@ func open:i32 pid:i32 p:i32 of:i32 rights:i32 flags_:i32
 	pid OP_OPEN does if -1 return end
 	res i32.load
 end
-# the list with p & n. It has to stay too
+# notes that pid's call has n bytes at p to read or write, & gives n
 func iov:i32 pid:i32 p:i32 n:i32
 	pid 255 & 3 << iovs + =pid
 	pid p i32.store
 	pid n i32.store offset=4
-	pid
+	n
+end
+# where in that bytes at_ on are. All n have to be in it
+func in_call:i32 p:i32 at_:i32 n:i32
+	p 255 & 3 << iovs + =p
+	900 at_ n + p i32.load offset=4 <=u check
+	p i32.load at_ +
+end
+func host_in p:i32 at_:i32 to:i32 n:i32
+	to p at_ n in_call n memory.copy
+end
+func host_out p:i32 at_:i32 from:i32 n:i32
+	p at_ n in_call from n memory.copy
 end
 # how many bytes went, or an errno below 0
 func rw:i32 pid:i32 op:i32 fd:i32 p:i32 n:i32
@@ -199,8 +223,12 @@ func close:i32 pid:i32 fd:i32
 	fd a
 	pid OP_CLOSE does
 end
+reserve prog (PG_SZ)
 func events
-	while os_event do end
+	local k:i32
+	while os_event :=k do
+		k EV_EXEC <=u if ev_a prog os_program 902 prog ld PG_PID prog ld PG_PID os_bind check end
+	end
 end
 
 func test_paths
@@ -294,6 +322,7 @@ end
 func spawn:i32
 	p_bin z 0 a -1 a 0 a 0 a res a
 	1 OP_SPAWN does if -1 return end
+	res i32.load bound
 	res i32.load
 end
 # files leave fs_spare free, & what isn't a file can have it
@@ -348,16 +377,10 @@ func test_limits
 	512 kid OP_SIGTAKE does 25 == check
 	fd a 5 a
 	513 kid OP_TRUNCATE does ! check
-	# the first of a list can fit & the rest not
-	res hello i32.store
-	res 2 i32.store offset=4
-	res hello i32.store offset=8
-	res 9 i32.store offset=12
-	res 1 i32.store offset=16
+	# some of it fits
 	fd a 0 a 0 a res 32 + a
 	kid OP_SEEK does drop
-	fd a res a 2 a res 32 + a
-	514 kid OP_WRITE does ! res i32.load offset=32 6 == & check
+	514 kid OP_WRITE fd hello 11 rw 6 == check
 	kid fd close drop
 	3 a p_f s
 	kid OP_UNLINK does drop
@@ -603,23 +626,28 @@ func test_locks
 	events
 end
 
-# the same fds, dir & signals, but none of its own yet. The host gave 77 for it
+# the same fds, dir & signals, but none of its own yet
 func test_fork
 	local p:i32 up:i32 kid:i32 k:i32 r:i32
 	res a
 	1 OP_PIPE does drop
 	res i32.load =r
-	77 a res 32 + a
+	# without a copy there's no process
+	0 =forks
+	res 32 + a
+	126 1 OP_FORK does EAGAIN == check
+	1 =forks
+	res 32 + a
 	120 1 OP_FORK does ! check
 	res i32.load offset=32 =kid
 	121 forked kid == kid 1 != & check
 	os_enter
 	1 pc_find =up
 	kid pc_find =p
-	122 p ld PC_HOST 77 == p ld PC_PARENT up == & check
+	122 p ld PC_HOST kid == p ld PC_PARENT up == & check
 	123 p ld PC_NFDS up ld PC_NFDS == check
 	for k p ld PC_NFDS do 124 p ld PC_FDS k 2 << + i32.load up ld PC_FDS k 2 << + i32.load == check end
-	0 p st PC_HOST
+
 	kid 0 os_exit drop
 	-1 a 0 a res a
 	125 1 OP_WAIT does ! res i32.load kid == & check
@@ -921,10 +949,9 @@ func test_unix
 end
 # a child with all of 1's fds
 func fork_kid:i32
-	77 a res 32 + a
+	res 32 + a
 	1 OP_FORK does drop
 	res i32.load offset=32
-	res i32.load offset=32 pc_find 0 st PC_HOST
 end
 const HOME4 0x100007f
 func test_tcp

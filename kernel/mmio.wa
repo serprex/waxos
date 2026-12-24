@@ -1,0 +1,97 @@
+# virtio's devices where there's no PCI, as on QEMU's virt machines: each has a place with its registers, & an interrupt. For virtio.wa, which
+# comes first. arm64/mmio.wa & riscv/mmio.wa include this, & have
+#   VIO_AT VIO_STEP VIO_MOST    where the first one is, how far it is to the next, & how many there can be
+#   VIO_INT                     the first one's interrupt. The next has the next
+#   irq_let n                   lets interrupt n through, to core 0
+#   irq_done n                  another n can come
+# QEMU only has them as 1.0 does with -global virtio-mmio.force-legacy=false
+
+# In V_REGS. All are 32 bits
+const VM_MAGIC 0	# "virt"
+const VM_VERSION 4	# 2 is 1.0
+const VM_KIND 8	# 0 if there's none
+const VM_DEV 0x10	# what it can do, 32 bits at a time
+const VM_DEVSEL 0x14
+const VM_DRV 0x20	# which of those we use
+const VM_DRVSEL 0x24
+const VM_QSEL 0x30
+const VM_QMOST 0x34
+const VM_QSIZE 0x38
+const VM_QON 0x44
+const VM_NOTIFY 0x50
+const VM_INT 0x60	# why it interrupts
+const VM_ACK 0x64
+const VM_STATUS 0x70
+const VM_QDESC 0x80
+const VM_QAVAIL 0x90
+const VM_QUSED 0xa0
+const VM_CONFIG 0x100
+
+func vio_find:i32 v:i32 kind:i32
+	local a:i32 k:i32
+	for k VIO_MOST do
+		k VIO_STEP * VIO_AT + =a
+		a i32.load offset=(VM_MAGIC) 0x74726976 == a i32.load offset=(VM_VERSION) 2 == & a i32.load offset=(VM_KIND) kind == &
+		if
+			v a i32.store offset=(V_REGS)
+			v a VM_CONFIG + i32.store offset=(V_CONFIG)
+			v k VIO_INT + i32.store offset=(V_INT)
+			1 return
+		end
+	end
+	0
+end
+func vio_int:i32 v:i32
+	v i32.load offset=(V_INT) irq_let
+	1
+end
+# it goes on interrupting till it's told that we know why
+func vio_ack v:i32
+	local a:i32
+	v i32.load offset=(V_REGS) =a
+	a a i32.load offset=(VM_INT) i32.store offset=(VM_ACK)
+	store_sync
+	v i32.load offset=(V_INT) irq_done
+	# what's looked at next is newer than that
+	store_sync
+end
+func vio_status:i32 v:i32
+	v i32.load offset=(V_REGS) i32.load offset=(VM_STATUS)
+end
+func vio_status_put v:i32 s:i32
+	store_sync
+	v i32.load offset=(V_REGS) s i32.store offset=(VM_STATUS)
+end
+func vio_can:i32 v:i32 k:i32
+	v i32.load offset=(V_REGS) =v
+	v k i32.store offset=(VM_DEVSEL)
+	store_sync
+	v i32.load offset=(VM_DEV)
+end
+func vio_use v:i32 k:i32 bits:i32
+	v i32.load offset=(V_REGS) =v
+	v k i32.store offset=(VM_DRVSEL)
+	store_sync
+	v bits i32.store offset=(VM_DRV)
+end
+func vio_queue:i32 v:i32 k:i32 q:i32 in:i32
+	local a:i32
+	v i32.load offset=(V_REGS) =a
+	a k i32.store offset=(VM_QSEL)
+	store_sync
+	a i32.load offset=(VM_QMOST) QN <u if 0 return end
+	q a VM_NOTIFY + i32.store offset=(Q_BELL)
+	a QN i32.store offset=(VM_QSIZE)
+	a q phys i64.store32 offset=(VM_QDESC)
+	a 0 i32.store offset=(VM_QDESC 4 +)
+	a q Q_AVAIL + phys i64.store32 offset=(VM_QAVAIL)
+	a 0 i32.store offset=(VM_QAVAIL 4 +)
+	a q Q_USED + phys i64.store32 offset=(VM_QUSED)
+	a 0 i32.store offset=(VM_QUSED 4 +)
+	store_sync
+	a 1 i32.store offset=(VM_QON)
+	1
+end
+func vio_bell q:i32
+	q i32.load offset=(Q_BELL) q i32.load offset=(Q_NUM) i32.store
+end
