@@ -70,11 +70,7 @@ if [ -z "$quick" ]; then
 		chmod +x "$out/$seed.new"
 		mv "$out/$seed.new" "$out/$seed"
 	fi
-	# the files: the kernel's source, which the seed builds it from, & the root
-	rm -rf "$out/k1"
-	kernel_in "$out/k1"
-	tar --format=ustar -cf "$out/files.tar" -C "$out/k1" src -C "$out/root" .
-	rm -r "$out/k1"
+	files_of "$layer"
 fi
 # tape [ARG ..]: what the seed reads. ARG .. is the command
 tape() {

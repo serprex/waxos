@@ -1,6 +1,6 @@
 `run.sh` boots a small seed in QEMU, which builds a compiler, `wa` & then the kernel, in `kernel/`, from source. Its files are in memory.
 The kernel compiles wasm to machine code & runs it in ring 0. It's a Linux program too, on x86-64, & that builds the layers, so building takes no Rust.
-In node it runs on the page's JS, & tests compare what the two do.
+It's also wasm itself, which is how it runs in a page & in node. There it compiles programs to other wasm.
 
 POSIX layer's tools are WASI programs, written in [wawk](layers/wawk) (awk) or [`.wa`](boot/readme.md), a macro assembly language for wasm.
 
@@ -60,24 +60,13 @@ Each step is built by the one before:
 
 ## In a browser
 
-`js/` runs the same programs in a page, without the kernel. Files, pipes & processes are `os/`, in wasm, which only `kernel.js` calls. It starts a worker for each command, where `proc.js` gives a program its imports, & sends `kernel.js` the calls that are for os.
-Files are gone when the page is reloaded.
+The page, in `js/`, runs the same kernel, in a worker. `boot/seed/js/seed.js` builds it from source there each time, as the seeds for other CPUs do. The browser has to have JSPI, WebAssembly's JavaScript Promise Integration.
+Files are gone when the page is reloaded, or when the shell ends.
 With more than one `-l`, the page has a menu to pick a layer, & `?layer=lua` in its URL does too. `.github/workflows/web.yml` tests it & the kernel, & puts it on GitHub Pages.
 
 ```
 ./run.sh -w && python3 -m http.server -d out/web/posix/site
-node js/node.js out/web/posix/site/posix.tar.gz sh /test/run.sh     the tests, in node
-node js/node.js -r DIR out/web/posix/site/posix.tar.gz              sh in this computer's own DIR. What's changed there changes for real
+CPU=wasm ./run.sh -- sh /test/run.sh     the tests, on the same kernel in node
 ```
 
-## Layout
-
-- `kernel/` the kernel, in `.wa`, which `run.sh` boots. It uses all of an x86's cores & up to 8 of an ARM64's, each with a kernel of its own; RISC-V has one so far. `sh kernel/test.sh` tests it in QEMU, on Linux & in node. `linux/` has what it needs as a program on x86-64 Linux: its cores are processes, & the seed is the one QEMU boots. There it can reach the computer's own files, which `sh kernel/linux/test.sh` tests, or with `node` after it those `js/node.js` reaches. `wasm/` has what it needs on an engine for wasm, with `boot/seed/js/` as its seed. What's for one CPU is in `x86/`, `arm64/` & `riscv/`, the last two for QEMU's virt machines
-- `os/` files, fds, pipes, processes, signals & the terminal, in `.wa`, for any host. `js/` & `kernel/main.wa` use it. `sh os/test.sh` tests it, on Linux & in QEMU
-- `jit/` the compiler to machine code, in `.wa`. The kernel has it. What's for one CPU is in `x86/`, `arm64/` & `riscv/`, & `wasm/` makes wasm. `sh jit/tests/test.sh DIR` runs the wasm spec's tests & others on it, in k1 on each CPU
-- `luwa/`, `lua/` submodules
-- `boot/` gets to `wa` & wawk from nothing. `sh boot/k1.sh CMD ..` runs a command in waxos on Linux, in this dir, & `build.sh` runs itself so
-- `layers/` what goes in the image
-- `js/` the page, its `build.sh`, & a runner for node
-- `build.sh` builds layers' roots, in `out/waxos/LAYER/root`
-- `run.sh` build & boot in QEMU, or run on Linux
+`js/node.js` runs programs in node without the kernel. It's only there to build when a change has broken the kernel, & to check the kernel against.

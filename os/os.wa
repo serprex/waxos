@@ -12,6 +12,7 @@
 #   host_end p:i32 asleep:i32   p ended, though it didn't ask for that. asleep: it's in a call, which won't be answered
 #   host_stop p:i32 on:i32  p stopped, or goes on. os keeps its answers back meanwhile, so this can do nothing
 # & one for the computer's own files, which can give -ENOSYS for all it's asked. os only asks once os_real was called:
+#   host_fork p:i32         p is a copy of the process that asks, & its PC_HOST is what the host gave for it, see op_fork
 #   host_real:i32 op:i32 h:i32 p:i32 n:i32 q:i32 r:i32 s:i32 at_:i64    see RL_ROOT in layout.wa, & real.wa
 # What else the host has to do is in a queue, see os_event.
 #
@@ -28,7 +29,7 @@ include "tty.wa"
 
 # ---- the calls
 
-# The WASI & waxos imports that are done here, in the order of OP_READ .. OP_GETPID. A w or x for the module, the name, & what it's given:
+# The WASI & waxos imports that are done here, in the order of OP_READ .. OP_FORK. A w or x for the module, the name, & what it's given:
 #   i I     a number, i32 or i64
 #   s       the address of bytes it reads, & how many
 #   e       as s, or how many is -1 for none
@@ -49,7 +50,7 @@ data os_names "wfd_read ir>1\0" "wfd_write iw>1\0" "wfd_pread irI>1\0" "wfd_pwri
 	"xsetsid \0" "xttymay i\0" "xttysize iii\0" "xttyget i>9\0" "xttyset i<9\0" "xsignal ii\0" "xsigtake \0" "xsigfrom i>4\0"
 	"xhold ii\0" "xtimer iiII>4\0" "xtitle s\0" "xproc ib>1\0" "xfiles ib>1\0" "xstat si>20\0" "xfstat i>20\0" "xchmod si\0"
 	"xchown siii\0" "xfdchmod ii\0" "xfdchown iii\0" "xlock ii=6\0" "xumask i\0" "xmkfifo si\0" "xmknod siI\0" "xstatvfs s>12\0"
-	"xgetpid \0" "\0"
+	"xgetpid \0" "xfork >1\0" "\0"
 
 # whose call it is, where its args are, 8 bytes each, & what became of it
 global os_me:i32
@@ -815,6 +816,53 @@ func op_exec:i32 argv:i32 n:i32 env:i32 envz:i32 list:i32 pairs:i32
 	0
 end
 
+# Makes a process that's a copy of me. The host copied the program first: arg 0 is that, for PC_HOST, & 0 from when a process has it
+func op_fork:i32 res:i32
+	local p:i32 k:i32 f:i32 fds:i32 args:i32 env:i32
+	PC_SZ heap_new =p
+	os_me ld PC_FDS os_me ld PC_NFDS 4 * copy_of =fds
+	os_me ld PC_ARGS os_me ld PC_ARGZ copy_of =args
+	os_me ld PC_ENV os_me ld PC_ENVZ copy_of =env
+	p 0 != fds 0 != & args 0 != & env 0 != & !
+	if
+		p heap_drop
+		fds heap_drop
+		args heap_drop
+		env heap_drop
+		EAGAIN return
+	end
+	p args st PC_ARGS
+	p os_me ld PC_ARGZ st PC_ARGZ
+	p env st PC_ENV
+	p os_me ld PC_ENVZ st PC_ENVZ
+	p fds st PC_FDS
+	p os_me ld PC_NFDS st PC_NFDS
+	for k p ld PC_NFDS do
+		fds k 2 << + i32.load -2 & =f
+		f if f of_hold end
+	end
+	p os_me ld PC_CWD st PC_CWD
+	p ld PC_CWD in_hold
+	p os_me ld PC_PROG st PC_PROG
+	p ld PC_PROG in_hold
+	p os_me st PC_PARENT
+	p os_me ld PC_UMASK st PC_UMASK
+	p os_me ld PC_GROUP st PC_GROUP
+	p os_me ld PC_KIDGROUP st PC_KIDGROUP
+	p os_me ld PC_SESSION st PC_SESSION
+	p os_me ld PC_IGN st PC_IGN
+	p os_me ld PC_CAUGHT st PC_CAUGHT
+	p os_me ld PC_HELD st PC_HELD
+	p os_me ld PC_KIDHELD st PC_KIDHELD
+	p os_me ld PC_NOSTOP st PC_NOSTOP
+	p pc_add
+	p 0 os_a st PC_HOST
+	os_args 0 i32.store
+	res p ld PC_PID i32.store
+	p host_fork
+	0
+end
+
 func op_kill:i32 pid:i32 n:i32
 	local o:i32 q:i32 top:i32 any_:i32 hit:i32
 	n 31 >u if EINVAL return end
@@ -1166,6 +1214,7 @@ func os_do:i32 op:i32
 		p ld PC_GROUP return
 	case OP_FRONT
 		tty_front 0 os_a 0 0 os_a 0 >s select i32.store
+		tty_by os_me ld PC_PID i32.store
 		K_TTY pc_wake
 		0 return
 	case OP_PGRP 0 os_a 1 os_a op_pgrp return
@@ -1222,6 +1271,7 @@ func os_do:i32 op:i32
 		r ld IN_H if RL_FREE r real_h 2 os_a 0 real_do real_e return end
 		2 os_a op_statvfs return
 	case OP_GETPID p ld PC_PID return
+	case OP_FORK 1 os_a op_fork return
 	end
 	EINVAL
 end
@@ -1512,9 +1562,10 @@ func os_resized rows:i32 cols:i32
 end
 # ^C, ^\ or ^Z sends signal n to the group in front. With none ^C goes to all in its session. When the first process doesn't
 # deal with it, that one isn't ended, as there'd be nothing left. If it then doesn't ask for input soon, it's in a loop, &
-# is started again
+# is started again.
+# When all in front have ended, who put them there gets the signal if it catches that: a shell, which is about to start the next
 func os_key n:i32
-	local p:i32 first_:i32 front:i32
+	local p:i32 first_:i32 front:i32 any_:i32
 	1 pc_find =first_
 	first_ ! if return end
 	tty_front i32.load =front
@@ -1526,9 +1577,14 @@ func os_key n:i32
 		p ld PC_DEAD !
 		if
 			front if:i32 p ld PC_GROUP front == else p ld PC_SESSION 1 == p first_ != & end
-			if p n 0 0 0 0 pc_signal end
+			if 1 =any_ p n 0 0 0 0 pc_signal end
 		end
 		p ld PC_NEXT =p
+	end
+	front 0 != any_ ! &
+	if
+		tty_by i32.load pc_find =p
+		p if:i32 p ld PC_CAUGHT 1 n << & else 0 end if p n 0 0 0 0 pc_signal end
 	end
 	front ! first_ 0 != &
 	if

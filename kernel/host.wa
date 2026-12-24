@@ -264,9 +264,26 @@ end
 
 # Core 0
 
+# has a core run q from now on
+func prog_give q:i32
+	local i:i32
+	NPROGS 1 add_at drop
+	core_free =i
+	q i i32.store offset=(PR_CORE)
+	i core_at C_PROGS + 1 add_at drop
+	q thread_new
+	q TO_NEW 0 tell
+end
+# p is a copy of who asks, see fork.wa
+func host_fork p:i32
+	local q:i32
+	p ld PC_HOST =q
+	q p ld PC_PID i32.store offset=(PR_PID)
+	q prog_give
+end
 # runs process p's program. It gets a copy of the args & environment, as os may drop its own while the program still runs
 func prog_new p:i32
-	local i:i32 m:i32 q:i32 stack_:i32 a:i32 e:i32 pid:i32
+	local i:i32 m:i32 q:i32 a:i32 e:i32 room:i32 pid:i32
 	p ld PC_PID =pid
 	# one that was stopped as it asked for exec still waits
 	p ld PC_HOST =q
@@ -283,17 +300,15 @@ func prog_new p:i32
 	end
 	mod_mine =i
 	PRSZ heap_new =q
-	# it needn't be cleared
-	KSTACK heap_find =stack_
-	stack_ ! if KSTACK heap_new =stack_ end
+	q if:i32 q thread_room else 0 end =room
 	p ld PC_ARGS p ld PC_ARGZ copy_of =a
 	p ld PC_ENV p ld PC_ENVZ copy_of =e
-	q 0 != stack_ 0 != & a 0 != & e 0 != & !
+	room a 0 != & e 0 != & !
 	if
 		# others may have found it already, so it has to be compiled
 		i if m mod_make end
+		q if q i32.load offset=(PR_KSTACK) heap_drop end
 		q heap_drop
-		stack_ heap_drop
 		a heap_drop
 		e heap_drop
 		m mod_drop
@@ -311,12 +326,7 @@ func prog_new p:i32
 	q p ld PC_ENVZ i32.store offset=(PR_ENVZ)
 	q p ld PC_PEND p ld PC_CAUGHT & 0 != i32.store offset=(PR_SIG)
 	p q st PC_HOST
-	NPROGS 1 add_at drop
-	core_free =i
-	q i i32.store offset=(PR_CORE)
-	i core_at C_PROGS + 1 add_at drop
-	q stack_ thread_new
-	q TO_NEW 0 tell
+	q prog_give
 end
 func events
 	local k:i32

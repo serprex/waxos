@@ -10,7 +10,7 @@
 # Args are on the stack, 8 bytes each, last one on top, & the code replaces them with the result.
 #
 # Compiled code has wasm's stack in memory. An i32's high half can be anything.
-# A frame, from its register: params above, 256 words for the stack's place at the start of each open block, then locals.
+# A frame, from its register: params above, locals under it, then the stack's place at the start of each open block.
 # Not done: GC, exceptions, tail calls, SIMD, most floats, more than one result, table or memory. Those stop with an error.
 # Addresses aren't checked, & wrap at 4 GiB. Neither are the types & places of call_indirect. Only x86 stops at a division by 0.
 #
@@ -67,6 +67,7 @@ const ZERO 0x209	# push a local
 const LEAVE 0x20a	# drop the frame & Q bytes of params
 const RET 0x20b
 const STUB 0x20c	# the start of the image. Q is the address of boot & U the size
+const ROOM 0x20d	# add H, which is under 0, to the stack: room for where blocks start
 
 global base:i32	# where our memory is, 0 till we boot
 global p:i32	# what's read
@@ -75,6 +76,8 @@ global o:i32	# where code goes, & what to add for the address it runs at
 global dl:i32
 global ct:i32	# the innermost block
 global np:i32	# params of this func
+global nl:i32	# & its locals that aren't
+global deep:i32	# its innermost block so far, as ct
 global mb:i32	# where the program's memory is, to it & to us, its pages & the end of its data
 global md:i32
 global mpages:i32
@@ -232,12 +235,13 @@ end
 # The blocks. ct & e are places in CTRL
 # where the frame has the stack's place for block e
 func slot:i32 e:i32
-	-8 e CTRL - 1 >>u -
+	-8 nl 3 << - e CTRL - 1 >>u -
 end
 # opens a block with r results
 func open r:i32
 	ct 16 + =ct
 	ct (CTRL 0x1000 +) >=u if e_deep 0 0 die end
+	ct deep >u if ct =deep end
 	ct 0 i32.store
 	ct 0 i32.store offset=4
 	ct r i32.store offset=8
@@ -345,7 +349,7 @@ func operand c:i32
 	local i:i32 t:i32
 	c 'L' == if # a local
 		0 num =i
-		np i - 3 << 8 -2056 i np <u select + number
+		np i - 3 << 8 -8 i np <u select + number
 	else c 'M' == then # a load or store's offset
 		0 num drop
 		0 num mb + number
@@ -428,7 +432,7 @@ end
 
 # compiles the func whose code is at p
 func code
-	local q:i32 n:i32 c:i32 r:i32
+	local q:i32 n:i32 c:i32 r:i32 at:i32
 	0 num =n
 	p n + =q
 	ftab nc 3 << + o dl + i32.store
@@ -437,20 +441,26 @@ func code
 	r i32.load offset=4 =r
 	LINKS =link
 	ENTER op
+	0 =nl
 	0 num =n
 	while n do
 		0 num =c
 		p 1 + =p
+		nl c + =nl
 		while c do
 			ZERO op
 			c 1 - =c
 		end
 		n 1 - =n
 	end
+	ROOM op
+	hole =at
+	CTRL =deep
 	CTRL 16 - =ct
 	r open
 	while ct CTRL >=u do byte op end
 	p q != if e_func 0 0 die end
+	at deep slot nl 3 << + fix
 	r if POP op end
 	LEAVE np 3 << with
 	r if PUSH op end

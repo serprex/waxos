@@ -2,9 +2,10 @@
 // each program reads the next text & writes the next program. The last is k1, see kernel/wasm/, which this has make modules, switch stacks & sleep.
 // It has nothing that's only in node or a page. host is what differs:
 //   write(fd, bytes)     for 1 & 2
-//   read(n)              what was typed, n bytes at most, null if there won't be more
+//   read(n)              what was typed, n bytes at most, null if there won't be more. When tty() is 2, a number is a signal, or 0 for an empty line
 //   wait(ms)             a promise, for then or when there's something to read
-//   tty()                has a terminal give keys as they come. False if there's none
+//   tty()                has a terminal give keys as they come. 0 if there's none, 2 if it does lines, echo & signals by itself, as the page
+//   modes(modes, chars)  what programs set for one that's 2: [lines, echo, signals], & its characters, see tty_chars in os/tty.wa
 //   size()               its [rows, columns]
 //   quit(status)         k1 ended
 //   memory               how many MiB k1 has, if it isn't to have all of its own
@@ -201,11 +202,17 @@ async function program(wasm, text, tar, host) {
     write: (fd, p, n) => host.write(fd, u8().slice(p, p + n)),
     read(p, n) {
       const b = host.read(n);
-      if (!b) return -1;
+      if (b === null) return -1;
+      if (typeof b === "number") return -2 - b;
       u8().set(b, p);
       return b.length;
     },
-    tty: () => (host.tty() ? 1 : 0),
+    tty: () => Number(host.tty()),
+    modes: (p, c) =>
+      host.modes(
+        [...new Uint32Array(x.memory.buffer, p, 3)],
+        u8().slice(c, c + 12),
+      ),
     size() {
       const [rows, columns] = host.size();
       return (rows << 16) | columns;

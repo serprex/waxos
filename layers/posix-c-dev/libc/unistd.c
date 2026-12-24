@@ -368,7 +368,14 @@ uid_t getuid(void) { return 0; }
 uid_t geteuid(void) { return 0; }
 gid_t getgid(void) { return 0; }
 gid_t getegid(void) { return 0; }
-pid_t fork(void) { errno = ENOSYS; return -1; }
+// A handler can call it too
+pid_t _Fork(void) {
+	int p, e = __wax_fork(&p);
+	if (e) { errno = e == ENOTSUP ? ENOSYS : e; return -1; }
+	if (!p) __forked();
+	return p;
+}
+pid_t fork(void) { return _Fork(); }
 int getentropy(void *b, size_t n) {
 	if (n > 256) { errno = EINVAL; return -1; }
 	return __ret(__wasi_random_get(b, n));

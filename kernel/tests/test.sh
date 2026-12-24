@@ -2,11 +2,11 @@
 # Tests what's here in .wa:
 #   - cache.wa by itself: in node, then in QEMU, where the seed & k0 build & run it
 #   - the kernel, main.wa: it's built the same way, runs the commands below, & they have to give what they do in node, see want.sh
-#   - many programs at a time, link-test.txt's plugins, awk's tests, math & jit/tests/gc.awk's random modules (these need wasm-tools, & SEEDS="FROM TO" picks others)
+#   - many programs at a time, fork, link.txt's plugins, awk's tests, math & jit/tests/gc.awk's random modules (these need wasm-tools, & SEEDS="FROM TO" picks others)
 #     in the kernel, as is & with all that can move moved whenever a program asks for something
 #   - all that on each CPU, as a program on Linux, & as wasm in node
-#   sh kernel/test.sh [x86 linux arm64 riscv wasm]     from the top dir
-#   CPUS=1 sh kernel/test.sh ..     how many cores all but riscv & wasm have, 4 if not set. arm64 has 8 at most
+#   sh kernel/tests/test.sh [x86 linux arm64 riscv wasm]     from the top dir
+#   CPUS=1 sh kernel/tests/test.sh ..     how many cores all but riscv & wasm have, 4 if not set. arm64 has 8 at most
 set -e
 host=$PWD/boot/js/host.js out=$PWD/out/boot
 sh boot/boot.sh "$host" "$out"
@@ -51,15 +51,15 @@ texts() {
 	printf '%s\0' "$2"
 }
 
-"$host" wa kernel/cache-test.wa "$t/cache-test"
+"$host" wa kernel/tests/cache.wa "$t/cache-test"
 # it goes to 2
 [ "$(WAXBIN=$t "$host" cache-test 2>&1 >/dev/null)" = ok ] || { WAXBIN=$t "$host" cache-test >/dev/null; exit 1; }
 echo "ok cache"
 
 # The kernel's files. main-test r & u change some, so each run has its own. They go in /bin, & that's where commands start
 mkdir -p "$t/main/bin"
-"$host" wa kernel/main-test.wa "$t/main/bin/main-test"
-"$host" wa kernel/multi-test.wa "$t/main/bin/multi-test"
+"$host" wa kernel/tests/main.wa "$t/main/bin/main-test"
+"$host" wa kernel/tests/multi.wa "$t/main/bin/multi-test"
 "$host" wa boot/seed/dump.w0 "$t/main/bin/dump"
 cp boot/wa.w0 "$t/main/bin"
 cp "$out/bin/wa" "$t/main/bin"
@@ -147,24 +147,28 @@ E4
 plain() { sed 's,^/bin/,,'; }
 # programs that change no files, so all can run at the same time on Linux
 mkdir -p "$t/prog/bin" "$t/slow.out" "$t/shake.out"
-"$host" wa kernel/link-test.wa "$t/prog/bin/link-test"
+"$host" wa kernel/tests/link.wa "$t/prog/bin/link-test"
+"$host" wa kernel/tests/fork.wa "$t/prog/bin/fork-test"
 cp "$t/main/bin/multi-test" "$t/prog/bin"
-cp kernel/link-types.wa "$t"
-awk -v t="$t" '/^== / { f = t "/" $2 ".wa"; print "include \"link-types.wa\"" >f; next } f { print >f }' kernel/link-test.txt
-plugins=$(sed -n 's/^== //p' kernel/link-test.txt)
+cp kernel/tests/link-types.wa "$t"
+awk -v t="$t" '/^== / { f = t "/" $2 ".wa"; print "include \"link-types.wa\"" >f; next } f { print >f }' kernel/tests/link.txt
+plugins=$(sed -n 's/^== //p' kernel/tests/link.txt)
 for p in $plugins; do
 	"$host" wa "$t/$p.wa" "$t/prog/bin/$p"
 	echo "link-test $p"
 done >"$t/again"
 echo "link-test all rt all rt cast
 link-test all consts missing rt
+link-test chain$(printf " chain1 chain2%.0s" $(seq 30))
 multi-test p
 multi-test k
 multi-test c
 multi-test t
-multi-test e" >>"$t/again"
+multi-test e
+fork-test" >>"$t/again"
 cp "$out/bin/wawk" "$t/prog/bin/awk"
-cp layers/wawk/test/run/*.awk layers/wawk/test/run/*.in kernel/math-test.awk "$t/prog/bin"
+cp layers/wawk/test/run/*.awk layers/wawk/test/run/*.in "$t/prog/bin"
+cp kernel/tests/math.awk "$t/prog/bin/math-test.awk"
 for f in layers/wawk/test/run/*.awk; do
 	n=$(basename $f .awk)
 	# it has a pipe
@@ -187,7 +191,7 @@ echo "awk -f math-test.awk
 awk -f objects.awk" >"$t/slow"
 : >"$t/progs"
 if command -v wasm-tools >/dev/null; then
-	"$host" wa kernel/load-test.wa "$t/prog/bin/load-test"
+	"$host" wa kernel/tests/load.wa "$t/prog/bin/load-test"
 	seq ${SEEDS:-1 16} | xargs -P 8 -I @ sh -c 'awk -v seed=@ -f jit/tests/gc.awk >"$1/@.wat" && wasm-tools parse "$1/@.wat" -o "$1/prog/bin/@.wasm"' sh "$t"
 	for i in $(seq ${SEEDS:-1 16}); do
 		for f in 0 3 7 11 14 18 23; do echo "load-test $i.wasm f$f"; done
@@ -216,14 +220,14 @@ quits() {
 	arm64) quit='\\x00\\x00\\x80\\xd2\\x40\\x00\\x1f\\xd6' ;;	# mov x0 0, br x2
 	riscv) quit='\\x13\\x05\\x00\\x00\\x67\\x00\\x06\\x00' ;;	# li a0 0, jr a2
 	esac
-	sed "s/^data quit .*/data quit \"$quit\"/" kernel/cache-test.wa
+	sed "s/^data quit .*/data quit \"$quit\"/" kernel/tests/cache.wa
 }
 for a in $cpus; do
 	if [ $a != wasm ]; then
-		mkdir -p "$t/$a/kernel"
+		mkdir -p "$t/$a/kernel/tests"
 		cp kernel/cache.wa "$t/$a/kernel"
-		quits $a >"$t/$a/kernel/cache-test.wa"
-		{ texts $a kernel/cache-test.wa; tar --format=ustar -cf - boot/wa.w0 -C "$t/$a" kernel; } >"$t/cache-$a.tape"
+		quits $a >"$t/$a/kernel/tests/cache.wa"
+		{ texts $a kernel/tests/cache.wa; tar --format=ustar -cf - boot/wa.w0 -C "$t/$a" kernel; } >"$t/cache-$a.tape"
 	fi
 	{
 		texts $a kernel/$a/main.wa
@@ -240,7 +244,7 @@ for a in $cpus; do
 done
 cat "$t/progs" "$t/again" >"$t/shake"
 # what node says is in slow.out, shake.out & want
-sh boot/js/node.sh sh kernel/want.sh "$t" & e=$!
+sh boot/js/node.sh sh kernel/tests/want.sh "$t" & e=$!
 wait $e
 plain <"$t/want" >"$t/want.main"
 wait $boots

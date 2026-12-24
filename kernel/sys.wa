@@ -220,22 +220,29 @@ func sys_error:i32
 end
 data w_notmod "not a module\0"
 data w_notinst "rt is not an instance\0"
-global sys_why:i32	# for sys: 1 when it exited meanwhile
-# makes an instance of module arg 0. arg 1 is the instance for rt's imports. The rest are the caller's exports
-func sys_instantiate:i32
+# as obj_add, but what it gives goes in slot, as the result of a call
+func obj_give slot:i32 kind:i32 v:i32
+	kind v obj_add =v
+	slot slot_at v i64.extend_i32_u i64.store
+end
+# Makes an instance of module arg 0. arg 1 is the instance for rt's imports. The rest are the caller's exports. Its result goes in slot,
+# once the start func is done if it has one. Gives what do_sys does
+func sys_instantiate:i32 slot:i32
 	local m:i32 rt:i32 from:i32 why:i32
 	arg 0 OB_MOD obj =m
-	m -1 == if OB_ERR w_notmod obj_add return end
+	m -1 == if slot OB_ERR w_notmod obj_give 0 return end
 	-1 =rt
 	arg 1
 	if
 		arg 1 OB_INST obj =rt
-		rt -1 == if OB_ERR w_notinst obj_add return end
+		rt -1 == if slot OB_ERR w_notinst obj_give 0 return end
 	end
 	pr i32.load offset=(X_INST) =from
 	m rt from arg 2 arg 3 make_inst =why
-	why 1 == if 1 =sys_why 0 return end
-	why if:i32 OB_ERR why obj_add else OB_INST made obj_add end
+	why if slot OB_ERR why obj_give 0 return end
+	made start_of =m
+	m -1 == if slot OB_INST made obj_give 0 return end
+	m made slot start_func
 end
 # the func instance arg 0 exports by that name, or null. With arg 3 not null it's made one of that one's type
 func sys_export:i32
@@ -388,6 +395,7 @@ func do_sys:i32 n:i32 slot:i32
 	slot slot_at =argsat
 	n OSCALLS >=u
 	if
+		n (OSCALLS OP_FORK +) == if slot sys_fork return end
 		n OSCALLS - sys_os if 1 return end
 		os_said ASTRAY == if t_memory return end
 		slot slot_at os_said i64.extend_i32_u i64.store
@@ -407,11 +415,7 @@ func do_sys:i32 n:i32 slot:i32
 	case 7
 		arg 0 1 - V_OBJS many_in <u if arg 0 1 - obj_free end
 		0 return
-	case 8
-		0 =sys_why
-		sys_instantiate =r
-		sys_why if 1 return end
-		br $s
+	case 8 slot sys_instantiate return
 	case 9 sys_export =r br $s
 	case 10 arg 1 arg 2 arg 3 0 sys_mem =r br $s
 	case 11 arg 1 arg 2 arg 3 1 sys_mem =r br $s
@@ -434,7 +438,6 @@ func do_sys:i32 n:i32 slot:i32
 		arg 0 user arg 1 random
 	end
 	r ASTRAY == if t_memory return end
-	# instantiate can move the stack
 	slot slot_at r i64.extend_i32_u i64.store
 	0
 end

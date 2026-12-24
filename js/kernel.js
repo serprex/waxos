@@ -1,4 +1,4 @@
-// Runs waxos's programs in a browser or node. The system itself is os/ in wasm: files, pipes, processes, signals & the terminal.
+// Runs waxos's programs in node, see node.js. The system itself is os/ in wasm: files, pipes, processes, signals & the terminal.
 // This is its host, & only this thread calls it. It starts a worker for each program, see proc.js, does the calls they send,
 // shows what they write & passes on what's typed
 import {

@@ -24,14 +24,15 @@ jobs:
 
       - name: test
         run: |
-          sh kernel/linux/test.sh node
+          sh kernel/tests/test.sh wasm
+          sh kernel/linux/test.sh wasm
           # with real files. pax is left out, as it makes a device, which takes root
           tests=$(ls layers/posix/test/*.sh | sed 's,.*/,,; s/\.sh$//' | grep -vx 'run\|check\|pax')
-          node js/node.js -r "$(mktemp -d):/tmp" out/web/posix/site/posix.tar.gz sh /test/run.sh $tests
-          node js/node.js out/web/posix/site/posix.tar.gz sh /test/run.sh
-          node js/node.js out/web/posix/site/posix-c-dev.tar.gz sh /test/run.sh ar getconf-sw make nm strip
-          node js/node.js out/web/posix/site/posix-upe.tar.gz sh /test/run.sh ex getconf-upe man more
-          node js/node.js out/web/posix/site/posix-xsi-dev.tar.gz sh /test/run.sh cal cflow compress cxref echo fuser getconf-xsi ipc link make-sccs nl nm-xsi options-xsi sccs sccs-admin sccs-get sccs-prs unlink what xsi-c
+          CPU=wasm ./run.sh -q -r "$(mktemp -d):/tmp" -- sh /test/run.sh $tests
+          CPU=wasm ./run.sh -q -- sh /test/run.sh
+          CPU=wasm ./run.sh -q -l posix-c-dev -- sh /test/run.sh
+          CPU=wasm ./run.sh -q -l posix-upe -- sh /test/run.sh ex getconf-upe man more
+          CPU=wasm ./run.sh -q -l posix-xsi-dev -- sh /test/run.sh cal cflow compress cxref echo fuser getconf-xsi ipc link make-sccs nl nm-xsi options-xsi sccs sccs-admin sccs-get sccs-prs unlink what xsi-c
 
       - uses: actions/upload-pages-artifact@v5
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'
@@ -62,6 +63,14 @@ jobs:
 
       - uses: bytecodealliance/actions/wasm-tools/setup@v1
 
+      # both are made from others, but are in git, as waxos on Linux starts with them. The tests write them again, so this is first
+      - name: check that generated files are up to date
+        run: |
+          sh boot/boot.sh boot/js/host.js out/boot
+          sh boot/seed/k0.sh boot/js/host.js out/boot
+          sh kernel/ops/hex.sh boot/js/host.js out/boot
+          git diff --exit-code boot/seed/x86/k0.w0 kernel/linux/ops.wa
+
       - name: build
         run: ./run.sh -n
 
@@ -69,8 +78,8 @@ jobs:
         run: |
           sh boot/seed/test.sh
           sh os/test.sh
-          sh kernel/test.sh x86 linux
-          CPUS=1 sh kernel/test.sh x86 linux
+          sh kernel/tests/test.sh x86 linux
+          CPUS=1 sh kernel/tests/test.sh x86 linux
           sh kernel/linux/test.sh
 
       - name: build layers in it, & compare them with those built in node

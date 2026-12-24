@@ -4,7 +4,8 @@ const SLOTS0 4096	# the stack's size at first, & at most
 const SLOTSMAX 0x200000
 const FRAMES0 512
 const FRAMESMAX 0x40000
-const FRSZ 12	# a frame: place, frame, instance. A place of 0 is ours, & others under TOPBIT are a number in V_HOSTS, + 1
+const FRSZ 12	# a frame: place, frame, instance. Places under TOPBIT are ours: 0 is the end, STARTED is below, & others are a number in V_HOSTS, + 1
+const STARTED (TOPBIT 1 -)	# instantiate waits for the start func. Its result goes in the first slot, where the instance's number is till then
 const HELP_ 8	# HELP in jit/x86/gc.wa & jit/risc.wa
 
 data n_start "_start"
@@ -128,8 +129,8 @@ end
 # the first slot nothing uses
 func prog_top:i32
 	pr i32.load offset=(X_PLACE) ! if 0 return end
-	# a call of ours has fewer args than that
-	pr i32.load offset=(X_FRAME) pr i32.load offset=(X_INST) -1 == if:i32 64 else scope_ i32.load offset=4 end +
+	# A call of ours has fewer args than that. When a func has just returned to one, the place is ours already, but the frame & instance are the func's
+	pr i32.load offset=(X_FRAME) pr i32.load offset=(X_PLACE) TOPBIT <u if:i32 64 else scope_ i32.load offset=4 end +
 end
 # the func it's in has no room for its frame or a caller's
 func grow:i32
@@ -362,7 +363,7 @@ func unwind:i32 r:i32
 	local tag:i32 s:i32 c:i32 n:i32 to:i32 t:i32 i:i32 f:i32 log:i32 a:i32
 	r gcat i32.load offset=8 =tag
 	loop $frame
-		pr i32.load offset=(X_PLACE) ! if w_thrown return end
+		pr i32.load offset=(X_PLACE) ! pr i32.load offset=(X_PLACE) STARTED == | if w_thrown return end
 		pr i32.load offset=(X_INST) -1 !=
 		if
 			scope_ =s
@@ -461,17 +462,25 @@ func go_func:i32 f:i32 slot:i32
 end
 func go_host:i32 k:i32 slot:i32
 	local h:i32 a:i32 b:i32
-	k NOSYS <u if k slot do_sys return end
-	V_HOSTS k NOSYS - 16 at_in =h
-	h i32.load HK_MISSING == if h =missing w_nosys return end
-	h i32.load HK_OTHER == if w_other return end
-	h i32.load offset=8 coretype =b
-	h i32.load offset=12 coretype =a
-	a i32.load offset=(T_PP) b i32.load offset=(T_PP) a i32.load slot refs_fit ! if t_cast return end
-	frames_room ! if t_stack return end
+	loop $again
+		k NOSYS <u if k slot do_sys return end
+		V_HOSTS k NOSYS - 16 at_in =h
+		h i32.load HK_MISSING == if h =missing w_nosys return end
+		h i32.load HK_OTHER == if w_other return end
+		h i32.load offset=8 coretype =b
+		h i32.load offset=12 coretype =a
+		a i32.load offset=(T_PP) b i32.load offset=(T_PP) a i32.load slot refs_fit ! if t_cast return end
+		frames_room ! if t_stack return end
+		push_frame
+		k NOSYS - 1 + slot -1 set_place
+		V_FUNCS h i32.load offset=4 12 at_in =h
+		h i32.load offset=8 =k
+		# what's cast can be a cast too. There can be many, so go_func isn't called for each
+		h i32.load offset=4 -1 == br_if $again
+	end
 	push_frame
-	k NOSYS - 1 + slot -1 set_place
-	h i32.load offset=4 slot go_func
+	k slot h i32.load offset=4 set_place
+	0
 end
 # a func called through one of HK_CAST is back. Gives 0, or why it ends
 func cast_back:i32
@@ -484,23 +493,43 @@ func cast_back:i32
 	0
 end
 
-# Calls a func with no params, whose frame is from slot on. Gives 0 when it returned, 1 when it exited, or why it ended
-func call_func:i32 f:i32 slot:i32
-	local place_:i32 frame:i32 n:i32 ftop:i32 why:i32
-	pr i32.load offset=(X_PLACE) =place_
-	pr i32.load offset=(X_FRAME) =frame
-	pr i32.load offset=(X_INST) =n
-	pr i32.load offset=(X_FTOP) GUEST - pr i32.load offset=(PR_FRAMES) - =ftop
-	stack_low if t_stack return end
+# Goes to func f, with no params & its frame from slot on. As go_func
+func first_func:i32 f:i32 slot:i32
 	slot 64 + stack_room if:i32 frames_room else 0 end ! if t_stack return end
 	0 slot -1 set_place
-	f slot go_func =why
-	pr pr i32.load offset=(PR_NEST) 1 + i32.store offset=(PR_NEST)
-	why ! if go =why end
-	pr pr i32.load offset=(PR_NEST) 1 - i32.store offset=(PR_NEST)
-	pr pr i32.load offset=(PR_FRAMES) ftop + phys i64.store offset=(X_FTOP)
-	place_ frame n set_place
-	why
+	f slot go_func
+end
+const STARTSMAX 1000	# how many start funcs can wait for each other. More would be slow, as `moved` goes over all instances each time one is made
+# Has f, the start func of new instance n, run before instantiate gives its result in slot. As go_func
+func start_func:i32 f:i32 n:i32 slot:i32
+	local top:i32
+	prog_top =top
+	pr i32.load offset=(PR_STARTS) STARTSMAX <u if:i32 top 64 + stack_room else 0 end if:i32 frames_room else 0 end !
+	if slot OB_ERR t_stack obj_give 0 return end
+	pr pr i32.load offset=(PR_STARTS) 1 + i32.store offset=(PR_STARTS)
+	slot slot_at n i64.extend_i32_u i64.store
+	push_frame
+	STARTED slot -1 set_place
+	f top go_func
+end
+# the start func is done, & instantiate gives v
+func start_done kind:i32 v:i32
+	pr i32.load offset=(X_FRAME) kind v obj_give
+	pr pr i32.load offset=(PR_STARTS) 1 - i32.store offset=(PR_STARTS)
+	pop_frame
+end
+# The program ends because of why. When that's in a start func only instantiate fails. Gives whether it was, & then the program goes on
+func start_failed:i32 why:i32
+	why 1 == if 0 return end
+	while pr i32.load offset=(X_PLACE) do
+		pr i32.load offset=(X_PLACE) STARTED ==
+		if
+			OB_ERR why start_done
+			1 return
+		end
+		pop_frame
+	end
+	0
 end
 # Moves all that can move, with junk left behind, & collects. For tests: main.wa's command shake has this done when a program asks for something
 func shake
@@ -527,12 +556,22 @@ func shake
 	moved
 end
 data vec_sizes "\x0c\x08\x10\x10\x10\x10\x80\x28\x10\x0c\x08\x10"
-# runs till it's back in a place that's ours
+# Runs till the func that first_func went to returned. Gives 0 then, 1 when it exited, or why it ended
 func go:i32
+	local why:i32
+	loop $l
+		go_on =why
+		why if why start_failed br_if $l end
+	end
+	why
+end
+# the same, but a start func that failed ends it too
+func go_on:i32
 	local why:i32 n:i32 r:i32 slot:i32
 	loop $go
 		pr i32.load offset=(X_PLACE) =n
 		n ! if 0 return end
+		n STARTED == if OB_INST pr i32.load offset=(X_FRAME) slot_at i32.load start_done br $go end
 		n TOPBIT <u
 		if
 			cast_back =r
@@ -623,9 +662,26 @@ func prog_free
 	0 =typesof
 end
 
-# Has the program's module compiled if it's not yet, & runs it. Gives 0 when it returned, 1 when it exited, or why it ended
+# Has the program's module compiled if it's not yet, & runs it. A copy goes on where it was. Gives 0 when it returned, 1 when it exited, or why it ended
 func prog_run:i32
-	local why:i32 p:i32 m:i32
+	local why:i32
+	pr i32.load offset=(PR_PHASE) !
+	if
+		prog_load =why
+		why if why return end
+	end
+	pr i32.load offset=(PR_PHASE) PH_START ==
+	if
+		go =why
+		why if why return end
+		prog_first =why
+		why if why return end
+	end
+	go
+end
+# makes its first instance, & goes to that one's start func if it has one. Gives 0, or why it can't
+func prog_load:i32
+	local why:i32 m:i32 f:i32
 	pr 126 i32.store offset=(PR_HOW)
 	# before all else, as others may wait for it
 	pr i32.load offset=(PR_MODULE) pr i32.load offset=(PR_MINE) mod_ready =m
@@ -644,17 +700,27 @@ func prog_run:i32
 	pr 0 i32.store offset=(PR_MODULE)
 	m mod_drop
 	why if why return end
+	pr PH_START i32.store offset=(PR_PHASE)
+	made start_of =f
+	f -1 == if 0 return end
+	f 0 first_func
+end
+# goes to _start. Gives 0, or why it can't
+func prog_first:i32
+	local p:i32
 	0 n_start 6 0 find_export ! if w_nostart return end
 	V_FUNCS found 12 at_in i32.load coretype =p
 	p i32.load p i32.load offset=(T_NR) | if w_nostart return end
-	found 0 call_func
+	pr PH_MAIN i32.store offset=(PR_PHASE)
+	found 0 first_func
 end
 # What a program's thread does, from start to end: see prog_new, which has set up its record. It doesn't go on after thread_end
 func prog_main
 	local why:i32
 	0 =typesof
 	0 =evp
-	gc_init
+	# a copy has one, see fork.wa
+	pr i32.load offset=(PR_PHASE) ! if gc_init end
 	pr ticked i64.load i64.store offset=(X_SEEN)
 	prog_try =why
 	why 1 >u

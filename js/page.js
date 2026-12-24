@@ -1,5 +1,5 @@
 // The terminal. While programs read whole lines, the line being typed is an editable span after the output, & goes to
-// the kernel (in boot.js) on enter. A program that takes each key, as vi, gets them as they're typed
+// k1 (in boot.js) on enter. A program that takes each key, as vi, gets them as they're typed
 import { Term } from "./term.js";
 
 const term = document.getElementById("term");
@@ -10,13 +10,16 @@ const input = document.getElementById("in");
 // how much output is kept
 const KEEP = 200000;
 
+// the worker that runs k1
 let kernel = null;
+let layer = "";
 let running = false;
 const screen = new Term();
 // the terminal's modes: whole lines, echo & signals
 let modes = [1, 1, 1];
 // its characters by number, 0 for one that's off, & their places. They're in the order of tty_chars in os/tty.wa
-let chars = [4, 0, 127, 3, 21, 1, 28, 17, 19, 26, 0];
+const CHARS = [4, 0, 127, 3, 21, 1, 28, 17, 19, 26, 0];
+let chars = CHARS;
 const [EOF, EOL, ERASE, INTR, KILL, QUIT, SUSP] = [0, 1, 2, 3, 4, 6, 9];
 
 // Adds text to the output & draws what changed
@@ -26,8 +29,9 @@ function show(s) {
   const { done, cleared, rows } = screen.take();
   if (cleared) out.data = "";
   out.appendData(done);
+  // after deleteData Firefox takes seconds to lay it out
   if (out.length > KEEP * 1.5)
-    out.deleteData(0, out.data.indexOf("\n", out.length - KEEP) + 1);
+    out.data = out.data.slice(out.data.indexOf("\n", out.length - KEEP) + 1);
   const nodes = [];
   rows.forEach((parts, i) => {
     if (i) nodes.push("\n");
@@ -108,8 +112,27 @@ function flush() {
 }
 
 function start() {
+  kernel?.terminate();
+  kernel = new Worker("boot.js?" + layer, { type: "module" });
+  kernel.onerror = (e) =>
+    stopped(`waxos: ${e.message ?? "a script didn't load"}`);
+  kernel.onmessage = ({ data: m }) => {
+    if (m.out) {
+      queue.push(m.out);
+      timer ||= setTimeout(flush, 16);
+    } else if (m.modes) setModes(m.modes, m.chars);
+    else if (m.exit !== undefined) stopped(`ended with status ${m.exit}`);
+    else if (m.error) stopped(`waxos: ${m.error}`);
+  };
   running = true;
+  measure();
   kernel.postMessage({ start: true });
+}
+
+function stopped(why) {
+  setModes([1, 1, 1], CHARS);
+  running = false;
+  show(`\n[${why}. Enter starts it again, with none of the files you made]\n`);
 }
 
 function send(line) {
@@ -136,7 +159,7 @@ function enter() {
   set("");
   if (!running) {
     show("\n");
-    if (kernel) start();
+    if (layer) start();
     return;
   }
   // pasted text can have more than one line
@@ -279,47 +302,25 @@ term.addEventListener("click", (e) => {
     set(input.textContent);
 });
 
-// Whether the page can have shared memory, reloading it once for the service worker to add the headers
-async function isolate() {
-  if (self.crossOriginIsolated) {
-    sessionStorage.removeItem("reloaded");
-    return true;
-  }
-  if (!navigator.serviceWorker) {
-    show("This needs https, or localhost, & a browser with service workers.\n");
-    return false;
-  }
-  await navigator.serviceWorker.register("sw.js");
-  await navigator.serviceWorker.ready;
-  if (sessionStorage.getItem("reloaded")) {
-    show(
-      "This browser has shared memory turned off here, which waxos needs.\n",
-    );
-    return false;
-  }
-  sessionStorage.setItem("reloaded", "1");
-  location.reload();
-  return false;
-}
-
 // what to try in each layer
 const TRY = {
-  posix: "ls /bin    cal    awk 'BEGIN { print 2 ^ 10 }'    sh /test/run.sh",
+  posix: "ls /bin    date    awk 'BEGIN { print 2 ^ 10 }'    sh /test/run.sh",
   "posix-upe": "man vi    vi notes    set -o vi    sleep 9 & jobs",
   "posix-c-dev":
     "echo 'int puts(const char *); int main(void) { puts(\"hi\"); }' >a.c; c17 a.c && ./a.out",
+  "posix-xsi-dev": "cal    cal 9 1752    ls /bin | nl",
   lua: "print(2 ^ 10)    for l in io.lines('/src/lua/layer.sh') do print(l) end",
   luwa: "print(2 ^ 10)    for i = 1, 3 do print(i) end",
 };
 
-// Fills the menu, & gives the layer to run: ?layer= in the page's URL, or the first.
+// Fills the menu, & sets the layer to run: ?layer= in the page's URL, or the first.
 // Picking another loads the page again, as that stops everything the old one had
 async function pick() {
   const r = await fetch("layers", { cache: "no-cache" });
   if (!r.ok) throw new Error(`layers: ${r.status}`);
   const names = (await r.text()).split("\n").filter(Boolean);
   const asked = new URLSearchParams(location.search).get("layer");
-  const layer = names.includes(asked) ? asked : names[0];
+  layer = names.includes(asked) ? asked : names[0];
   const menu = document.getElementById("layer");
   menu.replaceChildren(
     ...names.map((n) => new Option(n, n, n === layer, n === layer)),
@@ -329,33 +330,24 @@ async function pick() {
     () => (location.search = "?layer=" + menu.value),
   );
   document.getElementById("pick").hidden = names.length < 2;
-  return layer;
 }
 
 async function main() {
   out.data = "";
-  if (!(await isolate())) return;
-  const layer = await pick();
-  kernel = new Worker("boot.js?" + layer, { type: "module" });
-  kernel.onerror = (e) =>
-    show(`\nwaxos: ${e.message ?? "a script didn't load"}\n`);
-  kernel.onmessage = ({ data: m }) => {
-    if (m.out) {
-      queue.push(m.out);
-      timer ||= setTimeout(flush, 16);
-    } else if (m.modes) setModes(m.modes, m.chars);
-    else if (m.exit !== undefined) {
-      setModes([1, 1, 1]);
-      running = false;
-      show(`\n[ended with status ${m.exit}. Enter starts it again]\n`);
-    } else if (m.error) show(`waxos: ${m.error}\n`);
-  };
+  // the page had one of these before, which would still be there
+  navigator.serviceWorker?.getRegistration().then((r) => r?.unregister());
+  if (!WebAssembly.Suspending) {
+    show(
+      "waxos needs a browser with WebAssembly's JavaScript Promise Integration, which this one doesn't have.\n",
+    );
+    return;
+  }
+  await pick();
   show(
     `waxos's ${layer} layer, running in this page. Files are kept until it's closed or reloaded.\n`,
   );
   if (TRY[layer]) show(`Try: ${TRY[layer]}\n`);
   show("\n");
-  measure();
   addEventListener("resize", measure);
   start();
   set("");

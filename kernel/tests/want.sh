@@ -1,5 +1,5 @@
 # Runs what test.sh's kernels do, in waxos in node, so that node's V8 says what's right
-#   sh boot/js/node.sh sh kernel/want.sh DIR      DIR is test.sh's, whole
+#   sh boot/js/node.sh sh kernel/tests/want.sh DIR      DIR is test.sh's, whole
 t=$1
 export t
 # lists LIST: each line by itself, so many can run at a time. What line N says goes in LIST.out/N
@@ -13,6 +13,10 @@ done
 # JS can't tell what type a func has, so node runs these
 awk '/^link-test (othertype|hosttype)$/ { printf "%05d\n", NR }' "$t/shake" | while read -r n; do
 	printf "1\nlink-test: this func has another type\n" >"$t/shake.out/$n"
+done
+# js/ has no fork
+awk '/^fork-test/ { printf "%05d\n", NR }' "$t/shake" | while read -r n; do
+	printf '8\n1\n7\n1\n1\n5\n40\n45150\n1\n2\n2\n4\n0\n0\n6\n41\n545678\n1\n1\n5\n6\n0\n6\n1\n1\n7\n1\n1\n3\n6\n41\n45178\n1\n1\n5\n6\n0\n6\n1\n6\n100\n4\n0\n' >"$t/shake.out/$n"
 done
 # those of main, which change files, so it's one after another
 cp "$t"/main/bin/* /bin/

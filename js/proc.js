@@ -19,6 +19,7 @@ import {
 
 const EBADF = 8;
 const EFAULT = 21;
+const ENOTSUP = 58;
 const EINVAL = 28;
 const ENOMEM = 48;
 const SYSTEM = ["wasi_snapshot_preview1", "waxos", "math"];
@@ -499,6 +500,7 @@ function run({ module, wasm, args, env, pid, exec }) {
 
   const waxos = {
     ...os.x,
+    fork: () => ENOTSUP,
     getpid: () => pid,
     sigtake: () => (Atomics.load(ctl, SIG) ? os.x.sigtake() : 0),
     // os has another clock 1

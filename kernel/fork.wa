@@ -1,0 +1,260 @@
+# fork: a copy of the program that runs, which goes on from the same call. Memory is never remapped, so all of it is copied at once.
+# It's made here whole, & then os makes a process for it. So one that can't be made has no pid yet
+
+global was:i32	# the one that's copied, while pr is the new one
+
+# whether list v has fewer items than the one that's copied
+func fewer:i32 v:i32
+	v many_in was v + i32.load offset=4 <u
+end
+# the next item of list v is done, so prog_free sees it
+func item_done v:i32
+	pr v + =v
+	v v i32.load offset=4 1 + i32.store offset=4
+end
+# A copy of list v. When its items point to blocks it says that it has none, till each has blocks of its own
+func copy_list:i32 v:i32 blocks:i32
+	local from:i32 a:i32
+	was v + =from
+	from i32.load ! if 1 return end
+	from i32.load heap_copy =a
+	a ! if 0 return end
+	pr v + =v
+	v a i32.store
+	v blocks if:i32 0 else from i32.load offset=4 end i32.store offset=4
+	v from i32.load offset=8 i32.store offset=8
+	1
+end
+# a copy of the block that's in the record at f
+func copy_block:i32 f:i32
+	local a:i32
+	was f + i32.load heap_copy =a
+	pr f + a i32.store
+	a
+end
+
+func copy_types:i32
+	local a:i32 b:i32 c:i32
+	V_TYPES 1 copy_list V_CASTS 1 copy_list & ! if 0 return end
+	while V_TYPES fewer do
+		V_TYPES V_TYPES many_in TYPESZ at_in =a
+		# both lists are in one block. A hidden type only has the second
+		a i32.load offset=(T_PP) =b
+		b ! if a i32.load offset=(T_RP) =b end
+		b
+		if
+			b heap_copy =c
+			c ! if 0 return end
+			a i32.load offset=(T_PP) if a c i32.store offset=(T_PP) end
+			a a i32.load offset=(T_RP) b - c + i32.store offset=(T_RP)
+		end
+		V_TYPES item_done
+	end
+	while V_CASTS fewer do
+		V_CASTS V_CASTS many_in 16 at_in =a
+		a i32.load =b
+		b
+		if
+			b GUEST - heap_copy =c
+			c ! if 0 return end
+			a c phys i64.store
+		end
+		V_CASTS item_done
+	end
+	1
+end
+
+# what an instance has in its block: I_TYPES I_FUNCS I_TABLES I_MEMS I_GSLOT I_TAGS N_ELEMS N_GONE N_GLOBALS N_BLOCK
+data in_block "\x18\x20\x28\x30\x38\x40\x58\x5c\x60\x6c"
+func copy_insts:i32
+	local a:i32 b:i32 i:i32 k:i32 n:i32 p:i32 q:i32
+	V_INSTS 1 copy_list ! if 0 return end
+	while V_INSTS fewer do
+		V_INSTS many_in =i
+		i inst =a
+		a i32.load offset=(N_BLOCK) heap_copy =b
+		b ! if 0 return end
+		b a i32.load offset=(N_BLOCK) - =b
+		for k 10 do
+			a in_block k + i32.load8_u + =p
+			p p i32.load b + i32.store
+		end
+		a i32.load offset=(N_INFO) O_ELEMS many_ =n
+		a i32.load offset=(N_ELEMS) =a
+		0 =k
+		for k n do a k 3 << + 0 i32.store end
+		i inst i32.load offset=(N_M) mod_use
+		V_INSTS item_done
+		was V_INSTS + i32.load i NSZ * + i32.load offset=(N_ELEMS) =p
+		0 =k
+		for k n do
+			p k 3 << + i32.load =q
+			q
+			if
+				q heap_copy =q
+				q ! if 0 return end
+				a k 3 << + q i32.store
+			end
+		end
+	end
+	1
+end
+
+func copy_memories:i32
+	local a:i32 b:i32 len:i32
+	V_TABX 0 copy_list V_TABLES 1 copy_list & V_MEMX 0 copy_list & V_MEMS 1 copy_list & ! if 0 return end
+	while V_TABLES fewer do
+		V_TABLES V_TABLES many_in 16 at_in =a
+		a i32.load GUEST - heap_copy =b
+		b ! if 0 return end
+		a b phys i64.store
+		V_TABLES item_done
+	end
+	while V_MEMS fewer do
+		V_MEMS V_MEMS many_in 16 at_in =a
+		a i32.load offset=8 =len
+		# not the room it has to grow
+		len heap_get =b
+		b ! if 0 return end
+		b a i32.load GUEST - len memory.copy
+		a b phys i64.store
+		V_MEMX V_MEMS many_in 16 at_in len i32.store offset=8
+		V_MEMS item_done
+	end
+	1
+end
+
+func copy_objs:i32
+	local a:i32 b:i32 k:i32
+	V_OBJS 1 copy_list ! if 0 return end
+	while V_OBJS fewer do
+		V_OBJS V_OBJS many_in 8 at_in =a
+		a i32.load =k
+		k OB_MOD == if a i32.load offset=4 mod_use end
+		k OB_ERR ==
+		if
+			a i32.load offset=4 heap_copy =b
+			b ! if 0 return end
+			a b i32.store offset=4
+		end
+		V_OBJS item_done
+	end
+	1
+end
+
+func copy_stack:i32
+	local a:i32 n:i32
+	PR_STACK copy_block =a
+	a ! if 0 return end
+	was i32.load offset=(PR_NSLOTS) =n
+	pr n i32.store offset=(PR_NSLOTS)
+	pr a phys i64.store offset=(X_STACK)
+	pr a n 3 << + phys i64.store offset=(X_END)
+	PR_FRAMES copy_block =a
+	a ! if 0 return end
+	was i32.load offset=(PR_NFRAMES) =n
+	pr n i32.store offset=(PR_NFRAMES)
+	pr was i32.load offset=(X_FTOP) was i32.load offset=(PR_FRAMES) - a + i64.extend_i32_u i64.store offset=(X_FTOP)
+	pr a n 1 - FRSZ * + phys i64.store offset=(X_FEND)
+	1
+end
+
+# gc_save has been called for the one that's copied
+func copy_gc:i32
+	local a:i32 from:i32 to:i32
+	was PR_GC + =from
+	from i32.load
+	if
+		from i32.load heap_copy =a
+		a ! if 0 return end
+	end
+	pr PR_GC + =to
+	to from (PR_IOV PR_GC -) memory.copy
+	a
+	if
+		a from i32.load - =a
+		to to i32.load a + i32.store
+		# gmarks, gkinds & gtodo are in the same block
+		to to i32.load offset=8 a + i32.store offset=8
+		to to i32.load offset=12 a + i32.store offset=12
+		to to i32.load offset=16 a + i32.store offset=16
+	end
+	1
+end
+
+# all that prog_free frees, for pr
+func copy_all:i32
+	# the context, & the lists of free cells
+	pr was V_FUNCS memory.copy
+	V_FUNCS 0 copy_list V_GSLOTS 0 copy_list & V_GLOBALS 0 copy_list & V_TAGS 0 copy_list & V_HOSTS 0 copy_list & ! if 0 return end
+	copy_types ! if 0 return end
+	copy_insts ! if 0 return end
+	copy_memories ! if 0 return end
+	copy_objs ! if 0 return end
+	copy_stack ! if 0 return end
+	copy_gc ! if 0 return end
+	PR_ARGS copy_block ! if 0 return end
+	PR_ENV copy_block ! if 0 return end
+	pr was i32.load offset=(PR_ARGZ) i32.store offset=(PR_ARGZ)
+	pr was i32.load offset=(PR_ENVZ) i32.store offset=(PR_ENVZ)
+	pr was i32.load offset=(PR_HOW) i32.store offset=(PR_HOW)
+	# prog_main sees by this that it's a copy
+	pr was i32.load offset=(PR_PHASE) i32.store offset=(PR_PHASE)
+	pr was i32.load offset=(PR_STARTS) i32.store offset=(PR_STARTS)
+	moved
+	1
+end
+# frees a copy no process has
+func copy_drop p:i32
+	local me_:i32
+	pr =me_
+	gc_save
+	p =pr
+	gc_load
+	prog_free
+	me_ =pr
+	gc_load
+	p i32.load offset=(PR_KSTACK) heap_drop
+	p heap_drop
+end
+# A copy of the program that runs, in which this call, with its args from slot on, gave 0 & put 0 at res. Gives 0 when there's no room
+func prog_copy:i32 slot:i32 res:i32
+	local p:i32 ok:i32
+	PRSZ heap_new =p
+	p ! if 0 return end
+	gc_save
+	pr =was
+	p =pr
+	pr thread_room if:i32 copy_all else 0 end =ok
+	ok
+	if
+		slot slot_at i64.const 0 i64.store
+		res user 0 i32.store
+	end
+	was =pr
+	ok ! if p copy_drop 0 return end
+	p
+end
+
+# Does the call: gives what do_sys does
+func sys_fork:i32 slot:i32
+	local res:i32 p:i32 m:i32 r:i32
+	arg 0 =res
+	res 4 has ! if t_memory return end
+	EAGAIN =r
+	slot res prog_copy =p
+	p
+	if
+		pr (PR_MSG MS_ARGS +) + =m
+		m p i32.store
+		m res user i32.store offset=8
+		pr OP_FORK i32.store offset=(PR_MSG MS_OP +)
+		MS_CALL ask =r
+		# os puts 0 there once there's a process for it
+		m i32.load if p copy_drop end
+		r if 1 return end
+		pr i32.load offset=(PR_MSG MS_RES +) =r
+	end
+	slot slot_at r i64.extend_i32_u i64.store
+	0
+end

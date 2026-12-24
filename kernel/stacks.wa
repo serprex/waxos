@@ -2,10 +2,10 @@
 # funcs for wasm, which has no way to come back to a place twice:
 #   mod_try m        does mod_compile m. Gives 0 if that ended in stop
 #   prog_try         does prog_run, & gives what that does, or die_why if it ended in prog_stop
-#   stack_low        whether too little of the stack is left to call a func of the program from in here
 #   enter at_ x      runs the code at at_, with the context at x, & gives why it was left. Interrupts are on meanwhile
 #   code_at at_ n    there's n bytes of new code
-#   thread_new p stack_    a new thread for p, which starts at prog_main once thread_go is called
+#   thread_room p    takes a kernel stack for p. Gives 0 if there is no room
+#   thread_new p     a new thread for p, which starts at prog_main once thread_go is called
 #   thread_go p      has p run till it calls thread_leave or thread_end
 # main.wa in x86/, linux/, arm64/ & riscv/ includes this after ../main.wa
 
@@ -51,24 +51,25 @@ func prog_try:i32
 	prog_run
 end
 
-func kstack_at:i32
-	0
-end
-func stack_low:i32
-	kstack_at GUEST - pr i32.load offset=(PR_KSTACK) - KLEFT <u
-end
-
 reserve core_rsp 8	# core 0's stack, while a program runs
-func thread_new p:i32 stack_:i32
+const KSTACK 0x4000	# a kernel stack. At most about 11 KiB is used, when a program has one compiled
+const KBORN 256	# what a new one has in use: more than thread_new's frame
+func thread_room:i32 p:i32
+	local a:i32
+	# it needn't be cleared
+	KSTACK heap_get =a
+	p a i32.store offset=(PR_KSTACK)
+	a 0 !=
+end
+func thread_new p:i32
 	local top:i32
 	# the new one starts here too
 	p PR_RSP + stack_born if prog_main unreachable end
-	p stack_ i32.store offset=(PR_KSTACK)
 	# the frame, with room for what this func's frame has under it, see k0
-	stack_ (KSTACK 64 -) + =top
-	top 3072 - top phys i64.store
-	top 3072 - p i64.load32_u offset=(PR_RSP) i64.store offset=8
-	p top 3072 - phys i64.store32 offset=(PR_RSP)
+	p i32.load offset=(PR_KSTACK) (KSTACK 64 -) + =top
+	top KBORN - top phys i64.store
+	top KBORN - p i64.load32_u offset=(PR_RSP) i64.store offset=8
+	p top KBORN - phys i64.store32 offset=(PR_RSP)
 end
 func thread_go p:i32
 	prog_stops p PR_STOPS + 24 memory.copy

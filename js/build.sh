@@ -1,16 +1,21 @@
 #!/bin/sh
 # Builds the web page, in out/web/LAYER/site, LAYER being the first. Needs no QEMU
 #   js/build.sh LAYER ..    more than one gives the page a menu. The first is the default
+# It also leaves what CPU=wasm ./run.sh -q -l LAYER runs
 set -e
 cd "$(dirname "$0")/.."
+. boot/tape.sh
 sh ./build.sh "$@"
 site=out/web/$1/site
 rm -rf "$site"
 mkdir -p "$site"
-# all but node.js & real.js, which are for node
-for f in index.html page.js term.js sw.js boot.js worker.js kernel.js os.js proc.js; do cp js/$f "$site/"; done
-sh boot/k1.sh wa os/alone.wa "$site/os.wasm"
-for l in "$@"; do tar --format=ustar -C "out/waxos/$l/root" -czf "$site/$l.tar.gz" .; done
+# the other files here are for node
+cp js/index.html js/page.js js/term.js js/boot.js boot/seed/js/seed.js "$site/"
+for l in "$@"; do
+	files_of "$l"
+	{ texts_of wasm js; printf '\0'; cat "out/waxos/$l/files.tar"; } >"out/waxos/$l/tape-wasm"
+	gzip -c "out/waxos/$l/tape-wasm" >"$site/$l.tape.gz"
+done
 # what the menu has
 printf '%s\n' "$@" >"$site/layers"
 echo "$site: serve it with any web server, as python3 -m http.server -d $site"

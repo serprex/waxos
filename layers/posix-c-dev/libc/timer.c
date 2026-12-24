@@ -6,8 +6,8 @@
 #include <unistd.h>
 
 extern union sigval __sigval[]; // in signal.c
-// For each: its signal & 1, 0 when there's none, & whether it goes by CLOCK_REALTIME
-static unsigned char used[TIMERS], real[TIMERS];
+// whether each goes by CLOCK_REALTIME
+static unsigned char real[TIMERS];
 
 unsigned alarm(unsigned n) {
 	long long was[2] = {0};
@@ -20,9 +20,9 @@ int timer_create(clockid_t c, struct sigevent *restrict e, timer_t *restrict t) 
 	if (c == CLOCK_PROCESS_CPUTIME_ID || c == CLOCK_THREAD_CPUTIME_ID) { errno = ENOTSUP; return -1; }
 	// there are no threads for SIGEV_THREAD
 	if ((c != CLOCK_REALTIME && c != CLOCK_MONOTONIC) || (e && e->sigev_notify != SIGEV_NONE && (e->sigev_notify != SIGEV_SIGNAL || s <= 0 || s >= NSIG_MAX))) { errno = EINVAL; return -1; }
-	while (i < TIMERS && used[i]) i++;
+	while (i < TIMERS && __timer[i]) i++;
 	if (i == TIMERS) { errno = EAGAIN; return -1; }
-	used[i] = s + 1;
+	__timer[i] = s + 1;
 	real[i] = c == CLOCK_REALTIME;
 	__over[i] = 0;
 	if (e) __sigval[i] = e->sigev_value;
@@ -31,7 +31,7 @@ int timer_create(clockid_t c, struct sigevent *restrict e, timer_t *restrict t) 
 	return 0;
 }
 static int bad(timer_t t) {
-	if (t > 0 && t < TIMERS && used[t]) return 0;
+	if (t > 0 && t < TIMERS && __timer[t]) return 0;
 	errno = EINVAL;
 	return 1;
 }
@@ -42,7 +42,7 @@ static int ns(const struct timespec *t, long long *n) {
 }
 static int set(timer_t t, long long at, long long every, struct itimerspec *old) {
 	long long was[2];
-	if (__ret(__wax_timer(t, used[t] - 1, at, every, was))) return -1;
+	if (__ret(__wax_timer(t, __timer[t] - 1, at, every, was))) return -1;
 	if (old) *old = (struct itimerspec){ { was[1] / 1000000000, was[1] % 1000000000 }, { was[0] / 1000000000, was[0] % 1000000000 } };
 	return 0;
 }
@@ -62,6 +62,6 @@ int timer_gettime(timer_t t, struct itimerspec *now) { return bad(t) ? -1 : set(
 int timer_getoverrun(timer_t t) { return bad(t) ? -1 : __over[t]; }
 int timer_delete(timer_t t) {
 	if (bad(t) || set(t, 0, 0, NULL)) return -1;
-	used[t] = 0;
+	__timer[t] = 0;
 	return 0;
 }

@@ -21,6 +21,7 @@ static Why why[NSIG];
 static unsigned known;              // those we asked the host about
 static unsigned char told[NSIG];    // what the host does with each: op_signal's how in os/os.wa
 int __over[TIMERS];
+unsigned char __timer[TIMERS];
 union sigval __sigval[TIMERS];
 static unsigned ran;                // counts the handlers that ran
 
@@ -39,6 +40,11 @@ static void pull(void) {
 		else if (y.code == SI_TIMER && w->code == SI_TIMER && w->status == y.status) w->over += y.over + 1;
 		pending |= BIT(s);
 	}
+}
+// A new process has no signals waiting & no timers
+void __forked(void) {
+	pending = 0;
+	memset(__timer, 0, sizeof __timer);
 }
 // s is no longer pending, but handled
 static void take(int s) {

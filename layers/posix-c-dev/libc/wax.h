@@ -71,6 +71,7 @@ WAX(chdir)(const char *, int);
 WAX(getcwd)(char *, int, int *);
 WAX(fdpath)(int, char *, int, int *);
 WAX(getpid)(void);
+WAX(fork)(int *);
 WAX(stat)(const char *, int, int, void *);
 WAX(fstat)(int, void *);
 WAX(chmod)(const char *, int, int);
@@ -97,6 +98,8 @@ int __cwd(void);                   // the fd paths are from
 // p from dir as a path the host's own calls can take, in b, of PATH_MAX, if it has to be made. NULL with errno set
 const char *__at(int dir, const char *p, char *b);
 enum { TIMERS = 33 };              // timers of timer_create by number. 0 is alarm's
+extern unsigned char __timer[];     // for each: its signal & 1, 0 when there's none
+void __forked(void);               // in signal.c
 extern int __over[];               // how often each went by unseen, as of its last signal
 long long __now(int clock);
 int __rw(int fd, const Iovec *v, int n, int *got, int out); // read & write. Gives an errno

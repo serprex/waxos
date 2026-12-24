@@ -42,10 +42,12 @@ global woke:i32
 global woke_r:i32
 global signaled:i32
 global ended:i32
+global forked:i32
 func host_woke p:i32 r:i32 p ld PC_PID =woke r =woke_r end
 func host_sig p:i32 on:i32 on =signaled end
 func host_end p:i32 asleep:i32 p ld PC_PID =ended end
 func host_stop p:i32 on:i32 end
+func host_fork p:i32 p ld PC_PID =forked end
 func host_real:i32 op:i32 h:i32 p:i32 n:i32 q:i32 r:i32 s:i32 at_:i64 -52 end
 
 func check n:i32 good:i32
@@ -340,6 +342,39 @@ func test_signals
 	events
 end
 
+# ^C when all in front have ended goes to who put them there, also once that one has waited for them
+func test_key
+	local kid:i32
+	2 a 2 a
+	1 OP_SIGNAL does drop
+	# in front, in a group of its own
+	-2 a
+	1 OP_GROUP does drop
+	spawn =kid
+	-3 a
+	1 OP_GROUP does drop
+	160 tty_front i32.load kid == check
+	kid a 9 a
+	1 OP_KILL does drop
+	os_enter
+	2 os_key
+	161 1 OP_SIGTAKE does 2 == check
+	kid a 0 a res a
+	162 1 OP_WAIT does ! check
+	os_enter
+	2 os_key
+	163 1 OP_SIGTAKE does 2 == check
+	# not when it's not caught
+	2 a 0 a
+	1 OP_SIGNAL does drop
+	os_enter
+	2 os_key
+	164 1 OP_SIGTAKE does ! check
+	0 a
+	1 OP_FRONT does drop
+	events
+end
+
 func test_timers
 	local next:i64
 	14 a 2 a
@@ -411,6 +446,30 @@ func test_locks
 	events
 end
 
+# the same fds, dir & signals, but none of its own yet. The host gave 77 for it
+func test_fork
+	local p:i32 up:i32 kid:i32 k:i32 r:i32
+	res a
+	1 OP_PIPE does drop
+	res i32.load =r
+	77 a res 32 + a
+	120 1 OP_FORK does ! check
+	res i32.load offset=32 =kid
+	121 forked kid == kid 1 != & check
+	os_enter
+	1 pc_find =up
+	kid pc_find =p
+	122 p ld PC_HOST 77 == p ld PC_PARENT up == & check
+	123 p ld PC_NFDS up ld PC_NFDS == check
+	for k p ld PC_NFDS do 124 p ld PC_FDS k 2 << + i32.load up ld PC_FDS k 2 << + i32.load == check end
+	0 p st PC_HOST
+	kid 0 os_exit drop
+	-1 a 0 a res a
+	125 1 OP_WAIT does ! res i32.load kid == & check
+	1 r close drop
+	1 r 1 + close drop
+	events
+end
 # a program is run as it was, also when its file changes before the host looks
 func test_start
 	local kid:i32 e:i32 fd:i32 p:i32
@@ -466,8 +525,10 @@ func all
 	test_spare
 	test_pipes
 	test_signals
+	test_key
 	test_timers
 	test_locks
+	test_fork
 	test_start
 	test_tty
 	3 a p_g s

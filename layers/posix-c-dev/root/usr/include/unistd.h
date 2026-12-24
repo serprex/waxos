@@ -215,7 +215,7 @@ int ftruncate(int, off_t), truncate(const char *, off_t), fsync(int), fdatasync(
 int link(const char *, const char *), rmdir(const char *), symlink(const char *, const char *), unlink(const char *);
 int linkat(int, const char *, int, const char *, int), symlinkat(const char *, int, const char *), unlinkat(int, const char *, int);
 ssize_t readlink(const char *restrict, char *restrict, size_t), readlinkat(int, const char *restrict, char *restrict, size_t);
-pid_t fork(void), getpid(void), getppid(void), getpgid(pid_t), getpgrp(void), getsid(pid_t), setsid(void), tcgetpgrp(int);
+pid_t fork(void), _Fork(void), getpid(void), getppid(void), getpgid(pid_t), getpgrp(void), getsid(pid_t), setsid(void), tcgetpgrp(int);
 uid_t getuid(void), geteuid(void);
 gid_t getgid(void), getegid(void);
 int setpgid(pid_t, pid_t), setuid(uid_t), seteuid(uid_t), setgid(gid_t), setegid(gid_t), getgroups(int, gid_t *);

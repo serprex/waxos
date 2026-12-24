@@ -1,8 +1,8 @@
 #!/bin/sh
-# Tests the computer's own files, os/real.wa, with k1 on Linux & real.wa, or with node & js/real.js: what the layers' tests don't reach.
+# Tests the computer's own files, os/real.wa, with k1 on Linux & real.wa, or in node & js/real.js: what the layers' tests don't reach.
 # Those can use them too, with CPU=linux ./run.sh -r DIR:/tmp -- sh /test/run.sh
-# wasm has k1 in node, on js/real.js too. On Linux also run.sh -p
-#   sh kernel/linux/test.sh [node | wasm]      from the top dir. It builds the posix layer, but for node ./run.sh -w has to have built its page
+# On Linux also run.sh -p
+#   sh kernel/linux/test.sh [wasm]      from the top dir. It builds the posix layer. wasm has k1 in node
 set -e
 export LC_ALL=C
 t=$(mktemp -d)
@@ -18,20 +18,9 @@ echo no >"$d/shut"
 chmod 0 "$d/shut"
 truncate -s 5000000000 "$d/large"
 printf end >>"$d/large"
-if [ "$1" = node ]; then
-	who=node.js
-	# -r DIR .. -- CMD ..
-	waxos() {
-		if [ "$3" = -r ]; then set -- "$1" "$2" "$3" "$4" out/web/posix/site/posix.tar.gz "$6" "$7"
-		else set -- "$1" "$2" out/web/posix/site/posix.tar.gz "$4" "$5"; fi
-		timeout 60 node js/node.js "$@"
-	}
-else
-	who=k1
-	cpu=${1:-linux}
-	waxos() { CPU=$cpu timeout 60 ./run.sh "$@"; }
-	CPU=$cpu ./run.sh -n
-fi
+cpu=${1:-linux}
+waxos() { CPU=$cpu timeout 60 ./run.sh "$@"; }
+CPU=$cpu ./run.sh -n
 cp out/waxos/posix/root/bin/cat "$d/bin/mycat"
 printf '#!/bin/sh\necho script $1\n' >"$d/bin/s"
 
@@ -186,7 +175,7 @@ echo "ok real files"
 not() {
 	st=0
 	waxos -r "$2" -- echo ran >"$t/have" 2>&1 || st=$?
-	[ "$st $(cat "$t/have")" = "1 $who: real ${2%%:*}: error $1" ] || bad "real files: -r $2 gave $st $(cat "$t/have")"
+	[ "$st $(cat "$t/have")" = "1 k1: real ${2%%:*}: error $1" ] || bad "real files: -r $2 gave $st $(cat "$t/have")"
 }
 not 55 "$t/two:/bin"
 not 54 "$t/two:/bin/sh/x"

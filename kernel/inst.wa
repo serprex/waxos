@@ -32,10 +32,10 @@ const PR_NAME 492	# for messages: the first of the args
 const PR_ENV 496	# as PR_ARGS
 const PR_ENVZ 500
 const PR_HOW 504	# what it ends with, if it isn't what it says itself
-const PR_NEST 508	# how many call_funcs it's in
+const PR_PHASE 508	# one of PH_
 const PR_MSG 512	# what it asks os, see host.wa. Those up to PR_SEEN are for that too
 const PR_RSP 640	# where its kernel stack was left, & where that is
-const PR_KSTACK 644
+const PR_KSTACK 644	# 0 on wasm, see thread_room
 const PR_NEXT 648	# in the list of those that can go on
 const PR_READY 652	# whether it is in there
 const PR_STOPPED 656	# by a signal
@@ -60,9 +60,9 @@ const PR_LINK 1016	# in that core's mail
 const PR_MINE 1020	# whether it's the one to compile PR_MODULE
 const PR_BUCKETS 1024	# the compiler's buckets, for V_TYPES
 const PR_SAID 2048	# a message for os to show
-const PRSZ 2560
-const KSTACK 0x30000	# a kernel stack. k0 takes 2 KiB for each call, & compiling 55 KiB
-const KLEFT 0x18000	# with less than that left, no func of the program is called from in here
+const PR_STARTS 2560	# how many start funcs instantiate waits for
+const PRSZ 2568
+enum { PH_LOAD PH_START PH_MAIN }	# it has no instance yet, runs its first one's start func, or _start
 global pr:i32
 
 # More of an instance's record, that's only for us
@@ -653,7 +653,7 @@ global made:i32	# the number of the instance make_inst made
 # Makes an instance of module m. rt & from are those whose exports it can import, or -1. Gives 0, 1 when it exited, or why it can't
 func make_inst:i32 m:i32 rt:i32 from:i32 mbase:i32 tbase:i32
 	local info:i32 me_:i32 a:i32 b:i32 p:i32 i:i32 n:i32 k:i32 x:i32 why:i32
-	local nt:i32 nf:i32 ntab:i32 nm:i32 ng:i32 ntag:i32 ne:i32 nd:i32 imps:i32 top:i32
+	local nt:i32 nf:i32 ntab:i32 nm:i32 ng:i32 ntag:i32 ne:i32 nd:i32 imps:i32
 	m i32.load offset=(M_INFO) =info
 	info O_TYPES many_ =nt
 	info O_FUNCS many_ =nf
@@ -765,13 +765,16 @@ func make_inst:i32 m:i32 rt:i32 from:i32 mbase:i32 tbase:i32
 
 	prog_top =evp
 	me_ start_values =why
-	why
-	if 0 =evp why return end
-	evp =top
 	0 =evp
-	info i32.load offset=(O_START) if me_ I_FUNCS info i32.load offset=(O_START 4 +) numbered top call_func =why end
+	why if why return end
 	me_ =made
-	why
+	0
+end
+# the number of instance n's start func, or -1
+func start_of:i32 n:i32
+	local info:i32
+	n inst i32.load offset=(N_INFO) =info
+	info i32.load offset=(O_START) if:i32 n I_FUNCS info i32.load offset=(O_START 4 +) numbered else -1 end
 end
 # how many of its tags are imported
 func tags_in:i32 info:i32

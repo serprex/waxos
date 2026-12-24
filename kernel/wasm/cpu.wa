@@ -32,10 +32,13 @@ import func seed_wall:f64 "k0" "wall"
 import func seed_wait "k0" "wait" ms:f64
 import func seed_quit "k0" "quit" v:i32
 import func seed_write "k0" "write" fd:i32 p:i32 n:i32
-# puts what was typed, n bytes at most, at p. Gives how many, 0 for none so far, or -1 if there won't be more
+# puts what was typed, n bytes at most, at p. Gives how many, 0 for none so far, or -1 if there won't be more.
+# A terminal that does lines also gives -2 for an empty one, & -2 - n for signal n
 import func seed_read:i32 "k0" "read" p:i32 n:i32
-# has a terminal give its keys as they come. Gives 0 if there's none
+# has a terminal give its keys as they come. Gives 0 if there's none, or 2 if it does lines, echo & signals by itself
 import func seed_tty:i32 "k0" "tty"
+# tells one that's 2 what programs set: tty_modes & tty_chars
+import func seed_modes "k0" "modes" modes:i32 chars:i32
 # the terminal's rows << 16 | columns
 import func seed_size:i32 "k0" "size"
 # see os/real.wa
@@ -63,6 +66,7 @@ func timer_on
 end
 global waited:i64	# when it last did
 func wait_ ms:f64
+	modes_tell
 	ms seed_wait
 	cpu_ticks =waited
 end
@@ -89,10 +93,20 @@ reserve in_buf (INSZ)
 global in_at:i32
 global in_n:i32
 global in_ended:i32
-global in_tty:i32	# stdin is a terminal
+global in_tty:i32	# what seed_tty gave
+reserve modes_was 24	# tty_modes & tty_chars, as it last heard
 global tty_was:i32	# its size, as we last heard
 
+# what's written after a change has to be shown by the new modes
+func modes_tell
+	in_tty 2 != if return end
+	modes_was tty_modes 12 cache_same modes_was 12 + tty_chars 12 cache_same & if return end
+	modes_was tty_modes 12 memory.copy
+	modes_was 12 + tty_chars 12 memory.copy
+	tty_modes tty_chars seed_modes
+end
 func serial_flush
+	modes_tell
 	out_n if term_fd out_buf out_n seed_write end
 	0 =out_n
 end
@@ -104,7 +118,7 @@ end
 # With a terminal its keys come as they are, as term.wa does what the terminal would. Else what comes goes to os as it is
 func serial_start
 	seed_tty =in_tty
-	tty_on in_tty i32.store
+	tty_on in_tty 0 != i32.store
 	in_tty ! if return end
 	seed_size =tty_was
 	tty_host tty_was 16 >>u i32.store
@@ -121,8 +135,15 @@ func serial_have:i32
 	in_ended if 0 return end
 	# with a program that's always busy nothing else would let keys in
 	cpu_ticks waited i64.sub i64.const 10000000 i64.gt_u if 0.0 wait_ end
-	in_buf (INSZ) seed_read =n
-	n ! if 0 return end
+	loop $more
+		in_buf (INSZ) seed_read =n
+		n ! if 0 return end
+		in_tty 2 == n -1 != &
+		if
+			n 0 >s if in_buf n os_typed else n -2 == if in_buf 0 os_typed else -2 n - os_key end end
+			br $more
+		end
+	end
 	n 0 <s
 	if
 		1 =in_ended

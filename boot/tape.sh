@@ -24,3 +24,10 @@ kernel_in() {
 	cp -R kernel jit os "$1/src/waxos/"
 	cp boot/wa.w0 "$1/src/waxos/boot/"
 }
+# files_of LAYER: out/waxos/LAYER/files.tar, with the kernel's source & the root build.sh made
+files_of() {
+	rm -rf "out/waxos/$1/k1"
+	kernel_in "out/waxos/$1/k1"
+	tar --format=ustar -cf "out/waxos/$1/files.tar" -C "$PWD/out/waxos/$1/k1" src -C "$PWD/out/waxos/$1/root" .
+	rm -r "out/waxos/$1/k1"
+}

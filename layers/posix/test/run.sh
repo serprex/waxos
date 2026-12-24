@@ -1,6 +1,6 @@
 #!/bin/sh
 # Runs the posix layer's tests: each NAME.sh here tests one utility.
-#   sh /test/run.sh [-P N] [NAME ..]     in waxos: ./run.sh -- sh /test/run.sh, or in node: node js/node.js ROOT.tar.gz sh /test/run.sh
+#   sh /test/run.sh [-P N] [NAME ..]     in waxos: ./run.sh -- sh /test/run.sh, or in node: CPU=wasm ./run.sh -- sh /test/run.sh
 # N run at a time, 8 if not given. -P 1 runs them in turn
 # A test is a line like:
 #   printf 'b\na\n' | ok 0 'a\nb\n' sort
