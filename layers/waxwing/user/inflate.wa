@@ -1,0 +1,270 @@
+# inflate [file]: unpacks a gzip file, stdin if none is given, to stdout. Checks what's in it against its CRC & size.
+# Files put one after another give all that's in them
+include "../../posix/lib/io.wa"
+
+macro dec v { @v 1 - =@v }
+data spec "\0"
+data m_use "usage: inflate [file]\0"
+data m_not "not a gzip file: \0"
+data m_bad "broken gzip file: \0"
+data order "\x10\x11\x12\x00\x08\x07\x09\x06\x0a\x05\x0b\x04\x0c\x03\x0d\x02\x0e\x01\x0f"
+# what a code of a length or a distance starts at is worked out from how many bits follow it, see main
+reserve lbase 58
+reserve dbase 60
+
+const WIN 32768
+# a code: how many there are of each length, then the symbols in order
+const CD_SYM 32
+global lens:i32
+global dists:i32
+# the lengths of codes being read
+global sizes:i32
+# the last bytes written, a ring
+global win:i32
+global wpos:i32
+global table:i32
+global in:i32
+global name:i32
+global bits_:i32
+global nbits:i32
+global crc:i32
+global total:i32
+
+func broken m_bad name 1 die end
+func byte:i32
+	local c:i32
+	in getc :=c
+	0 <s if broken end
+	c
+end
+# the next n bits, 16 at most
+func bits:i32 n:i32
+	local v:i32
+	while nbits n <u do
+		bits_ byte nbits << | =bits_
+		nbits 8 + =nbits
+	end
+	bits_ 1 n << 1 - & =v
+	bits_ n >>u =bits_
+	nbits n - =nbits
+	v
+end
+# writes what's in win up to wpos
+func spill
+	local i:i32 c:i32
+	crc -1 ^ =c
+	for i wpos do table c win i + i32.load8_u ^ 255 & 2 << + i32.load c 8 >>u ^ =c end
+	c -1 ^ =crc
+	win wpos putn
+	total wpos + =total
+	0 =wpos
+end
+func put c:i32
+	win wpos + c i32.store8
+	inc wpos
+	wpos WIN == if spill end
+end
+
+# makes the code cd from n lengths at p. Gives how many codes are left over, below 0 if there are too many
+func code:i32 cd:i32 p:i32 n:i32
+	local i:i32 left:i32 at:i32 k:i32
+	cd 0 32 memory.fill
+	for i n do
+		cd p i + i32.load8_u 1 << + =k
+		k k i32.load16_u 1 + i32.store16
+	end
+	1 =left
+	0 =i
+	while i 15 <s do
+		inc i
+		left 1 << cd i 1 << + i32.load16_u - =left
+		left 0 <s if left return end
+	end
+	# where the symbols of each length go
+	0 =k
+	NUMBUF 0 i32.store16 offset=2
+	1 =i
+	while i 15 <s do
+		k cd i 1 << + i32.load16_u + =k
+		NUMBUF i 1 << + k i32.store16 offset=2
+		inc i
+	end
+	0 =i
+	for i n do
+		p i + i32.load8_u :=k
+		if
+			NUMBUF k 1 << + =k
+			k i32.load16_u =at
+			k at 1 + i32.store16
+			cd at 1 << + i i32.store16 offset=(CD_SYM)
+		end
+	end
+	left
+end
+# the next symbol
+func symbol:i32 cd:i32
+	local len:i32 v:i32 first:i32 at:i32 n:i32
+	while len 15 <s do
+		inc len
+		v 1 bits | =v
+		cd len 1 << + i32.load16_u =n
+		v first - n <s if cd at v + first - 1 << + i32.load16_u offset=(CD_SYM) return end
+		at n + =at
+		first n + 1 << =first
+		v 1 << =v
+	end
+	broken
+	0
+end
+
+func stored
+	local n:i32
+	0 =bits_
+	0 =nbits
+	16 bits =n
+	16 bits 0xffff ^ n != if broken end
+	while n do byte put dec n end
+end
+func fixed
+	sizes 8 144 memory.fill
+	sizes 144 + 9 112 memory.fill
+	sizes 256 + 7 24 memory.fill
+	sizes 280 + 8 8 memory.fill
+	lens sizes 288 code drop
+	sizes 5 30 memory.fill
+	dists sizes 30 code drop
+end
+func dynamic
+	local nl:i32 nd:i32 nc:i32 i:i32 s_:i32 k:i32 left:i32
+	5 bits 257 + =nl
+	5 bits 1 + =nd
+	4 bits 4 + =nc
+	nl 286 >u nd 30 >u | if broken end
+	sizes 0 320 memory.fill
+	for i nc do sizes order i + i32.load8_u + 3 bits i32.store8 end
+	lens sizes 19 code if broken end
+	sizes 0 320 memory.fill
+	0 =i
+	while i nl nd + <s do
+		lens symbol =s_
+		s_ 16 <u if sizes i + s_ i32.store8 inc i
+		else
+			0 =k
+			s_ 16 == if
+				i ! if broken end
+				sizes i + 1 - i32.load8_u =k
+				2 bits 3 + =s_
+			else s_ 17 == if:i32 3 bits 3 + else 7 bits 11 + end =s_ end
+			i s_ + nl nd + >s if broken end
+			sizes i + k s_ memory.fill
+			i s_ + =i
+		end
+	end
+	# there has to be an end. A code with some left over is only right if it's one of 1 bit
+	sizes 256 + i32.load8_u ! if broken end
+	lens sizes nl code =left
+	left 0 != nl lens i32.load16_u - 1 != & left 0 <s | if broken end
+	dists sizes nl + nd code =left
+	left 0 != nd dists i32.load16_u - 1 >s & left 0 <s | if broken end
+end
+func coded
+	local s_:i32 len:i32 d:i32 k:i32
+	loop $l
+		lens symbol =s_
+		s_ 256 <u if s_ put br $l end
+		s_ 256 == if return end
+		s_ 257 - =s_
+		s_ 28 >u if broken end
+		lbase s_ 1 << + i32.load16_u
+		s_ 8 <u s_ 28 == | if:i32 0 else s_ 4 - 2 >>u bits end + =len
+		dists symbol =s_
+		s_ 29 >u if broken end
+		dbase s_ 1 << + i32.load16_u
+		s_ 4 <u if:i32 0 else s_ 2 - 1 >>u bits end + =d
+		d total wpos + >u total 0 >=s & if broken end
+		while len do
+			win wpos d - (WIN 1 -) & + i32.load8_u put
+			dec len
+		end
+		br $l
+	end
+end
+
+func half:i32 byte byte 8 << | end
+func text while byte do end end
+# one file, past its first byte
+func member
+	local f:i32 n:i32 last:i32 kind:i32
+	byte 0x8b != byte 8 != | if m_not name 1 die end
+	byte =f
+	f 0xe0 & if broken end
+	for n 6 do byte drop end
+	f 4 & if half =n while n do byte drop dec n end end
+	f 8 & if text end
+	f 16 & if text end
+	f 2 & if half drop end
+	0 =crc
+	0 =total
+	0 =bits_
+	0 =nbits
+	while last ! do
+		1 bits =last
+		2 bits =kind
+		kind ! if stored
+		else
+			kind 3 == if broken end
+			kind 1 == if fixed else dynamic end
+			coded
+		end
+	end
+	spill
+	half half 16 << | crc != if broken end
+	half half 16 << | total != if broken end
+end
+
+func main
+	local i:i32 j:i32 c:i32 fd:i32
+	init
+	while spec getopt -1 != do end
+	argc optind - 1 >s if m_use 0 2 die end
+	m_dash =name
+	optind argc <s if optind arg =name end
+	name openin =fd
+	fd -1 == if done end
+	1024 alloc =table
+	for i 256 do
+		i =c
+		0 =j
+		for j 8 do c 1 & if:i32 c 1 >>u 0xedb88320 ^ else c 1 >>u end =c end
+		table i 2 << + c i32.store
+	end
+	# each starts where the one before it ends
+	3 =c
+	0 =i
+	for i 28 do
+		lbase i 1 << + c i32.store16
+		c 1 i 8 <u if:i32 0 else i 4 - 2 >>u end << + =c
+	end
+	lbase 258 i32.store16 offset=56
+	1 =c
+	0 =i
+	for i 30 do
+		dbase i 1 << + c i32.store16
+		c 1 i 4 <u if:i32 0 else i 2 - 1 >>u end << + =c
+	end
+	640 alloc =lens
+	128 alloc =dists
+	320 alloc =sizes
+	WIN alloc =win
+	fd reader =in
+	in getc 0x1f != if m_not name 1 die end
+	loop $more
+		member
+		in getc :=c
+		0x1f == br_if $more
+	end
+	# what's after it, that's not another, is an error
+	c -1 != if broken end
+	done
+end
+export main "_start"

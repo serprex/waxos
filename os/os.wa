@@ -62,7 +62,7 @@ data os_names "wfd_read ir>1\0" "wfd_write iw>1\0" "wfd_pread irI>1\0" "wfd_pwri
 	"xchown siii\0" "xfdchmod ii\0" "xfdchown iii\0" "xlock ii=6\0" "xumask i\0" "xmkfifo si\0" "xmknod siI\0" "xstatvfs s>12\0"
 	"xgetpid \0" "xfork >1\0" "xsock iii>1\0" "xsockpair iii>2\0" "xbind is\0" "xconnect is\0" "xlisten ii\0" "xaccept ii>2>32\0"
 	"xsend iwie>1\0" "xrecv iri>32>3\0" "xshutdown ii\0" "xsockname ii>1>32\0" "xsockget ii>2\0" "xsockset iiii\0"
-	"xnameservers b>1\0" "xnice iiii>1\0" "xlimit ii=4\0" "\0"
+	"xnameservers b>1\0" "xnice iiii>1\0" "xlimit ii=4\0" "xbox ssi\0" "\0"
 
 # whose call it is, where its args are, 8 bytes each, & what became of it
 global os_me:i32
@@ -311,6 +311,8 @@ func op_ready:i32 fd:i32 write_:i32
 	if
 		write_ if:i32 q pipe_room else q ld PI_SIZE end =ready_n
 		write_ if:i32 q ld PI_R else q ld PI_W end ! =ready_gone
+		# a fifo no writer has opened since isn't at its end yet, though a read gives 0
+		write_ ! f ld OF_NOWR q ld PI_WOPENS 1 + == & if 0 =ready_gone end
 		ready_n PIPE_BUF 1 write_ select >=u ready_gone | if 1 return end
 		q pc_key
 		0 return
@@ -512,7 +514,12 @@ func op_open:i32 dir:i32 p:i32 n:i32 of:i32 rights:i32 flags_:i32 res:i32
 		fd if f of_hold f of_drop fd return end
 		i ld IN_KIND S_FIFO == if i ld IN_BUF =q end
 	end
-	q if q 1 st PI_FIFO f q st OF_PIPE end
+	q
+	if
+		q 1 st PI_FIFO
+		f q st OF_PIPE
+		q ld PI_W ! if f q ld PI_WOPENS 1 + st OF_NOWR end
+	end
 	os_me f fd_add =fd
 	fd -1 == if os_err return end
 	q
@@ -913,6 +920,62 @@ func op_fork:i32 res:i32
 	0
 end
 
+# From now on me, & all it starts, has the dir at p as its /. The one at q is seen in it too, at the path it has now, & is the current dir then.
+# That can't hide files of the first.
+# With net 0 it can't make sockets but AF_UNIX's. Processes outside the box aren't there for it. It can't get out: it has no path to what's
+# outside, & its fds of dirs are closed. Other fds stay. Each box can only take more away, so one in a box can make another
+func op_box:i32 p:i32 n:i32 q:i32 m:i32 net:i32
+	local r:i32 d:i32 at_:i32 b:i32 old:i32 e:i32 f:i32 k:i32
+	os_me ld PC_CWD p n 1 fs_look =r
+	r ! if os_err return end
+	r ld IN_KIND S_DIR != if ENOTDIR return end
+	r ld IN_H if ENOTSUP return end
+	m
+	if
+		os_me ld PC_CWD q m 1 fs_look =d
+		d ! if os_err return end
+		d ld IN_KIND S_DIR != if ENOTDIR return end
+		d fs_path ! if os_err return end
+		# it can't be both /
+		path_n 1 == if EINVAL return end
+		cm_path path_at path_n memory.copy
+		path_n =cm_n
+	end
+	BX_SZ heap_new =b
+	b ! if ENOMEM return end
+	box =old
+	b 1 st BX_REFS
+	b r st BX_ROOT
+	r in_hold
+	b net 0 != old if:i32 old ld BX_NET else 1 end & st BX_NET
+	b =box
+	fs_devs
+	m
+	if
+		cm_path cm_n S_DIR 0x1ed os_now fs_put =at_
+		at_ if:i32 at_ ld IN_KIND S_DIR != if:i32 ENOTDIR else 0 end else os_err end =e
+		# the box's own files there would be hidden
+		e at_ d == | if:i32 e else ENOTEMPTY 0 at_ fs_filled select end =e
+		e if old =box b box_drop e return end
+		b d st BX_DIR
+		d in_hold
+		b at_ st BX_AT
+		at_ in_hold
+	end
+	# me's hold on the old box is this one's now
+	b old st BX_UP
+	os_me b st PC_BOX
+	for k os_me ld PC_NFDS do
+		os_me ld PC_FDS k 2 << + i32.load -2 & =f
+		f if:i32 f ld OF_T OF_DIR == f ld OF_IN 0 != & else 0 end if os_me k fd_shut end
+	end
+	d r d select =d
+	d in_hold
+	os_me ld PC_CWD in_drop
+	os_me d st PC_CWD
+	0
+end
+
 func op_kill:i32 pid:i32 n:i32
 	local o:i32 top:i32 any_:i32 hit:i32
 	n 31 >u if EINVAL return end
@@ -920,7 +983,7 @@ func op_kill:i32 pid:i32 n:i32
 	pc_first i32.load =o
 	while o do
 		0 =hit
-		o ld PC_DEAD !
+		o ld PC_DEAD ! o pc_seen &
 		if
 			pid -1 == if o ld PC_PID 1 != o os_me != & =hit
 			else pid 0 >s then o ld PC_PID pid == =hit
@@ -944,7 +1007,7 @@ func op_nice:i32 which:i32 who:i32 how:i32 v:i32 res:i32
 	20 =least
 	pc_first i32.load =o
 	while o do
-		which if:i32 which 1 == if:i32 o ld PC_GROUP who == else who ! end else o ld PC_PID who == end o ld PC_DEAD ! & =hit
+		which if:i32 which 1 == if:i32 o ld PC_GROUP who == else who ! end else o ld PC_PID who == end o ld PC_DEAD ! & o pc_seen & =hit
 		hit
 		if
 			o ld PC_NICE =n
@@ -1007,20 +1070,21 @@ func op_setsid:i32
 end
 func op_pgrp:i32 pid:i32 res:i32
 	pid if pid pc_find =pid pid ! if os_err return end else os_me =pid end
+	pid pc_seen ! if ESRCH return end
 	res pid ld PC_GROUP i32.store
 	res pid ld PC_SESSION i32.store offset=4
 	res tty_front i32.load i32.store offset=8
 	0
 end
 func pc_ppid:i32 p:i32
-	p ld PC_PARENT if p ld PC_PARENT ld PC_PID return end
+	p ld PC_PARENT if p ld PC_PARENT pc_seen if:i32 p ld PC_PARENT ld PC_PID else 0 end return end
 	p ld PC_PID 1 !=
 end
 # the first with a pid of at least this: pid, parent, state, length of args, when it started, CPU time, memory & args
 func op_proc:i32 pid:i32 buf:i32 n:i32 res:i32
 	local o:i32 state_:i32 cpu:i64
 	pc_first i32.load =o
-	while o if:i32 o ld PC_PID pid <s o ld PC_DEAD | else 0 end do o ld PC_NEXT =o end
+	while o if:i32 o ld PC_PID pid <s o ld PC_DEAD | o pc_seen ! | else 0 end do o ld PC_NEXT =o end
 	o ! if ESRCH return end
 	o ld PC_WAITS o ld PC_RESUME | if:i32 'S' else 'R' end =state_
 	o ld8 PC_USER o ld8 PC_SYS i64.add =cpu
@@ -1064,9 +1128,10 @@ func op_files:i32 pid:i32 n:i32 res:i32
 	local o:i32 f:i32 i:i32 k:i32
 	pid pc_find =o
 	o ! if os_err return end
+	o pc_seen ! if ESRCH return end
 	0 =files_n
 	o ld PC_CWD 'c' 0 files_add
-	fs_root i32.load 'r' 0 files_add
+	o ld PC_BOX if:i32 o ld PC_BOX ld BX_ROOT else fs_root i32.load end 'r' 0 files_add
 	for k o ld PC_NFDS do
 		o ld PC_FDS k 2 << + i32.load -2 & =f
 		f
@@ -1366,7 +1431,9 @@ func os_do:i32 op:i32
 		2 os_a op_statvfs return
 	case OP_GETPID p ld PC_PID return
 	case OP_FORK 0 os_a op_fork return
-	case OP_SOCK 0 os_a 1 os_a 2 os_a 3 os_a op_sock return
+	case OP_SOCK
+		box if box ld BX_NET ! 0 os_a AF_UNIX != & if EACCES return end end
+		0 os_a 1 os_a 2 os_a 3 os_a op_sock return
 	case OP_SOCKPAIR 0 os_a 1 os_a 2 os_a 3 os_a op_sockpair return
 	case OP_BIND 0 os_a so_get 1 os_a 2 os_a op_bind return
 	case OP_CONNECT 0 os_a so_get 1 os_a 2 os_a op_connect return
@@ -1383,11 +1450,13 @@ func os_do:i32 op:i32
 	case OP_SOCKGET 0 os_a so_get 1 os_a 2 os_a op_sockget return
 	case OP_SOCKSET 0 os_a so_get 1 os_a 2 os_a 3 os_a op_sockset return
 	case OP_NAMES
+		box if box ld BX_NET ! if EACCES return end end
 		0 os_a 1 os_a op_names =r
 		2 os_used os_put
 		r return
 	case OP_NICE 0 os_a 1 os_a 2 os_a 3 os_a 4 os_a op_nice return
 	case OP_LIMIT 0 os_a 1 os_a 2 os_a op_limit return
+	case OP_BOX 0 os_a 1 os_a 2 os_a 3 os_a 4 os_a op_box return
 	end
 	EINVAL
 end
@@ -1438,18 +1507,21 @@ func os_enter
 	real_sweep
 	0 =os_timed
 	0 =os_me
+	0 =box
 	OS_DONE =os_state
 end
 # does me's call again
 func os_retry p:i32
 	local r:i32
 	p =os_me
+	p ld PC_BOX =box
 	p ld PC_ARGP =os_args
 	OS_DONE =os_state
 	0 =os_used
 	p ld PC_OP os_do =r
 	os_state ! if p os_used st PC_USED p r pc_answer end
 	0 =os_me
+	0 =box
 end
 # Does what the last call made possible: calls that waited, signals & programs that end
 func os_settle
@@ -1549,12 +1621,14 @@ func os_call:i32 pid:i32 op:i32 a:i32
 	p a st PC_ARGP
 	p ld PC_STOPPED if p PC_RESUME_CALL st PC_RESUME OS_WAIT return end
 	p =os_me
+	p ld PC_BOX =box
 	p =os_caller
 	a =os_args
 	0 =os_used
 	op os_do =os_r
 	os_state =state_
 	0 =os_me
+	0 =box
 	os_used =os_n
 	state_ ! if p os_n st PC_USED p os_now st8 PC_SINCE end
 	# it may have stopped or ended itself

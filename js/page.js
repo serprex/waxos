@@ -302,15 +302,16 @@ term.addEventListener("click", (e) => {
     set(input.textContent);
 });
 
-// what to try in each layer
+// what to try in each layer. A candle can be given any dir but /
 const TRY = {
   posix: "ls /bin    date    awk 'BEGIN { print 2 ^ 10 }'    sh /test/run.sh",
   "posix-upe": "man vi    vi notes    set -o vi    sleep 9 & jobs",
   "posix-c-dev":
     "echo 'int puts(const char *); int main(void) { puts(\"hi\"); }' >a.c; c17 a.c && ./a.out",
   "posix-xsi-dev": "cal    cal 9 1752    ls /bin | nl",
-  lua: "print(2 ^ 10)    for l in io.lines('/src/lua/layer.sh') do print(l) end",
-  luwa: "print(2 ^ 10)    for i = 1, 3 do print(i) end",
+  waxwing: "wick    wick ls    man vi    cal",
+  lua: "cd /tmp    lua -e 'print(2 ^ 10)'    lua -i",
+  luwa: "cd /tmp    echo 'print(2 ^ 10)' >a.lua; luwa a.lua",
 };
 
 // Fills the menu, & sets the layer to run: ?layer= in the page's URL, or the first.

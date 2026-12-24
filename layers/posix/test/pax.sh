@@ -92,3 +92,13 @@ ok 0 '' pax -w -x cpio -f pax.dev2 /dev/null
 ok 0 'c 1,3\n' pax -o 'listopt=%.1M %D' -f pax.dev2
 ok 0 '' pax -r -s ,/dev/,hl/, -f pax.dev
 ok 0 '' test -c hl/null
+# a ustar name takes 155 bytes, / & 100
+d=$(printf '%0155d' 1)
+f=$(printf '%0100d' 2)
+mkdir "$d"
+echo long >"$d/$f"
+pax -w -x ustar -f long.tar "$d/$f"
+ok 0 "$d/$f\n" pax -f long.tar
+rm -r "$d"
+ok 0 '' pax -r -f long.tar
+ok 0 'long\n' cat "$d/$f"

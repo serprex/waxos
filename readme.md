@@ -5,7 +5,7 @@ It's also wasm itself, which is how it runs in a page & in node. There it compil
 POSIX layer's tools are WASI programs, written in [wawk](layers/wawk) (awk) or [`.wa`](boot/readme.md), a macro assembly language for wasm.
 
 ```
-./run.sh                          the posix layer, & its sh
+./run.sh                          Waxwing, the distro, & its sh
 ./run.sh -l LAYER                 pick a layer
 ./run.sh -- wawk 'BEGIN { print 1 }'   run one command & power off, exiting with its status
 ./run.sh -n                       only build; the root is in out/waxos/LAYER/root
@@ -41,12 +41,11 @@ Each layer's `root/` goes in as is, `user/*.wa` are built with `wa` to `/bin`, s
   `sh kernel/tests/net.sh` tests it on Linux, in node & in QEMU
 - posix-xsi: needs posix-upe posix-c-dev. What XSI adds: `cal`, `compress`, `fuser`, `ipcs` & `ipcrm`, `link` & `unlink`, `nl`, its C functions, & an `echo` that knows `\n` & replaces posix's
 - posix-xsi-dev: needs posix-xsi. SCCS (`admin`, `get`, `delta`, `sccs` & the rest), `cflow` & `cxref`
+- waxwing: needs posix-xsi. Where waxos ends & a distro starts: `wick`, which builds & installs [candles](candles/readme.md), programs that aren't part of waxos, & `box`, which each of them runs in.
+  In a box `/` is another dir, & files, processes & the network outside it can't be reached. `./run.sh -l sqlite` has SQLite in it, & `lua` & `luwa`, Lua with a JIT, are candles too.
+  It comes with one, `fetch`, which gets a file over https when its SHA-256 is known. `wick build` gets sources with it
 - self: needs posix. What `build.sh` needs to build the layers inside waxos: this repo's source in `/src/waxos`, & a `waxrun` script that runs the tools it's told to.
   `layers/self/test/run.sh` checks that waxos builds luwa, & all it's built with, to the same bytes in node, in QEMU & on Linux
-- lua: needs base wash, built with posix-c-dev. Lua 5.5 from [its C source](https://github.com/lua/lua). The `lua/` submodule is [a SHA-256 copy](https://github.com/serprex/lua256), as git won't put a SHA-1 submodule in a SHA-256 repo.
-  `layers/lua/test/run.sh` runs Lua's own tests
-- luwa: needs base, built with lua. Lua with a JIT: the runtime in `/lib`, & the shim that runs it as `luwa` & `lua`.
-  `sh boot/k1.sh sh layers/luwa/test/run.sh` checks that luwa builds itself to the same bytes
 
 ## From nothing
 
@@ -68,8 +67,8 @@ Files are gone when the page is reloaded, or when the shell ends.
 With more than one `-l`, the page has a menu to pick a layer, & `?layer=lua` in its URL does too. `.github/workflows/web.yml` tests it & the kernel, & puts it on GitHub Pages.
 
 ```
-./run.sh -w && python3 -m http.server -d out/web/posix/site
-CPU=wasm ./run.sh -- sh /test/run.sh     the tests, on the same kernel in node
+./run.sh -w && python3 -m http.server -d out/web/waxwing/site
+CPU=wasm ./run.sh -l posix -- sh /test/run.sh     the posix tests, on the same kernel in node
 ```
 
 `js/node.js` runs programs in node without the kernel. It's only there to build when a change has broken the kernel, & to check the kernel against.

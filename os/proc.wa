@@ -166,6 +166,31 @@ func tm_stop p:i32 id:i32
 		if prev t i32.load i32.store t heap_drop else t =prev end
 	end
 end
+func box_drop b:i32
+	local up:i32
+	while b do
+		b b ld BX_REFS 1 - st BX_REFS
+		b ld BX_REFS if return end
+		b ld BX_ROOT in_drop
+		b ld BX_DIR in_drop
+		b ld BX_AT in_drop
+		b ld BX_UP =up
+		b heap_drop
+		up =b
+	end
+end
+# whether the box sees process p: it's in it, or in one made there
+func pc_seen:i32 p:i32
+	local b:i32
+	box ! if 1 return end
+	p ld PC_BOX =b
+	while b do
+		b box == if 1 return end
+		b ld BX_UP =b
+	end
+	0
+end
+
 func pc_close fds:i32 n:i32
 	local i:i32 f:i32
 	for i n do
@@ -212,6 +237,8 @@ func pc_end p:i32 status:i32 sig:i32 how:i32
 	p ld PC_ARGS heap_drop
 	p ld PC_ENV heap_drop
 	p ld PC_CWD in_drop
+	p ld PC_BOX box_drop
+	p 0 st PC_BOX
 	p ld PC_STARTS if p ld PC_PROG p ld PC_PROG ld IN_STARTS p ld PC_STARTS - st IN_STARTS end
 	p ld PC_PROG in_drop
 	up
@@ -348,7 +375,7 @@ func pc_command:i32 name:i32 n:i32 cwd:i32
 	cm_n n + PATHMAX >=u if ENOENT fs_fail return end
 	cm_path cm_n + name n memory.copy
 	cm_n n + =cm_n
-	fs_root i32.load cm_path cm_n 1 fs_look =i
+	fs_top cm_path cm_n 1 fs_look =i
 	i if:i32 i ld IN_KIND S_REG == else 0 end if i return end
 	ENOENT fs_fail
 end
@@ -574,9 +601,14 @@ func pc_add p:i32
 	while q i32.load do q i32.load =q end
 	q p i32.store
 end
-# p has up's nice value & limits, or those of the first process
+# p has up's nice value, limits & box, or those of the first process
 func pc_inherit p:i32 up:i32
-	up if p PC_NICE + up PC_NICE + (PC_SZ PC_NICE -) memory.copy return end
+	up
+	if
+		p PC_NICE + up PC_NICE + (PC_SZ PC_NICE -) memory.copy
+		p ld PC_BOX if p ld PC_BOX p ld PC_BOX ld BX_REFS 1 + st BX_REFS end
+		return
+	end
 	p PC_LIMITS + 0xff (NLIMITS 16 *) memory.fill
 	p i64.const FDMAX i64.store offset=(PC_LIMITS LM_FILES 16 * +)
 	p i64.const FDMAX i64.store offset=(PC_LIMITS LM_FILES 16 * + 8 +)

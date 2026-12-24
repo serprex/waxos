@@ -163,12 +163,40 @@ end
 
 # ---- paths
 
+# the box of the process that asks, or 0
+global box:i32
+# its /
+func fs_top:i32
+	box if box ld BX_ROOT return end
+	fs_root i32.load
+end
+# whether the box has dir i, which may have been moved out of it
+func fs_inside:i32 i:i32
+	local up:i32
+	while i do
+		i box ld BX_ROOT == i box ld BX_DIR == | if 1 return end
+		i in_up =up
+		up i == if 0 return end
+		up =i
+	end
+	0
+end
+# what's above dir i, as the box sees it. Nothing is above its /
+func fs_up:i32 i:i32
+	box ! if i in_up return end
+	i box ld BX_ROOT == if i return end
+	i box ld BX_DIR == if box ld BX_AT =i end
+	i in_up =i
+	i fs_inside if i return end
+	ENOENT fs_fail
+end
+
 # Follows a path from dir i. Symlinks on the way are followed, & the last one too with follow or a / after it
 func fs_walk:i32 i:i32 p:i32 n:i32 follow:i32 depth:i32
 	local end_:i32 s:i32 len:i32 e:i32 next:i32
 	n ! if ENOENT fs_fail return end
 	p n + =end_
-	p i32.load8_u '/' == if fs_root i32.load =i end
+	p i32.load8_u '/' == if fs_top =i end
 	i in_load
 	i ld IN_NLINK ! if ENOENT fs_fail return end
 	loop $part
@@ -186,7 +214,7 @@ func fs_walk:i32 i:i32 p:i32 n:i32 follow:i32 depth:i32
 			len 1 == br_if $part
 			len 2 == if:i32 s i32.load8_u offset=1 '.' == else 0 end
 			if
-				i in_up =i
+				i fs_up =i
 				i br_if $part
 				0 return
 			end
@@ -199,6 +227,7 @@ func fs_walk:i32 i:i32 p:i32 n:i32 follow:i32 depth:i32
 			i s len dir_find =e
 			e ! if ENOENT ENAMETOOLONG len NAMEMAX <=u select fs_fail return end
 			e ld DE_IN =next
+			box if next box ld BX_AT == if box ld BX_DIR =next end end
 			next in_load
 		end
 		next ld IN_KIND S_LNK == follow p end_ != | &
@@ -225,7 +254,7 @@ func fs_parent:i32 dir:i32 p:i32 n:i32
 	dir ! if 0 return end
 	n ! if ENOENT fs_fail return end
 	while n if:i32 p n + 1 - i32.load8_u '/' == else 0 end do n 1 - =n end
-	n ! if p =last 0 =last_n fs_root i32.load return end
+	n ! if p =last 0 =last_n fs_top return end
 	n =k
 	while k if:i32 p k + 1 - i32.load8_u '/' != else 0 end do k 1 - =k end
 	p k + =last
@@ -378,7 +407,10 @@ func fs_path:i32 i:i32
 	i in_load
 	i ld IN_NLINK ! if ENOENT fs_fail return end
 	i ld IN_H if i real_path =i i ! if 0 return end end
-	while i fs_root i32.load != do
+	while i fs_top != do
+		box if i box ld BX_DIR == if box ld BX_AT =i end end
+		# it is outside the box
+		i fs_root i32.load == if ENOENT fs_fail return end
 		# one that was removed has no name
 		i ld IN_NLINK ! if ENOENT fs_fail return end
 		i ld IN_PARENT ld IN_BUF =e
@@ -529,11 +561,24 @@ func tar_len:i32 p:i32 n:i32
 	while k n <u if:i32 p k + i32.load8_u else 0 end do k 1 + =k end
 	k
 end
+# whether dir d has anything but dirs in it, at any depth
+func fs_filled:i32 d:i32
+	local e:i32 end_:i32 i:i32
+	d ld IN_H if 1 return end
+	d ld IN_BUF =e
+	e d ld IN_SIZE DE_SZ * + =end_
+	while e end_ <u do
+		e ld DE_IN =i
+		i ld IN_KIND S_DIR != if:i32 1 else i fs_filled end if 1 return end
+		e DE_SZ + =e
+	end
+	0
+end
 # Makes a path's dirs, & the node at its end if it isn't there
 func fs_put:i32 p:i32 n:i32 kind:i32 mode:i32 mtime:i64
 	local k:i32 s:i32 end_:i32 i:i32 d:i32 e:i32
 	p n + =end_
-	fs_root i32.load =d
+	fs_top =d
 	loop $part
 		while p end_ <u if:i32 p i32.load8_u '/' == else 0 end do p 1 + =p end
 		p end_ <u
@@ -622,7 +667,7 @@ func fs_devs
 	while s i32.load8_u do
 		s 16 tar_len =n
 		path_buf 5 + s n memory.copy
-		fs_root i32.load path_buf n 5 + 1 fs_look !
+		fs_top path_buf n 5 + 1 fs_look !
 		if
 			path_buf n 5 + S_CHR 0x1b6 os_now fs_put =i
 			i if i d_devnos k 2 * + i32.load16_u st IN_BUF end

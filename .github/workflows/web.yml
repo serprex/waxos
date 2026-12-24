@@ -10,9 +10,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: get submodules
-        run: git submodule update --init --depth 1
-
       - uses: actions/setup-node@v7
         with:
           node-version: 26
@@ -30,11 +27,23 @@ jobs:
           sh kernel/tests/os.sh wasm
           # with real files. pax is left out, as it makes a device, which takes root
           tests=$(ls layers/posix/test/*.sh | sed 's,.*/,,; s/\.sh$//' | grep -vx 'run\|check\|pax')
-          CPU=wasm ./run.sh -q -r "$(mktemp -d):/tmp" -- sh /test/run.sh $tests
-          CPU=wasm ./run.sh -q -- sh /test/run.sh
+          CPU=wasm ./run.sh -q -l posix -r "$(mktemp -d):/tmp" -- sh /test/run.sh $tests
+          CPU=wasm ./run.sh -q -l posix -- sh /test/run.sh
           CPU=wasm ./run.sh -q -l posix-c-dev -- sh /test/run.sh
           CPU=wasm ./run.sh -q -l posix-upe -- sh /test/run.sh ex getconf-upe man more
           CPU=wasm ./run.sh -q -l posix-xsi-dev -- sh /test/run.sh cal cflow compress cxref echo fuser getconf-xsi ipc link make-sccs nl nm-xsi options-xsi sccs sccs-admin sccs-get sccs-prs unlink what xsi-c
+          CPU=wasm ./run.sh -n -l sqlite
+          CPU=wasm ./run.sh -q -l sqlite -- sh /test/run.sh box inflate sha256 wick
+          [ "$(CPU=wasm ./run.sh -q -l sqlite -- sh -c 'cd /tmp && sqlite3 :memory: "select 6 * 7"')" = 42 ]
+          [ "$(CPU=wasm ./run.sh -q -l sqlite -- sh -c 'cd /tmp && cp /bin/ls a && sqlite3 -A -cf a.zip a && sqlite3 :memory: "select data = readfile(name) from zipfile(\"a.zip\")"')" = 1 ]
+          CPU=wasm ./run.sh -n -l lz4
+          CPU=wasm sh candles/lz4/test/run.sh
+          CPU=wasm ./run.sh -n
+          CPU=wasm sh candles/fetch/test/run.sh
+          CPU=wasm ./run.sh -n -l ii
+          CPU=wasm sh candles/ii/test/run.sh
+          [ "$(CPU=wasm ./run.sh -q -l lua -- sh -c 'cd /tmp && lua -e "print(6 * 7)"')" = 42 ]
+          [ "$(CPU=wasm ./run.sh -q -l luwa -- sh -c 'cd /tmp && echo "print(6 * 7)" >a.lua && luwa a.lua')" = 42 ]
 
       - uses: actions/upload-pages-artifact@v5
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'
@@ -45,9 +54,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-
-      - name: get submodules
-        run: git submodule update --init --depth 1
 
       - name: get QEMU
         run: |
@@ -74,7 +80,7 @@ jobs:
           git diff --exit-code boot/seed/x86/k0.w0 kernel/linux/ops.wa
 
       - name: build
-        run: ./run.sh -n
+        run: ./run.sh -n -l posix
 
       - name: test the kernel
         run: |
@@ -91,15 +97,22 @@ jobs:
       - name: build layers in it, & compare them with those built in node
         run: sh layers/self/test/run.sh
 
+      - name: test lua & luwa
+        run: |
+          CPU=linux ./run.sh -n -l lua
+          sh candles/lua/test/run.sh
+          sh boot/k1.sh sh candles/luwa/test/run.sh
+
       - name: test the layers in it
         run: |
-          ./run.sh -- sh /test/run.sh
+          ./run.sh -l posix -- sh /test/run.sh
           # with real files. pax is left out, as it makes a device, which takes root
           tests=$(ls layers/posix/test/*.sh | sed 's,.*/,,; s/\.sh$//' | grep -vx 'run\|check\|pax')
-          CPU=linux ./run.sh -r "$(mktemp -d):/tmp" -- sh /test/run.sh $tests
+          CPU=linux ./run.sh -l posix -r "$(mktemp -d):/tmp" -- sh /test/run.sh $tests
           ./run.sh -l posix-c-dev -- sh /test/run.sh ar getconf-sw make nm strip
           ./run.sh -l posix-upe -- sh /test/run.sh ex getconf-upe man more
           ./run.sh -l posix-xsi-dev -- sh /test/run.sh cal cflow compress cxref echo fuser getconf-xsi ipc link make-sccs nl nm-xsi options-xsi sccs sccs-admin sccs-get sccs-prs unlink what xsi-c
+          ./run.sh -l sqlite -- sh /test/run.sh box inflate sha256 wick
 
   pages:
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'

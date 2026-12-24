@@ -1,6 +1,6 @@
 #!/bin/sh
 # Tests the computer's own files, os/real.wa, with k1 on Linux & real.wa, or in node & js/real.js: what the layers' tests don't reach.
-# Those can use them too, with CPU=linux ./run.sh -r DIR:/tmp -- sh /test/run.sh
+# Those can use them too, with CPU=linux ./run.sh -l posix -r DIR:/tmp -- sh /test/run.sh
 #   sh kernel/tests/real.sh [wasm]      from the top dir. It builds the posix layer. wasm has k1 in node
 set -e
 export LC_ALL=C
@@ -18,9 +18,12 @@ chmod 0 "$d/shut"
 truncate -s 5000000000 "$d/large"
 printf end >>"$d/large"
 cpu=${1:-linux}
-waxos() { CPU=$cpu timeout 60 ./run.sh "$@"; }
-CPU=$cpu ./run.sh -n
+waxos() { CPU=$cpu timeout 60 ./run.sh -l posix "$@"; }
+CPU=$cpu ./run.sh -n -l posix
 cp out/waxos/posix/root/bin/cat "$d/bin/mycat"
+# a tool of the waxwing layer
+sh boot/boot.sh boot/js/host.js out/boot
+WAXBIN=out/boot/bin boot/js/host.js wa layers/waxwing/user/box.wa "$d/bin/box"
 printf '#!/bin/sh\necho script $1\n' >"$d/bin/s"
 
 cat >"$d/run" <<'E'
@@ -92,6 +95,12 @@ touch -t 200102030405.06 in
 ls -l in | awk '{ print $6, $7, $8 }'
 say two
 echo two >/two/t
+say box
+mkdir -p /b/bin b1/b2
+cp /bin/sh /bin/cat /bin/ls /b/bin/
+echo b >b1/f
+cp bin/box /bin/box
+box -d b1 /b sh -c 'pwd; cat f ../in; ls ..; cd b2; pwd; cd ../../..; ls b1 2>&1' 2>&1
 say outside
 echo ask >asked
 while [ ! -e told ]; do sleep 0.05; done
@@ -158,6 +167,13 @@ through
 == times
 Feb 3 2001
 == two
+== box
+T/a b/b1
+b
+cat: ../in: no such file or directory
+b1
+T/a b/b1/b2
+ls: b1: no such file or directory
 == outside
 told
 == end

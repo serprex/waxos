@@ -3,11 +3,11 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
-// The command & its first args for the awk in the posix layer, built from the waxos source in dir with CPU=linux ./run.sh -n.
+// The command & its first args for the awk in the posix layer, built from the waxos source in dir with CPU=linux ./run.sh -n -l posix.
 // It runs in k1, which takes 0.4 s to start
 export const wawk = (dir) => [
   "env",
-  ["CPU=linux", path.join(dir, "run.sh"), "-q", "-r", ".", "--", "awk"],
+  ["CPU=linux", path.join(dir, "run.sh"), "-q", "-l", "posix", "-r", ".", "--", "awk"],
 ];
 
 // Runs cmd, resolves to { t: wall seconds, out: stdout then stderr, stdout, stderr, ok: exited with 0 }

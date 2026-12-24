@@ -9,7 +9,7 @@
 // (not a crash or "isn't supported yet") after printing what the .ok has before the error.
 // bench/suite.patch changes some tests first, see its notes.
 // Each test is its own process, killed after 10 seconds.
-// Build first: ./run.sh -n
+// Build first: ./run.sh -n -l posix
 //   bench/suite.js                 every suite
 //   bench/suite.js gawk t.fun      only these, a suite or a test name
 //   bench/suite.js -v              also show what failures printed & what was wanted

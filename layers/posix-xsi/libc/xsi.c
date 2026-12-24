@@ -88,6 +88,14 @@ int getrusage(int who, struct rusage *u) {
 	*u = (struct rusage){ { t[0] / 1000000000, t[0] % 1000000000 / 1000 }, { t[1] / 1000000000, t[1] % 1000000000 / 1000 } };
 	return 0;
 }
+int utimes(const char *p, const struct timeval t[2]) {
+	struct timespec n[2];
+	for (int i = 0; t && i < 2; i++) {
+		if (t[i].tv_usec < 0 || t[i].tv_usec > 999999) { errno = EINVAL; return -1; }
+		n[i] = (struct timespec){ t[i].tv_sec, t[i].tv_usec * 1000 };
+	}
+	return utimensat(AT_FDCWD, p, t ? n : 0, 0);
+}
 long gethostid(void) { return 0x7761786f; }
 // there's only root
 int getresuid(uid_t *restrict a, uid_t *restrict b, uid_t *restrict c) { *a = *b = *c = 0; return 0; }

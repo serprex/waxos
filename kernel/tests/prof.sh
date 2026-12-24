@@ -6,11 +6,11 @@ export LC_ALL=C
 t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT
 bad() { echo "$*"; exit 1; }
-CPU=linux ./run.sh -n
+CPU=linux ./run.sh -n -l posix
 # with perf the funcs are there too, but not all computers let us use it
 st=0
 # all funcs, as those looked for take little
-TOP=1000 CPU=linux timeout 60 ./run.sh -q -p -- awk 'BEGIN { for (i = 0; i < 300000; i++) s = s % 7 "" i; exit 3 }' >"$t/have" 2>"$t/prof" || st=$?
+TOP=1000 CPU=linux timeout 60 ./run.sh -q -l posix -p -- awk 'BEGIN { for (i = 0; i < 300000; i++) s = s % 7 "" i; exit 3 }' >"$t/have" 2>"$t/prof" || st=$?
 [ $st = 3 ] || bad "profile: it ended with $st"
 grep -q '^ *[1-9][0-9]*  help$' "$t/prof" || { cat "$t/prof"; bad "profile: no counts"; }
 ! grep "outside its module" "$t/prof" || bad "profile: the map is wrong"

@@ -405,6 +405,113 @@ func nice:i32 pid:i32 which:i32 who:i32 how:i32 v:i32
 	pid OP_NICE does if 99 return end
 	res i32.load
 end
+# A box: pid 1 has a child that goes in one, with /bx as its / & /work seen in it
+data b_root "/bx\0"
+data b_work "/work\0"
+data b_file "/work/f\0"
+data b_sub "/work/sub\0"
+data b_out "/out\0"
+data b_up "..\0"
+data b_rel "f\0"
+data b_null "/dev/null\0"
+data b_gone "/bx/dev/null\0/bx/dev/zero\0/bx/dev/full\0/bx/dev/random\0/bx/dev/urandom\0/bx/dev/tty\0/bx/dev\0/bx/work\0/bx\0/out\0/work/f\0/work\0\0"
+func dir_op:i32 pid:i32 op:i32 p:i32
+	3 a p s
+	pid op does
+end
+func enter:i32 pid:i32 root:i32 dir:i32 net:i32
+	root s dir if dir s else 0 a 0 a end net a
+	pid OP_BOX does
+end
+func cd:i32 pid:i32 p:i32
+	p s
+	pid OP_CHDIR does
+end
+# whether pid is in the dir with that path
+func is_in:i32 pid:i32 p:i32
+	buf 0 100 memory.fill
+	buf a 100 a res a
+	pid OP_GETCWD does if 0 return end
+	p p text_n buf res i32.load fs_order !
+end
+func test_box
+	local k:i32 fd:i32 j:i32 p:i32
+	1 OP_MKDIR b_root dir_op drop
+	1 OP_MKDIR b_work dir_op drop
+	1 OP_MKDIR b_sub dir_op drop
+	fork_kid =k
+	k b_work 2 2 0 open =fd
+	530 fd -1 != check
+	531 k p_bin b_work 0 enter ENOTDIR == check
+	532 k b_root p_top 0 enter EINVAL == check
+	533 k b_root b_work 0 enter ! check
+	534 k b_work is_in check
+	# it had the dir open
+	fd a res a
+	539 k OP_FSTAT does EBADF == check
+	535 k p_bin 0 2 0 open -1 == os_r ENOENT == & check
+	536 k b_null 0 2 0 open -1 != check
+	# what's made there is outside too
+	537 k b_rel 1 64 0 open -1 != 1 b_file 0 2 0 open :=j -1 != & check
+	1 j close drop
+	538 k b_file 0 2 0 open -1 != check
+	540 k b_up cd ! k p_top is_in & check
+	541 k b_up cd ! k p_top is_in & check
+	2 a 1 a 0 a res a
+	542 k OP_SOCK does EACCES == check
+	1 a 1 a 0 a res a
+	543 k OP_SOCK does ! check
+	1 a 0 a
+	544 k OP_KILL does ESRCH == check
+	k a 0 a
+	545 1 OP_KILL does ! check
+	546 k OP_GETPPID does ! check
+	1 a res a
+	547 k OP_PGRP does ESRCH == check
+	# those it starts are in it, & see nothing of what it takes away for itself
+	res 32 + a
+	548 k OP_FORK does ! check
+	res i32.load offset=32 =j
+	549 j p_bin 0 2 0 open -1 == check
+	550 j b_work 0 1 enter ! j p_top is_in & check
+	551 j b_file 0 2 0 open -1 == k b_file 0 2 0 open -1 != & check
+	2 a 1 a 0 a res a
+	552 j OP_SOCK does EACCES == check
+	k a 0 a
+	553 j OP_KILL does ESRCH == check
+	j a 0 a
+	554 k OP_KILL does ! check
+	j 0 os_exit drop
+	# a dir that's moved out doesn't lead out
+	555 k b_sub cd ! check
+	3 a b_sub s 3 a b_out s
+	556 1 OP_RENAME does ! check
+	557 k b_up cd ENOENT == check
+	k 0 os_exit drop
+	-1 a 0 a res a
+	558 1 OP_WAIT does ! check
+	# the one in it made /dev in /work
+	b_gone =p
+	0 =fd
+	for fd 7 do
+		buf b_work 5 memory.copy
+		buf 5 + p 3 + p text_n 2 - memory.copy
+		3 a buf s
+		1 OP_UNLINK OP_RMDIR fd 6 <s select does drop
+		p p text_n 1 + + =p
+	end
+	b_gone =p
+	while p i32.load8_u do
+		3 a p s
+		1 OP_UNLINK does if 1 OP_RMDIR p dir_op drop end
+		p p text_n 1 + + =p
+	end
+	3 a b_root s
+	559 1 OP_RMDIR does ENOENT == check
+	3 a b_work s
+	560 1 OP_RMDIR does ENOENT == check
+	events
+end
 func test_nice
 	local kid:i32
 	520 1 0 0 0 0 nice ! check
@@ -1259,6 +1366,7 @@ func all
 	test_locks
 	test_fork
 	test_group
+	test_box
 	test_pair
 	test_unix
 	test_tcp

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Times awk programs in wawk & in a reference awk (gawk unless --ref says otherwise).
-// Build first: CPU=linux ./run.sh -n
+// Build first: CPU=linux ./run.sh -n -l posix
 // The programs are bench/*.awk, & from out/awk (bench/setup.js):
 // goawk/tt.* run on goawk/foo.td, countwords/simple & countwords/optimized run on the King James bible.
 // Each run is a fresh process, the best of -n runs is shown (default 3).

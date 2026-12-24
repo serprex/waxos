@@ -1,6 +1,7 @@
 #!/bin/sh
-# Builds layers: each one's root dir, with all the files it has in waxos, in out/waxos/LAYER/root
-#   ./build.sh LAYER ..
+# Builds layers: each one's root dir, with all the files it has in waxos, in out/waxos/LAYER/root. LAYER can be a candle too: a package, see
+# candles/readme.md. Its root is waxwing with it installed
+#   ./build.sh [LAYER ..]    waxwing if none is given
 # On Linux that's done in waxos itself, by boot/k1.sh, with nothing built before. There wa, the assembler, & wawk, which is the awk used here, are
 # built from nothing by boot/.
 #   BUILD=node ./build.sh ..    with waxos in node, through boot/js/node.sh. That still works when a change to kernel/ or jit/ breaks k1
@@ -10,6 +11,7 @@
 #   needs='a b'    layers that go in the root first; a later layer can replace their files
 #   tools='a b'    layers it's built with. They're built first, in roots of their own, & don't go in this one
 #   wa='src dest'  .wa files to build, one a line: the source from the top dir, & where it goes in the root
+#   candles='a b'  candles that go in every root this layer is in.
 #   init='cmd'     what waxos runs when it's given no command, kept in /etc/waxos/init. Without one it's that of the last layer before it that has one
 #   build() { }    makes any other files. Runs last, from the top dir, with these set, all full paths:
 #                  $root the root being made, $out the dir it's in, $roots/LAYER/root another layer's, $host waxrun, which runs a tool
@@ -19,18 +21,17 @@
 #   the source   at /src/LAYER, so waxos can rebuild the tools
 set -e
 cd "$(dirname "$0")"
-[ $# -gt 0 ] || { echo "usage: build.sh LAYER .." >&2; exit 2; }
+[ $# -gt 0 ] || set -- waxwing
 roots=$PWD/out/waxos
 # only waxos has this dir. There, the self layer's waxrun runs the tools
-if [ -d /etc/waxos ]; then host=/bin/waxrun boot=/tmp/boot
-elif [ "$BUILD" = node ]; then exec sh boot/js/node.sh sh build.sh "$@"
-else exec sh boot/k1.sh sh build.sh "$@"; fi
+if [ -d /etc/waxos ]; then host=/bin/waxrun boot=/tmp/boot; else host=; fi
 
-# reads a layer's layer.sh. Use it in a subshell, so one layer's settings don't reach another
+# reads a layer's layer.sh, or a candle's candle.sh. Use it in a subshell, so one's settings don't reach another
+is_candle() { [ -f "candles/$1/candle.sh" ]; }
 load() {
-	needs= tools= wa= init=
+	needs= tools= wa= init= candles= version= source= wants=
 	build() { :; }
-	. "layers/$1/layer.sh"
+	if is_candle "$1"; then . "candles/$1/candle.sh"; else . "layers/$1/layer.sh"; fi
 }
 # prints one setting of a layer: get LAYER NAME
 get() { (load "$1"; eval "printf '%s\n' \"\$$2\""); }
@@ -38,9 +39,11 @@ get() { (load "$1"; eval "printf '%s\n' \"\$$2\""); }
 # sets order to the layers that go in a root, each after those it needs
 add() {
 	case " $order " in *" $1 "*) return ;; esac
-	[ -f "layers/$1/layer.sh" ] || { echo "build.sh: no layer $1" >&2; exit 1; }
+	[ -f "layers/$1/layer.sh" ] || is_candle "$1" || { echo "build.sh: no layer or candle $1" >&2; exit 1; }
+	if is_candle "$1"; then add waxwing; fi
 	for n in $(get "$1" needs); do add "$n"; done
 	order="$order $1"
+	for n in $(get "$1" candles); do add "$n"; done
 }
 # sets todo to the roots to build, each after those it's built with. $2 has the layers that led here
 todo=
@@ -50,14 +53,54 @@ plan() {
 	order=
 	add "$1"
 	for l in $order; do
+		# wick builds those of candles
+		if is_candle "$l"; then continue; fi
 		for n in $(get "$l" tools); do plan "$n" "$2 $1"; done
 	done
 	todo="$todo $1"
 }
 for layer in "$@"; do plan "$layer" ""; done
 
+# waxos can't reach the network from everywhere, so what candles are built from is got here first. wick checks it
+got=
+fetch() {
+	case " $got " in *" $1 "*) return ;; esac
+	got="$got $1"
+	is_candle "$1" || return 0
+	get "$1" source | while read -r url sum; do
+		[ -n "$url" ] && [ ! -f "out/src/$sum" ] || continue
+		mkdir -p out/src
+		echo "build.sh: getting $url" >&2
+		curl -fsSL -o "out/src/$sum.new" "$url"
+		mv "out/src/$sum.new" "out/src/$sum"
+	done
+	for x in $(get "$1" needs) $(get "$1" tools); do fetch "$x"; done
+}
+if [ -z "$host" ]; then
+	order=
+	for layer in $todo; do add "$layer"; done
+	for l in $order; do fetch "$l"; done
+	if [ "$BUILD" = node ]; then exec sh boot/js/node.sh sh build.sh "$@"; fi
+	exec sh boot/k1.sh sh build.sh "$@"
+fi
+
 sh boot/boot.sh "$host" "$boot"
 PATH=$boot/path:$PATH
+# find & the like only look there
+for t in box inflate sha256; do
+	wa layers/waxwing/user/$t.wa "/bin/$t"
+	chmod +x "/bin/$t"
+done
+
+# lists the files layer $l added to the root, for wick: what it needs, then a path a line. The source & tests aren't for running
+list_of() {
+	(cd "$root" && find . -type f ! -path './src/*' ! -path './test/*' ! -path './etc/waxos/*' | sed 's,^\./,,' | LC_ALL=C sort) >"$out/has"
+	{
+		echo "needs $(get "$l" needs)"
+		LC_ALL=C comm -13 "$out/had" "$out/has"
+	} >"$root/etc/waxos/layers/$l"
+	mv "$out/has" "$out/had"
+}
 
 # Builds the .wa files in a list of "src dest" lines, 8 at a time
 assemble() { xargs -n 2 -P 8 wa <"$1"; }
@@ -77,6 +120,7 @@ mkdir -p "$tmp"
 order=
 for layer in $todo; do add "$layer"; done
 for l in $order; do
+	if is_candle "$l"; then continue; fi
 	for f in layers/$l/user/*.wa; do
 		[ -f "$f" ] || continue
 		n=${f##*/}
@@ -94,11 +138,13 @@ for layer in $todo; do
 	out=$roots/$layer
 	root=$out/root
 	rm -rf "$root"
-	mkdir -p "$root/tmp" "$root/bin" "$root/lib" "$root/src" "$root/etc/waxos"
+	mkdir -p "$root/tmp" "$root/bin" "$root/lib" "$root/src" "$root/etc/waxos/layers"
+	: >"$out/had"
 	order=
 	add "$layer"
 
 	for l in $order; do
+		if is_candle "$l"; then continue; fi
 		d=layers/$l
 		if [ -d $d/root ]; then
 			(cd $d/root && find . -type f) | while read -r f; do put "$d/root/$f" "${f#./}"; done
@@ -118,7 +164,16 @@ for layer in $todo; do
 		(load "$l"; build)
 		init=$(get "$l" init)
 		[ -z "$init" ] || echo "$init" >"$root/etc/waxos/init"
+		list_of
 	done
-	chmod +x "$root"/bin/*
+	find "$root/bin" -type f -exec chmod +x {} +
+	set --
+	for l in $order; do
+		if is_candle "$l"; then set -- "$@" "$l"; fi
+	done
+	if [ $# -gt 0 ]; then
+		tars=$(sh layers/waxwing/user/wick -r "$root" build -c candles -s out/src -o out/candles "$@")
+		sh layers/waxwing/user/wick -r "$root" add $tars
+	fi
 done
 rm -r "$tmp"

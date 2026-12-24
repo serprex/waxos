@@ -1,0 +1,127 @@
+# sha256 [file ..]: the SHA-256 of each file in hex, & its name. - is stdin. With no file it's stdin's, without a name
+include "../../posix/lib/io.wa"
+
+data spec "\0"
+# from the cube roots of the first 64 primes
+data K
+	"\x98\x2f\x8a\x42\x91\x44\x37\x71\xcf\xfb\xc0\xb5\xa5\xdb\xb5\xe9"
+	"\x5b\xc2\x56\x39\xf1\x11\xf1\x59\xa4\x82\x3f\x92\xd5\x5e\x1c\xab"
+	"\x98\xaa\x07\xd8\x01\x5b\x83\x12\xbe\x85\x31\x24\xc3\x7d\x0c\x55"
+	"\x74\x5d\xbe\x72\xfe\xb1\xde\x80\xa7\x06\xdc\x9b\x74\xf1\x9b\xc1"
+	"\xc1\x69\x9b\xe4\x86\x47\xbe\xef\xc6\x9d\xc1\x0f\xcc\xa1\x0c\x24"
+	"\x6f\x2c\xe9\x2d\xaa\x84\x74\x4a\xdc\xa9\xb0\x5c\xda\x88\xf9\x76"
+	"\x52\x51\x3e\x98\x6d\xc6\x31\xa8\xc8\x27\x03\xb0\xc7\x7f\x59\xbf"
+	"\xf3\x0b\xe0\xc6\x47\x91\xa7\xd5\x51\x63\xca\x06\x67\x29\x29\x14"
+	"\x85\x0a\xb7\x27\x38\x21\x1b\x2e\xfc\x6d\x2c\x4d\x13\x0d\x38\x53"
+	"\x54\x73\x0a\x65\xbb\x0a\x6a\x76\x2e\xc9\xc2\x81\x85\x2c\x72\x92"
+	"\xa1\xe8\xbf\xa2\x4b\x66\x1a\xa8\x70\x8b\x4b\xc2\xa3\x51\x6c\xc7"
+	"\x19\xe8\x92\xd1\x24\x06\x99\xd6\x85\x35\x0e\xf4\x70\xa0\x6a\x10"
+	"\x16\xc1\xa4\x19\x08\x6c\x37\x1e\x4c\x77\x48\x27\xb5\xbc\xb0\x34"
+	"\xb3\x0c\x1c\x39\x4a\xaa\xd8\x4e\x4f\xca\x9c\x5b\xf3\x6f\x2e\x68"
+	"\xee\x82\x8f\x74\x6f\x63\xa5\x78\x14\x78\xc8\x84\x08\x02\xc7\x8c"
+	"\xfa\xff\xbe\x90\xeb\x6c\x50\xa4\xf7\xa3\xf9\xbe\xf2\x78\x71\xc6"
+
+# from the square roots of the first 8
+data H0 "\x67\xe6\x09\x6a\x85\xae\x67\xbb\x72\xf3\x6e\x3c\x3a\xf5\x4f\xa5\x7f\x52\x0e\x51\x8c\x68\x05\x9b\xab\xd9\x83\x1f\x19\xcd\xe0\x5b"
+reserve H 32
+reserve W 256
+
+# x with its bytes the other way round
+func swap:i32 x:i32
+	x 8 i32.rotl 0x00ff00ff &
+	x 8 i32.rotr 0xff00ff00 & |
+end
+func word:i32 i:i32
+	i 63 & 2 << i32.load offset=(W)
+end
+
+func mix p:i32
+	local a:i32 b:i32 c:i32 d:i32 e:i32 f:i32 g:i32 h:i32 i:i32 t:i32 u:i32 x:i32
+	for i 16 do
+		i 2 << p i 2 << + i32.load swap i32.store offset=(W)
+	end
+	while i 64 <s do
+		i 15 - word =x
+		x 7 i32.rotr x 18 i32.rotr ^ x 3 >>u ^ =t
+		i 2 - word =x
+		x 17 i32.rotr x 19 i32.rotr ^ x 10 >>u ^ =u
+		i 2 << i 16 - word t + i 7 - word + u + i32.store offset=(W)
+		inc i
+	end
+	H i32.load =a
+	H i32.load offset=4 =b
+	H i32.load offset=8 =c
+	H i32.load offset=12 =d
+	H i32.load offset=16 =e
+	H i32.load offset=20 =f
+	H i32.load offset=24 =g
+	H i32.load offset=28 =h
+	0 =i
+	for i 64 do
+		e 6 i32.rotr e 11 i32.rotr ^ e 25 i32.rotr ^
+		e f & e -1 ^ g & ^ +
+		h + i word + i 2 << i32.load offset=(K) + =t
+		a 2 i32.rotr a 13 i32.rotr ^ a 22 i32.rotr ^
+		a b & a c & ^ b c & ^ + =u
+		g =h
+		f =g
+		e =f
+		d t + =e
+		c =d
+		b =c
+		a =b
+		t u + =a
+	end
+	H H i32.load a + i32.store
+	H H i32.load offset=4 b + i32.store offset=4
+	H H i32.load offset=8 c + i32.store offset=8
+	H H i32.load offset=12 d + i32.store offset=12
+	H H i32.load offset=16 e + i32.store offset=16
+	H H i32.load offset=20 f + i32.store offset=20
+	H H i32.load offset=24 g + i32.store offset=24
+	H H i32.load offset=28 h + i32.store offset=28
+end
+
+func sum fd:i32 name:i32 shown:i32
+	local all:i64 have:i32 p:i32 e:i32 i:i32
+	H H0 32 memory.copy
+	loop $l
+		0 BUF have + i32.store
+		4 BUFLEN have - i32.store
+		fd 0 1 8 fd_read :=e
+		if name e fail return end
+		have 8 i32.load + =have
+		all 8 i32.load i64.extend_i32_u i64.add =all
+		BUF =p
+		while BUF have + p - 64 >=u do p mix p 64 + =p end
+		BUF have + p - =have
+		BUF p have memory.copy
+		8 i32.load br_if $l
+	end
+	# the end: a bit, zeros, & how many bits there were
+	BUF have + 0 128 memory.fill
+	BUF have + 0x80 i32.store8
+	have 56 <u if:i32 56 else 120 end =e
+	all i64.const 3 i64.shl =all
+	BUF e + all i64.const 32 i64.shr_u i32.wrap_i64 swap i32.store
+	BUF e + all i32.wrap_i64 swap i32.store offset=4
+	BUF mix
+	e 56 >u if (BUF 64 +) mix end
+	for i 8 do H i 2 << + i32.load i64.extend_i32_u 16 8 '0' outu end
+	shown if ' ' putc ' ' putc name outs end
+	10 putc
+end
+
+func main
+	local fd:i32
+	init
+	while spec getopt -1 != do end
+	optind argc >=s if 0 m_dash 0 sum done end
+	while optind argc <s do
+		optind arg openin :=fd
+		-1 != if fd optind arg 1 sum fd closein end
+		inc optind
+	end
+	done
+end
+export main "_start"

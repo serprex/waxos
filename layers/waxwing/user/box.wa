@@ -1,0 +1,38 @@
+# box [-n] [-d dir] root utility [arg ..]: runs utility where root is /, & nothing outside it can be reached: no files, & no processes.
+#   -d dir   dir, & all below it, is there too, at its own path, & is the current dir. It can't be /, or hide files that root has, as /bin does
+#   -n       it has the network. Without it there are only AF_UNIX sockets
+# utility is looked for in root's /bin. It keeps the fds it's given, & the terminal.
+# Status: the utility's, 126 can't make the box or run it, 127 not found
+include "../../posix/lib/io.wa"
+
+import func exec:i32 "waxos" "exec" argv:i32 len:i32 env:i32 envlen:i32 fds:i32 n:i32
+import func box:i32 "waxos" "box" root:i32 rootlen:i32 dir:i32 dirlen:i32 net:i32
+
+data spec "nd:\0"
+data m_use "usage: box [-n] [-d dir] root utility [arg ..]\0"
+data notfound ": not found\0"
+data m_all "it would be given all there is. cd to another dir than /\0"
+data m_hide "the current dir would hide the program's own files. cd to another\0"
+
+func main
+	local c:i32 net:i32 dir:i32 root:i32 last:i32 e:i32
+	init
+	while spec getopt :=c -1 != do
+		c 'n' == if 1 =net else optarg =dir end
+	end
+	argc optind - 2 <s if m_use 0 126 die end
+	optind arg =root
+	inc optind
+	root root strlen dir dir if:i32 dir strlen else 0 end net box :=e
+	if
+		e 28 == if m_all 0 126 die end
+		e 55 == if m_hide 0 126 die end
+		dir if:i32 dir else root end e fail
+		126 proc_exit
+	end
+	argc 1 - arg =last
+	optind arg last last strlen + 1 + optind arg - 0 -1 0 0 exec =e
+	e 44 == if optind arg warn 2 notfound puts 2 newline 127 proc_exit end
+	optind arg e fail 126 proc_exit
+end
+export main "_start"

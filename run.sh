@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds waxos & boots it in QEMU, with the serial console on this terminal.
-#   ./run.sh                       the posix layer, & its sh
-#   ./run.sh -l LAYER              pick a layer. build.sh builds them, & says what's in one
+#   ./run.sh                       Waxwing, the distro, & its sh
+#   ./run.sh -l LAYER              pick a layer, or a candle. build.sh builds them, & says what's in one
 #   ./run.sh -- wawk 'BEGIN { print 1 }'   run one command & power off, exiting with its status, or 127 if that's more
 #   CPU=linux ./run.sh -r DIR      with this computer's own DIR in it, at its own path, where commands start. What they change there
 #                                  changes for real. -r DIR:AT has it at AT instead, as long as there's nothing there yet, & commands start
@@ -59,7 +59,7 @@ while getopts l:npqr:w o; do
 	esac
 done
 shift $((OPTIND - 1))
-layers=${layers:-posix}
+layers=${layers:-waxwing}
 [ -z "$web" ] || exec sh js/build.sh $layers
 layer=${layers# }
 case $layer in *" "*) echo "run.sh: only -w takes more than one layer" >&2; exit 2 ;; esac

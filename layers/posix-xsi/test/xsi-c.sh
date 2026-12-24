@@ -256,6 +256,11 @@ static void procs(void) {
 	T(!lockf(lk, F_LOCK, 0) && !lockf(lk, F_TLOCK, 5) && !lockf(lk, F_TEST, 0) && !lockf(lk, F_ULOCK, 0) && lockf(lk, 9, 0) == -1 && errno == EINVAL);
 	T(!mknodat(dd, "nod", S_IFIFO | 0600, 0) && !unlink("nod") && !unlink("lk") && !close(lk) && !close(dd));
 	T(killpg(99999, 0) == -1 && errno == ESRCH);
+	struct timeval tv[2] = {{ 5, 6 }, { 7, 8 }};
+	struct stat us;
+	T(!close(creat("ut", 0600)) && !utimes("ut", tv) && !stat("ut", &us) && us.st_atim.tv_sec == 5 && us.st_atim.tv_nsec == 6000 && us.st_mtim.tv_sec == 7 && us.st_mtim.tv_nsec == 8000);
+	tv[1].tv_usec = 1000000;
+	T(utimes("ut", tv) == -1 && errno == EINVAL && !utimes("ut", 0) && !stat("ut", &us) && us.st_mtim.tv_sec > 7 && !unlink("ut") && utimes("ut", 0) == -1 && errno == ENOENT);
 	struct rusage r;
 	T(!getrusage(RUSAGE_SELF, &r) && r.ru_utime.tv_sec * 1000000 + r.ru_utime.tv_usec > 0 && !getrusage(RUSAGE_CHILDREN, &r) && getrusage(9, &r) == -1 && errno == EINVAL);
 	T(gethostid() == gethostid());

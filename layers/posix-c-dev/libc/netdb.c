@@ -532,7 +532,8 @@ static int resolve(Found *f, const char *name, int four, int six) {
 	size_t n = strlen(name);
 	int e = conf(&c), dots = 0;
 	char s[NAME];
-	if (!e && (!c.n || !n || n >= NAME)) e = EAI_NONAME;
+	if (!e && (!n || n >= NAME)) e = EAI_NONAME;
+	if (!e && !c.n) e = EAI_AGAIN;
 	if (!e) {
 		for (const char *p = name; *p; p++) dots += *p == '.';
 		int as_is = name[n - 1] == '.';

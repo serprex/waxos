@@ -120,6 +120,9 @@ int main(int argc, char **argv) {
 	T(open("at.d/p", O_WRONLY | O_NONBLOCK) == -1 && errno == ENXIO);
 	int r = open("at.d/p", O_RDONLY | O_NONBLOCK);
 	T(r >= 0 && read(r, b, 9) == 0 && fcntl(r, F_GETFL) == (O_RDONLY | O_NONBLOCK));
+	// but poll waits for the first writer
+	struct pollfd pf = { r, POLLIN };
+	T(!poll(&pf, 1, 0));
 	int w = open("at.d/p", O_WRONLY | O_NONBLOCK);
 	T(w >= 0 && read(r, b, 9) == -1 && errno == EAGAIN && write(w, "abc", 3) == 3 && read(r, b, 9) == 3);
 	static char big[200000];
@@ -131,6 +134,9 @@ int main(int argc, char **argv) {
 	T(!fcntl(r, F_SETFL, 0) && fcntl(r, F_GETFL) == O_RDONLY && write(w, "x", 1) == 1 && read(r, b, 9) == 1);
 	close(w);
 	T(read(r, b, 9) == 0);
+	T(poll(&pf, 1, 0) == 1 && pf.revents & POLLHUP);
+	int r2 = open("at.d/p", O_RDONLY | O_NONBLOCK);
+	T(!poll(&(struct pollfd){ r2, POLLIN }, 1, 0) && !close(r2));
 
 	// O_NONBLOCK is the open file's, so a program we start has it too
 	T(!(fcntl(p[0], F_GETFL) & O_NONBLOCK) && !fcntl(p[0], F_SETFL, O_NONBLOCK) && fcntl(p[0], F_GETFL) & O_NONBLOCK && !(fcntl(p[1], F_GETFL) & O_NONBLOCK));
