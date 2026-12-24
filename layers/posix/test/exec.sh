@@ -21,3 +21,13 @@ bad 127 '' env nosuchcmd
 ok 0 'end\n' sh -c 'echo "[ \$1 = 0 ] && { echo end; exit; }; exec sh exn \$((\$1 - 1))" >exn; sh exn 100'
 # commands started before it can be waited for after
 ok 0 '' sh -c 'sh -c "exit 7" & exec "$0" kid' /test/wasitest
+# a file that's neither a program nor has a #! is run by sh, whoever starts it
+ok 0 'x a\nx b\nx c\nx d\n' sh -c 'echo "echo x \$1" >exn2; chmod +x exn2; ./exn2 a; env ./exn2 b; echo c | xargs ./exn2; exec ./exn2 d'
+ok 0 '' sh -c ': >exe0; chmod +x exe0; ./exe0'
+# one started by its name is told that, not where it was found. A script gets its path
+ok 0 'sh\n/bin/sh\n' sh -c "sh -c 'echo \$0'; /bin/sh -c 'echo \$0'"
+ok 0 'sh\n' sh -c "exec sh -c 'echo \$0'"
+ok 0 './exs2\n' sh -c 'printf "#!/bin/sh\necho \$0\n" >exs2; chmod +x exs2; ./exs2'
+bad 126 '' sh -c 'echo "echo no" >exm; chmod -x exm; ./exm'
+bad 126 '' sh -c 'echo "echo no" >exm; env ./exm'
+ok 0 './exn3\n' sh -c 'echo "echo \$0" >exn3; chmod +x exn3; ./exn3'

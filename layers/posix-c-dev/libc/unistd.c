@@ -8,7 +8,6 @@
 #include <string.h>
 #include <signal.h>
 #include <spawn.h>
-#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <sys/times.h>
@@ -129,6 +128,30 @@ static int from(int dir, const char *p) {
 }
 #define FROM(h, dir, p) int h = from(dir, p); if (h < 0) return -1
 #define NONE(p) if (!*(p)) { errno = ENOENT; return -1; }
+// /dev/fd has the host's numbers. When p is one of our fds there, or a name for 0, 1, or 2, this gives the host's path to it, in b
+static const char *hostfd(const char *p, char *b) {
+	int n = 0, i = 8, k;
+	if (strncmp(p, "/dev/", 5)) return p;
+	if (!strcmp(p + 5, "stdin")) n = 0;
+	else if (!strcmp(p + 5, "stdout")) n = 1;
+	else if (!strcmp(p + 5, "stderr")) n = 2;
+	else {
+		if (strncmp(p + 5, "fd/", 3) || !p[8] || (p[8] == '0' && p[9])) return p;
+		for (; p[i]; i++) {
+			if (p[i] < '0' || p[i] > '9' || n >= MAXFD) return p;
+			n = n * 10 + p[i] - '0';
+		}
+	}
+	n = __fd(n);
+	strcpy(b, "/dev/fd/");
+	// one that's closed leads nowhere
+	if (n < 0) return strcpy(b + 8, "x"), b;
+	for (i = 8, k = n; k > 9; k /= 10) i++;
+	b[i + 1] = 0;
+	for (; i > 7; n /= 10) b[i--] = '0' + n % 10;
+	return b;
+}
+#define HOSTFD(p) char __b[16]; p = hostfd(p, __b)
 // Has the host make files with mode m. Gives the umask to put back
 static int only(mode_t m) {
 	int um = __wax_umask(0777);
@@ -141,6 +164,7 @@ static int openfrom(int dir, const char *p, int fl, mode_t m) {
 	FROM(at, dir, p);
 	char b[24];
 	if (fl & O_NOFOLLOW && !__wasi_path_readlink(at, PATH(p), b, 1, &e)) { errno = ELOOP; return -1; }
+	HOSTFD(p);
 	// the host only gives the bits a file has with no x
 	long long st[8];
 	int x = fl & O_CREAT && m & 07111 && __wasi_path_filestat_get(at, 1, PATH(p), st), less = fl & O_CREAT && (m & 0666) != 0666;
@@ -164,21 +188,11 @@ int open(const char *p, int fl, ...) { MODE(fl); return openfrom(AT_FDCWD, p, fl
 int openat(int dir, const char *p, int fl, ...) { MODE(fl); return openfrom(dir, p, fl, m); }
 int creat(const char *p, mode_t m) { return open(p, O_WRONLY | O_CREAT | O_TRUNC, m); }
 
-void __piped(int h) {
-	int v[2];
-	// datagrams have none
-	if (!__wax_sockget(h, SOL_SOCKET << 16 | SO_TYPE, v) && v[0] == SOCK_DGRAM) return;
-	__wax_kill(__wax_getpid(), SIGPIPE);
-	// if it is caught, its handler runs now
-	if (__came) __came(0, 0);
-}
 int __rw(int fd, const Iovec *v, int n, int *got, int out) {
 	int h = __fd(fd), e;
 	if (h < 0 || mode[fd] == O_SEARCH) return EBADF;
-	if (out) {
-		WAIT(e, 1, __wasi_fd_write(h, v, n, got));
-		if (e == EPIPE) __piped(h);
-	} else WAIT(e, 1, __wasi_fd_read(h, v, n, got));
+	if (out) WAIT(e, 1, __wasi_fd_write(h, v, n, got));
+	else WAIT(e, 1, __wasi_fd_read(h, v, n, got));
 	return e;
 }
 ssize_t read(int fd, void *b, size_t n) {
@@ -267,7 +281,7 @@ static int putstat(int e, const struct wstat *w, struct stat *s) {
 	};
 	return 0;
 }
-int stat(const char *restrict p, struct stat *restrict s) { NONE(p); struct wstat w; return putstat(__wax_stat(PATH(p), 1, &w), &w, s); }
+int stat(const char *restrict p, struct stat *restrict s) { HOSTFD(p); NONE(p); struct wstat w; return putstat(__wax_stat(PATH(p), 1, &w), &w, s); }
 int lstat(const char *restrict p, struct stat *restrict s) { NONE(p); struct wstat w; return putstat(__wax_stat(PATH(p), 0, &w), &w, s); }
 int fstat(int fd, struct stat *s) { FD(h, fd); struct wstat w; return putstat(__wax_fstat(h, &w), &w, s); }
 int access(const char *p, int m) {
@@ -277,10 +291,10 @@ int access(const char *p, int m) {
 	if (m & X_OK && S_ISREG(s.st_mode) && !(s.st_mode & 0111)) { errno = EACCES; return -1; }
 	return 0;
 }
-int chmod(const char *p, mode_t m) { return __ret(__wax_chmod(PATH(p), m)); }
+int chmod(const char *p, mode_t m) { HOSTFD(p); return __ret(__wax_chmod(PATH(p), m)); }
 int fchmod(int fd, mode_t m) { FD(h, fd); return __ret(__wax_fdchmod(h, m)); }
 int fchown(int fd, uid_t u, gid_t g) { FD(h, fd); return __ret(__wax_fdchown(h, u, g)); }
-int chown(const char *p, uid_t u, gid_t g) { return __ret(__wax_chown(PATH(p), u, g, 1)); }
+int chown(const char *p, uid_t u, gid_t g) { HOSTFD(p); return __ret(__wax_chown(PATH(p), u, g, 1)); }
 int lchown(const char *p, uid_t u, gid_t g) { return __ret(__wax_chown(PATH(p), u, g, 0)); }
 mode_t umask(mode_t m) { return __wax_umask(m); }
 int mkfifo(const char *p, mode_t m) { return __ret(__wax_mkfifo(PATH(p), m)); }
@@ -337,9 +351,11 @@ static int times1(const struct timespec *t, long long *n) {
 }
 int utimensat(int dir, const char *p, const struct timespec *t, int fl) {
 	if (fl & ~AT_SYMLINK_NOFOLLOW) { errno = EINVAL; return -1; }
+	char d[16];
 	FROM(h, dir, p);
 	long long n[2] = {0};
 	int f = times1(t, n);
+	if (!fl) p = hostfd(p, d);
 	return __ret(__wasi_path_filestat_set_times(h, !fl, PATH(p), n[0], n[1], f));
 }
 int futimens(int fd, const struct timespec *t) {
@@ -466,6 +482,13 @@ static int start(const posix_spawnattr_t *at, const char *argv, int al, const ch
 	for (int s = 1; s < 32; s++) if (ignored >> s & 1) __wax_signal(s, 1);
 	return e;
 }
+// Whether the host would have sh run the file, as it's neither a program nor a script with #!
+static int forsh(const char *p) {
+	char b[4];
+	int fd = open(p, O_RDONLY | O_NONBLOCK), n = fd < 0 ? -1 : read(fd, b, 4);
+	if (fd >= 0) close(fd);
+	return n >= 0 && !(n >= 2 && !memcmp(b, "#!", 2)) && !(n == 4 && !memcmp(b, "\0asm", 4));
+}
 // Runs path, or with find a name the shell would find. Gives an errno. With pid NULL it takes our place
 static int run(pid_t *pid, const char *path, int find, const posix_spawn_file_actions_t *a, const posix_spawnattr_t *at, char *const *argv, char *const *env) {
 	if (!begun) begin();
@@ -502,6 +525,8 @@ static int run(pid_t *pid, const char *path, int find, const posix_spawn_file_ac
 		}
 	}
 	if (!err) err = locate(path, find, &full);
+	// only the p functions go on with sh
+	if (!err && !find && forsh(full)) err = ENOEXEC;
 	int *list = malloc(MAXFD * 2 * sizeof *list), n = 0;
 	if (!list && !err) err = ENOMEM;
 	for (int i = 0; i < MAXFD && !err; i++) {
@@ -523,6 +548,7 @@ static int run(pid_t *pid, const char *path, int find, const posix_spawn_file_ac
 		else {
 			memcpy(full1, full, fl);
 			memcpy(full1 + fl, as + skip, al - skip);
+			__wax_arg0(as, skip - 1);
 			if (pid) err = start(at, full1, fl + al - skip, es, el, list, n, pid);
 			else {
 				if (__came) __came(0, -1);

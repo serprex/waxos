@@ -68,7 +68,7 @@ data os_names "wfd_read ir>1\0" "wfd_write iw>1\0" "wfd_pread irI>1\0" "wfd_pwri
 	"xgetpid \0" "xfork >1\0" "xsock iii>1\0" "xsockpair iii>2\0" "xbind is\0" "xconnect is\0" "xlisten ii\0" "xaccept ii>2>32\0"
 	"xsend iwie>1\0" "xrecv iri>32>3\0" "xshutdown ii\0" "xsockname ii>1>32\0" "xsockget ii>2\0" "xsockset iiii\0"
 	"xnameservers b>1\0" "xnice iiii>1\0" "xlimit ii=4\0" "xbox ssi\0"
-	"xscreen iii>1\0" "xscreen_put iwiiiii\0" "xscreen_info i>8\0" "xscreen_mouse ii\0" "xsound iiii>1\0" "xsound_info i>8\0" "\0"
+	"xscreen iii>1\0" "xscreen_put iwiiiii\0" "xscreen_info i>8\0" "xscreen_mouse ii\0" "xsound iiii>1\0" "xsound_info i>8\0" "xarg0 s\0" "\0"
 
 # whose call it is, where its args are, 8 bytes each, & what became of it
 global os_me:i32
@@ -240,6 +240,11 @@ func file_most:i64 pos:i64 n:i64
 	n most pos i64.sub i64.gt_u if most pos i64.sub return end
 	n
 end
+# The errno a write gave. EPIPE, when nobody can read it any more, comes with a signal
+func sigpipe:i32 e:i32
+	e EPIPE == if os_me SIG_PIPE 0 0 0 0 pc_signal end
+	e
+end
 func op_write:i32 f:i32 n:i32 at_:i64 seeks:i32 res:i32
 	local i:i32 v:i32 k:i32 sum:i32 e:i32 pos:i64 most:i64
 	f ! if os_err return end
@@ -248,7 +253,7 @@ func op_write:i32 f:i32 n:i32 at_:i64 seeks:i32 res:i32
 	f ld OF_SO if f n 0 0 -1 res op_send return end
 	f ld OF_T OF_SCREEN == if EINVAL return end
 	f ld OF_SND if f n res snd_write return end
-	f ld OF_PIPE if f ld OF_PIPE n f ld OF_NB 0 res pipe_write return end
+	f ld OF_PIPE if f ld OF_PIPE n f ld OF_NB 0 res pipe_write sigpipe return end
 	f ld OF_IN =i
 	f of_istty
 	if
@@ -757,6 +762,10 @@ func op_fdstat:i32 fd:i32 p:i32
 	p 0 i32.store offset=4
 	p i64.const -1 i64.store offset=8
 	p i64.const -1 i64.store offset=16
+	# a file or pipe that isn't open to read or write hasn't those rights
+	f ld OF_T OF_FILE == f ld OF_T OF_ISPIPE == | if
+		p f ld OF_R ! 2 * f ld OF_W ! 64 * | -1 ^ i32.store offset=8
+	end
 	0
 end
 func op_setflags:i32 fd:i32 flags_:i32
@@ -865,6 +874,12 @@ func op_spawn:i32 argv:i32 n:i32 env:i32 envz:i32 list:i32 pairs:i32 res:i32
 	os_me e envz os_me ld PC_CWD os_me ld PC_UMASK fds pc_new =e
 	res e ld PC_PID i32.store
 	0
+end
+# What the next program me starts gets as argv[0], when that isn't the path it's started by. A script gets its path all the same
+func op_arg0:i32 s:i32 n:i32
+	os_me ld PC_ARG0 heap_drop
+	os_me s n texts_of st PC_ARG0
+	os_me ld PC_ARG0 if:i32 0 else ENOMEM end
 end
 # Runs a program in me's place. Gives an errno, or the state is OS_EXEC or OS_GONE
 func op_exec:i32 argv:i32 n:i32 env:i32 envz:i32 list:i32 pairs:i32
@@ -1494,6 +1509,7 @@ func os_do:i32 op:i32
 	case OP_SCRMOUSE 0 os_a scr_get 1 os_a op_scrmouse return
 	case OP_SOUND 0 os_a 1 os_a 2 os_a 3 os_a 4 os_a op_sound return
 	case OP_SNDINFO p 0 os_a fd_get 1 os_a op_sndinfo return
+	case OP_ARG0 0 os_a 1 os_a op_arg0 return
 	end
 	EINVAL
 end

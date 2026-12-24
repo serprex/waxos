@@ -235,6 +235,7 @@ func pc_end p:i32 status:i32 sig:i32 how:i32
 	p ld PC_FDS heap_drop
 	p -1 tm_stop
 	p ld PC_ARGS heap_drop
+	p ld PC_ARG0 heap_drop
 	p ld PC_ENV heap_drop
 	p ld PC_CWD in_drop
 	p ld PC_BOX box_drop
@@ -393,18 +394,50 @@ end
 func space_:i32 c:i32
 	c ' ' == c 9 - 5 <u |
 end
+# Has p's args start with its PC_ARG0, if it has one. Gives 0 when there's no memory
+func pc_named:i32 p:i32
+	local a:i32 s:i32 n:i32 rest:i32 z:i32
+	p ld PC_ARG0 =s
+	s ! if 1 return end
+	s text_n 1 + =n
+	p ld PC_ARGS text_n 1 + =rest
+	p ld PC_ARGZ rest - =z
+	n z + heap_new =a
+	a ! if 0 return end
+	a s n memory.copy
+	a n + p ld PC_ARGS rest + z memory.copy
+	p ld PC_ARGS heap_drop
+	p a st PC_ARGS
+	p n z + st PC_ARGZ
+	s heap_drop
+	p 0 st PC_ARG0
+	1
+end
+data t_sh "#!/bin/sh"
 # Sets p's program for its args, which a script changes to its interpreter's. Gives 0, or the status when it can't run
+# A file that's neither a program nor a script with #! is one for sh, if it can be run at all
 func pc_load:i32 p:i32
-	local i:i32 b:i32 end_:i32 e:i32 arg_:i32 rest:i32 a:i32 z:i32 k:i32
+	local i:i32 b:i32 end_:i32 e:i32 arg_:i32 rest:i32 a:i32 z:i32 k:i32 n:i32 s:i32 m:i32
 	p ld PC_ARGS p ld PC_ARGS text_n p ld PC_CWD pc_command =i
 	i ! if 127 return end
 	i in_text =i
 	i ! if 126 return end
 	i ld IN_BUF =b
-	i ld IN_HAVE 2 >=u if:i32 b i32.load16_u '#!' == else 0 end
+	i ld IN_HAVE =n
+	n 2 >=u if:i32 b i32.load16_u '#!' == else 0 end ! n 4 >=u if:i32 b i32.load 0x6d736100 == else 0 end ! &
+	i ld IN_MODE 0x49 & 0 != &
+	if t_sh =b 9 =n end
+	n 2 >=u if:i32 b i32.load16_u '#!' == else 0 end
 	if
 		# "#!interp arg" runs interp arg file args .. All after interp is one arg
-		b i ld IN_HAVE + =end_
+		# file is as it was given, or where its name was found
+		p ld PC_ARGS =s
+		s text_n =m
+		while k m <u if:i32 s k + i32.load8_u '/' != else 0 end do k 1 + =k end
+		k m == if cm_path =s cm_n =m end
+		p ld PC_ARG0 heap_drop
+		p 0 st PC_ARG0
+		b n + =end_
 		b 2 + =b
 		b =e
 		while e end_ <u if:i32 e i32.load8_u 10 != else 0 end do e 1 + =e end
@@ -416,7 +449,7 @@ func pc_load:i32 p:i32
 		e =arg_
 		while arg_ end_ <u if:i32 arg_ i32.load8_u space_ else 0 end do arg_ 1 + =arg_ end
 		p ld PC_ARGS text_n 1 + =rest
-		e b - 1 + end_ arg_ - end_ arg_ != + + cm_n + 1 + p ld PC_ARGZ + rest - =z
+		e b - 1 + end_ arg_ - end_ arg_ != + + m + 1 + p ld PC_ARGZ + rest - =z
 		z heap_new =a
 		a ! if i in_free 126 return end
 		a b e b - memory.copy
@@ -426,9 +459,9 @@ func pc_load:i32 p:i32
 			k arg_ end_ arg_ - memory.copy
 			k end_ arg_ - 1 + + =k
 		end
-		k cm_path cm_n memory.copy
+		k s m memory.copy
 		k =arg_
-		k cm_n 1 + + =k
+		k m 1 + + =k
 		k p ld PC_ARGS rest + p ld PC_ARGZ rest - memory.copy
 		p ld PC_ARGS heap_drop
 		p a st PC_ARGS
@@ -446,6 +479,7 @@ func pc_load:i32 p:i32
 			126 return
 		end
 	end
+	p pc_named ! if i in_free 126 return end
 	p i st PC_PROG
 	i in_hold
 	0
@@ -560,30 +594,15 @@ func fds_for:i32 p:i32 list:i32 n:i32
 	top =fds_n
 	t
 end
-# Whether args can be run from p, & makes its first a whole path if it isn't a name: args_p & args_n
+# Whether args can be run from p. They are args_p & args_n
 global args_p:i32
 global args_n:i32
 func args_for:i32 argv:i32 n:i32 cwd:i32
-	local k:i32 a:i32 len:i32 path_:i32
+	local a:i32
 	argv n texts_of =a
 	a ! if ENOMEM fs_fail return end
 	texts_n =n
-	n if a text_n =len end
-	a len cwd pc_command ! if a heap_drop ENOENT fs_fail return end
-	while k len <u do a k + i32.load8_u '/' == path_ | =path_ k 1 + =k end
-	path_ a i32.load8_u '/' != &
-	if
-		cwd fs_path ! if a heap_drop 0 return end
-		path_n 1 == if 0 =path_n end
-		path_n 1 + n + heap_new =k
-		k ! if a heap_drop ENOMEM fs_fail return end
-		k path_at path_n memory.copy
-		k path_n + '/' i32.store8
-		k path_n + 1 + a n memory.copy
-		a heap_drop
-		k =a
-		n path_n + 1 + =n
-	end
+	a n if:i32 a text_n else 0 end cwd pc_command ! if a heap_drop ENOENT fs_fail return end
 	a =args_p
 	n =args_n
 	1
@@ -647,6 +666,8 @@ func pc_new:i32 up:i32 env:i32 envz:i32 cwd:i32 umask:i32 fds:i32
 	up
 	if
 		up ld PC_KIDGROUP =kids
+		p up ld PC_ARG0 st PC_ARG0
+		up 0 st PC_ARG0
 		p up ld PC_GROUP st PC_GROUP
 		p up ld PC_SESSION st PC_SESSION
 		p up ld PC_IGN st PC_IGN

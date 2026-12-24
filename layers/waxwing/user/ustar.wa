@@ -1,0 +1,90 @@
+# ustar [file]: writes a tar, stdin if no file is given, to stdout as ustar, for pax to read: inflate a.tar.gz | ustar | pax -r
+# Tars from before POSIX have no magic in their headers, so pax takes them for something else. All others stay as they are
+include "../../posix/lib/io.wa"
+
+data spec "\0"
+data m_use "usage: ustar [file]\0"
+data m_not "not a tar, or a broken one: \0"
+# with its version
+data m_magic "ustar\x0000"
+
+# the number in n octal digits at p. There can be spaces before it
+func oct:i32 p:i32 n:i32
+	local v:i32 c:i32
+	n p + =n
+	while p n <u if:i32 p i32.load8_u ' ' == else 0 end do inc p end
+	while p n <u do
+		p i32.load8_u '0' - :=c
+		8 >=u if v return end
+		v 3 << c | =v
+		inc p
+	end
+	v
+end
+
+func putoct p:i32 n:i32 v:i32
+	while n do
+		n 1 - =n
+		p n + v 7 & '0' + i32.store8
+		v 3 >>u =v
+	end
+end
+
+# the sum of header h, as if its own field had spaces
+func sum:i32 h:i32
+	local i:i32 s:i32
+	(8 ' ' *) =s
+	for i 512 do
+		i 148 - 8 >=u if s h i + i32.load8_u + =s end
+	end
+	s
+end
+
+# gives h, which has no magic, that & a type
+func mend h:i32
+	local k:i32 n:i32
+	h i32.load8_u offset=156 =k
+	k ! if '0' =k end
+	# a dir is told by the / its name ends with
+	while n 100 <u if:i32 h n + i32.load8_u else 0 end do inc n end
+	k '0' == if h n + 1 - i32.load8_u '/' == if '5' =k end end
+	h k i32.store8 offset=156
+	# links have the size of their file, but not its data
+	k '1' - 6 <u if h 124 + 11 0 putoct end
+	h 257 + 0 255 memory.fill
+	h 257 + m_magic 8 memory.copy
+	h 148 + 6 h sum putoct
+	h 0 i32.store8 offset=154
+	h ' ' i32.store8 offset=155
+end
+
+func main
+	local fd:i32 name:i32 n:i32 p:i32 h:i32 z:i32
+	init
+	while spec getopt -1 != do end
+	argc optind - 1 >s if m_use 0 2 die end
+	m_dash =name
+	optind argc <s if optind arg =name end
+	name openin =fd
+	fd -1 == if done end
+	fd slurp :=n
+	-1 == if name 8 i32.load fail done end
+	loop $next
+		p 512 + n >u if m_not name 1 die end
+		slurped p + =h
+		# it ends with a block of 0
+		h i32.load8_u if
+			h 257 + m_magic 5 memcmp if
+				h 148 + 8 oct h sum != if m_not name 1 die end
+				h mend
+			end
+			h 124 + 12 oct :=z
+			n p - 512 - >u if m_not name 1 die end
+			p 512 + z 511 + -512 & + =p
+			br $next
+		end
+	end
+	slurped n putn
+	done
+end
+export main "_start"

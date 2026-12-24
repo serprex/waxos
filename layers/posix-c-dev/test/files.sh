@@ -27,6 +27,15 @@ int main(void) {
 	// other tests share the dir we start in
 	mkdir("files.d", 0755);
 	chdir("files.d");
+	// /dev/fd has our numbers, not the host's
+	T((fd[0] = open("dev", O_RDWR | O_CREAT, 0644)) > 2 && write(fd[0], "ab", 2) == 2 && !lseek(fd[0], 0, SEEK_SET));
+	T((st = dup(0)) > 2 && dup2(fd[0], 0) == 0 && dup2(fd[0], 40) == 40 && !close(fd[0]));
+	T(!stat("/dev/stdin", &s) && S_ISREG(s.st_mode) && s.st_size == 2 && !stat("/dev/fd/40", &s) && s.st_size == 2);
+	T(stat("/dev/fd/41", &s) && errno == ENOENT && open("/dev/fd/41", O_RDONLY) < 0 && errno == ENOENT);
+	T((fd[1] = open("/dev/stdin", O_RDONLY)) > 2 && read(fd[1], b, 1) == 1 && *b == 'a' && read(40, b, 1) == 1 && *b == 'b');
+	T(!chmod("/dev/fd/40", 0600) && mode("dev") == 0600);
+	T(!lstat("/dev/stdin", &s) && S_ISLNK(s.st_mode) && readlink("/dev/stdin", b, sizeof b) == 9 && !memcmp(b, "/dev/fd/0", 9));
+	T(dup2(st, 0) == 0 && !close(st) && !close(40) && !close(fd[1]) && !unlink("dev"));
 
 	T(!pipe2(fd, O_NONBLOCK | O_CLOEXEC) && fcntl(fd[0], F_GETFL) == (O_RDONLY | O_NONBLOCK) && fcntl(fd[1], F_GETFD) == FD_CLOEXEC);
 	T(read(fd[0], b, 9) == -1 && errno == EAGAIN && write(fd[1], "abc", 3) == 3 && read(fd[0], b, 9) == 3);

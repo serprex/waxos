@@ -17,9 +17,9 @@ With `CPU=linux ./run.sh -r .` it's `wick build -c candles -s out/src -o out/can
 
 ```
 version=3.51.2
-source='https://.. SHA256'     one a line. A .tar.gz is unpacked in /build, others are put there
-needs='base wash'              the layers & candles it runs with
-tools=posix-xsi                the layers & candles it's built with. With base, .wa files can include ../../layers/base/*.wa
+source='https://.. SHA256'     one a line. .tar.gz unpacked in /build, others are put there
+needs='base wash'              layers & candles it runs with
+tools=posix-xsi                layers & candles it's built with. With base, .wa files can include ../../layers/base/*.wa
 wants=cwd                      what it can reach outside its box: cwd net screen sound
 run=sqlite3                    what `wick run` starts in its box, followed by what else that's given. With no command, run.sh & the page start it too
 build() { }                    puts its files in $root. It starts in /build, which has the sources & all that's in the recipe's dir
@@ -34,13 +34,8 @@ build() { }                    puts its files in $root. It starts in /build, whi
 - A library goes in `$root/usr/lib` & its headers in `$root/usr/include`. A candle that has it in `tools` finds them with `c17 -l`, as sqlite does with zlib
 - A commit on GitHub can be a source, as https://github.com/OWNER/REPO/archive/COMMIT.tar.gz
 
-Tests are in a candle's `test/`:
+Tests are in a candle's `test/`. The top of its `run.sh` says what it does & how to start it, for most:
 
 ```
-CPU=linux ./run.sh -n -l lua && sh candles/lua/test/run.sh              Lua's own tests
-./build.sh luwa && sh boot/k1.sh sh candles/luwa/test/run.sh            luwa builds itself to the same bytes
-CPU=linux ./run.sh -n -l lz4 && sh candles/lz4/test/run.sh              lz4 packs & unpacks files, & this computer's lz4 reads them
-CPU=linux ./run.sh -n && sh candles/fetch/test/run.sh                   waxwing gets sources itself, from GitHub & sqlite.org
-CPU=linux ./run.sh -n -l ii && sh candles/ii/test/run.sh                ii talks to an IRC server made of a script
-CPU=linux ./run.sh -n -l doom && sh candles/doom/test/run.sh            Doom plays a demo, & is seen & heard
+CPU=linux ./run.sh -n -l NAME && sh candles/NAME/test/run.sh
 ```

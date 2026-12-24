@@ -309,3 +309,67 @@ ok 0 'one\nyes\nno\na\n' sh -c 'case é in ??) echo two;; ?) echo one;; esac; ca
 ok 0 'b b €b € €\n' sh -c 'x=€b y=€€; echo ${x#?} ${x##€} ${x%%c} ${x%?} ${y%?}'
 ok 0 'ok\n' sh -c 'case "$(printf "\303")" in ?) echo ok;; esac'
 ok 0 'a-b x[y lit\n' sh -c 'for i in a-b "x[y"; do case $i in a[[.-.]]b | x[y) printf "%s " "$i";; esac; done; case "[[:" in "[[:") echo lit;; esac'
+# aliases can hold any part of a command, & count from the next line on
+cat >alt <<'E'
+alias b='{ echo' e='}' i='if true; then echo' f='fi | cat' c='cat <<\X
+here
+X
+' n=
+b 1; e
+i 2; f
+c
+n echo 3
+alias ls='echo ls' w='echo ' x='4 5'
+ls; w x x
+fn() { ls; }
+alias ls='echo no'; fn
+alias o='echo same'
+alias o='echo next'; o
+echo "$(o)" `o`
+unalias o; case a in (a) echo $LINENO;; esac
+E
+ok 0 '1\n2\nhere\n3\nls\n4 5 x\nls\nsame\nnext next\n16\n' sh alt
+# \ & a newline can be anywhere but in '..'
+ok 0 'a 3 b\nx\\\ny\n' sh -c 'i\
+f true; th\
+en ec\
+ho ${\
+a:\
+-a} $(\
+(1+2)\
+) b; f\
+i &\
+& echo '"'x\\
+y'"' 2\
+>\
+&1'
+# a subshell can trap what the shell above it ignores, but not what that was started to ignore
+ok 0 'got\n' sh -c 'trap "" USR1; (trap "echo got" USR1; sh -c "kill -USR1 \$PPID"; :)'
+ok 0 '' sh -c 'trap "" USR1; sh -c "trap \"echo got\" USR1; kill -USR1 \$\$"'
+ok 0 'trap -- '"'echo a'"' USR1\n' sh -c 'trap "echo a" USR1; echo "$(trap)"'
+ok 0 'trap -- - USR1\n' sh -c 'trap -p USR1'
+# $? goes into subshells, & exit in a trap gives what it was before that
+ok 3 '3\n' sh -c '(exit 3); (echo $?; exit 3); (exit)'
+ok 2 '' sh -c 'trap "(exit 1); exit" EXIT; (exit 2); exit'
+# a & command has nothing to read, & $(..) in a pipeline reads from the pipe
+ok 0 'a\n' sh -c 'echo no | { cat & wait; }; echo a | echo $(cat)'
+# words come first, then redirects, then name=value
+ok 0 'none\nmade\n' sh -c 'rm -f r1; >$(echo r1) echo "$(test -f r1 || echo none)"; cat r1; a=$(test -f r3 && echo made) 3>$(echo r3) sh -c "echo \$a"'
+bad 1 '' sh -c 'readonly a=1; a=2 cat; echo no'
+bad 0 'unset\n' sh -c '<${x=nofile}; echo ${x-unset}'
+bad 0 'on\n' sh -c '3>f echo no <&3; echo on'
+ok 0 'on\n' sh -ec '{ false && true; }; echo on'
+# where commands are looked for
+bad 127 '' sh -c 'PATH=/none ls'
+ok 0 '/bin/cat\n' sh -c 'PATH=/none; command -pv cat'
+ok 0 "$PWD/./alt\n" sh -c 'command -v ./alt'
+# cd
+mkdir -p d1/d2
+ok 0 "$PWD/d1\n" sh -c 'CDPATH=/none::/; cd d1; pwd'
+bad 1 '' sh -c 'cd no/../d1 || exit 1'
+bad 1 '' sh -c 'cd "" || exit 1'
+ok 0 '[A] [B] [C]\n' sh -c 'echo "A-B-C - " | { IFS=" -" read a b c; echo "[$a] [$b] [$c]"; }'
+ok 0 '1\n0\n' sh -c 'n=; set -- "$n""$@"; echo $#; shift; set -- "$@"; echo $#'
+ok 0 '0117\n' sh -c 'umask 177; umask g=u; umask'
+ok 0 '/h/a [/h] b\n' sh -c 'HOME=/h/; echo ~/a "[${x-/h}]" ${x-b}'
+ok 0 '+Y echo a\na\n' sh -c 'f=XY PS4="+\${f#X} "; exec 2>&1; set -x; echo a'

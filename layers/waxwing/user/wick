@@ -298,12 +298,15 @@ make() {
 	if [ -f "$tar" ]; then return; fi
 	echo "wick: building $1 $version" >&2
 	cp -R "$(recipe "$1")/." "$b/root/build/"
+	# a box with only pax: it can't write outside the dir it's in, & has no names for uids, so it writes the same file everywhere
+	mkdir -p "$b/pack/bin"
+	cp /bin/pax "$b/pack/bin/"
 	while read -r url sum; do
 		[ -f "$sources/$sum" ] || get_source "$url" "$sum" || die "$1: can't get it. $url can be put in $sources/$sum"
 		f=$(cd "$sources" && pwd)/$sum
 		[ "$(sha256 <"$f")" = "$sum" ] || die "$1: $url isn't what it was, remove $f"
 		case $url in
-		*.tar.gz | *.tgz) (cd "$b/root/build" && inflate "$f" | pax -r) ;;
+		*.tar.gz | *.tgz) inflate "$f" | ustar | (cd "$b/root/build" && box -d . "$b/pack" pax -r) ;;
 		*) cp "$f" "$b/root/build/${url##*/}" ;;
 		esac
 	done <"$b/sources"
@@ -331,9 +334,6 @@ make() {
 		cp "$b/info" .info
 		chmod 644 .info
 		find . -type f -exec env TZ=UTC0 touch -t 198001010000 {} +
-		# in a box with only pax, which so has no names for uids, & writes the same file everywhere
-		mkdir -p "$b/pack/bin"
-		cp /bin/pax "$b/pack/bin/"
 		{ echo .info; names_in .info; } | box -d . "$b/pack" pax -w -x ustar >"$b/tar"
 	)
 	cp "$b/tar" "$tar.new"

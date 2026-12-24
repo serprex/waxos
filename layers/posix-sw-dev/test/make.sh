@@ -344,5 +344,5 @@ sig dir TERM '143\nthere\n'
 echo old >same; at 1 same
 ok 0 '143\nold\n' sh -c 'echo "same: dep; sleep 9" >same.mk; touch dep; make -s -f same.mk 2>/dev/null & sleep 0.6; kill $!; wait $!; echo $?; cat same'
 # what it had run is gone too
-ok 0 '0\n' sh -c 'echo "z: ; sleep 7.21" >z.mk; make -s -f z.mk 2>/dev/null & sleep 0.6; kill $!; wait $!; ps -o args= | grep -c "^/bin/sleep 7.21" | tr -d " "'
+ok 0 '0\n' sh -c 'echo "z: ; sleep 7.21" >z.mk; make -s -f z.mk 2>/dev/null & sleep 0.6; kill $!; wait $!; ps -o args= | grep -c "^sleep 7.21" | tr -d " "'
 cat counts >>../counts; cd ..

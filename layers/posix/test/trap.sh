@@ -38,3 +38,8 @@ ok 0 '2\nunset\n' sh -c 'cx=5; x=1; aFOO=1; FOO=2; (x=2; echo $x; sh -c "echo \$
 ok 0 'c\na\n' timeout 5 sh -c 'trap "sleep 0; echo c" CHLD; sleep 0.1; trap - CHLD; echo a'
 ok 0 'c\n3\nc\n' timeout 5 sh -c 'trap "echo c" CHLD; (exit 3) & wait $!; echo $?'
 ok 0 'c\n' timeout 5 sh -c 'trap "/bin/echo c; exit" CHLD; sleep 0.1 & while :; do :; done'
+# a write to a pipe nobody reads ends a command, & quietly
+ok 0 '141\n' sh -c '{ { sleep 0.1; /bin/echo a; echo $? >&2; } | :; } 2>&1'
+ok 0 '141\n' sh -c 'set -o pipefail; { sleep 0.1; cat /bin/sh; } | :; echo $?'
+# but it's an error when that's ignored
+bad 0 'on\n' sh -c 'trap "" PIPE; { sleep 0.1; /bin/echo a; } | :; echo on'

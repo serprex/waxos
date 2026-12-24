@@ -127,3 +127,14 @@ bad 0 "" sh -c "wick -r w build ./c/ >tar3"
 ok 0 "" test -f "$(cat tar3)"
 bad 1 "" wick -r w build ./nosuch
 bad 2 '' wick -r w build
+# a source in a tar from before POSIX, with s-1/f in it
+printf '\037\213\010\000\000\000\000\000\002\003\355\321\101\012\302\060\024\105\321\214\135\105\066\120\064\265\211\353\021\151\147\122\150\350\376\015\016\213\016\043\010\347\114\336\037\377\133\207\164\016\235\135\232\133\316\357\155\216\373\341\316\151\054\041\346\100\157\265\365\137\176\320\277\114\323\367\376\251\034\373\217\351\032\242\072\375\055\333\372\214\367\130\327\175\173\314\047\377\000\000\000\000\000\000\000\000\200\177\362\002\104\001\222\203\000\050\000\000' >s.tar.gz
+sum=$(sha256 <s.tar.gz)
+cp s.tar.gz "w/var/wick/$sum"
+cat >w/src/candles/d/candle.sh <<E
+version=1 source='http://x/s.tar.gz $sum' needs=tiny tools=tiny
+build() { cat s-1/f >"\$root/s"; }
+E
+bad 0 '' sh -c 'wick -r w build d >tar4'
+ok 0 'd 1\n' sh -c 'wick -r w add "$(cat tar4)"'
+ok 0 'from a source\n' cat w/candles/d/root/s

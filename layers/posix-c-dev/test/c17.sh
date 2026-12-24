@@ -54,6 +54,23 @@ ok 0 'ab12 "ab \\"q\\\\n\\"" 1: 2, 3 1 + f(1) + f(1 + f(1))\nno\n' c17 -E pp.c
 ok 0 'ab12 "ab \\"q\\\\n\\"" 1: 2, 3 1 + f(1) + f(1 + f(1))\nyes\n' c17 -E -D A=3 pp.c
 filt=
 
+# _Pragma is ignored, as #pragma is, but not left out of a string
+cat >prag.c <<'X'
+#define STR(x) #x
+#define DO(x) _Pragma(#x)
+#define PACK(x) _Pragma("pack 1") x _Pragma("pack 0")
+#pragma once
+_Pragma("a") _Pragma(L"b")
+PACK(struct s { int a; };)
+int main(void) { DO(omp "for") for (int i = 0; i < 2; i++) _Pragma("c") ; return sizeof STR(_Pragma("d")) - 12; }
+X
+ok 0 '' c17 -o prag prag.c
+ok 1 '' ./prag
+echo '_Pragma(x) int a;' >badprag.c
+bad 1 '' c17 -c badprag.c
+echo '_Pragma' >badprag.c
+bad 1 '' c17 -c badprag.c
+
 # the language: each line is checked by the program itself
 cat >lang.c <<'X'
 #include <stdio.h>

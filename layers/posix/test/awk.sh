@@ -39,11 +39,14 @@ ok 0 'a\351b\na\351b\n' sh -c 'mkdir n; cd n; echo "$1" >"$1"; cat "$1"; ls; cd 
 # commands & files
 ok 0 'x\n3 0\n' awk 'BEGIN { system("echo x"); a = system("exit 3"); print a, close("none") + 1 }'
 ok 0 'b\na\n' awk 'BEGIN { print "b" | "cat"; close("cat"); print "a" | "cat" }'
-ok 0 '4\n' awk 'BEGIN { print "x" | "exit 4"; print close("exit 4") }'
+# these write to commands that may have ended, which would end awk by PIPE
+nopipe() { sh -c 'trap "" PIPE; exec "$@"' sh "$@"; }
+ok 0 '4\n' nopipe awk 'BEGIN { print "x" | "exit 4"; print close("exit 4") }'
 # a command that ended before we write to it: close & fflush still work, but there's an end to printing to it
-ok 0 '4\n0\n' awk 'BEGIN { print "x" | "exit 4"; while (("sleep 0.3" | getline) > 0) ; print close("exit 4"); print "y" | "exit 5"; print "z" | "exit 6"; system("sleep 0.3"); print fflush() }'
-ok 0 '-1 4\n' awk 'BEGIN { c = "exit 4"; print "x" | c; system("sleep 0.3"); print "y" | c; r = fflush(c); print r, close(c) }'
-bad 2 '' awk 'BEGIN { while (1) print "x" | "exit 4" }'
+ok 0 '4\n0\n' nopipe awk 'BEGIN { print "x" | "exit 4"; while (("sleep 0.3" | getline) > 0) ; print close("exit 4"); print "y" | "exit 5"; print "z" | "exit 6"; system("sleep 0.3"); print fflush() }'
+ok 0 '-1 4\n' nopipe awk 'BEGIN { c = "exit 4"; print "x" | c; system("sleep 0.3"); print "y" | c; r = fflush(c); print r, close(c) }'
+bad 2 '' nopipe awk 'BEGIN { while (1) print "x" | "exit 4" }'
+ok 141 '' awk 'BEGIN { while (1) print "x" | "exit 4" }'
 ok 0 '1 a 0 -1\n' awk 'BEGIN { r = "echo a" | getline x; s = "echo a" | getline y; print r, x, s, (getline z < "none") }'
 ok 0 '1\n2\n' awk 'BEGIN { print 1 >"o"; close("o"); print 2 >>"o"; close("o"); while ((getline l <"o") > 0) print l }'
 bad 2 '' awk 'BEGIN { print 1 >"none/o" }'

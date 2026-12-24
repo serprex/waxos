@@ -552,6 +552,13 @@ static Tok *directives(Tok *t) {
 		if (t->s[0] == '\1') { level--; t = t->next; continue; }
 		if (!t->bol || !is(t, "#") || t->hide) {
 			if (expand(&t)) continue;
+			if (is(t, "_Pragma")) {
+				Tok *s = t->next;
+				if (!is(s, "(") || s->next->kind != T_STR || !is(s->next->next, ")")) die(t, "_Pragma needs a string in ( )");
+				// ignored, as #pragma is
+				t = s->next->next->next;
+				continue;
+			}
 			cur = cur->next = t;
 			t = t->next;
 			continue;

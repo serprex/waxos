@@ -15,8 +15,8 @@ ok 3 'bye\n' timeout -p 0.2 sh -c 'trap "echo bye; exit 3" TERM; while :; do :; 
 # a stopped one
 ok 124 '' timeout 0.2 sh -c 'kill -STOP $$'
 # what it started goes too, but not with -f
-ok 0 '0\n' sh -c 'timeout 0.2 sh -c "sleep 7.65 & sleep 7.65"; sleep 0.1; ps -o args= | grep -c "^/bin/sleep 7.65" | tr -d " "'
-ok 0 '1\n' sh -c 'timeout -f 0.2 sh -c "sleep 7.64 & wait; :"; ps -o args= | grep -c "^/bin/sleep 7.64" | tr -d " "; kill $(ps -o pid= -o args= | awk "/sleep 7.64/ && !/awk/ { print \$1 }")'
+ok 0 '0\n' sh -c 'timeout 0.2 sh -c "sleep 7.65 & sleep 7.65"; sleep 0.1; ps -o args= | grep -c "^sleep 7.65" | tr -d " "'
+ok 0 '1\n' sh -c 'timeout -f 0.2 sh -c "sleep 7.64 & wait; :"; ps -o args= | grep -c "^sleep 7.64" | tr -d " "; kill $(ps -o pid= -o args= | awk "/sleep 7.64/ && !/awk/ { print \$1 }")'
 # signals are passed on
 ok 0 '143\n' sh -c 'timeout 9 sleep 9 & sleep 0.2; kill $!; wait $!; echo $?'
 bad 127 '' timeout 1 nosuchcmd

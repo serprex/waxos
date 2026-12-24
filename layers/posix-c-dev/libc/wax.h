@@ -63,6 +63,7 @@ WAX(ttyset)(int, const void *);
 WAX(ttysize)(int, int, int);
 WAX(ttymay)(int);
 WAX(getppid)(void);
+WAX(arg0)(const char *, int);
 WAX(spawn)(const char *, int, const char *, int, const int *, int, int *);
 WAX(exec)(const char *, int, const char *, int, const int *, int);
 WAX(wait)(int, int, int *);
@@ -117,7 +118,6 @@ void __forked(void);               // in signal.c
 extern int __over[];               // how often each went by unseen, as of its last signal
 long long __now(int clock);
 int __rw(int fd, const Iovec *v, int n, int *got, int out); // read & write. Gives an errno
-void __piped(int h);               // SIGPIPE, after a write to h gave EPIPE
 extern int __dirat[];              // where posix_getdents is, by the host's number for a dir
 int __isdir(int host);
 // A stream that isn't on an fd. Each of these gets x. read & write give how many bytes, or -1 with errno set

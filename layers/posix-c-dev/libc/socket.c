@@ -127,8 +127,7 @@ int sockatmark(int fd) {
 static ssize_t put(int fd, const Iovec *v, int n, int fl, const void *a, int an) {
 	FD(h, fd);
 	int e, r;
-	WAIT(e, 1, __wax_send(h, v, n, fl & ~MSG_NOSIGNAL, a, a ? an : -1, &r));
-	if (e == EPIPE && !(fl & MSG_NOSIGNAL)) __piped(h);
+	WAIT(e, 1, __wax_send(h, v, n, fl, a, a ? an : -1, &r));
 	return __ret(e) ? -1 : r;
 }
 // r: how many bytes, MSG_TRUNC, & how long the address is
