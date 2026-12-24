@@ -1,0 +1,706 @@
+# The screen, keys, mouse, gamepads & sound of QEMU: virtio's devices. See dev.wa for what this has to have, & virtio.wa, which comes first.
+# Each can be missing. With no screen there are no keys & such for programs either
+include "dev.wa"
+
+func dev_file:i32 op:i32 h:i32 p:i32 n:i32
+	-1
+end
+
+# The screen. The device has a picture of its own, 1, that it's told to take from our memory, a rectangle at a time.
+# Ours is as many times larger as fits in what the device says it can show
+
+const GPU_INFO 0x100
+const GPU_NEW 0x101
+const GPU_FREE 0x102
+const GPU_SHOW 0x103
+const GPU_FLUSH 0x104
+const GPU_TAKE 0x105
+const GPU_MEMORY 0x106
+const GPU_CURSOR 0x300
+const GPU_OK 0x11	# the high byte of all good answers
+const GPU_RGBX 134	# red comes first, & the fourth byte means nothing
+const GPU_BGRA 1	# what a cursor has to have
+const GPU_HEAD 24
+const ZOOMMOST 8
+const FRAMENS 16666667
+const CURSOR 64	# its width & height
+
+reserve gpu_dev (V_SZ)
+global gpu_looked:i32
+global gpu_q:i32	# 0 when there's none
+global gpu_arrows:i32	# the queue for the cursor
+global gpu_arrow:i32	# its picture, 2
+global zoom:i32
+global zoomed:i32	# our larger picture, or the frame if zoom is 1
+global put_waits:i32
+
+# what devices for input there can be
+const IN_KEYS 1
+const IN_MOUSE 2	# says how far it went
+const IN_TABLET 4	# says where it is
+const IN_PAD 8
+
+# room for a command, all 0 but for which one
+func gpu_new:i32 op:i32
+	local p:i32
+	gpu_q q_pair =p
+	p 0 128 memory.fill
+	p op i32.store
+	p
+end
+# does it, with all that was asked before. It's n bytes. Gives 0 if it can't
+func gpu_do:i32 n:i32
+	local a:i32
+	gpu_q n 1024 q_ask
+	gpu_q q_all =a
+	a ! if 0 return end
+	a i32.load 8 >>u GPU_OK ==
+end
+func gpu_rect p:i32 x:i32 y:i32 w:i32 h:i32
+	p x i32.store offset=(GPU_HEAD)
+	p y i32.store offset=(GPU_HEAD 4 +)
+	p w i32.store offset=(GPU_HEAD 8 +)
+	p h i32.store offset=(GPU_HEAD 12 +)
+end
+# picture id, w by h pixels at a
+func gpu_make:i32 id:i32 format:i32 a:i32 w:i32 h:i32
+	local p:i32
+	GPU_NEW gpu_new =p
+	p id i32.store offset=(GPU_HEAD)
+	p format i32.store offset=(GPU_HEAD 4 +)
+	p w i32.store offset=(GPU_HEAD 8 +)
+	p h i32.store offset=(GPU_HEAD 12 +)
+	40 gpu_do ! if 0 return end
+	GPU_MEMORY gpu_new =p
+	p id i32.store offset=(GPU_HEAD)
+	p 1 i32.store offset=(GPU_HEAD 4 +)
+	p a phys i64.store offset=(GPU_HEAD 8 +)
+	p w h * 2 << i32.store offset=(GPU_HEAD 16 +)
+	48 gpu_do
+end
+func gpu_unmake:i32 id:i32
+	local p:i32
+	GPU_FREE gpu_new =p
+	p id i32.store offset=(GPU_HEAD)
+	32 gpu_do
+end
+# shows ours, or nothing
+func gpu_show:i32 on:i32
+	local p:i32
+	GPU_SHOW gpu_new =p
+	p 0 0 frame_w zoom * frame_h zoom * gpu_rect
+	p on 0 != i32.store offset=(GPU_HEAD 20 +)
+	48 gpu_do
+end
+# has it take a rectangle of picture id, which is all pixels wide. It's asked, not waited for
+func gpu_take id:i32 all:i32 x:i32 y:i32 w:i32 h:i32
+	local p:i32
+	GPU_TAKE gpu_new =p
+	p x y w h gpu_rect
+	p y all * x + 2 << i32.store offset=(GPU_HEAD 16 +)
+	p id i32.store offset=(GPU_HEAD 24 +)
+	gpu_q 56 1024 q_ask
+end
+func gpu_put x:i32 y:i32 w:i32 h:i32
+	local p:i32
+	1 frame_w zoom * x y w h gpu_take
+	GPU_FLUSH gpu_new =p
+	p x y w h gpu_rect
+	p 1 i32.store offset=(GPU_HEAD 16 +)
+	gpu_q 48 1024 q_ask
+end
+func gpu_init
+	gpu_looked if return end
+	1 =gpu_looked
+	in_look
+	gpu_dev VIO_GPU 0 vio_find ! if return end
+	gpu_dev 0 vio_start ! if return end
+	gpu_dev 0 Q_PAIRS q_new =gpu_q
+	gpu_dev 1 Q_PAIRS q_new =gpu_arrows
+	gpu_q ! gpu_arrows ! | if gpu_failed drop return end
+	gpu_dev vio_go
+end
+# it's not used again
+func gpu_failed:i32
+	gpu_dev vio_failed drop
+	gpu_q heap_drop
+	gpu_arrows heap_drop
+	0 =gpu_q
+	0 =gpu_arrows
+	screen_drop
+	-29
+end
+func screen_drop
+	in_none
+	zoom 1 >u if zoomed heap_drop end
+	0 =zoomed
+	gpu_arrow heap_drop
+	0 =gpu_arrow
+	0 =put_waits
+	i64.const 0 =show_at
+end
+# how wide or high its window is: k is 0 or 1. 0 if that isn't known
+func gpu_room:i32 k:i32
+	GPU_INFO gpu_new drop
+	GPU_HEAD gpu_do ! if 0 return end
+	# the last answer is still there
+	gpu_q gpu_q i32.load offset=(Q_LENT) 1 - 1 << gpu_q i32.load offset=(Q_MASK) & 1 + q_buf k 2 << + i32.load offset=(GPU_HEAD 8 +)
+end
+func screen_open:i32 w:i32 h:i32
+	local k:i32
+	gpu_init
+	gpu_q ! if -52 return end
+	0 gpu_room w /u =zoom
+	1 gpu_room h /u =k
+	k zoom <u if k =zoom end
+	zoom ZOOMMOST >u if ZOOMMOST =zoom end
+	zoom ! if 1 =zoom end
+	frame =zoomed
+	zoom 1 >u
+	if
+		w zoom * h zoom * * 2 << heap_new =zoomed
+		zoomed ! if 1 =zoom frame =zoomed end
+	end
+	1 GPU_RGBX zoomed w zoom * h zoom * gpu_make ! if gpu_failed return end
+	(CURSOR CURSOR * 4 *) heap_new =gpu_arrow
+	gpu_arrow if 2 GPU_BGRA gpu_arrow CURSOR CURSOR gpu_make ! if gpu_failed return end end
+	0 0 w zoom * h zoom * gpu_put
+	1 gpu_show ! if gpu_failed return end
+	0 =mouse_how
+	arrow_set
+	1 in_set
+	0
+end
+func screen_close
+	gpu_q ! if return end
+	0 gpu_show ! if gpu_failed drop return end
+	1 gpu_unmake ! if gpu_failed drop return end
+	gpu_arrow if 2 gpu_unmake ! if gpu_failed drop return end end
+	screen_drop
+end
+# makes these pixels of the frame larger
+func zoom_put x:i32 y:i32 w:i32 h:i32
+	local i:i32 j:i32 k:i32 from:i32 to:i32 row:i32 v:i32
+	frame_w zoom * 2 << =row
+	for j h do
+		y j + frame_w * x + 2 << frame + =from
+		y j + zoom * row * x zoom * 2 << + zoomed + =to
+		0 =i
+		for i w do
+			from i32.load =v
+			from 4 + =from
+			0 =k
+			for k zoom do to v i32.store to 4 + =to end
+		end
+		to w zoom * 2 << - =to
+		1 =k
+		for k zoom do to k row * + to w zoom * 2 << memory.copy end
+	end
+end
+func dev_screen:i32 op:i32 a:i32 b:i32 c:i32 d:i32 e:i32
+	switch op
+	case SC_OPEN a b screen_open return
+	case SC_CLOSE screen_close 0 return
+	end
+	# it can have failed since
+	gpu_q ! if -29 return end
+	switch op
+	case SC_SHOW
+		a in_set
+		a gpu_show ! if gpu_failed return end
+		0 return
+	case SC_PUT
+		zoom 1 >u if b c d e zoom_put end
+		b zoom * c zoom * d zoom * e zoom * gpu_put
+		1 =put_waits
+		# another can come a frame later
+		now i64.const (FRAMENS) i64.add =show_at
+		1 return
+	case SC_INFO
+		a 0 gpu_room i32.store
+		a 1 gpu_room i32.store offset=4
+		a 60 i32.store offset=8
+		a IN_KEYS in_have in_kinds (IN_MOUSE IN_TABLET |) & 0 != 1 << | IN_PAD in_have 2 << | i32.store offset=12
+		0 return
+	case SC_MOUSE
+		a 2 == if:i32 IN_MOUSE else (IN_MOUSE IN_TABLET |) end in_kinds & ! if -43 return end
+		a =mouse_how
+		1 =mouse_told
+		arrow_set
+		1 in_set
+		0 return
+	end
+	-28
+end
+# whether the last picture is shown now, for the first time
+func screen_shown:i32
+	put_waits ! if 0 return end
+	gpu_dev vio_ack
+	while gpu_q q_answer do end
+	gpu_q q_waits if 0 return end
+	now show_at i64.lt_u if 0 return end
+	0 =put_waits
+	1
+end
+
+# The arrow. QEMU only shows the one it's given, & only with a tablet
+func arrow_set
+	local p:i32 x:i32 y:i32 end_:i32
+	gpu_arrow ! if return end
+	gpu_arrow 0 (CURSOR CURSOR * 4 *) memory.fill
+	mouse_how !
+	if
+		for y 17 do
+			y 12 <u if:i32 y else 16 y - 11 * 5 /u end =end_
+			0 =x
+			for x end_ 1 + do
+				gpu_arrow y CURSOR * x + 2 << + 0xff000000 -1 x ! x end_ == | select i32.store
+			end
+		end
+	end
+	2 CURSOR 0 0 CURSOR CURSOR gpu_take
+	gpu_q q_all drop
+	gpu_arrows q_pair =p
+	p 0 128 memory.fill
+	p GPU_CURSOR i32.store
+	# with none at all QEMU's SDL window can hold the mouse. Without that it would show this computer's own
+	p 2 0 mouse_how 2 != select i32.store offset=(GPU_HEAD 16 +)
+	gpu_arrows 56 1024 q_ask
+	gpu_arrows q_all drop
+end
+
+# Keys & the mouse. Each is a device of its own. One that's started gets what QEMU's window does, & of a mouse & a tablet the last that
+# was. So they're only started while a program has the screen, & the tablet, which says where the mouse is, not while it's held.
+# A gamepad is one of Linux's, which QEMU hands over
+
+const INMOST 8
+const PADMOST 4
+reserve in_devs (INMOST V_SZ *)
+reserve in_kind (INMOST 4 *)
+reserve in_pad (INMOST 4 *)	# which gamepad it is
+reserve in_q (INMOST 4 *)	# 0 when it isn't started
+global in_kinds:i32	# of all there are
+global mouse_how:i32
+global pads_n:i32
+global pads_new:i32	# a bit for each the program is still to hear of
+global mouse_told:i32	# the program is still to hear of that
+
+const EV_SYN 0	# what a device says. These are Linux's too
+const EV_KEY 1
+const EV_REL 2
+const EV_ABS 3
+const ABSMOST 32768
+
+# Gamepads. Linux's numbers for them are ours too, see <waxos/screen.h>, but for a few that its drivers don't agree on
+
+const PAD_FIRST 0x130
+const PAD_TOP 0x133
+const PAD_LEFT 0x134
+const PAD_L2 0x138
+const PAD_CROSS 0x220	# up, down, left, right
+const PADAXES 11	# of Linux's, that we know
+const AXISMOST 32767
+const HATX 16	# the cross, as an axis: -1, 0 or 1
+const HATY 17
+reserve pad_mins (INMOST PADAXES * 4 *)
+reserve pad_sizes (INMOST PADAXES * 4 *)	# from the least to the most it says. 0 if it has no such axis
+reserve pad_xbox (INMOST 4 *)	# Linux's driver for those has left & top the other way around, & triggers are only axes
+
+# has the device show something of its config at V_CONFIG + 8, & gives how many bytes that is
+func in_ask:i32 v:i32 what:i32 k:i32
+	v i32.load offset=(V_CONFIG) =v
+	v what i32.store8
+	v k i32.store8 offset=1
+	store_sync
+	v i32.load8_u offset=2
+end
+# whether it says things of this type
+func in_says:i32 v:i32 type_:i32
+	v 0x11 type_ in_ask
+end
+# & this one of them
+func in_can:i32 v:i32 type_:i32 code:i32
+	v type_ in_says code 3 >>u <=u if 0 return end
+	v i32.load offset=(V_CONFIG) code 3 >>u + i32.load8_u offset=8 code 7 & >>u 1 &
+end
+func in_look
+	local k:i32 v:i32 kind:i32
+	for k INMOST do
+		k V_SZ * in_devs + =v
+		v VIO_INPUT k vio_find ! if return end
+		v EV_KEY PAD_FIRST in_can
+		if
+			0 =kind
+			pads_n PADMOST <u if IN_PAD =kind k pad_look end
+		else v EV_ABS in_says then IN_TABLET =kind
+		else v EV_REL in_says then IN_MOUSE =kind
+		else IN_KEYS =kind end
+		k 2 << kind i32.store offset=(in_kind)
+		in_kinds kind | =in_kinds
+	end
+end
+func in_have:i32 kind:i32
+	in_kinds kind & 0 !=
+end
+func in_start k:i32
+	local v:i32 q:i32 i:i32
+	k V_SZ * in_devs + =v
+	v 0 vio_start ! if return end
+	v 0 Q_IN q_new =q
+	q ! if v vio_failed drop return end
+	v vio_go
+	for i q i32.load offset=(Q_MASK) 1 + do q i 8 q_lend end
+	q q_bell
+	k 2 << q i32.store offset=(in_q)
+	k 2 << i32.load offset=(in_kind) IN_PAD == if pads_new 1 k 2 << i32.load offset=(in_pad) << | =pads_new end
+end
+func in_stop k:i32
+	k V_SZ * in_devs + vio_stop
+	k 2 << i32.load offset=(in_q) heap_drop
+	k 2 << 0 i32.store offset=(in_q)
+end
+# starts those that are of use now, & stops the others
+func in_set on:i32
+	local k:i32 want:i32 have:i32
+	on if IN_KEYS IN_PAD | IN_MOUSE IN_TABLET mouse_how 2 == select | =want end
+	for k INMOST do
+		k 2 << i32.load offset=(in_q) 0 != =have
+		k 2 << i32.load offset=(in_kind) want & 0 !=
+		if have ! if k in_start end
+		else have if k in_stop end end
+	end
+	0 =mods
+	0 =abs_new
+	0 =turn_x
+	0 =turn_y
+	0 =more_kind
+end
+func in_none
+	0 in_set
+end
+
+global mods:i32
+const M_CTRL 3	# a bit for each side
+const M_ALT 12
+const M_SHIFT 48
+const M_CAPS 64
+global abs_new:i32
+global move_x:i32
+global move_y:i32
+global turn_x:i32
+global turn_y:i32
+# an event that comes right after the last
+global more_kind:i32	# or 0
+global more_code:i32
+global more_value:i32
+# the character of each key up to the space bar, on an American keyboard, without shift & with
+data t_plain "\0\x001234567890-=\0\0qwertyuiop[]\0\0asdfghjkl;'`\0\\zxcvbnm,./\0*\0 "
+data t_shift "\0\0!@#$%^&*()_+\0\0QWERTYUIOP{}\0\0ASDFGHJKL:\"~\0|ZXCVBNM<>?\0*\0 "
+# from 71 on
+data t_pad "789-456+1230."
+func mod_of:i32 key:i32
+	switch key
+	case 29 1 return
+	case 97 2 return
+	case 56 4 return
+	case 100 8 return
+	case 42 16 return
+	case 54 32 return
+	end
+	0
+end
+func text_of:i32 key:i32
+	local c:i32
+	mods (M_CTRL M_ALT |) & if 0 return end
+	key 71 - 13 <u if t_pad key + 71 - i32.load8_u return end
+	key 98 == if '/' return end
+	key 57 >u if 0 return end
+	key t_shift t_plain mods M_SHIFT & select + i32.load8_u =c
+	mods M_CAPS & 0 != c 0x20 | 'a' - 26 <u & if c 0x20 ^ =c end
+	c
+end
+func event_put:i32 to:i32 kind:i32 code:i32 value:i32
+	to DV_EVENT i32.store
+	to kind i32.store offset=4
+	to code i32.store offset=8
+	to value i32.store offset=12
+	1
+end
+func key_event:i32 to:i32 key:i32 value:i32
+	local bit:i32
+	key 0x110 - 8 <u if to SE_BUTTON key value event_put return end
+	key mod_of =bit
+	mods bit -1 ^ & bit 0 value select | =mods
+	value
+	if
+		key 14 == mods M_CTRL & 0 != & mods M_ALT & 0 != & if to DV_KILL i32.store 1 return end
+		key 58 == if mods M_CAPS ^ =mods end
+		key text_of =more_value
+		more_value if SE_TEXT =more_kind 0 =more_code end
+	end
+	to SE_KEY key value event_put
+end
+# what one of a device's 8 bytes come to, or 0 if that's nothing yet
+func in_event:i32 to:i32 type_:i32 code:i32 value:i32
+	switch type_
+	case EV_KEY to code value key_event return
+	case EV_REL
+		switch code
+		case 0 turn_x value + =turn_x 0 return
+		case 1 turn_y value + =turn_y 0 return
+		case 6 to SE_WHEEL value 120 * 0 event_put return
+		case 8 to SE_WHEEL 0 value -120 * event_put return
+		end
+		0 return
+	case EV_ABS
+		value ABSMOST >=u if 0 return end
+		code ! if value frame_w * ABSMOST /u =move_x 1 =abs_new end
+		code 1 == if value frame_h * ABSMOST /u =move_y 1 =abs_new end
+		0 return
+	case EV_SYN
+		abs_new if 0 =abs_new to SE_MOVE move_x move_y event_put return end
+		turn_x turn_y |
+		if
+			to SE_TURN turn_x turn_y event_put drop
+			0 =turn_x
+			0 =turn_y
+			1 return
+		end
+	end
+	0
+end
+func pad_look k:i32
+	local v:i32 i:i32 p:i32 c:i32
+	k V_SZ * in_devs + =v
+	k 2 << pads_n i32.store offset=(in_pad)
+	pads_n 1 + =pads_n
+	for i PADAXES do
+		k PADAXES * i + 2 << =p
+		v 0x12 i in_ask 8 >=u
+		if
+			v i32.load offset=(V_CONFIG) =c
+			p c i32.load offset=8 i32.store offset=(pad_mins)
+			p c i32.load offset=12 c i32.load offset=8 - i32.store offset=(pad_sizes)
+		end
+	end
+	k 2 << v EV_KEY PAD_L2 in_can ! k 2 pad_has & k 5 pad_has & k 3 pad_has & i32.store offset=(pad_xbox)
+end
+func pad_has:i32 k:i32 axis:i32
+	k PADAXES * axis + 2 << i32.load offset=(pad_sizes) 0 !=
+end
+func pad_event:i32 to:i32 k:i32 type_:i32 code:i32 value:i32
+	local n:i32 p:i32 trigger:i32
+	k 2 << i32.load offset=(in_pad) 16 << =n
+	type_ EV_KEY ==
+	if
+		code PAD_FIRST - 15 >=u code PAD_CROSS - 4 >=u & if 0 return end
+		k 2 << i32.load offset=(pad_xbox) code PAD_TOP - 2 <u & if (PAD_TOP PAD_LEFT +) code - =code end
+		to SE_PADBUTTON n code | value event_put return
+	end
+	type_ EV_ABS != if 0 return end
+	code HATX == code HATY == |
+	if
+		PAD_CROSS n | code HATX == 1 << + =code
+		SE_PADBUTTON =more_kind
+		code 1 + =more_code
+		value 0 >s =more_value
+		to SE_PADBUTTON code value 0 <s event_put return
+	end
+	code PADAXES >=u if 0 return end
+	k code pad_has ! if 0 return end
+	k PADAXES * code + 2 << =p
+	value p i32.load offset=(pad_mins) - =value
+	p i32.load offset=(pad_sizes) =p
+	value p >u if 0 return end
+	# those with no axis 3 have the right stick at 2 & 5, & some have triggers at 9 & 10
+	code 9 == if 5 =code 1 =trigger
+	else code 10 == then 2 =code 1 =trigger
+	else code 2 == code 5 == | then
+		k 3 pad_has if 1 =trigger else code 2 == if:i32 3 else 4 end =code end
+	else code 5 >u then 0 return end
+	trigger
+	if
+		value i64.extend_i32_u i64.const (AXISMOST) i64.mul p i64.extend_i32_u i64.div_u i32.wrap_i64 =value
+		k 2 << i32.load offset=(pad_xbox)
+		if
+			SE_PADBUTTON =more_kind
+			PAD_L2 code 5 == + n | =more_code
+			value (AXISMOST 4 /u) >u =more_value
+		end
+	else value i64.extend_i32_u i64.const (AXISMOST 2 *) i64.mul p i64.extend_i32_u i64.div_u i32.wrap_i64 AXISMOST - =value end
+	to SE_AXIS n code | value event_put
+end
+func in_next:i32 to:i32
+	local k:i32 q:i32 e:i32 p:i32 i:i32 type_:i32 r:i32
+	mouse_told if 0 =mouse_told to SE_MOUSE mouse_how 0 event_put return end
+	more_kind if to more_kind more_code more_value event_put 0 =more_kind return end
+	for k PADMOST do
+		pads_new k >>u 1 & if pads_new 1 k << ^ =pads_new to SE_PAD k 1 event_put return end
+	end
+	0 =k
+	for k INMOST do
+		k 2 << i32.load offset=(in_q) =q
+		q
+		if
+			loop $l
+				q q_back =e
+				e ! if k V_SZ * in_devs + vio_ack q q_back =e end
+				e
+				if
+					e i32.load q i32.load offset=(Q_MASK) & =i
+					q i q_buf =p
+					p i32.load16_u =type_
+					k 2 << i32.load offset=(in_kind) IN_PAD ==
+					if:i32 to k type_ p i32.load16_u offset=2 p i32.load offset=4 pad_event
+					else to type_ p i32.load16_u offset=2 p i32.load offset=4 in_event end
+					=r
+					q q_next
+					q i 8 q_lend
+					# the last of a few that go together
+					type_ EV_SYN == if q q_bell end
+					r if 1 return end
+					br $l
+				end
+			end
+		end
+	end
+	0
+end
+
+# Sound: a stream of 48000 frames a second, 2 channels. It always has a few pieces of what mix gives, & each that comes back is filled again
+
+const PCM_INFO 0x100
+const PCM_SET 0x101
+const PCM_READY 0x102
+const PCM_FREE 0x103
+const PCM_START 0x104
+const PCM_STOP 0x105
+const PCM_OK 0x8000
+const PCM_S16 5	# the numbers of 16 bits, & of 48000 a second
+const PCM_48000 7
+const PIECE 480	# frames
+const PIECES (HELDMOST PIECE /u)
+reserve pcm_dev (V_SZ)
+global pcm_looked:i32
+global pcm_ask:i32	# a queue for commands. 0 when there's none
+global pcm_out:i32	# & one for the sound
+global pcm_n:i32	# which stream
+global pcm_on:i32
+
+func pcm_new:i32 op:i32
+	local p:i32
+	pcm_ask q_pair =p
+	p 0 32 memory.fill
+	p op i32.store
+	p pcm_n i32.store offset=4
+	p
+end
+# where the answer is, or 0 if it can't
+func pcm_do:i32 n:i32
+	local a:i32
+	pcm_ask n 1024 q_ask
+	pcm_ask q_all =a
+	a ! if 0 return end
+	a 0 a i32.load PCM_OK == select
+end
+func pcm_failed:i32
+	pcm_dev vio_failed drop
+	pcm_ask heap_drop
+	pcm_out heap_drop
+	0 =pcm_ask
+	0 =pcm_out
+	0 =pcm_on
+	0 =mix_held
+	0
+end
+func pcm_init
+	local n:i32 k:i32 a:i32 p:i32
+	pcm_looked if return end
+	1 =pcm_looked
+	pcm_dev VIO_SOUND 0 vio_find ! if return end
+	pcm_dev 0 vio_start ! if return end
+	pcm_dev 0 Q_PAIRS q_new =pcm_ask
+	pcm_dev 2 Q_PAIRS q_new =pcm_out
+	pcm_ask ! pcm_out ! | if pcm_failed drop return end
+	pcm_dev vio_go
+	# the first that plays what we have
+	pcm_dev i32.load offset=(V_CONFIG) i32.load offset=4 =n
+	for k n do
+		k =pcm_n
+		PCM_INFO pcm_new =p
+		p 1 i32.store offset=8
+		p 32 i32.store offset=12
+		16 pcm_do =a
+		a ! if pcm_failed drop return end
+		a i32.load offset=12 PCM_S16 >>u a i32.load offset=20 PCM_48000 >>u & 1 & a i32.load8_u offset=28 ! & a i32.load8_u offset=30 2 >=u & if return end
+	end
+	pcm_failed drop
+end
+func pcm_piece
+	local p:i32
+	PIECE mix
+	pcm_out q_pair =p
+	p pcm_n i32.store
+	p 4 + mix_out (PIECE 4 *) memory.copy
+	mix_held PIECE + =mix_held
+	pcm_out (PIECE 4 * 4 +) 8 q_ask
+end
+func dev_play:i32 on:i32
+	local p:i32 k:i32
+	on
+	if
+		pcm_init
+		pcm_ask ! if 0 return end
+		PCM_SET pcm_new =p
+		p (HELDMOST 4 *) i32.store offset=8
+		p (PIECE 4 *) i32.store offset=12
+		p 2 i32.store8 offset=20
+		p PCM_S16 i32.store8 offset=21
+		p PCM_48000 i32.store8 offset=22
+		24 pcm_do ! if pcm_failed return end
+		PCM_READY pcm_new drop
+		8 pcm_do ! if pcm_failed return end
+		0 =mix_held
+		for k PIECES do pcm_piece end
+		PCM_START pcm_new drop
+		8 pcm_do ! if pcm_failed return end
+		1 =pcm_on
+		1 return
+	end
+	pcm_on ! if 0 return end
+	0 =pcm_on
+	0 =mix_held
+	PCM_STOP pcm_new drop
+	8 pcm_do ! if pcm_failed return end
+	PCM_FREE pcm_new drop
+	8 pcm_do ! if pcm_failed return end
+	# it gives back what it didn't play
+	pcm_out q_all drop
+	pcm_out q_waits if pcm_failed return end
+	1
+end
+# whether more was played
+func pcm_played:i32
+	local n:i32
+	pcm_on ! if 0 return end
+	pcm_dev vio_ack
+	while pcm_out q_answer do
+		mix_held PIECE - =mix_held
+		pcm_piece
+		n 1 + =n
+	end
+	n 0 !=
+end
+
+func dev_sound:i32 op:i32 s:i32 a:i32 b:i32 c:i32
+	-52
+end
+func dev_put:i32 s:i32 h:i32 at_:i32 n:i32
+	-52
+end
+func dev_next:i32 to:i32
+	screen_shown if i64.const 0 =show_at to DV_SHOWN i32.store 1 return end
+	frame if to in_next if 1 return end end
+	pcm_played if to DV_SOUND i32.store 1 return end
+	0
+end

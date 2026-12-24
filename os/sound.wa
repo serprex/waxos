@@ -1,0 +1,118 @@
+# Sound. Each open file of it has samples that wait to be played, in a ring the host has. Here it's only known which there are.
+# See SN_ in layout.wa for what the host does
+
+const SNDLEAST 256	# the smallest ring, in frames. A frame is a sample for each channel
+reserve snd_of (SNDS 4 *)	# their open files, or 0
+reserve snd_rate (SNDS 4 *)
+reserve snd_chans (SNDS 4 *)
+reserve snd_rooms (SNDS 4 *)
+reserve snd_on (SNDS 4 *)	# 0 while all who have it are stopped
+reserve snd_info 16	# what SN_INFO gave
+
+func snd_seen
+	local s:i32 a:i32 on:i32
+	for s SNDS do
+		s 2 << =a
+		a i32.load offset=(snd_of)
+		if
+			a i32.load offset=(snd_of) of_live =on
+			on a i32.load offset=(snd_on) !=
+			if
+				a on i32.store offset=(snd_on)
+				SN_GO s on 0 0 host_sound drop
+			end
+		end
+	end
+end
+func snd_close s:i32
+	SN_CLOSE s 0 0 0 host_sound drop
+	s 2 << 0 i32.store offset=(snd_of)
+end
+# room is how many frames can wait, of what's written & not heard yet. how is as for op_screen
+func op_sound:i32 rate:i32 chans:i32 room:i32 how:i32 res:i32
+	local s:i32 f:i32 e:i32
+	box if box ld BX_MAY MAY_SOUND & ! if EACCES return end end
+	rate 8000 - 40000 >u chans 1 - 1 >u | how -5 & | if EINVAL return end
+	room rate >u if rate =room end
+	room SNDLEAST <u if SNDLEAST =room end
+	while s SNDS <u if:i32 s 2 << i32.load offset=(snd_of) else 0 end do s 1 + =s end
+	s SNDS == if EBUSY return end
+	OF_SOUND of_new =f
+	f ! if os_err return end
+	SN_OPEN s rate chans room host_sound =e
+	e 0 <s if f heap_drop e real_e return end
+	f 1 st OF_W
+	f how st OF_NB
+	f s 1 + st OF_SND
+	s 2 << =s
+	s f i32.store offset=(snd_of)
+	s rate i32.store offset=(snd_rate)
+	s chans i32.store offset=(snd_chans)
+	s e i32.store offset=(snd_rooms)
+	s 1 i32.store offset=(snd_on)
+	os_me f fd_add =e
+	e -1 == if os_err return end
+	res e i32.store
+	0
+end
+# how many frames of s wait to be heard, with what the host still holds
+func snd_waits:i32 s:i32
+	SN_INFO s snd_info 0 0 host_sound drop
+	snd_info i32.load snd_info i32.load offset=12 +
+end
+func snd_write:i32 f:i32 n:i32 res:i32
+	local s:i32 sum:i32 e:i32
+	f ld OF_SND 1 - =s
+	n s 2 << i32.load offset=(snd_chans) 2 * %u if EINVAL return end
+	# PC_ST is how much went in so far
+	os_me ld8 PC_ST i32.wrap_i64 =sum
+	SN_PUT s os_me ld PC_HOST sum n sum - host_sound =e
+	e 0 <s if e real_e return end
+	sum e + =sum
+	sum n == if res sum i32.store 0 return end
+	sum f ld OF_NB K_SOUND res write_waits
+end
+# waits till all was heard
+func snd_sync:i32 f:i32
+	f ld OF_SND 1 - snd_waits ! if 0 return end
+	K_SOUND pc_key
+	i64.const 0 pc_wait
+end
+# as op_ready, but only once a quarter is free, or a program would wake for each few samples
+func snd_ready:i32 f:i32
+	local s:i32 room:i32 left:i32
+	f ld OF_SND 1 - =s
+	s 2 << i32.load offset=(snd_rooms) =room
+	room s snd_waits - =left
+	left 0 <s if 0 =left end
+	left s 2 << i32.load offset=(snd_chans) * 1 << =ready_n
+	left 2 << room >=u if 1 return end
+	K_SOUND pc_key
+	0
+end
+# rate, channels & room, then what SN_INFO gives
+func op_sndinfo:i32 f:i32 p:i32
+	local s:i32
+	f ! if os_err return end
+	f ld OF_SND ! if EINVAL return end
+	f ld OF_SND 1 - =s
+	p 0 32 memory.fill
+	SN_INFO s p 12 + 0 0 host_sound real_e =f
+	s 2 << =s
+	p s i32.load offset=(snd_rate) i32.store
+	p s i32.load offset=(snd_chans) i32.store offset=4
+	p s i32.load offset=(snd_rooms) i32.store offset=8
+	f
+end
+
+# what the host's screen, keys & sound have to say
+func os_device op:i32 a:i32 b:i32 c:i32
+	switch $s op
+	case DV_SHOWN 0 =scr_busy K_SCREEN pc_wake br $s
+	case DV_EVENT a b c scr_event br $s
+	case DV_UPS scr_ups br $s
+	case DV_KILL scr_kill br $s
+	case DV_SOUND K_SOUND pc_wake
+	end
+	os_settle
+end

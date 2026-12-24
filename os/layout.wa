@@ -35,6 +35,7 @@ const EMFILE 33
 const EMSGSIZE 35
 const ENAMETOOLONG 37
 const ENETUNREACH 40
+const ENODEV 43
 const ENOENT 44
 const ENOMEM 48
 const ENOPROTOOPT 50
@@ -119,8 +120,9 @@ const OF_H 36	# the host's handle for a real file's data, + 1
 const OF_POS 40
 const OF_SO 48	# a socket
 const OF_NOWR 52	# for a fifo that had no writer when it was opened: PI_WOPENS then, + 1
-const OF_SZ 56
-enum 1 { OF_CON OF_FILE OF_ISPIPE OF_DIR OF_SOCK }
+const OF_SND 56	# which sound it is, + 1
+const OF_SZ 64
+enum 1 { OF_CON OF_FILE OF_ISPIPE OF_DIR OF_SOCK OF_SCREEN OF_SOUND }
 
 # A pipe
 const PI_BUF 0	# a ring, made when it's first written to
@@ -282,8 +284,12 @@ const BX_UP 4	# the box this one was made in, or 0
 const BX_ROOT 8	# its /
 const BX_DIR 12	# a dir from outside it has too, or 0
 const BX_AT 16	# our empty dir where that is seen
-const BX_NET 20	# whether it has a network
+const BX_MAY 20	# what else it can have, see MAY_
 const BX_SZ 24
+const MAY_NET 1
+const MAY_SCREEN 2
+const MAY_SOUND 4
+const MAY_ALL 7
 
 # What os_program tells of one
 const PG_PID 0
@@ -320,6 +326,9 @@ const TM_SZ 32
 # what a call can wait for, besides addresses: a pipe's, a process's for those it started, a socket's & an inode's for its locks
 const K_TTY 1
 const K_OUT 2
+const K_SCREEN 3	# the last picture was shown
+const K_KEYS 4
+const K_SOUND 5
 
 # what os_call & others give
 enum { OS_DONE OS_WAIT OS_GONE OS_EXEC }
@@ -373,6 +382,48 @@ enum 1 {
 }
 const OPT_LINGER 0x1000d	# the only option NT_SET has r for
 
+# What host_screen does. All give 0, or a WASI errno as a negative number, unless it says more here. There's one screen, & h is only for SC_PUT.
+# A pixel is red, green, blue & a byte that means nothing
+enum 1 {
+	SC_OPEN	# it's a by b pixels from now on, all black, & is shown
+	SC_CLOSE	# the terminal is back
+	SC_SHOW	# with a 0 the terminal is shown till it's called with 1
+	SC_PUT	# c by d pixels at a, b are what h's call has to write, with e bytes from one row to the next. Gives 1 if DV_SHOWN will say
+		# when it can take the next
+	SC_INFO	# puts at a how large the window is, how often a second it shows a picture, 0 if that's not known, & what it has: 1 keys, 2 a mouse, 4 pads. 4 words
+	SC_MOUSE	# a is how the mouse is wanted, see op_scrmouse. An SE_MOUSE says once it is
+}
+const SNDS 8	# how many sounds can be open
+# What host_sound does, with sound s, less than SNDS. The same goes for what they give
+enum 1 {
+	SN_OPEN	# a is its rate & b how many channels. Gives how many frames can wait, which is c or more
+	SN_CLOSE	# what waits is dropped
+	SN_GO	# with a 0 it's silent, & goes on where it was with 1
+	SN_PUT	# takes n = c bytes of what a's call has to write, b bytes in, or as many frames as there's room for. Gives how many bytes
+	SN_INFO	# puts at a how many frames wait, were played, were silence as there was nothing, & how many the host holds & didn't play yet
+}
+# What a host tells os_device. For DV_EVENT a, b & c are an event's first 3 words
+enum 1 {
+	DV_SHOWN	# the screen can take another picture
+	DV_EVENT
+	DV_UPS	# no key or button is down any more, as the host doesn't hear of them
+	DV_KILL	# who has the screen has to end. It's the way out that always works
+	DV_SOUND	# more was played
+}
+# The events a program reads from the screen: the kind, a code, a value, & the time in ms. 4 words
+const SE_KEY 1	# the code is Linux's for the key, & the value 1 down, 0 up or 2 repeated
+const SE_TEXT 2	# the value is a character
+const SE_MOVE 3	# the mouse is at x = code, y = value, in the picture's pixels. Outside it only while a button is down
+const SE_TURN 4	# it went code to the right & value down, while it's held
+const SE_BUTTON 5	# the code is Linux's for the button, 0x110 to 0x117, & the value 1 down or 0 up
+const SE_WHEEL 6	# code to the right & value down. 120 is a notch
+const SE_DRAW 8	# all has to be drawn again
+const SE_MOUSE 9	# the code is how the mouse is now: 0 seen, 1 without an arrow, 2 held
+# for these the upper 16 bits of the code are the pad, 0 to 3
+const SE_PAD 10	# the value is 1 if it's there now, 0 if it's gone
+const SE_PADBUTTON 11	# as SE_BUTTON
+const SE_AXIS 12	# which one, & where: -32767 to 32767, right & down are more than 0. 0, 1 the left stick, 3, 4 the right, 2, 5 the triggers
+
 # The calls, in the order of os_names
 enum { OP_READ OP_WRITE OP_PREAD OP_PWRITE OP_SEEK OP_TELL
 	OP_SYNC OP_DATASYNC OP_RENUMBER OP_CLOSE OP_FDSTAT OP_SETFLAGS
@@ -387,7 +438,7 @@ enum { OP_READ OP_WRITE OP_PREAD OP_PWRITE OP_SEEK OP_TELL
 	OP_CHOWN OP_FDCHMOD OP_FDCHOWN OP_LOCK OP_UMASK OP_MKFIFO OP_MKNOD OP_STATVFS
 	OP_GETPID OP_FORK OP_SOCK OP_SOCKPAIR OP_BIND OP_CONNECT OP_LISTEN OP_ACCEPT
 	OP_SEND OP_RECV OP_SHUTDOWN OP_SOCKNAME OP_SOCKGET OP_SOCKSET OP_NAMES
-	OP_NICE OP_LIMIT OP_BOX }
+	OP_NICE OP_LIMIT OP_BOX OP_SCREEN OP_SCRPUT OP_SCRINFO OP_SCRMOUSE OP_SOUND OP_SNDINFO }
 
 # ---- events: what the host has to do after a call into here. It takes them all, one at a time
 

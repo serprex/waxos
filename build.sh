@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds layers: each one's root dir, with all the files it has in waxos, in out/waxos/LAYER/root. LAYER can be a candle too: a package, see
-# candles/readme.md. Its root is waxwing with it installed
+# candles/readme.md. Its root is waxwing with it installed, & if its recipe has a run, that's what waxos runs when it's given no command
 #   ./build.sh [LAYER ..]    waxwing if none is given
 # On Linux that's done in waxos itself, by boot/k1.sh, with nothing built before. There wa, the assembler, & wawk, which is the awk used here, are
 # built from nothing by boot/.
@@ -29,7 +29,7 @@ if [ -d /etc/waxos ]; then host=/bin/waxrun boot=/tmp/boot; else host=; fi
 # reads a layer's layer.sh, or a candle's candle.sh. Use it in a subshell, so one's settings don't reach another
 is_candle() { [ -f "candles/$1/candle.sh" ]; }
 load() {
-	needs= tools= wa= init= candles= version= source= wants=
+	needs= tools= wa= init= candles= version= source= wants= run=
 	build() { :; }
 	if is_candle "$1"; then . "candles/$1/candle.sh"; else . "layers/$1/layer.sh"; fi
 }
@@ -174,6 +174,7 @@ for layer in $todo; do
 	if [ $# -gt 0 ]; then
 		tars=$(sh layers/waxwing/user/wick -r "$root" build -c candles -s out/src -o out/candles "$@")
 		sh layers/waxwing/user/wick -r "$root" add $tars
+		[ -z "$(get "$layer" run)" ] || echo "wick run $layer" >"$root/etc/waxos/init"
 	fi
 done
 rm -r "$tmp"

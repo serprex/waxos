@@ -37,3 +37,20 @@ ok 0 'in\n' box -d b.work b.root box -d . / cat f
 bad 1 '' box -d b.work b.root box / cat "$here/b.work/f"
 # what it has open stays
 ok 0 'out\n' box b.root cat <secret
+# the screen & sound are only for a box that may have them, & one made in it gets no more
+cat >dev.c <<'C'
+#include <errno.h>
+#include <stdio.h>
+#include <waxos/screen.h>
+#include <waxos/sound.h>
+int main(void) {
+	int s = waxos_screen(8, 8, 0) == -1 && errno == EACCES;
+	printf("%d %d\n", !s, !(waxos_sound(8000, 1, 800, 0) == -1 && errno == EACCES));
+}
+C
+c17 -o b.root/bin/dev dev.c
+ok 0 '0 0\n' box b.root dev
+ok 0 '1 0\n' box -s b.root dev
+ok 0 '0 1\n' box -a b.root dev
+ok 0 '1 1\n' box -as b.root dev
+ok 0 '0 1\n' box -a b.root box -as / dev

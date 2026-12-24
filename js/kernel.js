@@ -27,6 +27,7 @@ const FULL = 1 << 18;
 // a time in ns, for os
 const ns = (t) => BigInt(Math.round(t));
 const INT = 2;
+const ENODEV = 43;
 const ENOMEM = 48;
 const ENOSYS = 52;
 // a worker keeps this much of os's memory for its calls. One that needs more gives it back
@@ -83,7 +84,9 @@ export class Kernel {
         full: () => +(this.held ||= this.unshown() > FULL),
         real: (...a) => this.host.real?.(this.u8, ...a) ?? -ENOSYS,
         net: (...a) => this.host.net?.(this.u8, ...a) ?? -ENOSYS,
-        // there's no card
+        // there's no screen, sound or card
+        screen: () => -ENODEV,
+        sound: () => -ENODEV,
         packet_put: () => 0,
         packet_take: () => 0,
       },

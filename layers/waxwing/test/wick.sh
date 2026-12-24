@@ -2,10 +2,11 @@
 mkdir -p w/bin w/etc/waxos/layers
 cp /bin/sh /bin/cat /bin/echo w/bin/
 printf 'needs \nbin/cat\nbin/echo\nbin/sh\n' >w/etc/waxos/layers/tiny
-# mk NAME VERSION NEEDS, of the files in dir p
+# mk NAME VERSION NEEDS [RUN], of the files in dir p
 mk() {
 	{
 		echo "name $1"; echo "version $2"; echo "key 0123"; echo "needs $3"; echo "wants cwd"
+		[ -z "$4" ] || echo "run $4"
 		(cd p && find . -type f ! -name .info -exec sha256 {} +) | sed 's,  \./, ,' | while read -r s f; do
 			case $f in bin/*) echo "file $s 755 $f" ;; *) echo "file $s 644 $f" ;; esac
 		done
@@ -22,6 +23,19 @@ ok 0 'a 1 cwd\n' wick -r w ls
 ok 0 '#!/bin/sh\n# made by wick for a\nexec box -d . /candles/a/root a "$@"\n' cat w/bin/a
 ok 0 'one\n' box w/candles/a/root a
 ok 0 '' wick -r w check
+# a has no run. That of r has an arg, & more can follow
+bad 1 '' wick -r w run a
+bad 1 '' wick -r w run nosuch
+bad 2 '' wick -r w run
+rm -r p; mkdir -p p/bin
+printf '#!/bin/sh\necho "$#" "$@"; pwd\n' >p/bin/r
+mk r 1 tiny 'r x'
+ok 0 'r 1, wants cwd\n' wick -r w add r.tar
+ok 0 "3 x y z  w\n$(pwd -P)\n" wick -r w run r y 'z  w'
+ok 0 '3 x y z\n/tmp\n' sh -c 'w=$PWD/w; cd / && wick -r "$w" run r y z'
+ok 0 '' wick -r w rm r
+mk r 1 tiny 'r $(x)'
+bad 1 '' wick -r w add r.tar
 # one that needs it has its files
 rm -r p; mkdir -p p/bin
 printf '#!/bin/sh\necho b; exec a\n' >p/bin/b

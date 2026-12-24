@@ -1,6 +1,7 @@
 // The terminal. While programs read whole lines, the line being typed is an editable span after the output, & goes to
 // k1 (in boot.js) on enter. A program that takes each key, as vi, gets them as they're typed
 import { Term } from "./term.js";
+import { screen as screens, sound as sounds } from "./screen.js";
 
 const term = document.getElementById("term");
 const out = document.getElementById("out").firstChild;
@@ -12,6 +13,16 @@ const KEEP = 200000;
 
 // the worker that runs k1
 let kernel = null;
+const tell = (m, move) => kernel?.postMessage(m, move);
+// what programs draw on & play, in place of the terminal
+const dots = screens(
+  document.getElementById("screen"),
+  document.getElementById("end"),
+  document.getElementById("hint"),
+  tell,
+  () => input.focus(),
+);
+const audio = sounds();
 let layer = "";
 let running = false;
 const screen = new Term();
@@ -121,15 +132,23 @@ function start() {
       queue.push(m.out);
       timer ||= setTimeout(flush, 16);
     } else if (m.modes) setModes(m.modes, m.chars);
+    else if (m.screen !== undefined) dots.show(m.screen);
+    else if (m.mouse !== undefined) dots.mouse(m.mouse);
+    else if (m.sound) audio.open(m.sound, m.port);
+    else if (m.unsound !== undefined) audio.close(m.unsound);
     else if (m.exit !== undefined) stopped(`ended with status ${m.exit}`);
     else if (m.error) stopped(`waxos: ${m.error}`);
   };
   running = true;
   measure();
-  kernel.postMessage({ start: true });
+  dots.measure();
+  const canvas = dots.canvas();
+  tell({ start: true, canvas, audio: audio.can() }, [canvas]);
 }
 
 function stopped(why) {
+  dots.show(null);
+  audio.closeAll();
   setModes([1, 1, 1], CHARS);
   running = false;
   show(`\n[${why}. Enter starts it again, with none of the files you made]\n`);
@@ -302,7 +321,7 @@ term.addEventListener("click", (e) => {
     set(input.textContent);
 });
 
-// what to try in each layer. A candle can be given any dir but /
+// what to try in each layer
 const TRY = {
   posix: "ls /bin    date    awk 'BEGIN { print 2 ^ 10 }'    sh /test/run.sh",
   "posix-upe": "man vi    vi notes    set -o vi    sleep 9 & jobs",
@@ -310,8 +329,9 @@ const TRY = {
     "echo 'int puts(const char *); int main(void) { puts(\"hi\"); }' >a.c; c17 a.c && ./a.out",
   "posix-xsi-dev": "cal    cal 9 1752    ls /bin | nl",
   waxwing: "wick    wick ls    man vi    cal",
-  lua: "cd /tmp    lua -e 'print(2 ^ 10)'    lua -i",
-  luwa: "cd /tmp    echo 'print(2 ^ 10)' >a.lua; luwa a.lua",
+  doom: "arrows, ctrl, space, shift & escape, or a mouse or gamepad",
+  lua: "print(2 ^ 10)    for i = 1, 3 do print(i) end    os.exit()",
+  luwa: "print(2 ^ 10)",
 };
 
 // Fills the menu, & sets the layer to run: ?layer= in the page's URL, or the first.

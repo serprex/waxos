@@ -75,6 +75,19 @@ const host = {
   memory: process.env.MEMORY,
   real: real(),
   net: outside.call,
+  file(u8, op, h, p, n) {
+    try {
+      if (op === 0)
+        return fs.openSync(Buffer.from(u8.slice(p, u8.indexOf(0, p))), "w");
+      if (op === 2) fs.closeSync(h);
+      else
+        for (let at = 0; at < n; )
+          at += fs.writeSync(h, u8, p + at, n - at);
+      return 0;
+    } catch {
+      return -1;
+    }
+  },
 };
 try {
   await seed(fs.readFileSync(file), host);

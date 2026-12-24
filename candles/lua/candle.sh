@@ -5,6 +5,7 @@ source="https://github.com/lua/lua/archive/$commit.tar.gz 93f129a074841f432a7709
 needs='base wash'
 tools=posix-c-dev
 wants=cwd
+run=lua
 build() {
 	# onelua.c includes all the others
 	c17 -D LUA_USE_POSIX -o "$root/bin/lua" "lua-$commit/onelua.c"

@@ -6,7 +6,7 @@ POSIX layer's tools are WASI programs, written in [wawk](layers/wawk) (awk) or [
 
 ```
 ./run.sh                          Waxwing, the distro, & its sh
-./run.sh -l LAYER                 pick a layer
+./run.sh -l LAYER                 pick a layer, or a candle, as lua, whose prompt it starts
 ./run.sh -- wawk 'BEGIN { print 1 }'   run one command & power off, exiting with its status
 ./run.sh -n                       only build; the root is in out/waxos/LAYER/root
 ./run.sh -w                       build the web page, in out/web/LAYER/site
@@ -17,6 +17,8 @@ CPU=wasm ./run.sh ...             in node. The kernel is wasm there, & so is wha
 CPU=linux ./run.sh -r DIR ...     the same, in this computer's own DIR. What's changed there changes for real. wasm can do that too
 QEMUFLAGS='-s -S' ./run.sh ...    more flags for QEMU
 BUILD=node ./run.sh ...           builds in node, for when a change to the kernel has broken it
+./run.sh -d -l doom -- doom       with a window, gamepads & sound, in QEMU. ARM64 & RISC-V can do it too, but there Doom is slow
+CPU=linux ./run.sh -g FILE -a FILE   what programs show goes to a PPM file, & what they play to a WAV file. wasm can do that too
 ./run.sh -q ...                   builds nothing, & uses what the last -n left
 ```
 
@@ -42,8 +44,11 @@ Each layer's `root/` goes in as is, `user/*.wa` are built with `wa` to `/bin`, s
 - posix-xsi: needs posix-upe posix-c-dev. What XSI adds: `cal`, `compress`, `fuser`, `ipcs` & `ipcrm`, `link` & `unlink`, `nl`, its C functions, & an `echo` that knows `\n` & replaces posix's
 - posix-xsi-dev: needs posix-xsi. SCCS (`admin`, `get`, `delta`, `sccs` & the rest), `cflow` & `cxref`
 - waxwing: needs posix-xsi. Where waxos ends & a distro starts: `wick`, which builds & installs [candles](candles/readme.md), programs that aren't part of waxos, & `box`, which each of them runs in.
-  In a box `/` is another dir, & files, processes & the network outside it can't be reached. `./run.sh -l sqlite` has SQLite in it, & `lua` & `luwa`, Lua with a JIT, are candles too.
-  It comes with one, `fetch`, which gets a file over https when its SHA-256 is known. `wick build` gets sources with it
+  In a box `/` is another dir, & files, processes & the network outside it can't be reached. `./run.sh -l sqlite` goes straight to SQLite, as `wick run sqlite` does, & with `-- sh` to sh. `lua`, `luwa`, Lua with a JIT, & `doom` are candles too.
+  It comes with one, `fetch`, which gets a file over https when its SHA-256 is known. `wick build` gets sources with it.
+  Its C library has a screen, keys, a mouse, gamepads & sound too: `<waxos/screen.h>` & `<waxos/sound.h>`. They work in the page, & with `./run.sh -d` in QEMU. With `-g` & `-a` there's only the picture & sound. `doom` is a candle that uses them.
+  `sh kernel/tests/dev.sh` tests them. For `-d` QEMU needs its virtio-gpu, a window, SDL's or GTK's, & something for sound, as PipeWire's. In Arch these are
+  `qemu-hw-display-virtio-gpu-pci` (or for ARM64 & RISC-V without `-pci`), `qemu-ui-sdl` & `qemu-audio-pipewire`. GTK's window can't hold the mouse on Wayland
 - self: needs posix. What `build.sh` needs to build the layers inside waxos: this repo's source in `/src/waxos`, & a `waxrun` script that runs the tools it's told to.
   `layers/self/test/run.sh` checks that waxos builds luwa, & all it's built with, to the same bytes in node, in QEMU & on Linux
 
@@ -68,6 +73,7 @@ With more than one `-l`, the page has a menu to pick a layer, & `?layer=lua` in 
 
 ```
 ./run.sh -w && python3 -m http.server -d out/web/waxwing/site
+./run.sh -w -l doom                               the same with Doom, whose levels are Freedoom's
 CPU=wasm ./run.sh -l posix -- sh /test/run.sh     the posix tests, on the same kernel in node
 ```
 

@@ -13,9 +13,9 @@ global os_spare:i32	# how much of the heap os leaves for programs
 
 # the exports k1 uses, by number
 data os_exports "new\0drop\0init\0left\0card\0turn\0tar\0real\0redirect\0boot\0name\0call\0exit\0say\0event\0program\0compiled\0bind\0net\0"
-	"console\0typed\0room\0keyed\0eof\0key\0resized\0tick\0modes\0\0"
+	"console\0typed\0room\0keyed\0eof\0key\0resized\0tick\0modes\0device\0\0"
 enum { OX_NEW OX_DROP OX_INIT OX_LEFT OX_CARD OX_TURN OX_TAR OX_REAL OX_REDIRECT OX_BOOT OX_NAME OX_CALL OX_EXIT OX_SAY OX_EVENT OX_PROGRAM OX_COMPILED OX_BIND OX_NET
-	OX_CONSOLE OX_TYPED OX_ROOM OX_KEYED OX_EOF OX_KEY OX_RESIZED OX_TICK OX_MODES OXN }
+	OX_CONSOLE OX_TYPED OX_ROOM OX_KEYED OX_EOF OX_KEY OX_RESIZED OX_TICK OX_MODES OX_DEVICE OXN }
 reserve os_funcs (OXN 8 *)	# func, name
 data s_os "k1: os: \0"
 data s_in " in \0"
@@ -153,6 +153,12 @@ end
 func os_bind pid:i32 h:i32
 	0 pid os_arg 1 h os_arg
 	OX_BIND os_run drop
+end
+# has os_device do what the 4 words at p say
+func os_device p:i32
+	local k:i32
+	for k 4 do k p k 2 << + i32.load os_arg end
+	OX_DEVICE os_run drop
 end
 func os_net
 	OX_NET os_run drop
@@ -313,7 +319,8 @@ end
 # What it imports. The names are in the order of the cases, see sysnames
 
 data hostnames "hnow :I\0" "hrandom ii:i\0" "hanswer iiii:\0" "hcopy_in iiii:\0" "hcopy_out iiii:\0" "hsignaled ii:\0" "hstopped ii:\0" "hlimits iiII:\0"
-	"hforked ii:i\0" "hout iii:\0" "hfull :i\0" "hreal iiiiiiiI:i\0" "hnet iiiiii:i\0" "hpacket_put ii:i\0" "hpacket_take ii:i\0" "\0"
+	"hforked ii:i\0" "hout iii:\0" "hfull :i\0" "hreal iiiiiiiI:i\0" "hnet iiiiii:i\0" "hpacket_put ii:i\0" "hpacket_take ii:i\0"
+	"hscreen iiiiiii:i\0" "hsound iiiii:i\0" "\0"
 macro arg8 n { argsat i64.load offset=(@n 8 *) }
 # how many bytes RL_ & NT_ use at p, by number: 255 is n, & 254 is 16 KiB
 data real_bytes "\x00\xff\xff\x00\x50\xff\xff\xfe\x00\xff\xff\x00\x00\xff\xff\xff\xff\x00\x00\x10\x30"
@@ -358,7 +365,16 @@ func os_import k:i32
 		arg 0 arg 1 a arg 3 b r host_net =r
 		br $s
 	case 13 arg 0 arg 1 os_at arg 1 packet_put =r br $s
-	case 14 arg 0 arg 1 os_at arg 1 packet_take =r
+	case 14 arg 0 arg 1 os_at arg 1 packet_take =r br $s
+	case 15
+		arg 2 =a
+		arg 0 SC_INFO == if a 16 os_at =a end
+		arg 0 arg 1 a arg 3 arg 4 arg 5 arg 6 host_screen =r
+		br $s
+	case 16
+		arg 2 =a
+		arg 0 SN_INFO == if a 16 os_at =a end
+		arg 0 arg 1 a arg 3 arg 4 host_sound =r
 	end
 	r give
 end
@@ -634,14 +650,14 @@ func os_make
 	cache_evict drop
 	cache_unlock
 end
-# Makes os & starts it, with the files of the tar at p, of n bytes. k1 has the memory up to top. Other cores aren't there yet
-func os_start p:i32 n:i32 top:i32
+# Makes os & starts it, with the files of the tar at p, of n bytes. Most of the heap is from bottom to top. Other cores aren't there yet
+func os_start p:i32 n:i32 bottom:i32 top:i32
 	local i:i32 s:i32 a:i32
 	p =tar_from
 	p n + =tar_end
 	os_make
 	t_load =os_doing
-	HEAPAT top HEAPAT - 1 >>u + -16 & =os_middle
+	bottom top bottom - 1 >>u + -16 & =os_middle
 	made_text made_n inline_new
 	made_text heap_drop
 	0 inst i32.load offset=(N_M) =os_m

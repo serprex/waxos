@@ -20,6 +20,9 @@
 #   host_real:i32 op:i32 h:i32 p:i32 n:i32 q:i32 r:i32 s:i32 at_:i64    see RL_ROOT in layout.wa, & real.wa
 # & one for sockets to what's outside, which can give -ENOSYS too. It calls os_net when something may have happened to one:
 #   host_net:i32 op:i32 h:i32 p:i32 n:i32 q:i32 r:i32    see NT_SOCK in layout.wa, & net.wa
+# & two for a screen & sound, which can give -ENODEV when they're opened. It calls os_device when something happened there:
+#   host_screen:i32 op:i32 h:i32 a:i32 b:i32 c:i32 d:i32 e:i32    see SC_OPEN in layout.wa, & screen.wa
+#   host_sound:i32 op:i32 s:i32 a:i32 b:i32 c:i32    see SN_OPEN in layout.wa, & sound.wa
 
 # What else the host has to do is in a queue, see os_event.
 #
@@ -34,6 +37,8 @@ include "sock.wa"
 include "net.wa"
 include "proc.wa"
 include "tty.wa"
+include "screen.wa"
+include "sound.wa"
 
 
 # ---- the calls
@@ -62,7 +67,8 @@ data os_names "wfd_read ir>1\0" "wfd_write iw>1\0" "wfd_pread irI>1\0" "wfd_pwri
 	"xchown siii\0" "xfdchmod ii\0" "xfdchown iii\0" "xlock ii=6\0" "xumask i\0" "xmkfifo si\0" "xmknod siI\0" "xstatvfs s>12\0"
 	"xgetpid \0" "xfork >1\0" "xsock iii>1\0" "xsockpair iii>2\0" "xbind is\0" "xconnect is\0" "xlisten ii\0" "xaccept ii>2>32\0"
 	"xsend iwie>1\0" "xrecv iri>32>3\0" "xshutdown ii\0" "xsockname ii>1>32\0" "xsockget ii>2\0" "xsockset iiii\0"
-	"xnameservers b>1\0" "xnice iiii>1\0" "xlimit ii=4\0" "xbox ssi\0" "\0"
+	"xnameservers b>1\0" "xnice iiii>1\0" "xlimit ii=4\0" "xbox ssi\0"
+	"xscreen iii>1\0" "xscreen_put iwiiiii\0" "xscreen_info i>8\0" "xscreen_mouse ii\0" "xsound iiii>1\0" "xsound_info i>8\0" "\0"
 
 # whose call it is, where its args are, 8 bytes each, & what became of it
 global os_me:i32
@@ -129,6 +135,7 @@ func op_read:i32 f:i32 n:i32 at_:i64 seeks:i32 res:i32
 	at_ i64.const 0 i64.lt_s seeks & if EINVAL return end
 	res 0 i32.store
 	f ld OF_SO if f n 0 res 0 op_recv return end
+	f ld OF_T OF_SCREEN == if f n res scr_read return end
 	f ld OF_PIPE =q
 	f ld OF_IN =i
 	f of_istty =dev
@@ -239,6 +246,8 @@ func op_write:i32 f:i32 n:i32 at_:i64 seeks:i32 res:i32
 	f ld OF_W ! if EBADF return end
 	at_ i64.const 0 i64.lt_s seeks & if EINVAL return end
 	f ld OF_SO if f n 0 0 -1 res op_send return end
+	f ld OF_T OF_SCREEN == if EINVAL return end
+	f ld OF_SND if f n res snd_write return end
 	f ld OF_PIPE if f ld OF_PIPE n f ld OF_NB 0 res pipe_write return end
 	f ld OF_IN =i
 	f of_istty
@@ -305,8 +314,10 @@ func op_ready:i32 fd:i32 write_:i32
 	f ld OF_T OF_DIR == if ENOTSUP =os_err -1 return end
 	f ld OF_SO if f ld OF_SO write_ so_ready return end
 	f ld OF_PIPE =q
-	q 0 != f ld OF_T OF_CON == |
+	q 0 != f ld OF_T OF_CON == | f ld OF_T OF_SCREEN >=u |
 	if write_ if:i32 f ld OF_W else f ld OF_R end ! if EBADF =os_err -1 return end end
+	f ld OF_T OF_SCREEN == if write_ scr_ready return end
+	f ld OF_SND if f snd_ready return end
 	q
 	if
 		write_ if:i32 q pipe_room else q ld PI_SIZE end =ready_n
@@ -663,11 +674,11 @@ func op_fstat:i32 fd:i32 p:i32
 	local f:i32
 	os_me fd fd_get =f
 	f ! if EBADF return end
-	f ld OF_T OF_ISPIPE == f ld OF_SO 0 != |
+	f ld OF_T OF_ISPIPE == f ld OF_SO 0 != | f ld OF_T OF_SCREEN >=u |
 	if
-		# pipes & sockets have only a mode & a link
+		# pipes, sockets, the screen & sound have only a mode & a link
 		p 0 80 memory.fill
-		p (S_SOCK 0x1ff |) (S_FIFO 0x180 |) f ld OF_SO select i32.store offset=16
+		p (S_SOCK 0x1ff |) (S_FIFO 0x180 |) f ld OF_SO select (S_CHR 0x180 |) f ld OF_T OF_SCREEN <u select i32.store offset=16
 		p 1 i32.store offset=20
 		0 return
 	end
@@ -950,9 +961,9 @@ end
 
 # From now on me, & all it starts, has the dir at p as its /. The one at q is seen in it too, at the path it has now, & is the current dir then.
 # That can't hide files of the first.
-# With net 0 it can't make sockets but AF_UNIX's. Processes outside the box aren't there for it. It can't get out: it has no path to what's
+# may has bits for what else it can have, see MAY_. Without MAY_NET it can't make sockets but AF_UNIX's. Processes outside the box aren't there for it. It can't get out: it has no path to what's
 # outside, & its fds of dirs are closed. Other fds stay. Each box can only take more away, so one in a box can make another
-func op_box:i32 p:i32 n:i32 q:i32 m:i32 net:i32
+func op_box:i32 p:i32 n:i32 q:i32 m:i32 may:i32
 	local r:i32 d:i32 at_:i32 b:i32 old:i32 e:i32 f:i32 k:i32
 	os_me ld PC_CWD p n 1 fs_look =r
 	r ! if os_err return end
@@ -975,7 +986,7 @@ func op_box:i32 p:i32 n:i32 q:i32 m:i32 net:i32
 	b 1 st BX_REFS
 	b r st BX_ROOT
 	r in_hold
-	b net 0 != old if:i32 old ld BX_NET else 1 end & st BX_NET
+	b may MAY_ALL & old if:i32 old ld BX_MAY else MAY_ALL end & st BX_MAY
 	b =box
 	fs_devs
 	m
@@ -1303,6 +1314,7 @@ func os_do:i32 op:i32
 	case OP_SYNC case OP_DATASYNC
 		p 0 os_a fd_get =r
 		r ! if EBADF return end
+		r ld OF_SND if r snd_sync return end
 		r ld OF_H if RL_SYNC r ld OF_H 1 - 0 0 real_do real_e return end
 		r ld OF_T =r
 		0 EINVAL r OF_FILE == r OF_DIR == | select return
@@ -1451,7 +1463,7 @@ func os_do:i32 op:i32
 	case OP_GETPID p ld PC_PID return
 	case OP_FORK 0 os_a op_fork return
 	case OP_SOCK
-		box if box ld BX_NET ! 0 os_a AF_UNIX != & if EACCES return end end
+		box if box ld BX_MAY MAY_NET & ! 0 os_a AF_UNIX != & if EACCES return end end
 		0 os_a 1 os_a 2 os_a 3 os_a op_sock return
 	case OP_SOCKPAIR 0 os_a 1 os_a 2 os_a 3 os_a op_sockpair return
 	case OP_BIND 0 os_a so_get 1 os_a 2 os_a op_bind return
@@ -1469,13 +1481,19 @@ func os_do:i32 op:i32
 	case OP_SOCKGET 0 os_a so_get 1 os_a 2 os_a op_sockget return
 	case OP_SOCKSET 0 os_a so_get 1 os_a 2 os_a 3 os_a op_sockset return
 	case OP_NAMES
-		box if box ld BX_NET ! if EACCES return end end
+		box if box ld BX_MAY MAY_NET & ! if EACCES return end end
 		0 os_a 1 os_a op_names =r
 		2 os_used os_put
 		r return
 	case OP_NICE 0 os_a 1 os_a 2 os_a 3 os_a 4 os_a op_nice return
 	case OP_LIMIT 0 os_a 1 os_a 2 os_a op_limit return
 	case OP_BOX 0 os_a 1 os_a 2 os_a 3 os_a 4 os_a op_box return
+	case OP_SCREEN 0 os_a 1 os_a 2 os_a 3 os_a op_screen return
+	case OP_SCRPUT 0 os_a scr_get 1 os_a 3 os_a 4 os_a 5 os_a 6 os_a 7 os_a op_scrput return
+	case OP_SCRINFO 0 os_a scr_get 1 os_a op_scrinfo return
+	case OP_SCRMOUSE 0 os_a scr_get 1 os_a op_scrmouse return
+	case OP_SOUND 0 os_a 1 os_a 2 os_a 3 os_a 4 os_a op_sound return
+	case OP_SNDINFO p 0 os_a fd_get 1 os_a op_sndinfo return
 	end
 	EINVAL
 end

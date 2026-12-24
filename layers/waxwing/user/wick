@@ -4,14 +4,16 @@
 #   wick rm NAME ..        removes them, with all they wrote in their own root
 #   wick ls                each one's name, version & what it wants
 #   wick check [NAME ..]   says which of their files aren't as they were
+#   wick run NAME [ARG ..]   starts what its recipe has as run, in its box. From / it starts in /tmp, as a box can't be given /
 #   wick build [-c RECIPES] [-s SOURCES] [-o DIR] NAME ..   builds them from their recipes, & prints their files. NAME can be the path of a recipe too
 #   wick -r ROOT ..        does it for the waxos in dir ROOT
 # build has recipes from /src/candles, & puts candles in /var/wick. Their sources are there too, each named by its SHA-256. fetch gets those that aren't
 # A candle runs in a box, with a / that has nothing but its own files & those of the layers & candles it needs. So two candles can't clash, &
-# one that's bad can only harm itself & what it wants: cwd is the dir it's started in & all below, net is the network.
+# one that's bad can only harm itself & what it wants: cwd is the dir it's started in & all below, net the network, screen the screen & its keys,
+# & sound to play that.
 # In /candles/NAME:
 #   root       its /. When it's added again, or one it needs is, this is made again, so what it wrote there is gone
-#   info       what it is: name, version, key, needs & wants, then "file SHA256 MODE PATH" for each of its own files
+#   info       what it is: name, version, key, needs, wants & run, then "file SHA256 MODE PATH" for each of its own files
 # /bin gets a script for each program in its bin, which starts it in its box. A candle is a ustar of .info & those files
 set -e
 export LC_ALL=C
@@ -30,14 +32,36 @@ do=$1
 shift
 c=$top/candles
 layers=$top/etc/waxos/layers
+# get FILE NAME: a setting in an info
+get() { sed -n "s/^$2 //p" "$1"; }
+# box's flags for what candle $1 wants
+flags_of() {
+	for x in $(get "$c/$1/info" wants); do
+		case $x in
+		cwd) printf ' -d .' ;;
+		net) printf ' -n' ;;
+		screen) printf ' -s' ;;
+		sound) printf ' -a' ;;
+		esac
+	done
+}
+# before there's a temporary dir, as exec would leave that behind
+if [ "$do" = run ]; then
+	[ $# -gt 0 ] || usage
+	n=$1
+	shift
+	[ -n "$n" ] && [ -f "$c/$n/info" ] || die "$n isn't here"
+	run=$(get "$c/$n/info" run)
+	[ -n "$run" ] || die "$n has no run"
+	[ "$(pwd -P)" != / ] || cd /tmp
+	exec box $(flags_of "$n") "$c/$n/root" $run "$@"
+fi
 t=${TMPDIR:-/tmp}/wick.$$
 mkdir "$t" "$t/new"
 trap 'rm -rf "${t:?}"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# get FILE NAME: a setting in an info
-get() { sed -n "s/^$2 //p" "$1"; }
 # where candle $1's info & its own files are: one that's being added has them in $t/new
 info_of() { if [ -f "$t/new/$1.info" ]; then echo "$t/new/$1.info"; else echo "$c/$1/info"; fi; }
 files_of() { if [ -d "$t/new/$1" ]; then echo "$t/new/$1"; else echo "$c/$1/root"; fi; }
@@ -79,9 +103,10 @@ unpack() {
 		$1 == "file" { if (!/^file [0-9a-f]+ (644|755) [^ ]+$/ || length($2) != 64) bad = 1; next }
 		/^name [a-z0-9][a-z0-9._+-]*$/ || /^version [A-Za-z0-9._+-]+$/ || /^key [0-9a-f]+$/ { n[$1]++; next }
 		/^needs( [a-z0-9][a-z0-9._+-]*)*$/ { next }
-		$1 == "wants" { for (i = 2; i <= NF; i++) if ($i != "cwd" && $i != "net") bad = 1; next }
+		$1 == "wants" { for (i = 2; i <= NF; i++) if ($i !~ /^(cwd|net|screen|sound)$/) bad = 1; next }
+		/^run( [A-Za-z0-9._+@%=:,\/-]+)+$/ { n[$1]++; next }
 		{ bad = 1 }
-		END { exit bad || n["name"] != 1 || n["version"] != 1 || n["key"] != 1 }
+		END { exit bad || n["name"] != 1 || n["version"] != 1 || n["key"] != 1 || n["run"] > 1 }
 	' "$t/info" || die "$1: its .info is wrong"
 	n=$(get "$t/info" name)
 	[ ! -e "$t/new/$n" ] || die "$n is given twice"
@@ -178,13 +203,7 @@ add() {
 	for n in $new $again; do
 		if [ -f "$c/$n/info" ]; then unlink_bins "$n"; fi
 		fill "$n"
-		flags=
-		for x in $(get "$c/$n/info" wants); do
-			case $x in
-			cwd) flags="$flags -d ." ;;
-			net) flags="$flags -n" ;;
-			esac
-		done
+		flags=$(flags_of "$n")
 		for b in $(bins_in "$c/$n/info"); do
 			printf '#!/bin/sh\n# made by wick for %s\nexec box%s /candles/%s/root %s "$@"\n' "$n" "$flags" "$n" "$b" >"$top/bin/$b.new"
 			chmod 755 "$top/bin/$b.new"
@@ -222,7 +241,7 @@ recipe() { if [ -f "$t/at/$1" ]; then cat "$t/at/$1"; else echo "$recipes/$1"; f
 # one setting of candle $1's recipe
 setting() {
 	(
-		version= source= needs= tools= wants=
+		version= source= needs= tools= wants= run=
 		. "$(recipe "$1")/candle.sh"
 		eval "printf '%s\n' \"\$$2\""
 	)
@@ -300,7 +319,7 @@ make() {
 			echo "name $1"
 			echo "version $version"
 			echo "key $key"
-			for x in needs wants; do
+			for x in needs wants run; do
 				v=$(setting "$1" $x)
 				[ -z "$v" ] || echo "$x" $v
 			done

@@ -13,6 +13,7 @@
 #   evict       frees all modules nothing uses
 #   terminal    what comes after has the terminal. Without this there's nothing to read
 #   shake [N]   from here on, all of a program that can move does whenever it asks for something, or each Nth time. For tests
+#   screen FILE, sound FILE    where pictures & sound of the commands after it go, see dev.wa. Only on Linux & in node
 #   profile     from here on, counts why compiled code stops, & says so at the end. On Linux it's for linux/prof.sh, which has fd 3
 #   # ..        nothing
 # At the end of a line <FILE & >FILE, as in sh, are what a program reads & where its stdout goes. >FILE makes or empties the file
@@ -59,6 +60,9 @@ data c_shake "shake\0"
 data c_profile "profile\0"
 data c_evict "evict\0"
 data c_terminal "terminal\0"
+data c_screen "screen\0"
+data c_sound "sound\0"
+const DEVNAME 1024	# how long the name after them can be
 data s_compiled " compiled \0"
 data s_found " found \0"
 data s_freed " freed, \0"
@@ -108,6 +112,10 @@ func redirect:i32
 	e
 end
 
+func dev_named to:i32 p:i32 n:i32
+	n DEVNAME <=u if to p n memory.copy end
+end
+
 func terminal
 	1 =term_on
 	1 os_console
@@ -131,6 +139,8 @@ func command:i32 n:i32
 	line n c_profile 8 same_text if PROFILING 1 i32.store prof_start 1 =sets 0 return end
 	line n c_evict 6 same_text if while 0 heap_more do end 0 return end
 	line n c_terminal 9 same_text if terminal 0 return end
+	n 7 >u if:i32 line c_screen 7 cache_same else 0 end if scr_name line 7 + n 7 - dev_named 1 =sets 0 return end
+	n 6 >u if:i32 line c_sound 6 cache_same else 0 end if snd_name line 6 + n 6 - dev_named 1 =sets 0 return end
 	line n c_cache 6 same_text
 	if
 		n_compiled i32.load saynum s_compiled say
@@ -175,10 +185,18 @@ func _start
 	clock_init
 	timer_init
 	sys_init
-	p iov i32.load n os_start
-	# os has a copy of the tar, so that & what's after it is free. Not on Linux, where only what's before it is shared by all cores
+	# what's after the tar is free. Not on Linux, where only what's before it is shared by all cores
 	ram_end -16 & =c
-	iov i32.load 0 != c n >u & if n c heap_add end
+	p iov i32.load + 15 + -16 & =in
+	iov i32.load ! in c >u | if c =in end
+	c in >u
+	if
+		in c heap_add
+		p iov i32.load in c os_start
+	else p iov i32.load HEAPAT n os_start end
+	# os has a copy of the tar, so that's free too
+	iov i32.load 0 != c n >u & if n in heap_add end
+	0 =in
 	# with 2 GiB that is 128 MiB
 	heap_left 4 >>u =os_spare
 	0 =n 0 =c

@@ -4,6 +4,7 @@ source="https://github.com/serprex/luwa/archive/$commit.tar.gz dd4e522d5a82dc4a7
 needs='base wash'
 tools='base posix lua'
 wants=cwd
+run=luwa
 build() {
 	mkdir "$root/lib"
 	wa luwa.wa "$root/bin/luwa"

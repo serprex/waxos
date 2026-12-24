@@ -1,12 +1,12 @@
 # virtio's queues, & its network card. A device writes to any address it's given, so only k1 has them, & packets are copied in & out.
 # Only core 0 does this. x86/pci.wa & mmio.wa reach the devices, each its own way. Who includes this includes one of them after it. They have
-#   vio_find v kind    looks for the device of this kind, & fills in v. Gives 0 if there's none
+#   vio_find v kind n  looks for a device of this kind, after n others, & fills in v. Gives 0 if there's none
 #   vio_int v          has the device interrupt core 0 from now on. Gives 0 if it can't
 #   vio_ack v          after an interrupt: the next that comes back gives another one
 #   vio_status v       & vio_status_put v s
 #   vio_can v k        what the device can do, the k-th 32 bits of it
 #   vio_use v k bits   which of those we use
-#   vio_queue v k q in   gives the device q as its queue number k, see q_new. Gives 0 if it can't
+#   vio_queue v k q how  gives the device q as its queue number k, see q_new. Gives how long it can be, QN or less, or 0 if it can't
 #   vio_bell q         tells the device that there's more in q
 # & store_sync is in cores.wa
 # See Virtual I/O Device (VIRTIO) 1.x, from OASIS
@@ -19,6 +19,9 @@ const V_NOTIFY 12	# these are only pci.wa's
 const V_NOTIFYMUL 16
 const V_SZ 20
 const VIO_NET 1
+const VIO_GPU 16
+const VIO_INPUT 18
+const VIO_SOUND 25
 
 # vio_status
 const VS_FOUND 3
@@ -27,7 +30,7 @@ const VS_FEATURES 8
 const VS_FAILED 128
 const VF_NEW 1	# as 1.0 has it, not older. It's bit 32
 
-# A queue: QN buffers. Each is lent to the device in Q_AVAIL, & comes back in Q_USED
+# A queue: QN buffers, or fewer if the device wants that. Each is lent to the device in Q_AVAIL, & comes back in Q_USED
 const QN 64
 const QBUF 2048
 const Q_AVAIL 1024	# before it, for each buffer: its address, 8 bytes, its length, 4, & flags, 2
@@ -36,8 +39,11 @@ const Q_LENT 1800	# how many were lent so far
 const Q_SEEN 1804	# how many of those that came back we saw
 const Q_BELL 1808	# for vio_bell
 const Q_NUM 1812
+const Q_MASK 1816	# how many buffers it has, less 1
 const Q_BUFS 2048
 const QSZ (QN QBUF * Q_BUFS +)
+
+enum { Q_OUT Q_IN Q_PAIRS }	# we write to its buffers; the device does; every second one is for the device's answer to the one before it
 
 func q_buf:i32 q:i32 i:i32
 	q Q_BUFS + i 11 << +
@@ -47,7 +53,7 @@ func q_lend q:i32 i:i32 n:i32
 	local lent:i32
 	q i 4 << + n i32.store offset=8
 	q i32.load offset=(Q_LENT) =lent
-	q lent (QN 1 -) & 1 << + i i32.store16 offset=(Q_AVAIL 4 +)
+	q lent q i32.load offset=(Q_MASK) & 1 << + i i32.store16 offset=(Q_AVAIL 4 +)
 	lent 1 + =lent
 	q lent i32.store offset=(Q_LENT)
 	# the device may look from here on, & has to see all of the above
@@ -65,27 +71,99 @@ func q_back:i32 q:i32
 	q i32.load16_u offset=(Q_USED 2 +) seen 0xffff & == if 0 return end
 	# what the device wrote before that is read after it
 	store_sync
-	q seen (QN 1 -) & 3 << + (Q_USED 4 +) +
+	q seen q i32.load offset=(Q_MASK) & 3 << + (Q_USED 4 +) +
 end
 func q_next q:i32
 	q q i32.load offset=(Q_SEEN) 1 + i32.store offset=(Q_SEEN)
 end
-# Makes device v's queue number k. in: the device writes to its buffers. Gives 0 if it can't
-func q_new:i32 v:i32 k:i32 in:i32
+# Makes device v's queue number k. how: Q_. Gives 0 if it can't
+func q_new:i32 v:i32 k:i32 how:i32
 	local q:i32 i:i32
 	QSZ heap_get =q
 	q ! if 0 return end
 	q 0 QSZ memory.fill
 	for i QN do
 		q i 4 << + q i q_buf phys i64.store
-		q i 4 << + in 1 << i32.store16 offset=12
+		q i 4 << + how 1 << i32.store16 offset=12
+		how Q_PAIRS ==
+		if
+			q i 4 << + i 1 & 1 + i32.store16 offset=12
+			i 1 & ! if q i 4 << + i 1 + i32.store16 offset=14 end
+		end
 	end
 	# no interrupts when what we sent comes back
-	q in ! i32.store16 offset=(Q_AVAIL)
+	q how Q_OUT == i32.store16 offset=(Q_AVAIL)
 	q k i32.store offset=(Q_NUM)
 	store_sync
-	v k q in vio_queue ! if q heap_drop 0 return end
+	v k q how vio_queue =i
+	i ! if q heap_drop 0 return end
+	q i 1 - i32.store offset=(Q_MASK)
 	q
+end
+
+# Pairs. They're used in turn, & come back in that order
+
+# where the next question goes
+func q_pair:i32 q:i32
+	q q i32.load offset=(Q_LENT) 1 << q i32.load offset=(Q_MASK) & q_buf
+end
+# asks it. It's n bytes, & there's room for that many in the answer
+func q_ask q:i32 n:i32 room:i32
+	local i:i32
+	q i32.load offset=(Q_LENT) 1 << q i32.load offset=(Q_MASK) & =i
+	q i 1 + 4 << + room i32.store offset=8
+	q i n q_lend
+	q q_bell
+end
+# where the next answer is, or 0
+func q_answer:i32 q:i32
+	local e:i32
+	q q_back =e
+	e ! if 0 return end
+	q q_next
+	q e i32.load q i32.load offset=(Q_MASK) & 1 + q_buf
+end
+# whether there are still answers to come
+func q_waits:i32 q:i32
+	q i32.load offset=(Q_LENT) q i32.load offset=(Q_SEEN) !=
+end
+# waits for all of them, & gives where the last is, or 0 if they don't come
+func q_all:i32 q:i32
+	local late:i64 a:i32 last:i32
+	now i64.const 1000000000 i64.add =late
+	while q q_waits do
+		q q_answer =a
+		a if a =last
+		else now late i64.gt_u if 0 return end relax end
+	end
+	last
+end
+
+# Resets device v, & tells it that we'll use what's in want, of its first 32 bits. Then it can be given queues, & vio_go starts it.
+# Gives 0 if it can't do that
+func vio_start:i32 v:i32 want:i32
+	v vio_stop
+	v VS_FOUND vio_status_put
+	v 0 vio_can want & want == v 1 vio_can VF_NEW & & ! if v vio_failed return end
+	v 0 want vio_use
+	v 1 VF_NEW vio_use
+	v (VS_FOUND VS_FEATURES |) vio_status_put
+	v vio_status VS_FEATURES & ! if v vio_failed return end
+	v vio_int ! if v vio_failed return end
+	1
+end
+func vio_go v:i32
+	v (VS_FOUND VS_FEATURES | VS_OK |) vio_status_put
+end
+# it uses none of our memory from here on
+func vio_stop v:i32
+	v 0 vio_status_put
+	while v vio_status do end
+end
+func vio_failed:i32 v:i32
+	v VS_FAILED vio_status_put
+	v vio_stop
+	0
 end
 
 # The network card
@@ -101,32 +179,21 @@ reserve net_mac 8
 # Gives 0 if there's no card we can use
 func net_init:i32
 	local i:i32
-	net_dev VIO_NET vio_find ! if 0 return end
-	net_dev 0 vio_status_put
-	while net_dev vio_status do end
-	net_dev VS_FOUND vio_status_put
-	net_dev 0 vio_can VF_MAC & 0 != net_dev 1 vio_can VF_NEW & & ! if net_failed return end
-	net_dev 0 VF_MAC vio_use
-	net_dev 1 VF_NEW vio_use
-	net_dev (VS_FOUND VS_FEATURES |) vio_status_put
-	net_dev vio_status VS_FEATURES & ! if net_failed return end
+	net_dev VIO_NET 0 vio_find ! if 0 return end
+	net_dev VF_MAC vio_start ! if 0 return end
 	for i 6 do net_mac i + net_dev i32.load offset=(V_CONFIG) i + i32.load8_u i32.store8 end
-	net_dev vio_int ! if net_failed return end
-	net_dev 0 1 q_new =net_in
+	net_dev 0 Q_IN q_new =net_in
 	net_in ! if net_failed return end
-	net_dev 1 0 q_new =net_out
+	net_dev 1 Q_OUT q_new =net_out
 	net_out ! if net_failed return end
-	net_dev (VS_FOUND VS_FEATURES | VS_OK |) vio_status_put
+	net_dev vio_go
 	0 =i
-	for i QN do net_in i QBUF q_lend end
+	for i net_in i32.load offset=(Q_MASK) 1 + do net_in i QBUF q_lend end
 	net_in q_bell
 	1
 end
 func net_failed:i32
-	net_dev VS_FAILED vio_status_put
-	# it's to use none of our memory from here on
-	net_dev 0 vio_status_put
-	while net_dev vio_status do end
+	net_dev vio_failed drop
 	net_in if net_in heap_drop 0 =net_in end
 	0
 end
@@ -135,11 +202,11 @@ func packet_put:i32 p:i32 n:i32
 	local i:i32 e:i32
 	n PACKETMAX >u if 0 return end
 	net_out i32.load offset=(Q_LENT) =i
-	i QN >=u
+	i net_out i32.load offset=(Q_MASK) >u
 	if
 		net_out q_back =e
 		e ! if 0 return end
-		e i32.load (QN 1 -) & =i
+		e i32.load net_out i32.load offset=(Q_MASK) & =i
 		net_out q_next
 	end
 	net_out i q_buf NETHEAD + p n memory.copy
@@ -166,7 +233,7 @@ func packet_take:i32 p:i32 n:i32
 	loop $again
 		net_next =e
 		e ! if 0 return end
-		e i32.load (QN 1 -) & =i
+		e i32.load net_in i32.load offset=(Q_MASK) & =i
 		e i32.load offset=4 =len
 		len QBUF >u if QBUF =len end
 		net_in q_next

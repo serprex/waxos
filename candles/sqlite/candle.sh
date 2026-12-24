@@ -4,6 +4,7 @@ source='https://www.sqlite.org/2026/sqlite-autoconf-3510200.tar.gz fbd89f866b140
 needs='base wash'
 tools='posix-xsi zlib'
 wants=cwd
+run=sqlite3
 build() {
 	cd sqlite-autoconf-3510200
 	# zlib is for .archive, zipfile(), & sqlar. There are no threads, & a program can't map a file others see change

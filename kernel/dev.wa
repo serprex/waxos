@@ -1,0 +1,321 @@
+# The screen & sound of all CPUs that have them. See SC_, SN_ & DV_ in os/layout.wa for what os asks for & is told.
+# k1 has the frame a program's pixels are copied to, so what shows it only gets our own memory.
+# Where there's none they can go to files, for tests & to listen to: the last picture as PPM when the screen is closed, & the sound as WAV.
+# The commands `screen FILE` & `sound FILE` say which, see main.wa. Only core 0 does this
+#
+# linux/dev.wa, wasm/dev.wa & virtio-dev.wa have:
+#   dev_screen:i32 op a b c d e     shows the frame: a is where that is, but for SC_OPEN. -52 when there's nothing to show it on
+#   dev_sound:i32 op s a b c        plays what's at a. -52 when nothing does
+#   dev_play:i32 on                 starts or stops something that plays what mix gives. 0 when there's none
+#   dev_next:i32 to                 puts what it has to tell os at to, 4 words, or gives 0
+#   dev_file:i32 op h p n           a file: DF_
+
+enum { DF_MAKE DF_WRITE DF_CLOSE }	# gives a handle for a new file with name p, which ends in a 0, or writes n bytes at p, or closes it. Less than 0 is an error
+
+global frame:i32
+global frame_w:i32
+global frame_h:i32
+global frame_filed:i32	# it goes to the file
+reserve scr_name (DEVNAME)
+reserve snd_name (DEVNAME)
+reserve dev_line 256	# text, & what's written to the files
+
+func host_screen:i32 op:i32 h:i32 a:i32 b:i32 c:i32 d:i32 e:i32
+	local r:i32 i:i32 to:i32
+	switch op
+	case SC_OPEN
+		a b * 2 << heap_new =frame
+		frame ! if -48 return end
+		a =frame_w
+		b =frame_h
+		0 =frame_filed
+		SC_OPEN a b 0 0 0 dev_screen =r
+		r -52 ==
+		if
+			scr_name i32.load8_u if 1 =frame_filed 0 return end
+			-43 =r
+		end
+		r 0 <s if frame heap_drop 0 =frame end
+		r return
+	case SC_CLOSE
+		frame_filed if frame_out else SC_CLOSE 0 0 0 0 0 dev_screen drop end
+		frame heap_drop
+		0 =frame
+		0 return
+	case SC_PUT
+		a b frame_w * + 2 << frame + =to
+		c frame_w == e c 2 << == &
+		if h 0 to c d * 2 << 1 parts_copy
+		else
+			for i d do
+				h i e * to c 2 << 1 parts_copy
+				to frame_w 2 << + =to
+			end
+		end
+		frame_filed if 0 return end
+		SC_PUT frame a b c d dev_screen return
+	case SC_INFO
+		a 0 16 memory.fill
+		frame_filed if 0 return end
+	# a file has none
+	case SC_MOUSE frame_filed if -43 return end
+	end
+	op a b c d e dev_screen
+end
+# puts n in tens at p, & gives what's after it
+func dev_tens:i32 p:i32 n:i32
+	n 9 >u if p n 10 /u dev_tens =p end
+	p n 10 %u '0' + i32.store8
+	p 1 +
+end
+data t_p6 "P6\n"
+data t_255 "\n255\n"
+data s_make "k1: can't write \0"
+# makes the file with that name, or says it can't & gives something less than 0
+func dev_make:i32 name:i32
+	local f:i32
+	DF_MAKE 0 name name text_len dev_file =f
+	f 0 <s if 2 =term_fd s_make say name say s_line say 1 =term_fd end
+	f
+end
+func frame_out
+	local f:i32 p:i32 q:i32 y:i32 x:i32 from:i32 row:i32
+	frame_w 3 * heap_new =row
+	row ! if return end
+	scr_name dev_make =f
+	f 0 <s if row heap_drop return end
+	dev_line t_p6 3 memory.copy
+	dev_line 3 + frame_w dev_tens =p
+	p ' ' i32.store8
+	p 1 + frame_h dev_tens =p
+	p t_255 5 memory.copy
+	DF_WRITE f dev_line p 5 + dev_line - dev_file drop
+	frame =from
+	for y frame_h do
+		row =q
+		0 =x
+		for x frame_w do
+			q from i32.load16_u i32.store16
+			q from i32.load8_u offset=2 i32.store8 offset=2
+			q 3 + =q
+			from 4 + =from
+		end
+		DF_WRITE f row frame_w 3 * dev_file drop
+	end
+	DF_CLOSE f 0 0 dev_file drop
+	row heap_drop
+end
+
+# Sound for a file. Each open one has a ring, & they're added up at 48000 a second, as much as the clock says would have been played
+
+const MIXRATE 48000
+const MIXMOST 512	# frames at once
+const RI_BUF 0	# or 0 when it's not open
+const RI_ROOM 4	# in frames
+const RI_CHANS 8
+const RI_RATE 12
+const RI_AT 16	# the first that waits, & how many do
+const RI_N 20
+const RI_ON 24
+const RI_PART 28	# how far it is to the next, in 1/48000s
+const RI_PLAYED 32
+const RI_SILENT 36	# counted from its first sample on
+const RI_LAST 40	# what mixed_n was after its last sample
+const RI_SZ 44
+reserve rings (SNDS RI_SZ *)
+global rings_n:i32	# how many are open
+global snd_file:i32	# + 1
+global mixed_at:i64	# when the last was mixed, less what's left of a frame
+global mixed_n:i32	# how many frames were
+global mix_held:i32	# how many of those dev_play's device didn't play yet
+const HELDMOST 1920	# it has no more than that
+global show_at:i64	# when the last picture was seen for long enough, or 0 if the device says so by itself
+reserve mix_sums (MIXMOST 8 *)
+reserve mix_out (MIXMOST 4 *)
+
+data wav_head "RIFF\xff\xff\xff\xffWAVEfmt \x10\0\0\0\x01\0\x02\0\x80\xbb\0\0\x00\xee\x02\0\x04\0\x10\0data\xff\xff\xff\xff"
+func host_sound:i32 op:i32 s:i32 a:i32 b:i32 c:i32
+	local g:i32 r:i32 room:i32
+	op SN_PUT !=
+	if
+		op s a b c dev_sound =r
+		r -52 != if r return end
+	end
+	s RI_SZ * rings + =g
+	switch op
+	case SN_OPEN
+		0 =room
+		snd_name i32.load8_u !
+		if
+			# we only hear each 10 ms that some was played
+			a 25 /u =r
+			c r <u if r =c end
+			HELDMOST a * MIXRATE /u 1 + =room
+		else snd_file !
+		then
+			snd_name dev_make =r
+			r 0 <s if -29 return end
+			r 1 + =snd_file
+			DF_WRITE r wav_head 44 dev_file drop
+		end
+		g 0 RI_SZ memory.fill
+		g c b * 1 << heap_new i32.store offset=(RI_BUF)
+		g i32.load offset=(RI_BUF) ! if -48 return end
+		g c i32.store offset=(RI_ROOM)
+		g b i32.store offset=(RI_CHANS)
+		g a i32.store offset=(RI_RATE)
+		g 1 i32.store offset=(RI_ON)
+		g mixed_n i32.store offset=(RI_LAST)
+		rings_n !
+		if
+			now =mixed_at
+			room if 1 dev_play ! if g ring_drop -43 return end end
+		end
+		rings_n 1 + =rings_n
+		c room + return
+	case SN_CLOSE
+		g ring_drop
+		rings_n 1 - =rings_n
+		rings_n ! snd_name i32.load8_u ! & if 0 dev_play drop end
+		0 return
+	case SN_GO
+		g a i32.store offset=(RI_ON)
+		0 return
+	case SN_PUT
+		g i32.load offset=(RI_BUF) if g a b c ring_put return end
+		s a b c dev_put return
+	case SN_INFO
+		a g i32.load offset=(RI_N) i32.store
+		g ring_held =r
+		a g i32.load offset=(RI_PLAYED) r - i32.store offset=4
+		a g i32.load offset=(RI_SILENT) i32.store offset=8
+		a r i32.store offset=12
+		0 return
+	end
+	-28
+end
+func ring_drop g:i32
+	g i32.load offset=(RI_BUF) heap_drop
+	g 0 i32.store offset=(RI_BUF)
+end
+# how many of its frames are mixed, but not played yet
+func ring_held:i32 g:i32
+	local n:i32 most:i32
+	g i32.load offset=(RI_LAST) mixed_n mix_held - - =n
+	n 0 <=s if 0 return end
+	n g i32.load offset=(RI_RATE) * MIXRATE 1 - + MIXRATE /u =n
+	g i32.load offset=(RI_PLAYED) =most
+	n most n most <u select
+end
+func ring_put:i32 g:i32 h:i32 at_:i32 n:i32
+	local size:i32 all:i32 to:i32 k:i32
+	g i32.load offset=(RI_CHANS) 1 << =size
+	g i32.load offset=(RI_ROOM) size * =all
+	all g i32.load offset=(RI_N) size * - =k
+	n k >u if k =n end
+	g i32.load offset=(RI_AT) g i32.load offset=(RI_N) + size * =to
+	to all >=u if to all - =to end
+	all to - =k
+	k n >u if n =k end
+	h at_ g i32.load offset=(RI_BUF) to + k 1 parts_copy
+	h at_ k + g i32.load offset=(RI_BUF) n k - 1 parts_copy
+	g g i32.load offset=(RI_N) n size /u + i32.store offset=(RI_N)
+	n
+end
+# sample k of ring g, on side c
+func ring_get:i32 g:i32 k:i32 c:i32
+	local chans:i32
+	g i32.load offset=(RI_CHANS) =chans
+	g i32.load offset=(RI_AT) k + =k
+	k g i32.load offset=(RI_ROOM) >=u if k g i32.load offset=(RI_ROOM) - =k end
+	k chans * c chans 1 - & + 1 << g i32.load offset=(RI_BUF) + i32.load16_s
+end
+# adds n frames of ring g to mix_sums. Between two samples it's a straight line
+func ring_mix g:i32 n:i32
+	local i:i32 c:i32 part:i32 a:i32 have:i32 at_:i32 p:i32
+	g i32.load offset=(RI_PART) =part
+	g i32.load offset=(RI_N) =have
+	mix_sums =p
+	for i n do
+		have
+		if
+			g mixed_n i + 1 + i32.store offset=(RI_LAST)
+			0 =c
+			for c 2 do
+				g 0 c ring_get =a
+				part have 1 >u & if a g 1 c ring_get a - part * MIXRATE /s + =a end
+				p p i32.load a + i32.store
+				p 4 + =p
+			end
+		else p 8 + =p end
+		part g i32.load offset=(RI_RATE) + =part
+		part MIXRATE >=u
+		if
+			part MIXRATE - =part
+			have
+			if
+				have 1 - =have
+				g i32.load offset=(RI_AT) 1 + =at_
+				at_ g i32.load offset=(RI_ROOM) == if 0 =at_ end
+				g at_ i32.store offset=(RI_AT)
+				g g i32.load offset=(RI_PLAYED) 1 + i32.store offset=(RI_PLAYED)
+			else g i32.load offset=(RI_PLAYED) then g g i32.load offset=(RI_SILENT) 1 + i32.store offset=(RI_SILENT) end
+		end
+	end
+	g part i32.store offset=(RI_PART)
+	g have i32.store offset=(RI_N)
+end
+# puts the next n frames in mix_out, MIXMOST at most
+func mix n:i32
+	local g:i32 k:i32 v:i32
+	mix_sums 0 n 3 << memory.fill
+	for k SNDS do
+		k RI_SZ * rings + =g
+		g i32.load offset=(RI_BUF) 0 != g i32.load offset=(RI_ON) & if g n ring_mix end
+	end
+	0 =k
+	for k n 1 << do
+		mix_sums k 2 << + i32.load =v
+		v 32767 >s if 32767 =v end
+		v -32768 <s if -32768 =v end
+		mix_out k 1 << + v i32.store16
+	end
+	mixed_n n + =mixed_n
+end
+
+# passes on what happened. Called every few ms
+func dev_poll
+	local due:i64 n:i32 k:i32
+	while dev_line dev_next do dev_line os_device end
+	rings_n ! snd_file ! | if return end
+	now mixed_at i64.sub i64.const (MIXRATE) i64.mul i64.const 1000000000 i64.div_u =due
+	due i64.eqz if return end
+	# if k1 had no time for longer than this, what's late is left out
+	due i64.const 0xffff i64.gt_u if i64.const 0xffff =due now =mixed_at
+	else mixed_at due i64.const 1000000000 i64.mul i64.const (MIXRATE) i64.div_u i64.add =mixed_at end
+	due i32.wrap_i64 =n
+	while n do
+		n MIXMOST n MIXMOST <u select =k
+		k mix
+		DF_WRITE snd_file 1 - mix_out k 2 << dev_file drop
+		n k - =n
+	end
+	dev_line DV_SOUND i32.store
+	dev_line os_device
+end
+# how long core 0 can sleep, if it could for ns
+func dev_sleep:i64 ns:i64
+	local left:i64
+	show_at i64.eqz !
+	if
+		show_at now i64.sub =left
+		# the device is late
+		left i64.const 0 i64.le_s if i64.const 1000000 =left end
+		ns left i64.gt_u if left =ns end
+	end
+	rings_n ! snd_file ! | if ns return end
+	# less than 0 is over, but for a time that's never
+	ns i64.const 0 i64.lt_s ns i64.const -1000000000000 i64.gt_s & if ns return end
+	ns i64.const 5000000 i64.gt_u if i64.const 5000000 return end
+	ns
+end

@@ -10,7 +10,7 @@ site=out/web/$1/site
 rm -rf "$site"
 mkdir -p "$site"
 # the other files here are for node
-cp js/index.html js/page.js js/term.js js/boot.js boot/seed/js/seed.js "$site/"
+cp js/index.html js/page.js js/term.js js/screen.js js/mouse.js js/pad.js js/sound.js js/boot.js boot/seed/js/seed.js "$site/"
 for l in "$@"; do
 	files_of "$l"
 	{ texts_of wasm js; printf '\0'; cat "out/waxos/$l/files.tar"; } >"out/waxos/$l/tape-wasm"

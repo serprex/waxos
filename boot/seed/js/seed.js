@@ -10,6 +10,10 @@
 //   quit(status)         k1 ended
 //   memory               how many MiB k1 has, if it isn't to have all of its own
 //   real(u8, op, ..)     the computer's own files, see js/real.js. If it has them
+//   screen(u8, op, ..)   its screen, & sound(u8, op, ..) its sound: see SC_ & SN_ in os/layout.wa, but SC_PUT is
+//                        (frame, x, y, w, h) for part of the whole frame, & SN_PUT (s, at, n, 0) asks how much it can take, & 1 gives it that
+//   device()             what happened to those: 4 numbers, see DV_ in os/layout.wa, or nothing. wait has to end when there's something
+//   file(u8, op, h, p, n)    files for them when it has neither, see DF_ in kernel/dev.wa
 //   net(u8, op, ..)      its network, see js/net.js. Also only if it has that. wait has to end when something happens there
 
 const GUESTFD = 3;
@@ -237,6 +241,14 @@ async function program(wasm, text, tar, host, maker) {
     },
     real: (...a) => host.real?.(u8(), ...a) ?? -ENOSYS,
     net: (...a) => host.net?.(u8(), ...a) ?? -ENOSYS,
+    screen: (...a) => host.screen?.(u8(), ...a) ?? -ENOSYS,
+    sound: (...a) => host.sound?.(u8(), ...a) ?? -ENOSYS,
+    device(to) {
+      const e = host.device?.();
+      e?.forEach((v, i) => put(to + 4 * i, v));
+      return +!!e;
+    },
+    file: (...a) => host.file?.(u8(), ...a) ?? -ENOSYS,
     quit(status) {
       host.quit(status);
       throw new Exit("it quit");

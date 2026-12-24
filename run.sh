@@ -2,10 +2,17 @@
 # Builds waxos & boots it in QEMU, with the serial console on this terminal.
 #   ./run.sh                       Waxwing, the distro, & its sh
 #   ./run.sh -l LAYER              pick a layer, or a candle. build.sh builds them, & says what's in one
+#   ./run.sh -l lua                straight into the candle's run, here Lua's prompt. With -- sh it's sh, with the candle there
 #   ./run.sh -- wawk 'BEGIN { print 1 }'   run one command & power off, exiting with its status, or 127 if that's more
 #   CPU=linux ./run.sh -r DIR      with this computer's own DIR in it, at its own path, where commands start. What they change there
 #                                  changes for real. -r DIR:AT has it at AT instead, as long as there's nothing there yet, & commands start
 #                                  where they do without it. There can be more than one -r, & the last DIR is where they start
+#   CPU=linux ./run.sh -g FILE     the last picture a program showed on the screen goes to FILE, as PPM, once it's done with that
+#   CPU=linux ./run.sh -a FILE     all sound goes to FILE, as WAV, as fast as it would be heard. Without -g & -a programs have no screen or sound
+#   ./run.sh -d -l doom            with a window for programs' screen, keys & mouse, & with sound. When a program wants to
+#                                  hold the mouse, a click in the window lets it, & ctrl+alt+G ends that. ctrl+alt+F fills the screen
+#                                  Gamepads that are there are waxos's till it ends. PADS='/dev/input/event7 ..' says which, & PADS= has none
+#   AUDIO=wav,path=FILE ./run.sh -d ..    the sound goes to FILE instead. It's what QEMU's -audiodev takes, less the id
 #   ./run.sh -p -- awk -f x.awk    say why programs' code stopped & how often, at the end. With CPU=linux also what took the time,
 #                                  see kernel/linux/prof.sh
 #   ./run.sh -n                    only build: the root is in out/waxos/LAYER/root, & what QEMU boots next to it
@@ -41,8 +48,15 @@ web=
 profile=
 reals=
 start=
-while getopts l:npqr:w o; do
+display=
+while getopts a:dg:l:npqr:w o; do
 	case $o in
+	a | g)
+		case $cpu in linux | wasm) ;; *) echo "run.sh: -$o is only for CPU=linux & wasm" >&2; exit 2 ;; esac
+		case $OPTARG in /*) ;; *) OPTARG=$from/$OPTARG ;; esac
+		case $o in a) name=sound ;; g) name=screen ;; esac
+		reals="$reals$name $(word "$OPTARG")
+" ;;
 	r)
 		case $cpu in linux | wasm) ;; *) echo "run.sh: -r is only for CPU=linux & wasm" >&2; exit 2 ;; esac
 		case $OPTARG in *:/*) at=${OPTARG##*:} dir=${OPTARG%:*} ;; *) at= dir=$OPTARG ;; esac
@@ -50,6 +64,9 @@ while getopts l:npqr:w o; do
 		[ -n "$at" ] || at=$dir start=$dir
 		reals="${reals}real $(word "$dir") $(word "$at")
 " ;;
+	d)
+		case $cpu in linux | wasm) echo "run.sh: -d is not for CPU=linux & wasm" >&2; exit 2 ;; esac
+		display=1 ;;
 	l) case " $layers " in *" $OPTARG "*) ;; *) layers="$layers $OPTARG" ;; esac ;;
 	n) build_only=1 ;;
 	p) profile=1 ;;
@@ -110,7 +127,27 @@ if [ $cpu = linux ]; then
 	else "$out/$seed" "$tape" || st=$?; fi
 	exit $st
 fi
-set -- $QEMUFLAGS -m 2G -no-reboot -display none -serial mon:stdio -netdev "user,id=net$HOSTFWD" -kernel "$out/$seed" -initrd "$tape"
+# those we can read. Linux says what buttons each device has as 64-bit words, the last first, & a gamepad has number 0x130
+gamepads() {
+	for f in /sys/class/input/event*; do
+		if [ -r "/dev/input/${f##*/}" ] && awk '{ exit !(NF > 4 && $(NF - 4) ~ /[13579bdf]............$/) }' "$f/device/capabilities/key" 2>/dev/null; then echo "/dev/input/${f##*/}"; fi
+	done | head -n 4
+}
+screen="-display none"
+if [ -n "$display" ]; then
+	case $cpu in x86) qemu=x86_64 bus=pci ;; arm64) qemu=aarch64 bus=device ;; riscv) qemu=riscv64 bus=device ;; esac
+	# GTK's window can't hold the mouse on Wayland: it stops at the edges
+	window=gtk,zoom-to-fit=on
+	! qemu-system-$qemu -display help | grep -qx sdl || window=sdl
+	screen="-display $window -device virtio-gpu-$bus -device virtio-keyboard-$bus -device virtio-tablet-$bus -device virtio-mouse-$bus"
+	[ $cpu != x86 ] || screen="-vga none $screen"
+	for p in ${PADS-$(gamepads)}; do screen="$screen -device virtio-input-host-$bus,evdev=$p"; done
+	# with none of these there's no sound
+	[ -n "$AUDIO" ] || AUDIO=$(qemu-system-$qemu -audiodev help | grep -x -m 1 -e pipewire -e pa -e alsa) || :
+	[ -z "$AUDIO" ] || screen="$screen -audiodev $AUDIO,id=snd -device virtio-sound-$bus,audiodev=snd,streams=1"
+fi
+# QEMUFLAGS come last, so they can change the others
+set -- -m 2G -no-reboot $screen -serial mon:stdio -netdev "user,id=net$HOSTFWD" -kernel "$out/$seed" -initrd "$tape" $QEMUFLAGS
 # the virt machines have the card without PCI, & by default as it was before virtio 1.0
 mmio="-global virtio-mmio.force-legacy=false -device virtio-net-device,netdev=net"
 case $cpu in
