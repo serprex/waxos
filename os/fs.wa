@@ -223,6 +223,9 @@ func fs_walk:i32 i:i32 p:i32 n:i32 follow:i32 depth:i32
 		if
 			i s len real_find =next
 			next ! if 0 return end
+		else i ld IN_HAVE then
+			s len fd_named =next
+			next ! if 0 return end
 		else
 			i s len dir_find =e
 			e ! if ENOENT ENAMETOOLONG len NAMEMAX <=u select fs_fail return end
@@ -262,6 +265,8 @@ func fs_parent:i32 dir:i32 p:i32 n:i32
 	k if dir p k 1 0 fs_walk =dir dir ! if 0 return end end
 	# nothing can be made in a removed dir
 	dir ld IN_NLINK ! if ENOENT fs_fail return end
+	# nor in /dev/fd
+	dir ld IN_KIND S_DIR == if:i32 dir ld IN_HAVE else 0 end if EPERM fs_fail return end
 	dir
 end
 # whether last is . or ..
@@ -326,6 +331,7 @@ end
 func fs_link:i32 i:i32 dir:i32 p:i32 n:i32
 	i ! if os_err return end
 	i ld IN_KIND S_DIR == if EPERM return end
+	i fd_node == if EXDEV return end
 	dir p n fs_slot =dir
 	dir ! if os_err return end
 	dir ld IN_H 0 != i ld IN_H 0 != != if EXDEV return end
@@ -657,21 +663,37 @@ func fs_tar:i32 p:i32 n:i32
 	end
 	0
 end
-data d_devs "null\0zero\0full\0random\0urandom\0tty\0\0"
-data d_devnos 3 1 5 1 7 1 8 1 8 1 0 5
+data d_devs "null\0zero\0full\0random\0urandom\0tty\0console\0\0"
+data d_devnos 3 1 5 1 7 1 8 1 8 1 0 5 1 5
+data d_links "stdin\0stdout\0stderr\0\0"
+data d_fds "/dev/fd/0/dev/fd/1/dev/fd/2"
 data t_dev "/dev/"
+data t_fd "fd"
+# makes a name in /dev, or gives 0 if it's there
+func dev_put:i32 s:i32 n:i32 kind:i32 mode:i32
+	path_buf t_dev 5 memory.copy
+	path_buf 5 + s n memory.copy
+	fs_top path_buf n 5 + 0 fs_look if 0 return end
+	path_buf n 5 + kind mode os_now fs_put
+end
 func fs_devs
 	local s:i32 k:i32 n:i32 i:i32
 	d_devs =s
-	path_buf t_dev 5 memory.copy
 	while s i32.load8_u do
 		s 16 tar_len =n
-		path_buf 5 + s n memory.copy
-		fs_top path_buf n 5 + 1 fs_look !
-		if
-			path_buf n 5 + S_CHR 0x1b6 os_now fs_put =i
-			i if i d_devnos k 2 * + i32.load16_u st IN_BUF end
-		end
+		s n S_CHR 0x1b6 dev_put =i
+		i if i d_devnos k 2 * + i32.load16_u st IN_BUF end
+		k 1 + =k
+		s n + 1 + =s
+	end
+	t_fd 2 S_DIR 0x16d dev_put =i
+	i if i 1 st IN_HAVE end
+	d_links =s
+	0 =k
+	while s i32.load8_u do
+		s 16 tar_len =n
+		s n S_LNK 0x1ff dev_put =i
+		i if i d_fds k 9 * + st IN_BUF i 9 st IN_SIZE end
 		k 1 + =k
 		s n + 1 + =s
 	end

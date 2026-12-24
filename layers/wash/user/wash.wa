@@ -131,6 +131,7 @@ const PFEND 9003008
 const PPATH 9003008
 # the args at first, then cbuf. That can go past PAGES, as the plugins do
 const ARGAT 9007104
+const EBADF 8
 const ENOENT 44
 
 data M_WASH "wash: \0"
@@ -142,6 +143,9 @@ data M_NOTFOUND ": not found\n\0"
 data M_QUOTE "unclosed quote\0"
 data M_REDIR "redirect wants a file\0"
 data M_FD "bad fd\0"
+data M_STDIN "/dev/stdin\0"
+data M_STDOUT "/dev/stdout\0"
+data M_STDERR "/dev/stderr\0"
 data M_MISSING "missing command\0"
 data M_DONE "done \0"
 data M_JOBSW "jobs\0"
@@ -2954,6 +2958,17 @@ func dropkept
 	n =nkept
 end
 
+# N if p is /dev/fd/N for one of our fds, or a name for 0, 1 or 2, else -1. Our fd N can be another one to the os, so it can't open these
+func devfd:i32 p:i32
+	p M_STDIN streq if 0 return end
+	p M_STDOUT streq if 1 return end
+	p M_STDERR streq if 2 return end
+	p i32.load '/dev' == p i32.load offset=4 '/fd/' == & if
+		p i32.load8_u offset=8 '0' - 10 <u p i32.load8_u offset=9 ! & if p i32.load8_u offset=8 '0' - return end
+	end
+	-1
+end
+
 # opens the file a redirect of kind k names. Gives the fd, or -1 with the errno at 8
 func openfile:i32 p:i32 k:i32
 	local e:i32
@@ -2994,6 +3009,13 @@ func redirs:i32 t:i32
 			w isnum w i32.load8_u offset=1 ! & ! if w M_FD say2 1 return end
 			t w atoi 4 * + i32.load :=f
 			-1 == if w M_FD say2 1 return end
+			to f i32.store
+			br $t
+		end
+		w devfd :=f
+		-1 != if
+			t f 4 * + i32.load :=f
+			-1 == if w EBADF sayerr 1 return end
 			to f i32.store
 			br $t
 		end
@@ -4670,16 +4692,17 @@ end
 
 # . file: runs it in this shell
 func dodot:i32
-	local p:i32 q:i32 fd:i32 n:i32
+	local p:i32 q:i32 fd:i32 n:i32 d:i32
 	nargs ! if M_DOT M_REDIR badarg sbfail return end
 	1 ba =p
 	p '/' hasch ! if p pathfind =q q if q =p end end
-	p 0 open :=fd
+	p devfd =d
+	d -1 != if:i32 8 EBADF i32.store d sfd else p 0 open end :=fd
 	-1 == if 1 ba 8 i32.load sayerr 1 sbfail return end
 	sp =q
 	block $eof
 		loop $l
-			sp (STKEND 4096 -) >=u if M_ROOM say q =sp fd fd_close drop 1 sbfail return end
+			sp (STKEND 4096 -) >=u if M_ROOM say q =sp d -1 == if fd fd_close drop end 1 sbfail return end
 			0 sp i32.store
 			4 STKEND sp - 1 - i32.store
 			fd 0 1 8 fd_read br_if $eof
@@ -4689,7 +4712,7 @@ func dodot:i32
 			br $l
 		end
 	end
-	fd fd_close drop
+	d -1 == if fd fd_close drop end
 	sp =n
 	inc sp
 	0 =status

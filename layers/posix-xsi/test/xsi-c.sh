@@ -288,3 +288,9 @@ X
 ok 0 '' c17 -o m m.c
 ok 0 "XSI:cat: ERROR: illegal option\nTO FIX: refer to cat in user's reference manual XSI:cat:001\nINFO: just this\n" sh -c './m 2>&1'
 ok 0 "ERROR: illegal option\nTO FIX: refer to cat in user's reference manual\nINFO: just this\n" sh -c 'MSGVERB=severity:text:action ./m 2>&1'
+cat >c.c <<'Y'
+#include <fmtmsg.h>
+int main(void) { return fmtmsg(MM_CONSOLE, "XSI:cat", MM_INFO, "to the console", 0, 0); }
+Y
+ok 0 '' c17 -o c c.c
+ok 0 '' ./c

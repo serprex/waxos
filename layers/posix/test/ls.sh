@@ -36,5 +36,7 @@ ok 0 '0 Jan 1 2000 ls.t/o\n' ls -l ls.t/o
 filt='awk "{print \$1, \$5, \$6, \$NF}"'
 ok 0 'crw-rw-rw- 1, 3 /dev/null\n' ls -l /dev/null
 ok 0 'crw-rw-rw- 1, 7 /dev/full\n' ls -l /dev/full
+filt='awk "{print \$5, \$6, \$NF}"'
+ok 0 '5, 1 /dev/console\n' ls -l /dev/console
 filt=
 bad 1 '' ls nosuch

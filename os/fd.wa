@@ -190,10 +190,14 @@ func of_in:i32 p:i32 f:i32
 	f in_load
 	f
 end
+# both are the one terminal there is
+func dev_term:i32 d:i32
+	d DEV_TTY == d DEV_CONSOLE == |
+end
 func of_istty:i32 f:i32
 	f ld OF_T OF_CON == if 1 return end
 	f ld OF_T OF_FILE != if 0 return end
-	f ld OF_IN ld IN_KIND S_CHR == f ld OF_IN ld IN_BUF DEV_TTY == &
+	f ld OF_IN ld IN_KIND S_CHR == f ld OF_IN ld IN_BUF dev_term &
 end
 # the inode behind fd n, when it has one to change
 func fd_in:i32 p:i32 n:i32
@@ -202,6 +206,32 @@ func fd_in:i32 p:i32 n:i32
 	p n of_in =n
 	n ! if EINVAL fs_fail return end
 	n
+end
+# what a path to /dev/fd/N leads to when that isn't a dir. IN_BUF is N. Opening it is a dup, & the rest is done to what N has open
+reserve fd_node IN_SZ
+# the inode for a name in /dev/fd
+func fd_named:i32 s:i32 len:i32
+	local n:i32 k:i32 c:i32
+	os_me ! len 5 >u | if ENOENT fs_fail return end
+	len 1 >u s i32.load8_u '0' == & if ENOENT fs_fail return end
+	while k len <u do
+		s k + i32.load8_u '0' - =c
+		c 9 >u if ENOENT fs_fail return end
+		n 10 * c + =n
+		k 1 + =k
+	end
+	os_me n fd_get =k
+	k ! if 0 return end
+	k ld OF_T OF_DIR == if os_me k of_in return end
+	fd_node S_CHR st IN_KIND
+	fd_node 1 st IN_NLINK
+	fd_node n st IN_BUF
+	fd_node
+end
+# i, or what's open in its fd if it's fd_node
+func fd_aim:i32 i:i32
+	i fd_node == if os_me fd_node ld IN_BUF fd_in return end
+	i
 end
 # the dir a path from dir fd d starts at. A whole path doesn't need it, but the fd has to be a dir
 func fd_dir:i32 p:i32 d:i32

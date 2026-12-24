@@ -48,6 +48,7 @@ ok 0 '' test -p tpipe
 ok 1 '' test -p f
 ok 1 '' test -f tpipe
 ok 0 '' test -c /dev/null
+ok 0 '' test -c /dev/console
 ok 1 '' test -b /dev/null
 ln -s nosuch l
 ok 0 '' test -h l

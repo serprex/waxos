@@ -495,6 +495,16 @@ func op_open:i32 dir:i32 p:i32 n:i32 of:i32 rights:i32 flags_:i32 res:i32
 		1 =made
 	end
 	made ! of 5 & 5 == & if EEXIST return end
+	i fd_node ==
+	if
+		# it stays as it was opened: nothing is emptied, & flags_ change nothing
+		os_me i ld IN_BUF fd_get =f
+		r f ld OF_R ! & w f ld OF_W ! & | if EACCES return end
+		os_me f fd_add =fd
+		fd -1 == if os_err return end
+		res fd i32.store
+		0 return
+	end
 	i ld IN_KIND S_DIR == if EISDIR return end
 	i ld IN_KIND S_SOCK == if EOPNOTSUPP return end
 	i ld IN_KIND S_REG == i ld IN_H ! & of 8 & 0 != & if i ld IN_SIZE if i i64.const 0 in_resize drop end end
@@ -571,7 +581,7 @@ func op_readdir:i32 d:i32 buf:i32 len:i32 at_:i64 res:i32
 end
 # whether it's one of the devices we have
 func dev_ours:i32 d:i32
-	d DEV_NULL == d DEV_ZERO == | d DEV_FULL == | d DEV_RANDOM == | d DEV_TTY == |
+	d DEV_NULL == d DEV_ZERO == | d DEV_FULL == | d DEV_RANDOM == | d dev_term |
 end
 func op_mknod:i32 p:i32 n:i32 mode:i32 rdev:i64
 	local kind:i32 i:i32 d:i32
@@ -630,7 +640,7 @@ func op_stat:i32 i:i32 p:i32
 		p os_now i64.store offset=40
 		p os_now i64.store offset=48
 		p os_now i64.store offset=56
-		p 0x401 i32.store offset=72
+		p DEV_CONSOLE i32.store offset=72
 		0 return
 	end
 	i ld IN_H if p i IN_ST + 80 memory.copy 0 return end
@@ -648,7 +658,23 @@ func op_stat:i32 i:i32 p:i32
 	i ld IN_KIND S_CHR == if p i ld IN_BUF i32.store offset=72 end
 	0
 end
+# the same for an open fd
+func op_fstat:i32 fd:i32 p:i32
+	local f:i32
+	os_me fd fd_get =f
+	f ! if EBADF return end
+	f ld OF_T OF_ISPIPE == f ld OF_SO 0 != |
+	if
+		# pipes & sockets have only a mode & a link
+		p 0 80 memory.fill
+		p (S_SOCK 0x1ff |) (S_FIFO 0x180 |) f ld OF_SO select i32.store offset=16
+		p 1 i32.store offset=20
+		0 return
+	end
+	os_me f of_in p op_stat
+end
 func op_mode:i32 i:i32 mode:i32
+	i if i fd_aim =i end
 	i ! if os_err return end
 	i ld IN_H if RL_MODE i real_h 0 0 mode 0xfff & 0 0 i64.const 0 host_real real_e return end
 	i mode 0xfff & st IN_MODE
@@ -656,6 +682,7 @@ func op_mode:i32 i:i32 mode:i32
 	0
 end
 func op_owner:i32 i:i32 uid:i32 gid:i32
+	i if i fd_aim =i end
 	i ! if os_err return end
 	i ld IN_H if RL_OWNER i real_h 0 0 uid gid 0 i64.const 0 host_real real_e return end
 	uid 0 >=s if i uid st IN_UID end
@@ -665,6 +692,7 @@ func op_owner:i32 i:i32 uid:i32 gid:i32
 end
 # WASI's fstflags: 1 at_ is given, 2 it's now, 4 mt is given, 8 it's now
 func op_times:i32 i:i32 at_:i64 mt:i64 how:i32
+	i if i fd_aim =i end
 	i ! if os_err return end
 	i ld IN_H
 	if
@@ -1292,6 +1320,7 @@ func os_do:i32 op:i32
 	case OP_FILESTAT
 		p 0 os_a fd_dir 2 os_a 3 os_a 1 os_a 1 & fs_look =r
 		r ! if os_err return end
+		r fd_node == if p p r ld IN_BUF fd_get of_in =r end
 		r 4 os_a op_filestat return
 	case OP_PRESTAT
 		p 0 os_a fd_get =r
@@ -1400,19 +1429,9 @@ func os_do:i32 op:i32
 	case OP_STAT
 		p ld PC_CWD 0 os_a 1 os_a 2 os_a 0 != fs_look =r
 		r ! if os_err return end
+		r fd_node == if r ld IN_BUF 3 os_a op_fstat return end
 		r 3 os_a op_stat return
-	case OP_FSTAT
-		p 0 os_a fd_get =r
-		r ! if EBADF return end
-		r ld OF_T OF_ISPIPE == r ld OF_SO 0 != |
-		if
-			# pipes & sockets have only a mode & a link
-			1 os_a 0 80 memory.fill
-			1 os_a (S_SOCK 0x1ff |) (S_FIFO 0x180 |) r ld OF_SO select i32.store offset=16
-			1 os_a 1 i32.store offset=20
-			0 return
-		end
-		p r of_in 1 os_a op_stat return
+	case OP_FSTAT 0 os_a 1 os_a op_fstat return
 	case OP_CHMOD p ld PC_CWD 0 os_a 1 os_a 1 fs_look 2 os_a op_mode return
 	case OP_CHOWN p ld PC_CWD 0 os_a 1 os_a 4 os_a 0 != fs_look 2 os_a 3 os_a op_owner return
 	case OP_FDCHMOD p 0 os_a fd_in 1 os_a op_mode return
