@@ -486,7 +486,7 @@ ok 0 '' c17 -o guard guard.c guard2.c
 ok 0 '123456612 13\n' ./guard
 
 # c17 makes itself again
-if [ -d /etc/waxos ]; then csrc=/src/posix-c-dev/c17; else csrc=$top/layers/posix-c-dev/c17; fi
+csrc=/src/posix-c-dev/c17
 mkdir c17src
 cp $csrc/*.[chly] c17src
 cd c17src

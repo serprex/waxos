@@ -1,0 +1,88 @@
+# k0's part for RISC-V. See ../k0-risc.wa
+include "ins.wa"
+
+const NEAR 0
+data arch "riscv \0"
+data s_fix "func fix a:i32 v:i32\n\t# lui & addiw, whose 12 bits have a sign\n\ta 8 - =a\n"
+	"\ta a i32.load 0xfff & v 0x800 + -0x1000 & | i32.store\n"
+	"\ta a i32.load offset=4 0xfffff & v 20 << | i32.store offset=4\nend\n\0"
+# loads a number that k0 will put in. The high half gets its sign
+macro load0 d { 0x37 @d 7 << | word 0x1b @d @d 0 ins }
+
+# as those without the x, but for 64 bits
+macro ldx d a n { 0x3003 @d @a @n load }
+macro sdx d a n { 0x3023 @d @a @n store }
+macro pushx r { addi SP SP -8 sdx @r SP 0 }
+macro popx r { ldx @r SP 0 addi SP SP 8 }
+macro litx d { 0x17 @d 7 << | word ldx @d @d 12 0x00c0006f word }
+macro addx d a b { add @d @a @b }
+macro subx d a b { sub @d @a @b }
+macro andx d a b { and @d @a @b }
+macro orx d a b { or @d @a @b }
+macro xorx d a b { xor @d @a @b }
+macro mulx d a b { mul @d @a @b }
+macro shlx d a b { 0x1033 @d @a @b ins }
+macro shrx d a b { 0x5033 @d @a @b ins }
+macro sarx d a b { 0x40005033 @d @a @b ins }
+macro seteqx d a b { seteq @d @a @b }
+macro setnex d a b { setne @d @a @b }
+macro setltux d a b { setltu @d @a @b }
+macro setltx d a b { setlt @d @a @b }
+
+# loads that fill in the sign
+macro lbs d a n { 0x3 @d @a @n load }
+macro lhs d a n { 0x1003 @d @a @n load }
+macro lws d a n { 0x2003 @d @a @n load }
+macro sh d a n { 0x1023 @d @a @n store }
+# makes the high half 0, or the sign of the low n bits
+macro zextx d { uxt @d }
+macro sextx d n { 0x1013 @d @d (64 @n -) ins 0x40005013 @d @d (64 @n -) ins }
+
+macro div d a b { 0x0200403b @d @a @b ins }
+macro divu d a b { 0x0200503b @d @a @b ins }
+macro rem d a b { 0x0200603b @d @a @b ins }
+macro remu d a b { 0x0200703b @d @a @b ins }
+macro divx d a b { 0x02004033 @d @a @b ins }
+macro divux d a b { 0x02005033 @d @a @b ins }
+macro remx d a b { 0x02006033 @d @a @b ins }
+macro remux d a b { 0x02007033 @d @a @b ins }
+
+# Not all have instructions for these, so they're loops. They use T1 & T2
+# how often it can go right by 1 till it's 0
+macro clz_ d bits {
+	li T1 @bits
+	label 9
+	beq @d Z f9
+	0x5013 @d @d 1 ins
+	addi T1 T1 -1
+	j b9
+	label 9
+	mv @d T1
+}
+# takes off the lowest 1 till it's 0
+macro popcntx d {
+	li T1 0
+	label 9
+	beq @d Z f9
+	addi T2 @d -1
+	and @d @d T2
+	addi T1 T1 1
+	j b9
+	label 9
+	mv @d T1
+}
+macro clz d { uxt @d clz_ @d 32 }
+macro clzx d { clz_ @d 64 }
+macro popcnt d { uxt @d popcntx @d }
+# (x & -x) - 1 has a 1 for each 0 below the lowest 1
+macro low d { sub T1 Z @d and @d @d T1 addi @d @d -1 }
+macro ctz d { low @d popcnt @d }
+macro ctzx d { low @d popcntx @d }
+
+# fcvt & fmv
+macro tof32 d { 0xd0300053 0 @d 0 ins 0xe0000053 @d 0 0 ins }
+macro tof64 d { 0xd2300053 0 @d 0 ins 0xe2000053 @d 0 0 ins }
+# lets us use floats: FS in mstatus
+macro floats { li T0 0x2000 0x30002073 T0 15 << | word }
+
+include "../k0-risc.wa"

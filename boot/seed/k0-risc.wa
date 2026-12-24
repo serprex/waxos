@@ -1,0 +1,279 @@
+# k0's part for ARM64 & RISC-V. arm64/k0.wa & riscv/k0.wa include this, & have macros for the instructions the seed doesn't use.
+# It writes the table of code for each instruction, & the few funcs that need machine code. See k0.w0 & k0-text.wa.
+#
+# The wasm stack is at SP, 8 bytes for each value. T0 T1 T2 A0 to A4 & HOLE are free in any instruction.
+# T0 has the last operand or the result between those that k0 puts together.
+# A number goes in the 2 instructions of `num`. k0 puts it there when it comes to the letter after them. One of 64 bits is put after
+# what loads it, as in risc.wa
+
+const HOME (RAM 0x300000 +)	# where k0 goes
+const HOMEEND (RAM 0x800000 +)	# where its memory ends
+const CELLS (RAM 0x206000 +)	# SP & where to go on to exit a program, & what stops QEMU
+
+include "k0-text.wa"
+
+macro num d c { load0 @d @c 0 hole }
+macro num8 d c { litx @d @c 8 hole }
+
+enum 16 { here there }
+
+macro framed r { add @r @r FP uxt @r }
+macro one n { inst @n popx T0 }
+macro two n { inst @n popx T1 popx T0 }
+macro two32 n { two @n sxt T0 sxt T1 }
+macro res { pushx T0 ends }
+# loads & stores
+macro ld n op { inst @n num T1 'M' popx T0 add T1 T1 T0 uxt T1 @op T0 T1 0 res }
+macro st n op { inst @n num T1 'M' popx T2 popx T0 add T1 T1 T0 uxt T1 @op T2 T1 0 ends }
+
+func seed
+	k0head
+
+	inst 0x00 li A0 1 li T0 CELLS lw T0 T0 8 jr T0 ends	# unreachable
+	inst 0x01 ends	# nop
+	inst 0x02 letter 'B' ends	# block
+	inst 0x03 letter 'K' ends	# loop
+	inst 0x04 popx T0 letter 'T' ends	# if
+	inst 0x05 letter 'E' ends	# else
+	inst 0x0b letter 'N' ends	# end
+	inst 0x0c letter 'R' ends	# br
+	inst 0x0d popx T0 letter 'O' ends	# br_if
+	inst 0x0e popx T0 letter 'W' ends	# br_table
+	inst 0x0f letter 'V' ends	# return
+	inst 0x10 letter 'C' ends	# call
+	inst 0x11 popx T0 shli T0 T0 3 num T1 'X' add T0 T0 T1 uxt T0 lw T0 T0 0 lw T0 T0 0 callr T0 ends	# call_indirect
+	inst 0x1a popx T0 ends	# drop
+	inst 0x1b popx T2 popx T1 sxt T2 bne T2 Z f1 sdx T1 SP 0 label 1 ends	# select
+	inst 0x20 num T1 'L' framed T1 ldx T0 T1 0 res	# local.get
+	inst 0x21 num T1 'L' framed T1 popx T0 sdx T0 T1 0 ends	# local.set
+	inst 0x22 num T1 'L' framed T1 ldx T0 SP 0 sdx T0 T1 0 ends	# local.tee
+	inst 0x23 num T1 'S' uxt T1 ldx T0 T1 0 res	# global.get
+	inst 0x24 num T1 'S' uxt T1 popx T0 sdx T0 T1 0 ends	# global.set
+
+	ld 0x28 lw	# i32.load
+	ld 0x29 ldx	# i64.load
+	ld 0x2a lw	# f32.load
+	ld 0x2b ldx	# f64.load
+	ld 0x2c lbs	# i32.load8_s
+	ld 0x2d lb	# i32.load8_u
+	ld 0x2e lhs	# i32.load16_s
+	ld 0x2f lh	# i32.load16_u
+	ld 0x30 lbs	# i64.load8_s
+	ld 0x31 lb	# i64.load8_u
+	ld 0x32 lhs	# i64.load16_s
+	ld 0x33 lh	# i64.load16_u
+	ld 0x34 lws	# i64.load32_s
+	ld 0x35 lw	# i64.load32_u
+	st 0x36 sw	# i32.store
+	st 0x37 sdx	# i64.store
+	st 0x38 sw	# f32.store
+	st 0x39 sdx	# f64.store
+	st 0x3a sb	# i32.store8
+	st 0x3b sh	# i32.store16
+	st 0x3c sb	# i64.store8
+	st 0x3d sh	# i64.store16
+	st 0x3e sw	# i64.store32
+	inst 0x3f letter 'Z' num T0 'P' res	# memory.size
+	inst 0x40 letter 'Z' li T0 -1 sdx T0 SP 0 ends	# memory.grow never can
+	inst 0x41 num T0 'I' res	# i32.const
+	inst 0x42 num8 T0 'J' res	# i64.const
+	inst 0x43 num T0 'F' res	# f32.const
+	inst 0x44 num8 T0 'G' res	# f64.const
+
+	one 0x45 sxt T0 seteq T0 T0 Z res	# i32.eqz
+	two32 0x46 seteq T0 T0 T1 res	# eq
+	two32 0x47 setne T0 T0 T1 res	# ne
+	two32 0x48 setlt T0 T0 T1 res	# lt_s
+	two32 0x49 setltu T0 T0 T1 res	# lt_u
+	two32 0x4a setlt T0 T1 T0 res	# gt_s
+	two32 0x4b setltu T0 T1 T0 res	# gt_u
+	two32 0x4c setlt T0 T1 T0 not1 T0 res	# le_s
+	two32 0x4d setltu T0 T1 T0 not1 T0 res	# le_u
+	two32 0x4e setlt T0 T0 T1 not1 T0 res	# ge_s
+	two32 0x4f setltu T0 T0 T1 not1 T0 res	# ge_u
+	one 0x50 seteqx T0 T0 Z res	# i64.eqz
+	two 0x51 seteqx T0 T0 T1 res	# eq
+	two 0x52 setnex T0 T0 T1 res	# ne
+	two 0x53 setltx T0 T0 T1 res	# lt_s
+	two 0x54 setltux T0 T0 T1 res	# lt_u
+	two 0x55 setltx T0 T1 T0 res	# gt_s
+	two 0x56 setltux T0 T1 T0 res	# gt_u
+	two 0x57 setltx T0 T1 T0 not1 T0 res	# le_s
+	two 0x58 setltux T0 T1 T0 not1 T0 res	# le_u
+	two 0x59 setltx T0 T0 T1 not1 T0 res	# ge_s
+	two 0x5a setltux T0 T0 T1 not1 T0 res	# ge_u
+
+	one 0x67 clz T0 res	# i32.clz
+	one 0x68 ctz T0 res	# ctz
+	one 0x69 popcnt T0 res	# popcnt
+	two 0x6a add T0 T0 T1 res	# add
+	two 0x6b sub T0 T0 T1 res	# sub
+	two 0x6c mul T0 T0 T1 res	# mul
+	two 0x6d div T0 T0 T1 res	# div_s
+	two 0x6e divu T0 T0 T1 res	# div_u
+	two 0x6f rem T0 T0 T1 res	# rem_s
+	two 0x70 remu T0 T0 T1 res	# rem_u
+	two 0x71 and T0 T0 T1 res	# and
+	two 0x72 or T0 T0 T1 res	# or
+	two 0x73 xor T0 T0 T1 res	# xor
+	two 0x74 shl T0 T0 T1 res	# shl
+	two 0x75 sar T0 T0 T1 res	# shr_s
+	two 0x76 shr T0 T0 T1 res	# shr_u
+	two 0x77 shl T2 T0 T1 sub T1 Z T1 shr T0 T0 T1 or T0 T0 T2 res	# rotl
+	two 0x78 shr T2 T0 T1 sub T1 Z T1 shl T0 T0 T1 or T0 T0 T2 res	# rotr
+	one 0x79 clzx T0 res	# i64.clz
+	one 0x7a ctzx T0 res	# ctz
+	one 0x7b popcntx T0 res	# popcnt
+	two 0x7c addx T0 T0 T1 res	# add
+	two 0x7d subx T0 T0 T1 res	# sub
+	two 0x7e mulx T0 T0 T1 res	# mul
+	two 0x7f divx T0 T0 T1 res	# div_s
+	two 0x80 divux T0 T0 T1 res	# div_u
+	two 0x81 remx T0 T0 T1 res	# rem_s
+	two 0x82 remux T0 T0 T1 res	# rem_u
+	two 0x83 andx T0 T0 T1 res	# and
+	two 0x84 orx T0 T0 T1 res	# or
+	two 0x85 xorx T0 T0 T1 res	# xor
+	two 0x86 shlx T0 T0 T1 res	# shl
+	two 0x87 sarx T0 T0 T1 res	# shr_s
+	two 0x88 shrx T0 T0 T1 res	# shr_u
+	two 0x89 shlx T2 T0 T1 subx T1 Z T1 shrx T0 T0 T1 orx T0 T0 T2 res	# rotl
+	two 0x8a shrx T2 T0 T1 subx T1 Z T1 shlx T0 T0 T1 orx T0 T0 T2 res	# rotr
+
+	inst 0xa7 ends	# i32.wrap_i64
+	one 0xac sextx T0 32 res	# i64.extend_i32_s
+	one 0xad zextx T0 res	# i64.extend_i32_u
+	one 0xb5 tof32 T0 res	# f32.convert_i64_u
+	one 0xba tof64 T0 res	# f64.convert_i64_u
+	inst 0xbc ends	# i32.reinterpret_f32
+	inst 0xbd ends	# i64.reinterpret_f64
+	inst 0xbe ends	# f32.reinterpret_i32
+	inst 0xbf ends	# f64.reinterpret_i64
+	one 0xc0 sextx T0 8 res	# i32.extend8_s
+	one 0xc1 sextx T0 16 res	# i32.extend16_s
+	one 0xc2 sextx T0 8 res	# i64.extend8_s
+	one 0xc3 sextx T0 16 res	# i64.extend16_s
+	one 0xc4 sextx T0 32 res	# i64.extend32_s
+	inst 0xfc letter 'D' ends	# what has a second byte
+
+	inst 0x10a letter 'Z' letter 'Z'	# memory.copy
+	popx A1 popx A2 popx A0 num A3 'A'
+	zextx A1
+	add A2 A2 A3 uxt A2
+	add A0 A0 A3 uxt A0
+	bltu A2 A0 f2
+	label 1
+	beq A1 Z f3
+	lb T0 A2 0
+	sb T0 A0 0
+	addi A2 A2 1
+	addi A0 A0 1
+	addi A1 A1 -1
+	j b1
+	label 2	# from the end, as they may overlap
+	beq A1 Z f3
+	addi A1 A1 -1
+	add T0 A2 A1
+	lb T1 T0 0
+	add T0 A0 A1
+	sb T1 T0 0
+	j b2
+	label 3
+	ends
+
+	inst 0x10b letter 'Z'	# memory.fill
+	popx A1 popx A2 popx A0 num A3 'A'
+	zextx A1
+	add A0 A0 A3 uxt A0
+	li T0 0xff	# 8 times the byte
+	and A2 A2 T0
+	li T0 0x1010101
+	mul A2 A2 T0
+	zextx A2
+	li T0 32
+	shlx T0 A2 T0
+	orx A2 A2 T0
+	li T0 8
+	label 1	# 8 at a time
+	bltu A1 T0 f2
+	sdx A2 A0 0
+	addi A0 A0 8
+	addi A1 A1 -8
+	j b1
+	label 2
+	beq A1 Z f3
+	sb A2 A0 0
+	addi A0 A0 1
+	addi A1 A1 -1
+	j b2
+	label 3
+	ends
+
+# what k0.w0 has names for
+	inst 0x200 popx T0 ends	# POP
+	inst 0x201 pushx T0 ends	# PUSH
+	inst 0x202 num T1 'Q' framed T1 sw SP T1 0 ends	# SAVE
+	inst 0x203 num T1 'Q' framed T1 lw SP T1 0 ends	# BACK
+	inst 0x204 num T1 'H' uxt T1 jr T1 ends	# JUMP
+	inst 0x205 sxt T0 num T1 'H' uxt T1 bne T0 Z f1 jr T1 label 1 ends	# JZ
+	inst 0x206 zextx T0 num T1 'Q' bltu T0 T1 f1 mv T0 T1 label 1	# TABLE
+	shli T0 T0 3 num T1 'H' add T0 T0 T1 uxt T0 lw T0 T0 0 jr T0 ends
+	inst 0x207 num T1 'Q' uxt T1 lw T1 T1 0 callr T1 ends	# CALL
+	inst 0x208 pushx RA pushx FP mv FP SP addi SP SP -2048 ends	# ENTER
+	inst 0x209 pushx Z ends	# ZERO
+	inst 0x20a mv SP FP popx FP popx RA num T1 'Q' add SP SP T1 ends	# LEAVE
+	inst 0x20b ret ends	# RET
+
+# STUB. We get A0 to A4 from the seed. This copies itself first, as the rest can go where it was
+	inst 0x20c
+	li T0 HOME
+	mv T1 A0
+	li T2 0x200
+	label here
+	label 1
+	lw HOLE T1 0
+	sw HOLE T0 0
+	addi T0 T0 4
+	addi T1 T1 4
+	addi T2 T2 -4
+	bne T2 Z b1
+	fresh
+	la T0 there
+	sub T0 T0 A0
+	li T1 HOME
+	add T0 T0 T1
+	jr T0
+	label there
+	li T0 HOME
+	num T2 'U'
+	add T2 T2 T0
+	label 1
+	lw HOLE A0 0
+	sw HOLE T0 0
+	addi A0 A0 4
+	addi T0 T0 4
+	bltu T0 T2 b1
+	li T2 HOMEEND	# clear the rest
+	label 1
+	sw Z T0 0
+	addi T0 T0 4
+	bltu T0 T2 b1
+	fresh
+	li SP HOME
+	li T0 CELLS
+	sw A2 T0 8
+	floats
+	pushx A3 pushx A1 pushx A4
+	num T0 'Q'
+	uxt T0
+	callr T0
+	s_end text_
+
+# The seed can only read names of less than 128 chars. lw makes the high half 0
+	fn s_serial popx A0 serial A0 endfn
+	fn s_quit popx A0 li T0 CELLS lw T0 T0 8 jr T0 endfn
+	fn s_run lw T0 SP 0 addi SP SP 8 pushx FP li T1 CELLS sw SP T1 0 la T2 f1 sw T2 T1 4 fresh callr T0 label 1 popx FP endfn
+	fn s_bye li T1 CELLS lw SP T1 0 lw T0 T1 4 jr T0 endfn
+	fn s_go lw A4 SP 0 lw A3 SP 8 lw A1 SP 16 lw A0 SP 24 li T0 CELLS lw A2 T0 8 fresh jr A0 endfn
+	s_last text_
+end

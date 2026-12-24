@@ -1,0 +1,417 @@
+# What gc.wa needs, for ARM64 & RISC-V
+# T1 is where the object is that an op is about. The heap can move whenever the runtime runs, so its start is read each time
+global gc:i32 fixed = (EXN GC |) end
+
+# Calls. m_pick.. puts a func's number in Core in T0
+
+func m_pick i:i32
+	T0 i getfunc
+end
+func m_pickind e:i32 k:i32 n:i32
+	e k n pickind
+end
+func m_pickref e:i32
+	local r:i32
+	e T0 inreg =r
+	e r T_NULL nonnull
+	T0 r -1 adds
+end
+func m_callpicked a:i32
+	a callf
+end
+# calls it when it's the host's, with a jump in list for when it isn't. T5 is its record then
+func m_tailhost a:i32 list:i32
+	T0 record
+	EQ T4 ZERO list 0 branch
+	T3 FP a 3 << adds
+	s_host leave
+end
+# puts n slots from a on where our own args were
+func down a:i32 n:i32
+	local i:i32
+	a ! if return end
+	while i n <u do
+		o 64 + needs
+		1 T0 FP a i + 3 << ld
+		T0 i m_store
+		i 1 + =i
+	end
+end
+func m_tail a:i32 n:i32
+	a n down
+	s_go 0 stub
+end
+func m_tailown a:i32 n:i32 list:i32 p:i32
+	a n down
+	list p if:i32 p where else 0 end m_go
+end
+
+# Refs
+
+# traps when e, which is in r, is null, if it can be
+func nonnull e:i32 r:i32 k:i32
+	e i32.load16_u NONNULL & if return end
+	EQ r ZERO k traps
+end
+func m_nonnull e:i32
+	e i32.load16_u NONNULL & if return end
+	e e T0 inreg T_NULL nonnull
+end
+# jumps when e isn't null or, with not, when it is
+func m_ifnull list:i32 e:i32 not:i32
+	not if:i32 EQ else NE end e T0 inreg ZERO list 0 branch
+end
+# T2 is a type in Core. Jumps when it's no subtype of the module's type i. Changes T1 to T4
+func subtype i:i32 list:i32
+	local yes:i32 n:i32
+	1 T1 INST I_TYPES ld
+	T1 T1 i 2 << ldu
+	i type i32.load offset=(T_FINAL)
+	if
+		NE T2 T1 list 0 branch
+		return
+	end
+	i depth =n
+	EQ T2 T1 hop =yes
+	1 T3 CTX X_TYPES ld
+	T2 T3 T2 4 index
+	T3 T2 Y_COUNT ldu
+	1 T4 n i64.extend_i32_u movi
+	LT_U T3 T4 list 0 branch
+	1 T2 T2 0 ld
+	T2 T2 n 1 - 2 << ldu
+	NE T2 T1 list 0 branch
+	yes land
+end
+# jumps to list, or traps when it's 0, if e isn't a t. have is what's known of its type
+func m_isa have:i32 e:i32 t:i32 list:i32
+	local r:i32 yes:i32 yes2:i32 h:i32 was:i32
+	list ! if TRAPS (T_CAST 2 <<) + =list end
+	have t isa if return end
+	e T0 inreg =r
+	have NONNULL & !
+	if
+		t NONNULL & if EQ r ZERO list 0 branch
+		else EQ r ZERO hop =yes end
+	end
+	block $done
+	t heapof =h
+	have heapof =was
+	was h isheap if br $done end
+	oneof h { H_NONE H_NOFUNC H_NOEXTERN H_NOEXN }
+	if
+		list 0 m_go
+		br $done
+	end
+	h topof H_FUNC ==
+	if
+		T2 r -1 adds
+		T5 T2 infuncs
+		T2 T5 0 ldu
+		h list subtype
+		br $done
+	end
+	# is it an i31, when it can be? T1 is 0 when it isn't
+	was H_ANY == was H_EQ == | was H_I31 == | was ABS == | h H_I31 == |
+	if
+		T1 ZERO r 63 index
+		h H_I31 ==
+		if
+			EQ T1 ZERO list 0 branch
+			br $done
+		end
+		h H_EQ == if NE T1 ZERO hop =yes2 else NE T1 ZERO list 0 branch end
+	end
+	1 T1 CTX X_HEAP ld
+	T1 T1 r 2 index
+	T2 T1 0 ldu
+	h ABS <u
+	if
+		h list subtype
+		br $done
+	end
+	h H_EQ ==
+	if
+		1 T1 i64.const HOSTS movi
+		EQ T2 T1 list 0 branch
+	else
+		1 T1 CTX X_TYPES ld
+		T1 T1 T2 4 index
+		T2 T1 Y_KIND ldu
+		1 T1 h H_STRUCT == if:i64 i64.const STRUCT else i64.const ARRAY end movi
+		NE T2 T1 list 0 branch
+	end
+	end
+	yes if yes land end
+	yes2 if yes2 land end
+end
+func m_num32 r:i32 v:i32
+	0 r v i64.extend_i32_u movi
+end
+func m_i31 r:i32 e:i32
+	r ZERO e T0 inreg 33 index
+	r r 32 shri
+	r r 1 adds
+end
+data ONE I32 0 0 0 CON 0 0 0 1 0 0 0 0 0 0 0	# the i32 1, as a value on the stack
+func m_fromi31 r:i32 e:i32 signed:i32
+	local n:i32
+	e T0 inreg =n
+	e n T_NULLI31 nonnull
+	signed ! if r n 1 shri return end
+	# shr_s of what's in n now, so e isn't loaded again
+	PX REG i32.store offset=(E_SRC)
+	PX n i64.extend_i32_u i64.store offset=(E_VAL)
+	11 0 r PX ONE m_arith
+end
+
+# Structs & arrays
+
+# T1 = where the object with ref e is, which was checked
+func object e:i32
+	local r:i32
+	e T0 inreg =r
+	e r T_NULL nonnull
+	1 T1 CTX X_HEAP ld
+	T1 T1 r 2 index
+end
+# T1 = where item i of array e is, less 8. It was checked
+func element e:i32 i:i32 log:i32
+	e object
+	T2 i T2 inreg i64.const 0 zadd
+	T3 T1 4 ldu
+	GE_U T2 T3 T_ARRAY traps
+	T1 T1 T2 log index
+end
+# r = the t at T1 + d, or that is made r. c is the load or store for it
+func part c:i32 r:i32 d:i32
+	d 256 <u if c r T1 d access_ return end
+	T3 T1 d adds
+	c r T3 0 access_
+end
+# wasm's own loads give a register what it should have in its top half. It's 0 for a ref
+func getat r:i32 t:i32 signed:i32 d:i32
+	local c:i32
+	switch $c t
+	case I8 signed if:i32 0x2c else 0x2d end =c br $c
+	case I16 signed if:i32 0x2e else 0x2f end =c br $c
+	case I32 case F32 0x28 =c br $c
+	case I64 case F64 0x29 =c br $c
+	default 0x35 =c
+	end
+	c r d part
+end
+data stores 0x3a 0x3b 0x36 0x37	# by the size's log
+# makes it v. A v128 is in its own slot
+func putat v:i32 t:i32 d:i32
+	t V128 ==
+	if
+		1 T0 FP v slot 3 << ld
+		1 T0 T1 d st
+		1 T0 FP v slot 3 << 8 + ld
+		1 T0 T1 d 8 + st
+		return
+	end
+	stores t sizelog + i32.load8_u v T2 orzero d part
+end
+func getwide s:i32 d:i32
+	1 T0 T1 d ld
+	T0 s m_store
+	1 T0 T1 d 8 + ld
+	T0 s 1 + m_store
+end
+func wideready v:i32 t:i32
+	t V128 == if v v slot put end
+end
+func m_getfield r:i32 e:i32 t:i32 signed:i32 d:i32
+	e object
+	r t signed d getat
+end
+func m_getwide e:i32 s:i32 d:i32
+	e object
+	s d getwide
+end
+func m_setfield e:i32 v:i32 t:i32 d:i32
+	v t wideready
+	e object
+	v t d putat
+end
+func m_getitem r:i32 e:i32 i:i32 t:i32 signed:i32
+	e i t sizelog element
+	r t signed 8 getat
+end
+func m_getitemwide e:i32 i:i32 s:i32
+	e i 4 element
+	s 8 getwide
+end
+func m_setitem e:i32 i:i32 v:i32 t:i32
+	v t wideready
+	e i t sizelog element
+	v t 8 putat
+end
+func m_len r:i32 e:i32
+	e object
+	0 r T1 4 ld
+end
+
+# Making a struct
+
+# saves the registers with values that aren't args, or gets them back. Args are from entry `end_` on
+func others end_:i32 back_:i32
+	local k:i32 e:i32 r:i32
+	used =k
+	while k do
+		k i32.ctz =r
+		k k 1 - & =k
+		r 2 << OWN + i32.load =e
+		o 64 + needs
+		e end_ <u
+		if
+			back_ if 1 r FP e slot 3 << ld else e e slot put end
+		end
+	end
+end
+# r = a new struct of the module's type i, with the top n values or all 0. They stay
+func m_new r:i32 i:i32 t:i32 zero:i32 n:i32
+	local a:i32 e:i32 f:i32 words:i32 c:i32 done:i32 s:i32
+	o n 256 * + 2048 + needs
+	sp n 4 << - =a
+	a slotat =s
+	t i32.load offset=(T_NR) 7 + 3 >>u =words
+	words zero if:i32 16 else MOSTWORDS end <=u
+	if
+		words cellof 2 << =c
+		a =e
+		while e sp <u do
+			e e i32.load16_u wideready
+			e 16 + =e
+		end
+		skips2 0 i32.store
+		1 T2 CTX X_FREE ld
+		r T2 c ldu
+		EQ r ZERO skips2 0 branch
+		# the first free cell has the next one's ref where an array has its length
+		1 T1 CTX X_HEAP ld
+		T1 T1 r 2 index
+		T3 T1 4 ldu
+		0 T3 T2 c st
+		1 T3 INST I_TYPES ld
+		T3 T3 i 2 << ldu
+		1 T3 T1 0 st
+		zero
+		if
+			1 =e
+			while e words <u do
+				1 ZERO T1 e 3 << st
+				e 1 + =e
+			end
+		else
+			a =e
+			t i32.load offset=(T_RP) =f
+			while e sp <u do
+				e f i32.load16_u f i32.load offset=(F_AT) putat
+				f 8 + =f
+				e 16 + =e
+			end
+		end
+		skips2 4 + =done
+		done 0 i32.store
+		done 0 m_go
+		skips2 i32.load o m_patch
+	end
+	a 0 others
+	a =e
+	while e sp <u do
+		e e slot put
+		e 16 + =e
+	end
+	memok =e
+	NEWSTRUCT zero 16 << | s i 0 m_help
+	1 r FP s 3 << ld
+	a 1 others
+	# its registers are as they were
+	e if 0 =memok needmem end
+	done if done i32.load o m_patch end
+	e =memok
+end
+
+# Small arrays. Their args are in slots from s on & no value is in a register. What isn't done here jumps by skips
+
+# of pool, on both
+const V0 9
+const V1 14
+const V2 15
+const V3 19
+const QUICKBYTES 120	# with its head that's 16 words
+# an array of the module's type i, all 0. It goes in slot s, where its length is
+func m_newzero s:i32 i:i32 log:i32
+	local at_:i32 end_:i32
+	T0 FP s 3 << ldu
+	T1 QUICKBYTES log >>u mov32
+	GT_U T0 T1 skips 0 branch
+	T2 ZERO T0 log index
+	T2 T2 15 adds
+	T2 T2 3 shri
+	# its cells: up to 8 words there's one for each size, then for each 2nd
+	T3 T2 -1 adds
+	T1 8 mov32
+	LE_U T2 T1 hop =end_
+	T3 T2 7 adds
+	T3 T3 1 shri
+	end_ land
+	1 V0 CTX X_FREE ld
+	V0 V0 T3 2 index
+	V1 V0 0 ldu
+	EQ V1 ZERO skips 0 branch
+	1 V2 CTX X_HEAP ld
+	V2 V2 V1 2 index
+	V3 V2 4 ldu
+	0 V3 V0 0 st
+	1 V3 INST I_TYPES ld
+	V3 V3 i 2 << ldu
+	0 V3 V2 0 st
+	0 T0 V2 4 st
+	T2 V2 T2 3 index
+	o =at_
+	V2 V2 8 adds
+	GE_U V2 T2 hop =end_
+	1 ZERO V2 0 st
+	0 at_ m_go
+	end_ land
+	1 V1 FP s 3 << st
+end
+# r = where the item is that slot s + 1 has the number of, in the array in slot s, for T2 items from there on
+func span r:i32 s:i32 log:i32
+	r FP s 3 << ldu
+	EQ r ZERO skips 0 branch
+	1 V0 CTX X_HEAP ld
+	r V0 r 2 index
+	V1 FP s 3 << 8 + ldu
+	V2 r 4 ldu
+	V3 V1 T2 0 index
+	GT_U V3 V2 skips 0 branch
+	r r V1 log index
+	r r 8 adds
+end
+# array.copy
+func m_copyitems s:i32 log:i32
+	T2 FP s 3 << 32 + ldu
+	T0 s log span
+	T1 s 2 + log span
+	T2 ZERO T2 log index
+	s_copy 1 stub
+end
+
+# Exceptions
+
+# has room for a try's list of n catches, & gives where that starts
+func m_catches:i32 n:i32
+	n dd
+	o n 4 << + =o
+	o n 4 << - 4 -
+end
+# a place where a catch goes on
+func m_catch:i32
+	me dd
+	o place
+end

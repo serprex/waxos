@@ -14,7 +14,7 @@ mx() {
 	rm -f mbox
 	c=$1
 	shift
-	x sh -c 'printf "$1" | { shift; mailx -nN "$@"; }' sh "$c" "$@"
+	sh -c 'printf "$1" | { shift; mailx -nN "$@"; }' sh "$c" "$@"
 }
 t() { st=$1 out=$2; shift 2; mx "$@" >mout 2>mst; ok "$st" "$out" cat mout; }
 # sending

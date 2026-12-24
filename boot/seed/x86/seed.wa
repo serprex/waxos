@@ -1,0 +1,766 @@
+# the seed: boots with nothing under it, & runs raw wasm.
+# hex.sh turns this into seed.hex, which hex turns into the seed. So comments after code
+# can't have digits or any of : ; < = > ? as hex would read them.
+#
+# QEMU starts it in 32 bit mode, all memory flat, with the tape in memory as the initrd.
+# The tape is texts, with a zero byte between them. hex reads the first & writes a program, which reads the next, & so on.
+# What a program writes is run as wasm if it starts as wasm does, else it's machine code & gets jumped to,
+# with its address in eax, the hvm_start_info in ebx & the rest of the tape in edi.
+#
+# Each function is compiled to x86 just before the program runs. The wasm stack is the x86 stack.
+# A function's args are pushed in order, it takes them off, & leaves its result.
+# Its frame, from ebp: params above, 256 words for esp at the start of each open block, then locals.
+# Only i32 & one result at most. An instruction that isn't in optab traps, which exits QEMU with 3.
+# Addresses aren't checked, & wrap at 4 GiB, so a program can reach all memory.
+#
+# It's a Linux program too, `x86 TAPE`: that gets memory, puts the tape at its end & makes what QEMU would give.
+# Code that both run looks at cs, whose low bits are 3 in a Linux program
+include "ins.wa"
+
+# An instruction in optab: its byte, what writes its operand, then `bytes` before the operand & after
+macro inst c f { @c byte @f place half }
+# bytes with their count
+func n0 0 byte end
+func n1 a:i32 1 byte a byte end
+func n2 a:i32 b:i32 2 byte a byte b byte end
+func n4 a:i32 4 byte a word end
+macro toabs l { 7 byte 0xb8 byte @l at word 0xff byte 0xd0 byte }	# calls it
+
+const B 0x100000	# where the seed is loaded
+const VARS 0x110000
+const TAPE (VARS)	# where the next read starts
+const TEND (VARS 4 +)	# where the tape ends
+const INFO (VARS 8 +)	# hvm_start_info
+const REC (VARS 12 +)	# this program's output: its length, then the bytes
+const OUTP (VARS 16 +)	# where the next write goes
+const MEND (VARS 20 +)	# where the module ends
+const FUNCP (VARS 24 +)	# the next function to declare
+const CODEP (VARS 28 +)	# the next function to compile
+const GLOBP (VARS 32 +)	# the next global
+const TYPEP (VARS 36 +)	# the next type
+const START (VARS 40 +)	# the number of _start
+const NP (VARS 44 +)	# how many params the function being compiled has
+const CTRL 0x120000	# open blocks, 16 bytes each: loop's start or 0, list of jumps to the end, results, if's jump to else
+const TYPES 0x130000	# 8 bytes each: params, results
+const FUNCS 0x140000	# 8 bytes each: address, type
+const GLOBS 0x160000
+const STACK 0x400000	# its top
+const CODE 0x400000
+const OUT 0x800000	# what each program wrote, one after another, each with its length before it. Ends with a 0
+const MEM 0x1000000	# the program's memory
+const MEMLEN 0x3000000
+const INFOL (VARS 64 +)	# on Linux, the hvm_start_info we make, & its list of modules 48 bytes on
+const PROT 7	# mmap's: read, write & run
+
+enum 16 {
+	start ph note next section run trap leb sleb sects
+	s_type s_import s_func s_global constant s_export s_data none s_code
+	ifres op find bytes c_const c_local c_global c_call c_mem c_more skip2 skip1
+	c_block open slot blocktype c_loop c_if c_else toelse patch c_end c_return c_br leave jump
+	fdread fdwrite memcopy memfill conds optab opend hexmod hexend linux pvh end_
+}
+
+func seed
+	B base
+	0x464c457f word 0x010101 word 0 word 0 word	# elf, little endian
+	2 half 3 half	# a program, for an Intel CPU
+	1 word start at word ph place word 0 word 0 word	# start, program headers
+	52 half 32 half 2 half 0 half 0 half 0 half	# header sizes, two program headers
+	label ph
+	1 word 0 word B word B word end_ place word end_ place word 7 word 4096 word	# load all of it at one MiB
+	4 word note place word note at word note at word 20 word 20 word 4 word 4 word	# the note
+	label note
+	4 word 4 word 18 word 0x6e6558 word	# Xen, says where to start in PVH
+	start at word
+
+	label start
+	cld
+	fromcs eax
+	testal 3	# is it Linux
+	jne linux
+	label pvh
+	movi esp STACK
+	st { ABS INFO } ebx
+	cmpmi { ebx 12 } 0	# is there a tape
+	je trap
+	ld eax { ebx 16 }
+	ld ecx { eax 0 }	# its place
+	st { ABS TAPE } ecx
+	addm ecx { eax 8 }	# & length
+	st { ABS TEND } ecx
+	sti { ABS REC } OUT
+	movi esi { hexmod at }
+	movi ecx { hexend place hexmod place - }
+
+# run the module at esi, of ecx bytes
+	label next
+	add ecx esi
+	st { ABS MEND } ecx
+	xor eax eax	# clear the memory
+	movi edi MEM
+	movi ecx (MEMLEN 4 /u)
+	rep stosl
+	sti { ABS TYPEP } TYPES	# start all tables
+	sti { ABS FUNCP } FUNCS
+	sti { ABS CODEP } FUNCS
+	sti { ABS GLOBP } GLOBS
+	ld ebx { ABS REC }	# no output so far
+	st { ebx 0 } eax
+	addi ebx 4
+	st { ABS OUTP } ebx
+	movi edi CODE	# from here edi is where code goes
+	addi esi 8	# & esi what is read, after the wasm header
+	label section
+	cmpm esi { ABS MEND }
+	jae run
+	xor eax eax
+	lodsb
+	push eax
+	calls leb	# its length
+	add eax esi
+	pop edx
+	push eax	# where the next one is
+	cmpi edx 11
+	ja f3
+	movzw edx { (edx IX * X2 +) sects at }
+	addi edx B
+	calls leb	# how many items
+	mov ecx eax
+	jecxz f3
+	label 2
+	push ecx	# read each
+	push edx
+	callr edx
+	pop edx
+	pop ecx
+	loopto b2
+	label 3
+	pop esi
+	jmp section
+
+	label run
+	lda START
+	callm { (eax IX * X8 +) FUNCS }
+	ld ebx { ABS REC }
+	lda OUTP
+	lea esi { ebx 4 }	# what it wrote is next
+	mov ecx eax
+	sub ecx esi
+	je trap	# it wrote nothing
+	st { ebx 0 } ecx
+	sta REC
+	ld edi { ABS TAPE }	# go past the end of its text
+	label 1
+	cmpm edi { ABS TEND }
+	jae f2
+	cmpmb { edi 0 } 0
+	lea edi { edi 1 }
+	jne b1
+	label 2
+	st { ABS TAPE } edi
+	cmpmi { esi 0 } 0x6d736100	# is it wasm
+	je next
+	ld ebx { ABS INFO }
+	mov eax esi
+	jmpr eax
+
+# stop with an error
+	label trap
+	fromcs eax
+	testal 3
+	movi eax 1
+	je f1
+	mov ebx eax	# exit
+	int80
+	label 1
+	movi edx 0xf4
+	outal
+	label 1
+	hlt
+	jmp b1
+
+# read a LEB number at esi to eax. Changes ebx, ecx
+	label leb
+	push edx
+	xor eax eax
+	xor ecx ecx
+	label 1
+	movzb ebx { esi 0 }
+	inc esi
+	mov edx ebx
+	andi edx 0x7f
+	shlcl edx
+	or eax edx
+	addi ecx 7
+	testb bl 0x80
+	jne b1
+	pop edx
+	ret
+# the same for a signed one
+	label sleb
+	calls leb
+	cmpi ecx 32
+	jae f1
+	testb bl 0x40
+	je f1
+	ori ebx -1	# fill in the sign
+	shlcl ebx
+	or eax ebx
+	label 1
+	ret
+
+# what reads an item of each section
+	label sects
+	none place half s_type place half s_import place half s_func place half none place half none place half	# custom type import function table memory
+	s_global place half s_export place half none place half none place half s_code place half s_data place half	# global export start elem code data
+
+	label s_type
+	ld ebx { ABS TYPEP }
+	addmi { ABS TYPEP } 8
+	lodsw	# func, count of params
+	movzr eax ah
+	st { ebx 0 } eax
+	add esi eax
+	xor eax eax
+	lodsb	# count of results
+	st { ebx 4 } eax
+	add esi eax
+	ret
+
+	label s_import
+	xor eax eax
+	lodsb	# skip the module name
+	add esi eax
+	lodsb
+	ld ebx { esi 3 }	# the name after fd and its underscore
+	add esi eax
+	lodsb
+	testbb al al	# only functions
+	jne trap
+	movi edx { fdread at }
+	cmpi ebx 0x64616572	# read
+	je f1
+	movi edx { fdwrite at }
+	cmpi ebx 0x74697277	# writ
+	je f1
+	movi edx { trap at }	# others trap if called
+	label 1
+	calls s_func
+	lda FUNCP
+	sta CODEP
+	ret
+
+	label s_func
+	calls leb	# its type
+	lea eax { (eax IX * X8 +) TYPES }
+	ld ebx { ABS FUNCP }
+	st { ebx 0 } edx
+	st { ebx 4 } eax
+	addmi { ABS FUNCP } 8
+	ret
+
+	label s_global
+	lodsw	# skip its type
+	calls constant
+	ld ebx { ABS GLOBP }
+	st { ebx 0 } eax
+	addmi { ABS GLOBP } 4
+	ret
+
+# a const & end
+	label constant
+	lodsb
+	cmpal 0x41
+	jne trap
+	calls sleb
+	inc esi
+	ret
+
+	label s_export
+	xor eax eax
+	lodsb	# skip its name
+	add esi eax
+	lodsb
+	mov edx eax
+	calls leb
+	test edx edx
+	jne f1
+	sta START	# the only function is the one to start
+	label 1
+	ret
+
+	label s_data
+	lodsb
+	testbb al al
+	jne trap
+	calls constant
+	push edi
+	lea edi { eax MEM }
+	calls leb
+	mov ecx eax
+	rep movsb
+	pop edi
+	label none
+	ret
+
+	label s_code
+	calls leb	# skip its length
+	ld ebx { ABS CODEP }
+	addmi { ABS CODEP } 8
+	st { ebx 0 } edi
+	ld ebx { ebx 4 }
+	ld eax { ebx 0 }
+	sta NP
+	ld edx { ebx 4 }	# results
+	movi eax 0x81e58955	# push ebp, mov ebp esp, sub esp
+	stosl
+	movb al 0xec
+	stosb
+	movi eax 1024
+	stosl
+	calls leb	# locals
+	mov ecx eax
+	jecxz f2
+	label 1
+	push ecx
+	calls leb	# how many
+	inc esi
+	mov ecx eax
+	movi eax 0x6a	# push zero for each
+	repstosw
+	pop ecx
+	loopto b1
+	label 2
+	mov eax edx
+	movi ebp (CTRL 16 -)	# from here ebp is the innermost block
+	calls open
+	label 3
+	calls op
+	cmpi ebp CTRL	# go on till the outermost one ends
+	jae b3
+	ld edx { ABS (CTRL 8 +) }	# results
+	movb al 0x58	# pop eax if there is one
+	calls ifres
+	movi eax 0xc48159c9	# leave, pop ecx, add esp
+	stosl
+	lda NP
+	shl eax 2
+	stosl
+	movb al 0x50	# push eax if there is one
+	calls ifres
+	movi eax 0xe1ff	# jump to ecx
+	stosw
+	ret
+
+# write the byte al if there are results in edx, else a nop
+	label ifres
+	test edx edx
+	jne f1
+	movb al 0x90
+	label 1
+	stosb
+	ret
+
+# compile an instruction
+	label op
+	xor eax eax
+	lodsb
+	lea ecx { eax -0x46 }
+	cmpi ecx 10
+	jae find
+	movi eax 0xc8395859	# compare. pop ecx, pop eax, cmp eax ecx
+	stosl
+	movi eax 0x0fc0000f	# set al
+	ldb ah { ecx conds at }
+	stosl
+	movi eax 0x50c0b6	# widen it to eax, push eax
+	stosl
+	dec edi
+	ret
+# look for the instruction eax in optab
+	label find
+	movi ebx { optab at }
+	label 1
+	cmpstb { ebx 0 } al
+	je f2
+	movzb ecx { ebx 3 }
+	lea ebx { (ecx IX * IX + ebx +) 4 }
+	movzb ecx { ebx 0 }
+	lea ebx { (ecx IX * IX + ebx +) 1 }
+	cmpi ebx { opend at }
+	jb b1
+	jmp trap
+	label 2
+	movzw edx { ebx 1 }
+	addi edx B
+	addi ebx 3
+	calls bytes
+	push ebx
+	callr edx
+	pop ebx
+# write the bytes at ebx, which start with their count
+	label bytes
+	push esi
+	mov esi ebx
+	xor eax eax
+	lodsb
+	mov ecx eax
+	rep movsb
+	mov ebx esi
+	pop esi
+	ret
+
+# what writes the operand of an instruction
+	label c_const
+	calls sleb
+	stosl
+	ret
+	label c_local
+	calls leb
+	ld ecx { ABS NP }
+	sub ecx eax
+	lea eax { (ecx IX * X4 +) 4 }	# params are above ebp
+	test ecx ecx
+	jg f1
+	subi eax 1032	# others are under the blocks
+	label 1
+	stosl
+	ret
+	label c_global
+	calls leb
+	lea eax { (eax IX * X4 +) GLOBS }
+	stosl
+	ret
+	label c_call
+	calls leb
+	lea eax { (eax IX * X8 +) FUNCS }
+	stosl
+	ret
+	label c_mem
+	calls leb	# skip align
+	calls leb
+	addi eax MEM
+	stosl
+	ret
+	label c_more
+	xor eax eax
+	lodsb
+	addi eax 0xe0	# those after the fc prefix are from here in optab
+	jmp find
+	label skip2
+	inc esi
+	label skip1
+	inc esi
+	ret
+
+# blocks
+	label c_block
+	calls blocktype
+# open a block with eax results
+	label open
+	addi ebp 16
+	cmpi ebp (CTRL 4096 +)	# there is room for so many
+	jae trap
+	st { ebp 8 } eax
+	xor eax eax
+	st { ebp 0 } eax
+	st { ebp 4 } eax
+	st { ebp 12 } eax
+	movi eax 0xa589	# keep esp in its word of the frame
+	stosw
+	mov ebx ebp
+# write where in the frame the block ebx keeps esp
+	label slot
+	movi eax CTRL
+	sub eax ebx
+	sar eax 2
+	subi eax 4
+	stosl
+	ret
+	label blocktype
+	xor eax eax
+	lodsb
+	testal 0x40	# types by number are not done
+	je trap
+	subi eax 0x40	# none
+	je f1
+	movi eax 1
+	label 1
+	ret
+	label c_loop
+	inc esi
+	xor eax eax	# a jump to it brings no result
+	calls open
+	st { ebp 0 } edi
+	ret
+	label c_if
+	calls blocktype
+	calls open
+	movi eax 0x840fc985	# test ecx ecx, jump if zero
+	stosl
+	st { ebp 12 } edi
+	stosl
+	ret
+	label c_else
+	mov ebx ebp
+	calls jump
+	label toelse
+	xor edx edx
+	xchg { ebp 12 } edx
+	test edx edx
+	je f1
+# make the jump with its operand at edx come here
+	label patch
+	lea eax { edi -4 }
+	sub eax edx
+	st { edx 0 } eax
+	label 1
+	ret
+	label c_end
+	ld edx { ebp 4 }	# all jumps to the end
+	label 1
+	test edx edx
+	je f2
+	ld ecx { edx 0 }
+	calls patch
+	mov edx ecx
+	jmp b1
+	label 2
+	calls toelse	# an if with no else
+	subi ebp 16
+	ret
+
+	label c_return
+	movi ebx CTRL
+	jmp leave
+	label c_br
+	calls leb
+	shl eax 4
+	mov ebx ebp
+	sub ebx eax
+# go to the label of the block ebx. This is always thirteen bytes, which br_if skips
+	label leave
+	ld edx { ebx 8 }
+	movb al 0x58	# keep the result in eax
+	calls ifres
+	movi eax 0xa58b	# esp as it was
+	stosw
+	calls slot
+	movb al 0x50
+	calls ifres
+	label jump
+	movb al 0xe9
+	stosb
+	ld eax { ebx 0 }
+	test eax eax
+	je f1
+	sub eax edi	# back to the loop
+	subi eax 4
+	stosl
+	ret
+	label 1
+	mov eax edi	# not known yet, so it goes in the list
+	xchg { ebx 4 } eax
+	stosl
+	ret
+
+# what programs call. pusha takes thirty two bytes, then come the return address & args, last one first
+	label fdread
+	pusha
+	ld eax { esp 44 }	# the iovec
+	ld edi { eax MEM }
+	ld ecx { eax (MEM 4 +) }
+	addi edi MEM
+	mov ebx edi
+	ld esi { ABS TAPE }
+	jecxz f2
+	label 1
+	cmpm esi { ABS TEND }
+	jae f2
+	cmpmb { esi 0 } 0	# the text ends here
+	je f2
+	movsb
+	loopto b1
+	label 2
+	st { ABS TAPE } esi
+	sub edi ebx
+	ld eax { esp 36 }	# how many bytes
+	st { eax MEM } edi
+	sti { esp 48 } 0	# the result goes where the first arg was
+	popa
+	retn 12
+	label fdwrite
+	pusha
+	ld ebp { esp 36 }
+	sti { ebp MEM } 0
+	ld ebx { esp 44 }	# iovecs
+	label 1
+	decm { esp 40 }
+	js f5
+	ld esi { ebx MEM }
+	ld ecx { ebx (MEM 4 +) }
+	addi ebx 8
+	addst { ebp MEM } ecx
+	addi esi MEM
+	ld edi { ABS OUTP }
+	cmpmi { esp 48 } 1
+	jne f2
+	rep movsb	# to the output
+	st { ABS OUTP } edi
+	jmp b1
+	label 2
+	jecxz b1	# or to the serial port
+	fromcs eax
+	testal 3
+	je f3
+	push ebx	# which on Linux is stderr
+	mov edx ecx
+	mov ecx esi
+	movi ebx 2
+	movi eax 4
+	int80
+	pop ebx
+	jmp b1
+	label 3
+	movi edx 0x3fd
+	label 4
+	inal	# wait till it takes a byte
+	testal 0x20
+	je b4
+	movi edx 0x3f8
+	outsb
+	loopto b3
+	jmp b1
+	label 5
+	sti { esp 48 } 0
+	popa
+	retn 12
+	label memcopy
+	pop edx
+	pop ecx
+	pop esi
+	pop edi
+	addi esi MEM
+	addi edi MEM
+	cmp edi esi
+	jbe f1
+	lea esi { (ecx IX * IX + esi +) -1 }	# from the end, as they may overlap
+	lea edi { (ecx IX * IX + edi +) -1 }
+	std
+	label 1
+	rep movsb
+	cld
+	jmpr edx
+	label memfill
+	pop edx
+	pop ecx
+	pop eax
+	pop edi
+	addi edi MEM
+	rep stosb
+	jmpr edx
+
+# the condition in x86 of each compare
+	label conds
+	0x929c9594 word 0x969e979f word 0x939d half	# eq ne lts ltu gts gtu les leu ges geu
+
+# each instruction: its byte, what writes its operand, a count & bytes before the operand, a count & bytes after
+	label optab
+	inst 0x00 none toabs trap n0	# unreachable
+	inst 0x02 c_block n0 n0	# block
+	inst 0x03 c_loop n0 n0	# loop
+	inst 0x04 c_if 0x59 n1 n0	# if. pop ecx
+	inst 0x05 c_else n0 n0	# else
+	inst 0x0b c_end n0 n0	# end
+	inst 0x0c c_br n0 n0	# br
+	inst 0x0d c_br 5 byte 0x74c98559 word 13 byte n0	# br_if. pop ecx, test ecx ecx, skip br if zero
+	inst 0x0f c_return n0 n0	# return
+	inst 0x10 c_call 0xff 0x15 n2 n0	# call. through FUNCS
+	inst 0x1a none 0x58 n1 n0	# drop. pop eax
+	inst 0x1b none 9 byte 0xc9855859 word 0x04890375 word 0x24 byte n0	# select. pop ecx, pop eax, unless ecx is zero skip, mov top eax
+	inst 0x20 c_local 0xff 0xb5 n2 n0	# local.get. push
+	inst 0x21 c_local 0x8f 0x85 n2 n0	# local.set. pop
+	inst 0x22 c_local 0x85895058 n4 n0	# local.tee. pop eax, push eax, mov
+	inst 0x23 c_global 0xff 0x35 n2 n0	# global.get. push
+	inst 0x24 c_global 0x8f 0x05 n2 n0	# global.set. pop
+	inst 0x28 c_mem 3 byte 0x58 byte 0xb0ff half n0	# load. pop eax, push from there
+	inst 0x2d c_mem 0x80b60f58 n4 0x50 n1	# load a byte. pop eax, movzx eax, push eax
+	inst 0x2f c_mem 0x80b70f58 n4 0x50 n1	# load two bytes
+	inst 0x36 c_mem 0x88895859 n4 n0	# store. pop ecx, pop eax, mov there ecx
+	inst 0x3a c_mem 0x88885859 n4 n0	# store a byte
+	inst 0x41 c_const 0x68 n1 n0	# const. push
+	inst 0x45 none 9 byte 0x85c03159 word 0xc0940fc9 word 0x50 byte n0	# eqz. pop ecx, xor eax eax, test ecx ecx, sete al, push eax
+	inst 0x6a none 0x240c0159 n4 n0	# add. pop ecx, add top ecx
+	inst 0x6b none 0x240c2959 n4 n0	# sub
+	inst 0x6c none 6 byte 0xaf0f5859 word 0x50c1 half n0	# mul. pop ecx, pop eax, imul eax ecx, push eax
+	inst 0x71 none 0x240c2159 n4 n0	# and
+	inst 0x72 none 0x240c0959 n4 n0	# or
+	inst 0x73 none 0x240c3159 n4 n0	# xor
+	inst 0x74 none 0x2424d359 n4 n0	# shl. pop ecx, shl top cl
+	inst 0x75 none 0x243cd359 n4 n0	# shr_s
+	inst 0x76 none 0x242cd359 n4 n0	# shr_u
+	inst 0xfc c_more n0 n0	# what has a second byte
+	inst 0xea skip2 toabs memcopy n0	# memory.copy. call it
+	inst 0xeb skip1 toabs memfill n0	# memory.fill. call it
+	label opend
+
+# as a Linux program, with argc & argv on the stack
+	label linux
+	ld ebx { esp 8 }	# open the tape
+	xor ecx ecx
+	movi eax 5
+	int80
+	test eax eax
+	js trap
+	mov edi eax
+	mov ebx eax	# lseek says how long it is
+	movi edx 2
+	movi eax 19
+	int80
+	test eax eax
+	js trap
+	push eax
+	movi esi 0x80000000	# where memory ends, or half that until there is as much
+	label 1
+	push esi
+	movi ebx (B 4096 +)	# mmap from after us
+	mov ecx esi
+	sub ecx ebx
+	movi edx PROT
+	movi esi 0x4032	# private, at that place, in no file, only as it gets used
+	xor ebp ebp
+	movi eax 192
+	int80
+	pop esi
+	test eax eax
+	jns f2
+	cmpi eax -4095	# an address can look negative too
+	jb f2
+	shr esi 1
+	cmpi esi (MEM MEMLEN +)
+	ja b1
+	jmp trap
+	label 2
+	pop ecx
+	mov ebx esi	# the tape is at the end, from the start of a page
+	sub ebx ecx
+	andi ebx -4096
+	movi edx 3
+	movi esi 0x12
+	movi eax 192
+	int80
+	cmp eax ebx
+	jne trap
+	sti { ABS (INFOL 12 +) } 1
+	sti { ABS (INFOL 16 +) } (INFOL 48 +)
+	st { ABS (INFOL 24 +) } esp	# the command line
+	st { ABS (INFOL 48 +) } ebx
+	st { ABS (INFOL 56 +) } ecx
+	movi ebx INFOL
+	jmp pvh
+
+	label hexmod
+	module	# hex.wasm, see hex.hex
+	label hexend
+	label end_
+end

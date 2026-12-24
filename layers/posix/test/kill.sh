@@ -9,9 +9,10 @@ ok 0 '143\n' sh -c 'sleep 9 & env kill $!; wait $!; echo $?'
 # one in a loop, in wasm all the time
 ok 0 '143\n' sh -c 'awk "BEGIN { for (;;) i++ }" & sleep 0.1; kill $!; wait $!; echo $?'
 ok 0 '143\n' sh -c 'while :; do :; done & sleep 0.1; kill $!; wait $!; echo $?'
-# one that waits for a pipe to have something, or room
-ok 0 '143\n' sh -c 'sleep 9 | cat & sleep 0.1; for p in $(ps -o pid= -o comm= | awk "/cat/ { print \$1 }"); do kill $p; done; wait $!; echo $?'
-ok 0 '143\n' sh -c 'cat /dev/zero | sleep 9 & sleep 0.3; kill $(ps -o pid= -o comm= | awk "/cat/ { print \$1 }"); kill -- -$!; wait $!; echo $?'
+# one that waits for a pipe to have something, or room. It has a name of its own, as other tests run cat at the same time
+cp /bin/cat killcat
+ok 0 '143\n' sh -c 'sleep 9 | ./killcat & sleep 0.1; for p in $(ps -o pid= -o comm= | awk "/killcat/ { print \$1 }"); do kill $p; done; wait $!; echo $?'
+ok 0 '143\n' sh -c './killcat /dev/zero | sleep 9 & sleep 0.3; kill $(ps -o pid= -o comm= | awk "/killcat/ { print \$1 }"); kill -- -$!; wait $!; echo $?'
 # for the other end of a fifo to open, or something in it
 ok 0 '143\n' sh -c 'mkfifo kill.f; cat kill.f & sleep 0.1; kill $!; wait $!; echo $?; rm kill.f'
 ok 0 '143\n' sh -c 'mkfifo kill.g; cat kill.g & exec 3>kill.g; sleep 0.1; kill $!; wait $!; echo $?; rm kill.g'

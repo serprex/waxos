@@ -1,0 +1,76 @@
+# The math module. x86/math.wa or math-risc.wa has the funcs it needs. f64s go through as their bits, as k0 has few float ops.
+# Results can differ from libm's in the last bit
+const FINF 0x7ff0000000000000
+const FNAN 0x7ff8000000000000
+const F1 0x3ff0000000000000
+
+func f_abs:i64 x:i64
+	x i64.const 0x7fffffffffffffff i64.and
+end
+func tiny:i32 x:i64
+	x f_abs i64.const 0x3e10000000000000 i64.lt_u
+end
+func math_exp:i64 x:i64
+	x f_abs i64.const 0x4089000000000000 i64.gt_u
+	if
+		x f_abs i64.const FINF i64.gt_u if x return end
+		x i64.const 0 i64.lt_s if i64.const 0 return end
+		i64.const FINF return
+	end
+	x f_exp
+end
+# 0 if x isn't a whole number, 1 if it's odd, 2 if it's even
+func f_whole:i32 x:i64
+	local e:i32 m:i64
+	x f_abs =x
+	x i64.const 52 i64.shr_u i32.wrap_i64 1023 - =e
+	e 0 <s if x i64.eqz 1 << return end
+	e 52 >s if 2 return end
+	x i64.const 0xfffffffffffff i64.and i64.const 0x10000000000000 i64.or =x
+	52 e - i64.extend_i32_u =m
+	x i64.const 1 m i64.shl i64.const 1 i64.sub i64.and i64.eqz ! if 0 return end
+	x m i64.shr_u i32.wrap_i64 1 & if:i32 1 else 2 end
+end
+# as JS has it: NaN when y is, or when x is 1 or -1 & y is infinite
+func math_pow:i64 x:i64 y:i64
+	local ax:i64 ay:i64 neg:i64 r:i64 k:i32
+	x f_abs =ax
+	y f_abs =ay
+	ay i64.eqz if i64.const F1 return end
+	ay i64.const FINF i64.gt_u if i64.const FNAN return end
+	ax i64.const FINF i64.gt_u if x return end
+	ay i64.const FINF i64.eq
+	if
+		ax i64.const F1 i64.eq if i64.const FNAN return end
+		ax i64.const F1 i64.gt_u y i64.const 0 i64.gt_s == if:i64 i64.const FINF else i64.const 0 end return
+	end
+	y f_whole =k
+	x i64.const 0 i64.lt_s k 1 == & if i64.const 0x8000000000000000 =neg end
+	ax i64.eqz ax i64.const FINF i64.eq |
+	if
+		ax i64.eqz y i64.const 0 i64.lt_s == if:i64 i64.const FINF else i64.const 0 end neg i64.or return
+	end
+	x i64.const 0 i64.lt_s k ! & if i64.const 0xfff8000000000000 return end
+	ax y f_pow neg i64.or
+end
+
+# call n of those in sysnames, with args at argsat
+func math:i64 n:i32
+	local x:i64 y:i64
+	argsat i64.load =x
+	argsat i64.load offset=8 =y
+	switch n
+	# near 0 they give x, 	case 0 x 0 f_sincos return -0 stays -0
+	case 0 x tiny if x return end x 0 f_sincos return
+	case 1 x 1 f_sincos return
+	case 2 x tiny if x return end x f_tan return
+	case 3 x f_asin return
+	case 4 x f_acos return
+	case 5 x i64.const F1 f_atan2 return
+	case 6 x math_exp return
+	case 7 x f_log return
+	case 8 x y f_atan2 return
+	case 9 x y f_fmod return
+	end
+	x y math_pow
+end

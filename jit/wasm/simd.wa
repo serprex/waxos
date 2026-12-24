@@ -1,0 +1,128 @@
+# Vectors, for wasm: nearly all ops are the engine's own. Those with a choice in what they do, the relaxed ones, do the same as on other CPUs.
+# Registers for them are locals 24 to 31
+global vpool:i32 fixed = 0xff000000 end
+
+# a load or store of a whole one, or of less as n says
+func vmem k:i32 off:i32
+	vop k
+	0 db
+	off un
+end
+func vstore r:i32 s:i32
+	getl FP_
+	getl r
+	11 s 3 << vmem
+end
+func vput e:i32 s:i32
+	getl FP_
+	e V128 value
+	11 s 3 << vmem
+end
+func m_vecselect r:i32 x:i32 y:i32
+	x V128 value
+	y V128 value
+	0 flagged
+	wop 0x1b
+	setl r
+end
+func m_vecget r:i32 i:i32
+	0 i global_ vmem
+	setl r
+end
+func m_vecset e:i32 i:i32
+	local d:i32
+	i global_ =d
+	e V128 value
+	11 d vmem
+end
+func sixteen p:i32
+	o p 16 memory.copy
+	o 16 + =o
+end
+func m_shuffle r:i32 x:i32 y:i32 p:i32
+	x V128 value
+	y V128 value
+	vop 13
+	p sixteen
+	setl r
+end
+# those of a lane also take x
+func m_vecload k:i32 r:i32 e:i32 off:i64 n:i32 x:i32 lane_:i32
+	e off n address
+	x if x V128 value end
+	vop k
+	0 db
+	off uleb
+	x if lane_ db end
+	setl r
+end
+func m_vecstore k:i32 e:i32 off:i64 n:i32 v:i32 lane_:i32
+	e off n address
+	v V128 value
+	vop k
+	0 db
+	off uleb
+	k 11 != if lane_ db end
+end
+
+# what relaxed ops are, from 0x100 on, or 0 for those that are more than one op
+data relaxed "\x0e\xf8\xf9\xfc\xfd\0\0\0\0\x52\x52\x52\x52\xe8\xe9\xf4\xf5\x82\0\0"
+# x * y + z, or -x * y + z. It rounds twice
+func madd x:i32 y:i32 z:i32 neg:i32 mul:i32 add_:i32
+	x V128 value
+	neg if vop neg end
+	y V128 value
+	vop mul
+	z V128 value
+	vop add_
+end
+data evens "\x00\x01\x04\x05\x08\x09\x0c\x0d\x10\x11\x14\x15\x18\x19\x1c\x1d"
+data odds "\x02\x03\x06\x07\x0a\x0b\x0e\x0f\x12\x13\x16\x17\x1a\x1b\x1e\x1f"
+# products of bytes, each two next to each other added
+func dot x:i32 y:i32
+	x V128 value
+	y V128 value
+	vop 0x9c
+	setl VT
+	x V128 value
+	y V128 value
+	vop 0x9d
+	setl VU
+	getl VT getl VU vop 13
+	evens sixteen
+	getl VT getl VU vop 13
+	odds sixteen
+	vop 0x8e
+end
+# r = op k of x, & of y & z if it has those. n is which lane
+func m_vec k:i32 r:i32 x:i32 y:i32 z:i32 n:i32
+	local t:i32
+	k 0x100 >=u if relaxed k + 0x100 - i32.load8_u :=t if t =k end end
+	switch $done k
+	case 0x105 x y z 0 0xe6 0xe4 madd br $done
+	case 0x106 x y z 0xe1 0xe6 0xe4 madd br $done
+	case 0x107 x y z 0 0xf2 0xf0 madd br $done
+	case 0x108 x y z 0xed 0xf2 0xf0 madd br $done
+	case 0x112 x y dot br $done
+	case 0x113
+		x y dot
+		vop 0x7e
+		z V128 value
+		vop 0xae
+		br $done
+	default
+		x x i32.load16_u value
+		y if y y i32.load16_u value end
+		z if z V128 value end
+		vop k
+		k 0x15 >=u k 0x22 <=u & if n db end
+	end
+	# what's no vector is a lane or an i32
+	V128 =t
+	r 24 <u
+	if
+		I32 =t
+		k 0x15 >=u k 0x22 <=u & if vlanes k 0x15 - 1 << + i32.load8_u offset=1 =t end
+	end
+	r t result
+end

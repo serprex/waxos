@@ -1,0 +1,286 @@
+# Open files, fds, pipes & locks
+
+
+
+const PIPEROOM 0x10000
+const PIPE_BUF 4096	# up to this many go in whole
+const FDMAX 0x10000
+const SPAWNFDS 1024	# spawn's fds are less than this
+
+
+# adds n bytes at p. There has to be room, or a new pipe
+func pipe_put:i32 q:i32 p:i32 n:i32
+	local at_:i32 k:i32 cap:i32
+	n ! if 1 return end
+	q ld PI_BUF !
+	if
+		n PIPEROOM n PIPEROOM >u select =cap
+		q cap heap_new st PI_BUF
+		q ld PI_BUF ! if ENOSPC fs_fail return end
+		q cap st PI_CAP
+	end
+	q ld PI_CAP =cap
+	q ld PI_SIZE ! if q 0 st PI_HEAD end
+	q ld PI_HEAD q ld PI_SIZE + =at_
+	at_ cap >=u if at_ cap - =at_ end
+	cap at_ - =k
+	k n >u if n =k end
+	q ld PI_BUF at_ + p k memory.copy
+	q ld PI_BUF p k + n k - memory.copy
+	q q ld PI_SIZE n + st PI_SIZE
+	q pc_wake
+	1
+end
+func pipe_take:i32 q:i32 p:i32 n:i32
+	local k:i32 cap:i32
+	q ld PI_CAP =cap
+	n q ld PI_SIZE >u if q ld PI_SIZE =n end
+	n ! if 0 return end
+	cap q ld PI_HEAD - =k
+	k n >u if n =k end
+	p q ld PI_BUF q ld PI_HEAD + k memory.copy
+	p k + q ld PI_BUF n k - memory.copy
+	q ld PI_HEAD n + =k
+	k cap >=u if k cap - =k end
+	q k st PI_HEAD
+	q q ld PI_SIZE n - st PI_SIZE
+	q pc_wake
+	n
+end
+func pipe_room:i32 q:i32
+	local cap:i32
+	q ld PI_BUF if:i32 q ld PI_CAP else PIPEROOM end =cap
+	cap q ld PI_SIZE -
+end
+
+func of_new:i32 t:i32
+	local f:i32
+	OF_SZ heap_new =f
+	f ! if ENOMEM fs_fail return end
+	f t st OF_T
+	f
+end
+func of_dir:i32 i:i32
+	local f:i32
+	OF_DIR of_new =f
+	f ! if 0 return end
+	f i st OF_IN
+	f 1 st OF_R
+	i in_hold
+	f
+end
+# an end of pipe q, the one to read or the one to write
+func of_pipe:i32 q:i32 r:i32
+	local f:i32
+	OF_ISPIPE of_new =f
+	f ! if 0 return end
+	f q st OF_PIPE
+	f r st OF_R
+	f r ! st OF_W
+	f
+end
+# one whose other end is closed
+func of_shut:i32 r:i32
+	local q:i32 f:i32
+	PI_SZ heap_new =q
+	q ! if ENOMEM fs_fail return end
+	q r of_pipe =f
+	f ! if q heap_drop end
+	f
+end
+func of_hold f:i32
+	local q:i32
+	f ld OF_PIPE =q
+	q if:i32 f ld OF_REFS ! else 0 end
+	if
+		f ld OF_R if q q ld PI_R 1 + st PI_R q q ld PI_ROPENS 1 + st PI_ROPENS end
+		f ld OF_W if q q ld PI_W 1 + st PI_W q q ld PI_WOPENS 1 + st PI_WOPENS end
+	end
+	f f ld OF_REFS 1 + st OF_REFS
+end
+func of_drop f:i32
+	local q:i32 i:i32
+	f f ld OF_REFS 1 - st OF_REFS
+	f ld OF_REFS if return end
+	f ld OF_IN =i
+	i if i f lk_free end
+	f ld OF_PIPE =q
+	q
+	if
+		q q ld PI_R f ld OF_R - st PI_R
+		q q ld PI_W f ld OF_W - st PI_W
+		q pc_wake
+		q ld PI_R q ld PI_W | !
+		if
+			# nobody has it open, so what it held is forgotten
+			q ld PI_BUF heap_drop
+			q 0 st PI_BUF
+			q 0 st PI_SIZE
+			q ld PI_FIFO ! if q heap_drop end
+		end
+	end
+	f ld OF_H if RL_DROP f ld OF_H 1 - 0 0 real_do drop end
+	i in_drop
+	f heap_drop
+end
+
+# ---- fds. A process has a table of them: each an open file, + 1 if its parent gave it
+
+func fd_get:i32 p:i32 n:i32
+	n p ld PC_NFDS >=u if EBADF fs_fail return end
+	p ld PC_FDS n 2 << + i32.load -2 & =n
+	n ! if EBADF fs_fail return end
+	n
+end
+func fd_grow:i32 p:i32 n:i32
+	local a:i32 cap:i32
+	n p ld PC_NFDS <=u if 1 return end
+	n FDMAX >u if EMFILE fs_fail return end
+	n 15 + -16 & =cap
+	cap p ld PC_NFDS 2 * <u if p ld PC_NFDS 2 * =cap end
+	cap 4 * heap_new =a
+	a ! if ENOMEM fs_fail return end
+	a p ld PC_FDS p ld PC_NFDS 4 * memory.copy
+	p ld PC_FDS heap_drop
+	p a st PC_FDS
+	p cap st PC_NFDS
+	1
+end
+# puts f in the first free one, & gives that, or -1. f is dropped then
+func fd_add:i32 p:i32 f:i32
+	local n:i32
+	f ! if -1 return end
+	f of_hold
+	while n p ld PC_NFDS <u if:i32 p ld PC_FDS n 2 << + i32.load else 0 end do n 1 + =n end
+	p n 1 + fd_grow ! if f of_drop -1 return end
+	p ld PC_FDS n 2 << + f i32.store
+	n
+end
+# p closes n, so it has no more locks on that file
+func fd_shut p:i32 n:i32
+	local e:i32 f:i32
+	p ld PC_FDS n 2 << + =e
+	e i32.load -2 & =f
+	f ! if return end
+	e 0 i32.store
+	f ld OF_IN if f ld OF_IN p lk_free end
+	f of_drop
+end
+# The file at fd n, for calls that need an offset
+func fd_file:i32 p:i32 n:i32
+	p n fd_get =p
+	p ! if 0 return end
+	p ld OF_T OF_FILE != if ESPIPE fs_fail return end
+	p
+end
+func fd_seekable:i32 p:i32 n:i32
+	p n fd_file =p
+	p ! if 0 return end
+	p ld OF_PIPE if ESPIPE fs_fail return end
+	p
+end
+# what's open in f, or 0 for the console & pipes
+func of_in:i32 p:i32 f:i32
+	f ld OF_T OF_DIR == f ld OF_IN ! &
+	if:i32 f ld OF_N 1 == if:i32 p ld PC_CWD else fs_root i32.load end
+	else f ld OF_IN end =f
+	f in_load
+	f
+end
+func of_istty:i32 f:i32
+	f ld OF_T OF_CON == if 1 return end
+	f ld OF_T OF_FILE != if 0 return end
+	f ld OF_IN ld IN_KIND S_CHR == f ld OF_IN ld IN_BUF DEV_TTY == &
+end
+# the inode behind fd n, when it has one to change
+func fd_in:i32 p:i32 n:i32
+	p n fd_get =n
+	n ! if 0 return end
+	p n of_in =n
+	n ! if EINVAL fs_fail return end
+	n
+end
+# the dir a path from dir fd d starts at. A whole path doesn't need it, but the fd has to be a dir
+func fd_dir:i32 p:i32 d:i32
+	p d fd_get =d
+	d ! if 0 return end
+	d ld OF_T OF_DIR != if ENOTDIR fs_fail return end
+	p d of_in
+end
+
+# ---- locks
+
+# takes away all of an owner's
+func lk_free i:i32 by:i32
+	local prev:i32 l:i32
+	i ld IN_LOCKS ! if return end
+	i IN_LOCKS + =prev
+	while prev i32.load :=l do
+		l ld LK_BY by ==
+		if
+			prev l i32.load i32.store
+			l heap_drop
+		else l =prev end
+	end
+	i pc_wake
+end
+# the first in the way of lock w, or of those after l
+func lk_clash:i32 w:i32 l:i32
+	l if:i32 l i32.load else w ld LK_IN ld IN_LOCKS end =l
+	while l do
+		l ld LK_BY w ld LK_BY !=
+		l ld LK_WRITE w ld LK_WRITE | &
+		l ld8 LK_FROM w ld8 LK_TO i64.lt_u &
+		w ld8 LK_FROM l ld8 LK_TO i64.lt_u &
+		if l return end
+		l i32.load =l
+	end
+	0
+end
+# whether one that's in the way of w waits for p, maybe through others
+func lk_stuck:i32 p:i32 w:i32 depth:i32
+	local l:i32 q:i32
+	depth 16 >u if 0 return end
+	while w l lk_clash :=l do
+		l ld LK_ISPC
+		if
+			l ld LK_BY =q
+			q p == if 1 return end
+			q ld PC_WANT if:i32 p q ld PC_WANT depth 1 + lk_stuck else 0 end if 1 return end
+		end
+	end
+	0
+end
+func lk_new:i32 of:i32 from:i64 to:i64
+	local l:i32
+	LK_SZ heap_new =l
+	l ! if 0 return end
+	l of LK_SZ memory.copy
+	l from st8 LK_FROM
+	l to st8 LK_TO
+	l of ld LK_IN ld IN_LOCKS i32.store
+	of ld LK_IN l st IN_LOCKS
+	l
+end
+# puts w in place of what its owner has there, or just takes that away
+func lk_set w:i32 off:i32
+	local prev:i32 l:i32
+	w ld LK_IN IN_LOCKS + =prev
+	while prev i32.load :=l do
+		l ld LK_BY w ld LK_BY ==
+		l ld8 LK_FROM w ld8 LK_TO i64.lt_u &
+		w ld8 LK_FROM l ld8 LK_TO i64.lt_u &
+		if
+			prev l i32.load i32.store
+			# what sticks out on either side stays. These go first in the list, so they aren't seen here again
+			l ld8 LK_FROM w ld8 LK_FROM i64.lt_u if l l ld8 LK_FROM w ld8 LK_FROM lk_new drop end
+			w ld8 LK_TO l ld8 LK_TO i64.lt_u if l w ld8 LK_TO l ld8 LK_TO lk_new drop end
+			# if this was the first, what's before the next one has changed
+			prev w ld LK_IN IN_LOCKS + ==
+			if while prev i32.load l i32.load != do prev i32.load =prev end end
+			l heap_drop
+		else l =prev end
+	end
+	off ! if w w ld8 LK_FROM w ld8 LK_TO lk_new drop end
+	w ld LK_IN pc_wake
+end

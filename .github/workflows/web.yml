@@ -13,13 +13,6 @@ jobs:
       - name: get submodules
         run: git submodule update --init --depth 1
 
-      # waxhost runs wawk, which builds the layers
-      - name: get musl for Rust & C
-        run: |
-          rustup target add x86_64-unknown-linux-musl
-          sudo apt-get update
-          sudo apt-get install -y musl-tools
-
       - uses: actions/setup-node@v7
         with:
           node-version: 26
@@ -31,15 +24,67 @@ jobs:
 
       - name: test
         run: |
-          node web/node.js target/web/posix/site/posix.tar.gz sh /test/run.sh
-          node web/node.js target/web/posix/site/posix-c-dev.tar.gz sh /test/run.sh ar getconf-sw make nm strip
-          node web/node.js target/web/posix/site/posix-upe.tar.gz sh /test/run.sh ex getconf-upe man more
-          node web/node.js target/web/posix/site/posix-xsi-dev.tar.gz sh /test/run.sh cal cflow compress cxref echo fuser getconf-xsi ipc link make-sccs nl nm-xsi options-xsi sccs sccs-admin sccs-get sccs-prs unlink what xsi-c
+          sh kernel/linux/test.sh node
+          # with real files. pax is left out, as it makes a device, which takes root
+          tests=$(ls layers/posix/test/*.sh | sed 's,.*/,,; s/\.sh$//' | grep -vx 'run\|check\|pax')
+          node js/node.js -r "$(mktemp -d):/tmp" out/web/posix/site/posix.tar.gz sh /test/run.sh $tests
+          node js/node.js out/web/posix/site/posix.tar.gz sh /test/run.sh
+          node js/node.js out/web/posix/site/posix-c-dev.tar.gz sh /test/run.sh ar getconf-sw make nm strip
+          node js/node.js out/web/posix/site/posix-upe.tar.gz sh /test/run.sh ex getconf-upe man more
+          node js/node.js out/web/posix/site/posix-xsi-dev.tar.gz sh /test/run.sh cal cflow compress cxref echo fuser getconf-xsi ipc link make-sccs nl nm-xsi options-xsi sccs sccs-admin sccs-get sccs-prs unlink what xsi-c
 
       - uses: actions/upload-pages-artifact@v5
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'
         with:
-          path: target/web/posix/site
+          path: out/web/posix/site
+
+  kernel:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: get submodules
+        run: git submodule update --init --depth 1
+
+      - name: get QEMU
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-x86 qemu-system-arm qemu-system-riscv
+
+      # tests compare with it
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+
+      # without it all is about 10 times slower
+      - name: let us use KVM
+        run: sudo chmod 666 /dev/kvm || true
+
+      - uses: bytecodealliance/actions/wasm-tools/setup@v1
+
+      - name: build
+        run: ./run.sh -n
+
+      - name: test the kernel
+        run: |
+          sh boot/seed/test.sh
+          sh os/test.sh
+          sh kernel/test.sh x86 linux
+          CPUS=1 sh kernel/test.sh x86 linux
+          sh kernel/linux/test.sh
+
+      - name: build layers in it, & compare them with those built in node
+        run: sh layers/self/test/run.sh
+
+      - name: test the layers in it
+        run: |
+          ./run.sh -- sh /test/run.sh
+          # with real files. pax is left out, as it makes a device, which takes root
+          tests=$(ls layers/posix/test/*.sh | sed 's,.*/,,; s/\.sh$//' | grep -vx 'run\|check\|pax')
+          CPU=linux ./run.sh -r "$(mktemp -d):/tmp" -- sh /test/run.sh $tests
+          ./run.sh -l posix-c-dev -- sh /test/run.sh ar getconf-sw make nm strip
+          ./run.sh -l posix-upe -- sh /test/run.sh ex getconf-upe man more
+          ./run.sh -l posix-xsi-dev -- sh /test/run.sh cal cflow compress cxref echo fuser getconf-xsi ipc link make-sccs nl nm-xsi options-xsi sccs sccs-admin sccs-get sccs-prs unlink what xsi-c
 
   pages:
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'

@@ -1,8 +1,7 @@
 #!/bin/sh
 # Runs the posix layer's tests: each NAME.sh here tests one utility.
-#   layers/posix/test/run.sh [NAME ..]     on Linux, after ./run.sh -l posix -n
-#   sh /test/run.sh [NAME ..]              in waxos: ./run.sh -- sh /test/run.sh
-# On Linux, with LAYER set, those of another layer that needs posix, as LAYER=posix-c-dev
+#   sh /test/run.sh [-P N] [NAME ..]     in waxos: ./run.sh -- sh /test/run.sh, or in node: node js/node.js ROOT.tar.gz sh /test/run.sh
+# N run at a time, 8 if not given. -P 1 runs them in turn
 # A test is a line like:
 #   printf 'b\na\n' | ok 0 'a\nb\n' sort
 # ok STATUS OUT CMD..: CMD's status is STATUS, its stdout is OUT (as printf takes it) & its stderr is empty.
@@ -11,32 +10,22 @@
 # for output that differs between systems, like sizes & dates.
 # The expected text is from the spec, not from what GNU or BSD tools do.
 dir=$(cd "$(dirname "$0")" && pwd)
-# only waxos has this dir
-if [ -d /etc/waxos ]; then
-	x() { "$@"; }
-else
-	top=$(cd "$dir/../../.." && pwd)
-	root=$top/target/waxos/${LAYER:=posix}/root
-	dir=$top/layers/$LAYER/test
-	# where c17 looks for its headers & libraries
-	export C17ROOT=$root
-	export WAXBIN=$root/bin WAXLIB=$root/lib
-	# sh finds commands in PATH, & waxhost takes /bin to be WAXBIN
-	x() { PATH=/bin "$top/target/x86_64-unknown-linux-musl/release/waxhost" "$@"; }
-fi
-tmp=${TMPDIR:-/tmp}/posixtest.$$
-# in waxhost pids start from 1, so names with $$ in them need a dir of their own
-export TMPDIR=$tmp.d
-mkdir -p "$tmp" "$TMPDIR"
-trap 'rm -rf "$tmp" "$tmp.d"' EXIT
-cd "$tmp" || exit 1
-# tests piped into run in a subshell, so the counts go in a file
-: >counts
+# run.sh -1 TMP NAME runs one test, in dirs of its own
+one=
+jobs=8
+while getopts 1:P: o; do
+	case $o in
+	1) one=1 tmp=$OPTARG ;;
+	P) jobs=$OPTARG ;;
+	*) exit 2 ;;
+	esac
+done
+shift $((OPTIND - 1))
 
 check() {
 	want_err=$1 want_st=$2 want=$3
 	shift 3
-	x "$@" >out 2>err
+	"$@" >out 2>err
 	st=$?
 	if [ -n "$filt" ]; then eval "$filt" <out >out2; mv out2 out; fi
 	printf -- "$want" >want
@@ -59,12 +48,48 @@ check() {
 ok() { check 0 "$@"; }
 bad() { check 1 "$@"; }
 
-[ $# = 0 ] && set -- $(cd "$dir" && ls *.sh | sed '/^run.sh$/d; /^check.sh$/d; s/\.sh$//')
-for name in "$@"; do
+if [ -n "$one" ]; then
+	name=$1
+	set --
+	# pids start from 1 each time, so names with $$ in them need a dir of their own
+	export TMPDIR="$tmp.d/$name"
+	mkdir "$tmp/$name" "$TMPDIR" && cd "$tmp/$name" || exit 1
+	# tests piped into run in a subshell, so the counts go in a file
+	: >counts
 	filt=
 	. "$dir/$name.sh"
+	cp counts "$tmp/$name.counts"
+	exit 0
+fi
+
+tmp=${TMPDIR:-/tmp}/posixtest.$$
+mkdir "$tmp" "$tmp.d" || exit 1
+trap 'rm -rf "$tmp" "$tmp.d"' EXIT
+[ $# = 0 ] && set -- $(cd "$dir" && ls *.sh | sed '/^run.sh$/d; /^check.sh$/d; s/\.sh$//')
+list=
+last=
+for name in "$@"; do
+	case $name in
+	# mesg wants the terminal, & ps & time look at how much CPU time there was, so they run by themselves at the end
+	mesg | ps | time) last="$last $name" ;;
+	# it takes the longest
+	kill) list="$name $list" ;;
+	*) list="$list $name" ;;
+	esac
 done
-pass=$(grep -c pass counts)
-failed=$(grep -c fail counts)
+if [ "$jobs" = 1 ]; then
+	last="$list $last"
+else
+	printf '%s\n' $list | xargs -P "$jobs" -I @ sh -c 'sh "$1/run.sh" -1 "$2" "$3" >"$2/$3.log" 2>&1' sh "$dir" "$tmp" @
+	for name in "$@"; do [ ! -e "$tmp/$name.log" ] || cat "$tmp/$name.log"; done
+fi
+for name in $last; do sh "$dir/run.sh" -1 "$tmp" "$name"; done
+# one that didn't get to its end has failed too
+for name in "$@"; do
+	[ -e "$tmp/$name.counts" ] || { echo "FAIL $name: it didn't get to its end"; echo fail >"$tmp/$name.counts"; }
+done
+cat "$tmp"/*.counts >"$tmp/all"
+pass=$(grep -c pass "$tmp/all")
+failed=$(grep -c fail "$tmp/all")
 echo "$pass passed, $failed failed"
 [ "$failed" = 0 ]

@@ -1,0 +1,305 @@
+#!/bin/sh
+# Tests what's here in .wa:
+#   - cache.wa by itself: in node, then in QEMU, where the seed & k0 build & run it
+#   - the kernel, main.wa: it's built the same way, runs the commands below, & they have to give what they do in node, see want.sh
+#   - many programs at a time, link-test.txt's plugins, awk's tests, math & jit/tests/gc.awk's random modules (these need wasm-tools, & SEEDS="FROM TO" picks others)
+#     in the kernel, as is & with all that can move moved whenever a program asks for something
+#   - all that on each CPU, as a program on Linux, & as wasm in node
+#   sh kernel/test.sh [x86 linux arm64 riscv wasm]     from the top dir
+#   CPUS=1 sh kernel/test.sh ..     how many cores all but riscv & wasm have, 4 if not set. arm64 has 8 at most
+set -e
+host=$PWD/boot/js/host.js out=$PWD/out/boot
+sh boot/boot.sh "$host" "$out"
+cpus=${*:-x86 linux arm64 riscv wasm}
+export LC_ALL=C WAXBIN="$out/bin"
+# in the top dir, as want.sh has to see it
+t=$(mktemp -d "$PWD/out/ktest.XXXXXX")
+trap 'rm -rf "$t"' EXIT
+accel="-accel kvm -cpu host"
+[ -w /dev/kvm ] || accel="-cpu max"
+# on Linux the seed & k0 are x86's
+dir() { [ $1 = linux ] && echo boot/seed/x86 || echo boot/seed/$1; }
+for a in $cpus; do
+	[ $a != wasm ] || continue
+	"$host" hex <$(dir $a)/seed.hex >"$t/seed-$a"
+	chmod +x "$t/seed-$a"
+done
+sh kernel/ops/hex.sh "$host" "$out"
+sh boot/seed/k0.sh "$host" "$out"
+
+# boot CPU NAME: runs the tape NAME-CPU.tape. What it writes goes to NAME-CPU.serial, & how it ended to NAME-CPU.st
+boot() {
+	st=0
+	a=$1 n=$2-$1
+	set -- -m 256M -no-reboot -display none -monitor none -serial "file:$t/$n.serial" -kernel "$t/seed-$a" -initrd "$t/$n.tape"
+	case $a in
+	x86) timeout 300 qemu-system-x86_64 $accel -smp "${CPUS:-4}" -device isa-debug-exit,iobase=0xf4,iosize=1 "$@" || st=$? ;;
+	arm64) timeout 300 qemu-system-aarch64 -M virt -cpu cortex-a72 -smp "${CPUS:-4}" -semihosting "$@" || st=$? ;;
+	# with as much memory as QEMU has
+	linux) (ulimit -v 300000; export CPUS=${CPUS:-4}; exec timeout 300 "$t/seed-linux" "$t/$n.tape" </dev/null >"$t/$n.serial" 2>&1) || st=$? ;;
+	riscv) timeout 300 qemu-system-riscv64 -M virt -bios none "$@" || st=$? ;;
+	wasm) MEMORY=256 timeout 300 boot/seed/js/node.js "$t/$n.tape" </dev/null >"$t/$n.serial" 2>&1 || st=$? ;;
+	esac
+	echo $st >"$t/$n.st"
+}
+# texts CPU FILE, as in boot/seed/test.sh: the texts up to what wa is to build
+texts() {
+	for f in boot/hex.hex boot/h1.hex boot/w0.h1; do cat $f; printf '\0'; done
+	# node needs no k0
+	[ $1 = wasm ] || { cat boot/seed/k0.w0 $(dir $1)/k0.w0; printf '\0\0'; }
+	cat boot/wa.w0; printf '\0'
+	printf '%s\0' "$2"
+}
+
+"$host" wa kernel/cache-test.wa "$t/cache-test"
+# it goes to 2
+[ "$(WAXBIN=$t "$host" cache-test 2>&1 >/dev/null)" = ok ] || { WAXBIN=$t "$host" cache-test >/dev/null; exit 1; }
+echo "ok cache"
+
+# The kernel's files. main-test r & u change some, so each run has its own. They go in /bin, & that's where commands start
+mkdir -p "$t/main/bin"
+"$host" wa kernel/main-test.wa "$t/main/bin/main-test"
+"$host" wa kernel/multi-test.wa "$t/main/bin/multi-test"
+"$host" wa boot/seed/dump.w0 "$t/main/bin/dump"
+cp boot/wa.w0 "$t/main/bin"
+cp "$out/bin/wa" "$t/main/bin"
+cp "$t/main/bin/main-test" "$t/main/bin/self"
+head -c 3000 "$t/main/bin/wa" >"$t/main/bin/cut"
+cat >"$t/main/bin/one.wa" <<'E1'
+import func fd_write:i32 "wasi_snapshot_preview1" "fd_write" fd:i32 iov:i32 n:i32 res:i32
+memory ram 1
+export ram "memory"
+export _start
+data t at=64 "one\n"
+func _start 0 64 i32.store 4 4 i32.store 1 0 1 8 fd_write drop end
+E1
+sed 's/"one/"two/' "$t/main/bin/one.wa" >"$t/main/bin/two.wa"
+# more code than is guessed from its size, so it's compiled twice
+{
+	cat "$t/main/bin/one.wa" | sed '/^func/d'
+	echo 'func f:i32 a:i32 b:i32 a'
+	awk 'BEGIN { for (i = 0; i < 3000; i++) print "b /s" }'
+	echo 'end func _start 97 1 f 64 97 1 f i32.store8 drop 0 64 i32.store 4 4 i32.store 1 0 1 8 fd_write drop end'
+} >"$t/main/bin/fat.wa"
+cat >"$t/list" <<'E2'
+main-test m
+main-test n wa
+main-test x
+wa one.wa prog
+prog
+prog
+wa two.wa prog
+prog
+wa wa.w0 wa2
+wa2 one.wa prog
+prog
+wa fat.wa fat
+fat
+fat
+main-test 0
+main-test l
+main-test s
+self r prog
+self
+main-test u prog
+main-test u prog
+E2
+# many programs, with more code than there's room for
+n=0
+while [ $n -lt 160 ]; do
+	cp "$t/main/bin/wa" "$t/main/bin/wa.$n"
+	echo "wa.$n one.wa prog.$n"
+	[ $((n % 10)) != 0 ] || echo "prog.$n"
+	n=$((n + 1))
+done >"$t/many"
+# this one is still there, & the first isn't
+echo "wa.159 two.wa prog.0
+prog.0
+wa.0 one.wa prog.0
+prog.0" >>"$t/many"
+# these don't give the same in node. The last one ends with 127, so QEMU does with 255
+cat >"$t/own" <<'E3'
+cut
+main-test d
+multi-test n
+wa one.wa >red
+red
+wa two.wa   >red
+red
+wa one.wa <none >red2
+red2
+wa one.wa >/bin
+nothing
+E3
+# what a second time should leave as it was
+cat >"$t/twice" <<'E4'
+wa two.wa prog
+prog
+main-test n wa
+cut
+main-test m
+wa one.wa prog
+prog
+E4
+{ echo "cd /bin"; cat "$t/list"; echo cache; cat "$t/twice"; echo cache; cat "$t/twice"; echo cache; cat "$t/many"; echo cache; echo main-test g; echo cache; cat "$t/own"; } >"$t/cmds"
+
+# What node says, less its dir: there sh starts all programs, & gives them their whole path
+plain() { sed 's,^/bin/,,'; }
+# programs that change no files, so all can run at the same time on Linux
+mkdir -p "$t/prog/bin" "$t/slow.out" "$t/shake.out"
+"$host" wa kernel/link-test.wa "$t/prog/bin/link-test"
+cp "$t/main/bin/multi-test" "$t/prog/bin"
+cp kernel/link-types.wa "$t"
+awk -v t="$t" '/^== / { f = t "/" $2 ".wa"; print "include \"link-types.wa\"" >f; next } f { print >f }' kernel/link-test.txt
+plugins=$(sed -n 's/^== //p' kernel/link-test.txt)
+for p in $plugins; do
+	"$host" wa "$t/$p.wa" "$t/prog/bin/$p"
+	echo "link-test $p"
+done >"$t/again"
+echo "link-test all rt all rt cast
+link-test all consts missing rt
+multi-test p
+multi-test k
+multi-test c
+multi-test t
+multi-test e" >>"$t/again"
+cp "$out/bin/wawk" "$t/prog/bin/awk"
+cp layers/wawk/test/run/*.awk layers/wawk/test/run/*.in kernel/math-test.awk "$t/prog/bin"
+for f in layers/wawk/test/run/*.awk; do
+	n=$(basename $f .awk)
+	# it has a pipe
+	[ $n != rs ] || continue
+	[ -f layers/wawk/test/run/$n.in ] && echo "awk -f $n.awk $n.in" || echo "awk -f $n.awk"
+done >>"$t/again"
+cat >"$t/prog/bin/objects.awk" <<'E5'
+# makes far more than the heap has room for, & keeps enough that it grows
+BEGIN {
+	for (i = 0; i < 120000; i++) {
+		a[i % 30000] = i " " i * 7
+		s = substr(s, length(s) > 200 ? 100 : 1) i
+	}
+	for (i = 0; i < 30000; i++) n += length(a[i])
+	print n, length(s), a[29999]
+}
+E5
+# these take too long with shake
+echo "awk -f math-test.awk
+awk -f objects.awk" >"$t/slow"
+: >"$t/progs"
+if command -v wasm-tools >/dev/null; then
+	"$host" wa kernel/load-test.wa "$t/prog/bin/load-test"
+	seq ${SEEDS:-1 16} | xargs -P 8 -I @ sh -c 'awk -v seed=@ -f jit/tests/gc.awk >"$1/@.wat" && wasm-tools parse "$1/@.wat" -o "$1/prog/bin/@.wasm"' sh "$t"
+	for i in $(seq ${SEEDS:-1 16}); do
+		for f in 0 3 7 11 14 18 23; do echo "load-test $i.wasm f$f"; done
+	done >>"$t/progs"
+else echo "no wasm-tools, so gc.awk's modules aren't tested"; fi
+# With shake it takes long, so that's in 4 parts: part K gives each 4th line, from K on
+part() { awk -v k=$1 'NR % 4 == k' "$2"; }
+for m in prog 0 1 2 3; do for a in $cpus; do
+	if [ $m = prog ]; then cp "$t/progs" "$t/once"; cp "$t/again" "$t/both"
+	else part $m "$t/progs" >"$t/once"; part $m "$t/again" >"$t/both"; fi
+	{
+		texts $a kernel/$a/main.wa
+		echo "cd /bin"
+		[ $m != prog ] && echo shake || cat "$t/slow"
+		cat "$t/once" "$t/both"; printf "evict\ncache\n"; cat "$t/both"; printf "evict\ncache\n"
+		echo "awk 'BEGIN { exit 5 }'"
+		printf '\0'
+		tar --format=ustar -cf - kernel/*.wa kernel/*/*.wa jit/*.wa jit/*/*.wa os/*.wa boot/wa.w0 -C "$t/prog" bin
+	} >"$t/$m-$a.tape"
+done; done
+# cache-test ends with x86 machine code that stops QEMU
+quits() {
+	case $1 in
+	x86) quit='\\x66\\xba\\xf4\\x00\\x31\\xc0\\xee\\xf4' ;;
+	linux) quit='\\x31\\xdb\\x8d\\x43\\x01\\xcd\\x80\\x90' ;;	# xor ebx ebx, lea eax [ebx + 1], int 0x80, nop
+	arm64) quit='\\x00\\x00\\x80\\xd2\\x40\\x00\\x1f\\xd6' ;;	# mov x0 0, br x2
+	riscv) quit='\\x13\\x05\\x00\\x00\\x67\\x00\\x06\\x00' ;;	# li a0 0, jr a2
+	esac
+	sed "s/^data quit .*/data quit \"$quit\"/" kernel/cache-test.wa
+}
+for a in $cpus; do
+	if [ $a != wasm ]; then
+		mkdir -p "$t/$a/kernel"
+		cp kernel/cache.wa "$t/$a/kernel"
+		quits $a >"$t/$a/kernel/cache-test.wa"
+		{ texts $a kernel/cache-test.wa; tar --format=ustar -cf - boot/wa.w0 -C "$t/$a" kernel; } >"$t/cache-$a.tape"
+	fi
+	{
+		texts $a kernel/$a/main.wa
+		cat "$t/cmds"
+		printf '\0'
+		tar --format=ustar -cf - kernel/*.wa kernel/*/*.wa jit/*.wa jit/*/*.wa os/*.wa boot/wa.w0 -C "$t/main" bin
+	} >"$t/main-$a.tape"
+done
+boots=
+for a in $cpus; do
+	for m in cache main prog 0 1 2 3; do
+		[ $a$m = wasmcache ] || { boot $a $m & boots="$boots $!"; }
+	done
+done
+cat "$t/progs" "$t/again" >"$t/shake"
+# what node says is in slow.out, shake.out & want
+sh boot/js/node.sh sh kernel/want.sh "$t" & e=$!
+wait $e
+plain <"$t/want" >"$t/want.main"
+wait $boots
+
+# ended CPU NAME V: whether k1 ended with V
+ended() {
+	v=$3
+	# QEMU has its own way to say so there
+	[ $1 != x86 ] || v=$((v * 2 + 1))
+	[ "$(cat "$t/$2-$1.st")" = $v ] && return
+	echo "$1 $2: it ended with $(cat "$t/$2-$1.st")"
+	tail -c 500 "$t/$2-$1.serial" | cat -v
+	return 1
+}
+main() {
+	ended $1 main 127 || return 1
+	grep -v 'bytes free$' "$t/main-$1.serial" >"$t/have" || :
+	diff "$t/want.main" "$t/have" || return 1
+	echo "ok $1 main: $(($(grep -vc "^cache$\|^cd " "$t/cmds"))) programs give what they do in node"
+	grep 'bytes free$' "$t/main-$1.serial" >"$t/counts"
+	# How often it compiled, found & freed. The 2nd & 3rd have to be the same but for that, with nothing in use: else something leaks.
+	# Then code & after that memory is short, so modules nobody uses go
+	awk '
+		$11 != 0 { bad = 1 }
+		NR == 1 { if ($1 != 11 || $3 != 14 || $5 != 6) bad = 1 }
+		NR == 3 { if ($14 != left) bad = 1 }
+		NR == 4 { if ($5 < freed + 10) bad = 1 }
+		NR == 5 { if ($5 < freed + 50) bad = 1 }
+		{ freed = $5; left = $14 }
+		END { exit bad || NR != 5 }
+	' "$t/counts" || { echo "$1 main: wrong counts"; cat "$t/counts"; return 1; }
+	cat "$t/counts"
+}
+# prog CPU PART
+prog() {
+	ended $1 $2 5 || return 1
+	grep -v 'bytes free$' "$t/$2-$1.serial" >"$t/have" || :
+	{
+		[ $2 != prog ] || cat "$t"/slow.out/*
+		# those of progs, then of again twice
+		for f in $(awk -v m=$2 -v n=$(wc -l <"$t/progs") '
+			m != "prog" && (NR > n ? NR - n : NR) % 4 != m { next }
+			{ s = sprintf("%05d ", NR); if (NR > n) b = b s; else a = a s }
+			END { print a b b }' "$t/shake"); do cat "$t/shake.out/$f"; done
+	} | plain >"$t/want.$2"
+	diff "$t/want.$2" "$t/have" || return 1
+	grep 'bytes free$' "$t/$2-$1.serial" >"$t/counts"
+	# the second time leaves all as the first did, but for what compilers got
+	# When cores are busy another may get a compiler in the second round: 2 MiB, & up to 16 bytes on each side that are too few to give back, see frames
+	awk '$11 != 0 { bad = 1 } { has = $14 * 1048576 + $18 } NR == 2 { lost = left - has; if (lost < 0 || lost > ($14 - mib) * 16) bad = 1 } { left = has; mib = $14 } END { exit bad || NR != 2 }' "$t/counts" ||
+		{ echo "$1 $2: something leaks"; cat "$t/counts"; return 1; }
+	case $2 in prog) s= ;; *) s=" with shake" ;; esac
+	echo "ok $1 prog$s: $(wc -l <"$t/have") lines are the same as from node"
+}
+bad=0
+for a in $cpus; do
+	if [ $a = wasm ]; then :
+	elif ended $a cache 0 && [ "$(cat "$t/cache-$a.serial")" = ok ]; then echo "ok $a cache in k0"; else bad=1; fi
+	main $a || bad=1
+	for m in prog 0 1 2 3; do prog $a $m || bad=1; done
+done
+exit $bad

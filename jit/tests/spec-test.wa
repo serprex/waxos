@@ -1,0 +1,201 @@
+# Runs the wasm spec's tests in waxos, as spec.js writes them: spec-test SCRIPT LINE. SCRIPT is a path, & has one of these on each line,
+# N being where it was in the .wast:
+#   i N FILE RT   makes an instance of a module. They are numbered from 1. Those it imports from rt are instance RT's, if that isn't 0, & from env ours
+#   c N I         calls func t:LINE of instance I, LINE being this one's number in the script. It has to give 1
+#   x N I         the same, but it has to trap, which ends all. So it's only done when it's the LINE we're given
+#   y N I         as c, but when we are given a LINE it isn't called
+#   b N FILE      a bad module, which has to be refused
+#   e N FILE RT   a module that can't be linked or traps at its start
+# It says "= SCRIPT LINE" first, so all that follows is known to be its own.
+# With LINE 0 it does all but the x, & says what's wrong, how many were right & how many need what isn't done yet
+include "spectest.wa"
+import func fd_write:i32 "wasi_snapshot_preview1" "fd_write" fd:i32 iov:i32 n:i32 res:i32
+import func fd_read:i32 "wasi_snapshot_preview1" "fd_read" fd:i32 iov:i32 n:i32 res:i32
+import func fd_close:i32 "wasi_snapshot_preview1" "fd_close" fd:i32
+import func path_open:i32 "wasi_snapshot_preview1" "path_open" dir:i32 dirflags:i32 path:i32 len:i32 oflags:i32 rights:i64 inherit:i64 fdflags:i32 res:i32
+import func args_sizes_get:i32 "wasi_snapshot_preview1" "args_sizes_get" n:i32 size:i32
+import func args_get:i32 "wasi_snapshot_preview1" "args_get" av:i32 buf:i32
+import func module_new:i32 "waxos" "module_new" p:i32 n:i32
+import func module_error:i32 "waxos" "module_error" h:i32 p:i32 n:i32
+import func instantiate:i32 "waxos" "instantiate" h:i32 rt:i32 base:i32 tbase:i32
+import func export_func:funcref "waxos" "export_func" h:i32 p:i32 n:i32 like:funcref
+type gives func:i64
+dataspan 0x1000 0x2000
+memory ram 32
+export ram "memory"
+export _start
+reserve iov 16
+reserve av 64
+reserve argbuf 256
+reserve num 16
+reserve name 16
+reserve why 256
+reserve insts 1024	# 0 for one that isn't done yet
+const SCRIPT 0x4000
+global buf:i32	# where files go, after the script
+global p:i32	# where we are in the script
+global right:i32
+global undone:i32
+data s_run "= \0"
+data s_wrong "wrong \0"
+data s_load "won't load \0"
+data s_accepted "accepted \0"
+data s_links "links \0"
+data s_refused "refused \0"
+data s_no "no trap \0"
+data s_undone "undone \0"
+data s_ok "ok \0"
+data s_nl "\n\0"
+data s_sp " \0"
+data s_todo "not done yet\0"
+
+func len:i32 s:i32
+	local n:i32
+	while s n + i32.load8_u do n 1 + =n end
+	n
+end
+func say s:i32
+	iov s i32.store
+	iov s len i32.store offset=4
+	1 iov 1 iov 8 + fd_write drop
+end
+# writes v's digits up to end_, & gives where they start
+func digits:i32 v:i32 end_:i32
+	loop $l
+		end_ 1 - =end_
+		end_ v 10 %u '0' + i32.store8
+		v 10 /u =v
+		v br_if $l
+	end
+	end_
+end
+func saynum v:i32
+	v num 12 + digits say
+end
+func slurp:i32 path_:i32 at_:i32
+	local n:i32 fd:i32 got:i32
+	3 0 path_ path_ len 0 i64.const 2 i64.const 0 0 iov path_open if path_ say unreachable end
+	iov i32.load =fd
+	loop $l
+		at_ n + 0x20000 + memory.size 16 << >u if 16 memory.grow drop end
+		iov at_ n + i32.store
+		iov 0x10000 i32.store offset=4
+		fd iov 1 iov 8 + fd_read drop
+		iov i32.load offset=8 =got
+		n got + =n
+		got br_if $l
+	end
+	fd fd_close drop
+	n
+end
+# the next word of the line, with a 0 after it
+func word:i32
+	local w:i32
+	p =w
+	while p i32.load8_u 32 >u do p 1 + =p end
+	p 0 i32.store8
+	p 1 + =p
+	w
+end
+func number:i32 s:i32
+	local v:i32
+	while s i32.load8_u do v 10 * s i32.load8_u + '0' - =v s 1 + =s end
+	v
+end
+# whether h, which isn't an object, is as something isn't done yet. It leaves what's wrong in why
+func todo:i32 h:i32
+	local n:i32 i:i32
+	0 h - why 255 module_error =n
+	n 255 >u if 255 =n end
+	why n + 0 i32.store8
+	for i 12 do
+		why i + i32.load8_u s_todo i + i32.load8_u != if 0 return end
+	end
+	1
+end
+# says what, & at which line of the .wast
+func about what:i32 at_:i32
+	what say at_ say s_sp say
+end
+func like:gives i64.const 0 end
+elem likes:funcref { like }
+# calls t:LINE of an instance
+func call_:i64 h:i32 line:i32
+	local q:i32
+	line name 15 + digits 2 - =q
+	q 't' i32.store8
+	q ':' i32.store8 offset=1
+	h q q len ref.func like export_func ref.cast &gives call_ref gives
+end
+func _start
+	local n:i32 only:i32 line:i32 kind:i32 at_:i32 h:i32 ni:i32 file:i32 rt:i32 me:i32
+	iov iov 4 + args_sizes_get drop
+	av argbuf args_get drop
+	av i32.load offset=8 number =only
+	av i32.load offset=4 SCRIPT slurp =n
+	SCRIPT n + 0 i32.store8
+	SCRIPT n + 15 + -16 & =buf
+	SCRIPT =p
+	s_run say av i32.load offset=4 say s_sp say only saynum s_nl say
+	while p SCRIPT n + <u do
+		line 1 + =line
+		word i32.load8_u =kind
+		word =at_
+		word =file
+		0 =rt
+		kind 'i' == kind 'e' == | if word number =rt end
+		# an x that isn't LINE is left out
+		kind 'y' == if only if:i32 'x' else 'c' end =kind end
+		kind 'c' == kind 'x' == |
+		if
+			insts file number 2 << + i32.load =h
+			kind 'x' ==
+			if
+				only line ==
+				if
+					h ! if s_todo say s_nl say return end
+					h line call_ drop
+					s_no at_ about s_nl say
+					return
+				end
+			else h !
+			then undone 1 + =undone
+			else h line call_ i64.eqz
+			then only ! if s_wrong at_ about s_nl say end
+			else right 1 + =right
+			end
+		else only ! kind 'i' == |
+		then
+			0 =me
+			rt if:i32 insts rt 2 << + i32.load ! else 0 end
+			if 1 =me	# what it needs isn't done yet
+			else
+				buf file buf slurp module_new =h
+				h 0 <s
+				if
+					h todo
+					if 1 =me
+					else kind 'b' ==
+					then right 1 + =right
+					else s_load at_ about why say s_nl say
+					end
+				else kind 'b' ==
+				then s_accepted at_ about s_nl say
+				else
+					h rt if:i32 insts rt 2 << + i32.load else 0 end 0 0 instantiate =h
+					h 0 <s
+					if
+						h todo drop
+						kind 'e' == if:i32 s_refused else s_load end at_ about why say s_nl say
+					else kind 'e' == if s_links at_ about s_nl say end end
+				end
+			end
+			# it would have changed what it imports from, so that isn't as it should be
+			me if undone 1 + =undone 0 =h rt if insts rt 2 << + 0 i32.store end end
+			kind 'i' == if ni 1 + =ni insts ni 2 << + h 0 >s if:i32 h else 0 end i32.store end
+		end
+	end
+	only if return end
+	undone if s_undone say undone saynum s_nl say end
+	s_ok say right saynum s_nl say
+end

@@ -1,0 +1,1039 @@
+# What ../jit.wa needs from a kind of CPU, for one whose machine code is wasm. What it gives is a whole module, for an engine that compiles it again.
+#
+# The module takes a memory "e" "m", the one all of this is in, & a table "e" "t". Its funcs are in the table from base / 16 on, & base has to be
+# a multiple of 16. A func takes more than 16 bytes, so no two modules want the same.
+#
+# Each func is (context, frame, instance, segment, depth) -> why it was left, one of jit.wa's reasons. Addresses are those of the memory, so it's
+# for a runtime in there too, with GUEST 0.
+# Its code is cut into segments, one for each place & for each target of a jump. All blocks open at its start, & each segment starts with the end of one:
+#   block loop  block block ..  br_table by the segment  end SEGMENT 0  end SEGMENT 1 ..  end end
+# So a jump forward is a br, & one back sets the segment & goes to the loop.
+#
+# A place is where a segment has 16 bytes that do nothing: a v128.const that's dropped. In there are the scope, then, where the place is, the func's
+# number in the table & the segment.
+#
+# A call puts a frame in the list & then is one of wasm's too. When it gives 0 the callee returned, & all is as it was. Else the program was left,
+# & each func gives that on. It goes on from the list of frames, & a func that's gone on with has no caller but in that list.
+# depth has a 1 in the lowest bit when there's one waiting for a 0. The rest is how many calls deep the engine's stack may be. From MOSTDEEP on
+# calls take the place of their caller, as that has a frame in the list anyway.
+
+# A func's params & locals. Registers are 8 to 23, & 24 to 31 for vectors
+enum { CTX FP_ INS SEGM DEEP LMEM LT LU }
+const LLEN 32	# memory's length
+const LF 33	# an f64
+const LV 34	# i32
+const LX 35
+const VT 36	# v128
+const VU 37
+global pool:i32 fixed = 0xffff00 end
+const MOSTDEEP 600	# 2 for each call
+
+const CALL 7	# a reason to leave, after those of jit.wa
+
+# The context's fields, & an instance's. See ../x86/cpu.wa
+const X_CODE 0
+const X_STACK 8
+const X_END 16
+const X_FEND 24
+const X_FTOP 32
+const X_FUNCS 48
+const X_GSLOTS 56
+const X_INSTS 64
+const X_TICKS 72
+const COUNTDOWN 8	# from there: it's left with TICK when this gets to 0
+const X_SEEN 80
+const X_TABLES 88
+const X_PLACE 104
+const X_FRAME 108
+const X_INST 112
+const X_A0 120
+const X_A1 128
+const X_A2 136
+const I_MEM 8
+const I_LEN 16
+const I_TYPES 24
+const I_FUNCS 32
+const I_TABLES 40
+const I_MEMS 48
+const I_GSLOT 56
+const I_GLOBALS 72
+
+# funcs each module starts with
+enum { F_OUT F_RET F_CALLF F_GO F_OWN }
+
+const RETURNS 1	# what m_return gives, for m_go & m_if
+
+global entry:i32	# this func's place
+global fstart:i32	# where it starts
+global findex:i32	# its number in the table
+global fsize:i32	# where its code has the frame's size
+global bound:i32	# how many segments it has room for
+global nseg:i32	# & has so far
+global segat:i32	# where the last one started
+global labels:i32	# its br_table
+global tleft:i32	# m_go's still to come after an m_table
+global secq:i32	# where the code section has its size
+global listsend:i32	# & the lists of catches end
+
+# Bytes
+
+func uleb v:i64
+	loop $l
+		v i64.const 127 i64.gt_u
+		if
+			v i32.wrap_i64 0x7f & 0x80 | db
+			v i64.const 7 i64.shr_u =v
+			br $l
+		end
+	end
+	v i32.wrap_i64 db
+end
+func un v:i32
+	v i64.extend_i32_u uleb
+end
+func sleb v:i64
+	local c:i32
+	loop $l
+		v i32.wrap_i64 0x7f & =c
+		v i64.const 7 i64.shr_s =v
+		v c 0x40 & if:i64 i64.const -1 else i64.const 0 end i64.ne
+		if
+			c 0x80 | db
+			br $l
+		end
+	end
+	c db
+end
+# v in 5 bytes at a, as something that's not known when it's written. Fine for a signed one too
+func at5 a:i32 v:i32
+	a v 0x7f & 0x80 | v 7 >>u 0x7f & 0x80 | 8 << | v 14 >>u 0x7f & 0x80 | 16 << | v 21 >>u 0x7f & 0x80 | 24 << | i32.store
+	a v 28 >>s 0x7f & i32.store8 offset=4
+end
+func skip5:i32
+	o 5 + =o
+	o 5 -
+end
+
+macro getl n { 0x20 db @n db }
+macro setl n { 0x21 db @n db }
+macro teel n { 0x22 db @n db }
+macro wop n { @n db }
+# an op of vectors
+macro vop k { 0xfd db @k un }
+macro ld32 off { 0x28 @off mem }
+macro if_ { 0x04 db 0x40 db }
+macro end__ { 0x0b db }
+# a load or store
+func mem c:i32 off:i32
+	c db
+	0 db
+	off un
+end
+func ci v:i32
+	0x41 db
+	v i64.extend_i32_s sleb
+end
+func cl v:i64
+	0x42 db
+	v sleb
+end
+func fcode n:i32 how:i32
+	how db
+	n un
+end
+
+# Segments
+
+func seg_new
+	nseg bound >=u if e_room fail end
+	0x0b db
+	nseg 1 + =nseg
+	o =segat
+end
+# a new one that's a place. Gives that
+func here:i32
+	local a:i32 n:i32
+	nseg =n
+	# where nothing gets all this is forgotten, as what a constant expression writes is
+	dead konst | if 0 db else seg_new labels n 3 * + n 0x7f & 0x80 | n 7 >>u 0x7f & 0x80 | 8 << | i32.store16
+		labels n 3 * + n 14 >>u i32.store8 offset=2 end
+	0xfd db 0x0c db
+	me dd
+	o =a
+	findex dd
+	n dd
+	0 dd
+	0x1a db
+	0 =memok
+	a place
+end
+# the segment that starts at a, by a loop's m_tick
+func segof:i32 a:i32
+	a i32.load offset=11
+end
+# how far out the loop is from here
+func outer:i32
+	bound nseg -
+end
+# A br's label, for a segment that's still to come. Till then it has where the one before it in the list is, from fstart, & which segment
+# it's in. nest is how many blocks it's in besides
+func site list:i32 nest:i32
+	local j:i32 p:i32
+	konst if o 5 + =o return end
+	o fstart - 0xffffff >u if e_room fail end
+	nseg nest - 0xffff & =j
+	list i32.load =p
+	p if p fstart - =p end
+	o p 8 << j 0xff & | i32.store
+	o j 8 >>u i32.store8 offset=4
+	dead ! if list o i32.store end
+	o 5 + =o
+end
+# has all jumps in list l go to here
+func m_patch l:i32 a:i32
+	local w:i32 j:i32
+	l ! konst | if return end
+	segat o != if seg_new end
+	while l do
+		l i32.load =w
+		w 0xff & l i32.load8_u offset=4 8 << | =j
+		l nseg j - 1 - 0xffff & at5
+		w 8 >>u =w
+		w if:i32 w fstart + else 0 end =l
+	end
+end
+
+# Values
+
+# puts e on wasm's stack as a t, one of I32 I64 F32 F64 V128. As an i64, one of 32 bits has anything in the top half
+func value e:i32 t:i32
+	e i32.load offset=(E_SRC) CON ==
+	if
+		t V128 == if vop 12 e i32.load offset=(E_VAL) sixteen return end
+		t I32 == if e i32.load offset=(E_VAL) ci return end
+		t I64 == if e con cl return end
+		t F32 == if 0x43 db e i32.load offset=(E_VAL) dd return end
+		0x44 db
+		e i32.load offset=(E_VAL) dd
+		e i32.load offset=(E_VAL 4 +) dd
+		return
+	end
+	e i32.load offset=(E_SRC) REG ==
+	if
+		getl { e reg }
+		t I32 == t F32 == | if 0xa7 db end
+		t F32 == if 0xbe db end
+		t F64 == if 0xbf db end
+		return
+	end
+	getl FP_
+	t V128 == if 0xfd db 0 =t else t I32 == if:i32 0x28 else t I64 == if:i32 0x29 else t F32 == if:i32 0x2a else 0x2b end end end =t end
+	t
+	e i32.load offset=(E_SRC) LOC == if:i32 e reg else e slot end 3 <<
+	mem
+end
+# r = what's on wasm's stack, a t
+func result r:i32 t:i32
+	t F32 == if 0xbc db end
+	t F64 == if 0xbd db end
+	t I32 == t F32 == | if 0xad db end
+	setl r
+end
+func m_store r:i32 s:i32
+	getl FP_
+	getl r
+	0x37 s 3 << mem
+end
+func m_put e:i32 s:i32
+	getl FP_
+	e I64 value
+	0x37 s 3 << mem
+end
+func m_wrap r:i32 end
+
+# Leaving
+
+# with a reason, to go on at place p
+func leave p:i32 why:i32
+	getl CTX getl FP_ getl INS
+	p ci
+	why ci
+	F_OUT 0x12 fcode
+end
+# goes on after
+func away why:i32
+	local q:i32
+	getl CTX getl FP_ getl INS
+	0x41 db
+	skip5 =q
+	why ci
+	F_OUT 0x12 fcode
+	q here at5
+end
+# traps when what's on wasm's stack isn't 0
+func trapif k:i32
+	if_
+	entry k 8 << TRAP | leave
+	end__
+end
+func m_trap k:i32
+	entry k 8 << TRAP | leave
+end
+# Nothing else runs meanwhile, so nobody could tell us that time is up. We count down, & the runtime sets how far
+func ticked_ p:i32
+	getl CTX ld32 X_TICKS
+	teel LT
+	getl LT ld32 COUNTDOWN
+	1 ci wop 0x6b
+	teel LU
+	0x36 COUNTDOWN mem
+	getl LU wop 0x45
+	if_
+	p TICK leave
+	end__
+end
+# A loop's start. It's gone on with at the same place, as nothing was done since
+func m_tick
+	here ticked_
+end
+
+# Jumps
+
+func m_return:i32
+	RETURNS
+end
+func return_
+	getl CTX getl FP_ getl INS
+	0 ci
+	getl DEEP
+	F_RET 0x12 fcode
+end
+func m_go list:i32 a:i32
+	local nest:i32
+	tleft
+	if
+		end__
+		tleft 1 - =tleft
+		tleft =nest
+	end
+	a RETURNS == if return_ return end
+	a
+	if
+		a segof ci
+		setl SEGM
+		0x0c db
+		outer nest + un
+		return
+	end
+	0x0c db
+	list nest site
+end
+func m_if list:i32 a:i32
+	0 flagged
+	a ! if 0x0d db list 0 site return end
+	if_
+	a RETURNS == if return_
+	else
+		a segof ci
+		setl SEGM
+		0x0c db
+		outer 1 + un
+	end
+	end__
+end
+# does the compare. What it leaves is 0 or not, but only 0 or 1 when one is set
+func flagged one_:i32
+	local t:i32
+	p_w if:i32 I64 else I32 end =t
+	PX t value
+	p_k 2 <u PY i32.load offset=(E_SRC) CON == & if:i32 PY con i64.eqz else 0 end
+	if
+		p_k ! if p_w if:i32 0x50 else 0x45 end db return end
+		p_w one_ | ! if return end
+	end
+	PY t value
+	p_w if:i32 0x51 else 0x46 end p_k + db
+end
+func m_set r:i32
+	1 flagged
+	r I32 result
+end
+func m_select r:i32 x:i32 y:i32
+	x I64 value
+	y I64 value
+	0 flagged
+	wop 0x1b
+	setl r
+end
+# the m_go's after this are each in the end of a block
+func m_table e:i32 n:i32
+	local i:i32
+	o n 24 * + 1024 + needs
+	n 1 + =tleft
+	while i n <=u do
+		0x02 db 0x40 db
+		i 1 + =i
+	end
+	e I32 value
+	0x0e db
+	n un
+	0 =i
+	while i n <=u do
+		i un
+		i 1 + =i
+	end
+end
+
+# Numbers
+
+func typew:i32 w:i32
+	w if:i32 I64 else I32 end
+end
+func m_arith k:i32 w:i32 r:i32 x:i32 y:i32
+	w typew =w
+	x w value
+	y w value
+	k w I64 == if:i32 0x7c else 0x6a end + db
+	r w result
+end
+# whether e is a constant other than v
+func isnot:i32 e:i32 v:i64
+	e i32.load offset=(E_SRC) CON == if:i32 e con v i64.ne else 0 end
+end
+func divides k:i32 x:i32 y:i32
+	local w:i32 t:i32
+	k 0x7f >=u =w
+	w typew =t
+	y i64.const 0 isnot !
+	if
+		y t value
+		w if:i32 0x50 else 0x45 end db
+		T_ZERO trapif
+	end
+	k 0x6d == k 0x7f == | if:i32 y i64.const -1 isnot else 1 end if return end
+	x t value
+	w if i64.const 0x8000000000000000 cl else 0x80000000 ci end
+	w if:i32 0x51 else 0x46 end db
+	y t value
+	w if i64.const -1 cl else -1 ci end
+	w if:i32 0x51 else 0x46 end db
+	wop 0x71
+	T_OVERFLOW trapif
+end
+func cf v:i64
+	0x44 db
+	o v i64.store
+	o 8 + =o
+end
+# traps when x, a t, doesn't fit in what k makes of it
+func truncs k:i32 x:i32 t:i32
+	local lo:i64 hi:i64
+	x t value
+	t F32 == if 0xbb db end
+	setl LF
+	getl LF getl LF wop 0x62
+	T_CONVERT trapif
+	k 1 &
+	if
+		# more than -1
+		i64.const 0xbff0000000000000 =lo
+		k 0xae <u if:i64 i64.const 0x41f0000000000000 else i64.const 0x43f0000000000000 end =hi
+	else k 0xae <u then
+		# more than -2^31 - 1
+		i64.const 0xc1e0000000200000 =lo
+		i64.const 0x41e0000000000000 =hi
+	else
+		# more than what comes before -2^63
+		i64.const 0xc3e0000000000001 =lo
+		i64.const 0x43e0000000000000 =hi
+	end
+	getl LF
+	lo cf
+	wop 0x64
+	getl LF
+	hi cf
+	wop 0x63
+	wop 0x71 wop 0x45
+	T_OVERFLOW trapif
+end
+func m_num k:i32 r:i32 x:i32 y:i32
+	local s:i32 t:i32
+	sigs =s
+	while s i32.load8_u offset=1 k <u do s 5 + =s end
+	s i32.load8_u offset=3 =t
+	k 0x6d >=u k 0x70 <=u & k 0x7f >=u k 0x82 <=u & | if k x y divides end
+	k 0xa8 >=u k 0xab <=u & k 0xae >=u k 0xb1 <=u & | if k x t truncs end
+	x t value
+	y if y t value end
+	k 0xf0 >=u if 0xfc db k 0xf0 - db else k db end
+	r s i32.load8_u offset=4 result
+end
+
+# Memory
+
+func needmem
+	memok if return end
+	getl INS ld32 I_MEM setl LMEM
+	getl INS 0x29 I_LEN mem setl LLEN
+	dead ! =memok
+end
+# puts the address of e on wasm's stack, but for off, when size bytes at e + off are in memory
+func address e:i32 off:i64 size:i32
+	needmem
+	e I32 value
+	teel LT
+	wop 0xad
+	off size i64.extend_i32_u i64.add cl
+	wop 0x7c
+	getl LLEN
+	wop 0x56
+	T_MEMORY trapif
+	getl LMEM getl LT wop 0x6a
+end
+func loadtype:i32 c:i32
+	c 0x28 - 1 << loads + i32.load8_u offset=1
+end
+func m_read c:i32 r:i32 e:i32 off:i64 n:i32
+	e off n address
+	c db 0 db off uleb
+	r c loadtype result
+end
+func m_write c:i32 e:i32 v:i32 off:i64 n:i32
+	e off n address
+	v c loadtype value
+	c db 0 db off uleb
+end
+# traps when the bytes at what's in slot a, as many as slot n says, aren't all in memory
+func inmem a:i32 n:i32
+	needmem
+	getl FP_ 0x35 a 3 << mem
+	getl FP_ 0x35 n 3 << mem
+	wop 0x7c
+	getl LLEN
+	wop 0x56
+	T_MEMORY trapif
+end
+func slot32 s:i32
+	getl FP_
+	0x28 s 3 << mem
+end
+func m_copy s:i32
+	s s 2 + inmem
+	s 1 + s 2 + inmem
+	getl LMEM s slot32 wop 0x6a
+	getl LMEM s 1 + slot32 wop 0x6a
+	s 2 + slot32
+	0xfc db 10 db 0 db 0 db
+end
+func m_fill s:i32
+	s s 2 + inmem
+	getl LMEM s slot32 wop 0x6a
+	s 1 + slot32
+	s 2 + slot32
+	0xfc db 11 db 0 db
+end
+func m_grow e:i32 s:i32
+	getl CTX
+	e I32 value
+	wop 0xad
+	0x37 X_A1 mem
+	getl CTX
+	getl INS ld32 I_MEMS 0x35 0 mem
+	0x37 X_A0 mem
+	getl CTX
+	s i64.extend_i32_u cl
+	0x37 X_A2 mem
+	MEMORY away
+end
+func m_size r:i32
+	needmem
+	getl LLEN
+	i64.const 16 cl
+	wop 0x88
+	setl r
+end
+
+# Calls
+
+# puts this func's frame in the list, with the place that at5 has to put where this gives
+func pushes_:i32
+	local q:i32
+	getl CTX ld32 X_FTOP
+	teel LT
+	0x41 db
+	skip5 =q
+	0x36 0 mem
+	getl LT
+	getl FP_ getl CTX ld32 X_STACK wop 0x6b 3 ci wop 0x76
+	0x36 4 mem
+	getl LT
+	getl INS ld32 0
+	0x36 8 mem
+	getl CTX
+	getl LT 12 ci wop 0x6a
+	0x36 X_FTOP mem
+	q
+end
+# the frame of who is called
+func callee a:i32
+	getl FP_
+	a if a 3 << ci wop 0x6a end
+end
+# after a call: gives on what it gave, unless it returned
+func called q:i32
+	teel LT
+	if_
+	getl LT wop 0x0f
+	end__
+	q here at5
+end
+# the number in our module of the func whose item of O_FUNCS list is in
+func ownfunc:i32 list:i32
+	list OUT i32.load offset=(O_FUNCS 4 +) - 4 >>u O_NIMP count - F_OWN +
+end
+func m_call a:i32 list:i32 p:i32
+	local q:i32 f:i32
+	list ownfunc =f
+	pushes_ =q
+	getl DEEP MOSTDEEP ci wop 0x4b
+	if_
+	getl CTX a callee getl INS 0 ci
+	getl DEEP -2 ci wop 0x71
+	f 0x12 fcode
+	end__
+	getl CTX a callee getl INS 0 ci
+	getl DEEP 1 ci wop 0x72 2 ci wop 0x6a
+	f 0x10 fcode
+	q called
+end
+# Calls the func of Core whose number is in LU, or goes there when too deep
+func callf a:i32
+	local q:i32
+	0x41 db
+	skip5 =q
+	setl LT
+	getl DEEP MOSTDEEP ci wop 0x4b
+	if_
+	a callargs
+	F_CALLF 0x12 fcode
+	end__
+	a callargs
+	F_CALLF 0x10 fcode
+	q called
+end
+func callargs a:i32
+	getl CTX a callee getl INS
+	getl LU getl LT getl DEEP getl FP_
+end
+# puts the number in Core of func i on wasm's stack
+func getfunc i:i32
+	getl INS ld32 I_FUNCS
+	0x28 i 2 << mem
+end
+func m_callother a:i32 i:i32
+	i getfunc
+	setl LU
+	a callf
+end
+# LU = the number in Core of item e of table k, once it's known to have type n
+func pickind e:i32 k:i32 n:i32
+	e k T_UNDEFINED intable
+	getl LT ld32 0
+	e I32 value 2 ci wop 0x74 wop 0x6a
+	ld32 0
+	teel LU
+	wop 0x45
+	T_UNINIT trapif
+	getl LU 1 ci wop 0x6b
+	teel LU
+	12 ci wop 0x6c
+	getl CTX ld32 X_FUNCS wop 0x6a
+	ld32 0
+	setl LT
+	n 0 0 T_SIGNATURE subtype
+end
+func m_callind a:i32 e:i32 k:i32 n:i32
+	e k n pickind
+	a callf
+end
+
+# Tables & globals
+
+# LT = the record of table k
+func tabrec k:i32
+	getl INS ld32 I_TABLES
+	0x28 k 2 << mem
+	4 ci wop 0x74
+	getl CTX ld32 X_TABLES wop 0x6a
+	setl LT
+end
+# the same, & traps when e isn't in it
+func intable e:i32 k:i32 why:i32
+	k tabrec
+	e I32 value
+	getl LT ld32 8
+	wop 0x4f
+	why trapif
+end
+# puts the address of its item e on wasm's stack
+func atitem e:i32
+	getl LT ld32 0
+	e I32 value 2 ci wop 0x74 wop 0x6a
+end
+func m_tabget r:i32 e:i32 k:i32
+	e k T_TABLE intable
+	e atitem
+	0x35 0 mem
+	setl r
+end
+func m_tabset e:i32 v:i32 k:i32
+	e k T_TABLE intable
+	e atitem
+	v I32 value
+	0x36 0 mem
+end
+func m_tabsize r:i32 k:i32
+	k tabrec
+	getl LT 0x35 8 mem
+	setl r
+end
+func m_func r:i32 i:i32
+	i getfunc
+	1 ci wop 0x6a
+	r I32 result
+end
+# puts global i's address on wasm's stack, but for what this gives
+func global_:i32 i:i32
+	i O_NIMP 12 + count <u i vglob >u |
+	if
+		getl INS ld32 I_GSLOT
+		0x28 i 2 << mem
+		3 ci wop 0x74
+		getl CTX ld32 X_GSLOTS wop 0x6a
+		gpart return
+	end
+	getl INS ld32 I_GLOBALS
+	i O_NIMP 12 + count - 3 << gpart +
+end
+func m_getglobal r:i32 i:i32
+	local d:i32
+	i global_ =d
+	0x29 d mem
+	setl r
+end
+func m_setglobal e:i32 i:i32
+	local d:i32
+	i global_ =d
+	e I64 value
+	0x37 d mem
+end
+
+# The module
+
+func m_init
+end
+func section_:i32 id:i32
+	id db
+	skip5
+end
+func sized q:i32
+	q o q - 5 - at5
+end
+const HEADERSZ 49
+data header_ "\0asm\x01\0\0\0" "\x01\x15\x02" "\x60\x05\x7f\x7f\x7f\x7f\x7f\x01\x7f" "\x60\x07\x7f\x7f\x7f\x7f\x7f\x7f\x7f\x01\x7f"
+	"\x02\x10\x02" "\x01e\x01m\x02\0\0" "\x01e\x01t\x01\x70\0\0"
+func m_start
+	local q:i32 i:i32 k:i32 n:i32
+	base 15 & if todo end
+	o bodies 8 * + 4096 + needs
+	o header_ HEADERSZ memory.copy
+	o HEADERSZ + =o
+	# lists of catches can't be in a func, so there's room for them all in a section of no kind
+	pc =i
+	while i pe <u do
+		i 1 + =i
+		i 1 - i32.load8_u 0x1f ==
+		if
+			i catches =k
+			k 0 >=s if n 4 + k 4 << + =n end
+		end
+	end
+	o =lists
+	n
+	if
+		o n + 4096 + needs
+		0 section_ =q
+		0 db
+		o =lists
+		# what only looked like a try leaves its part unused
+		o 0 n memory.fill
+		o n + =o
+		q sized
+	end
+	o =listsend
+	3 section_ =q
+	bodies F_OWN + un
+	0 db 0 db 1 db 0 db
+	0 =i
+	for i bodies do 0 db end
+	q sized
+	9 section_ =q
+	1 db 0 db
+	base 4 >>u ci
+	end__
+	bodies un
+	0 =i
+	for i bodies do i F_OWN + un end
+	q sized
+	10 section_ =secq
+	bodies F_OWN + un
+	0 =tleft
+	out_
+	ret_
+	callf_
+	go_
+	secq sized
+end
+# saves where it goes on, & gives the reason: context, frame, instance, place, reason
+func out_
+	local q:i32
+	skip5 =q
+	0 db
+	getl 0 getl 3 0x36 X_PLACE mem
+	getl 0 getl 1 getl 0 ld32 X_STACK wop 0x6b 3 ci wop 0x76 0x36 X_FRAME mem
+	getl 0 getl 2 ld32 0 0x36 X_INST mem
+	getl 4
+	end__
+	q sized
+end
+# goes to the segment of the place whose record is at local n, with the depth on wasm's stack, & all before it
+func goplace n:i32
+	getl n ld32 0
+	0x13 db 0 db 0 db
+end
+# takes the last frame off & goes on there: context, -, -, -, depth
+func ret_
+	local q:i32
+	skip5 =q
+	1 db 1 db 0x7f db	# local 5: the last frame, then the place's record
+	getl 0 ld32 X_FTOP 12 ci wop 0x6b
+	teel 5
+	ld32 0 0 ci wop 0x4e	# >= 0 as signed: not in compiled code
+	if_
+	getl 0 getl 1 getl 2 getl 5 ld32 0 RETURN ci F_OUT 0x12 fcode
+	end__
+	getl 0 getl 5 0x36 X_FTOP mem
+	getl 4 1 ci wop 0x71
+	if_
+	0 ci wop 0x0f
+	end__
+	getl 0
+	getl 0 ld32 X_STACK getl 5 ld32 4 3 ci wop 0x74 wop 0x6a
+	getl 0 ld32 X_INSTS getl 5 ld32 8 7 ci wop 0x74 wop 0x6a
+	getl 5 ld32 0 0x7fffffff ci wop 0x71 getl 0 ld32 X_CODE wop 0x6a
+	teel 5
+	ld32 4
+	getl 4
+	5 goplace
+	end__
+	q sized
+end
+# calls a func of Core: context, its frame, instance, func, the place after, depth, frame
+func callf_
+	local q:i32
+	skip5 =q
+	1 db 2 db 0x7f db	# local 7: the func's record. 8: the frame's, then the place's
+	getl 3 12 ci wop 0x6c getl 0 ld32 X_FUNCS wop 0x6a
+	teel 7
+	ld32 4 -1 ci wop 0x46
+	if_
+	# the host's
+	getl 0 getl 7 0x35 8 mem 0x37 X_A0 mem
+	getl 0 getl 1 getl 0 ld32 X_STACK wop 0x6b 3 ci wop 0x76 wop 0xad 0x37 X_A1 mem
+	getl 0 getl 6 getl 2 getl 4 HOST ci F_OUT 0x12 fcode
+	end__
+	getl 0 ld32 X_FTOP
+	teel 8
+	getl 4 0x36 0 mem
+	getl 8 getl 6 getl 0 ld32 X_STACK wop 0x6b 3 ci wop 0x76 0x36 4 mem
+	getl 8 getl 2 ld32 0 0x36 8 mem
+	getl 0 getl 8 12 ci wop 0x6a 0x36 X_FTOP mem
+	getl 0
+	getl 1
+	getl 0 ld32 X_INSTS getl 7 ld32 4 7 ci wop 0x74 wop 0x6a
+	getl 7 ld32 8 0x7fffffff ci wop 0x71 getl 0 ld32 X_CODE wop 0x6a
+	teel 8
+	ld32 4
+	getl 5 -2 ci wop 0x71	# as if too deep, or one more
+	getl 5 1 ci wop 0x72 2 ci wop 0x6a
+	getl 5 MOSTDEEP ci wop 0x4b
+	wop 0x1b
+	8 goplace
+	end__
+	q sized
+end
+# goes to a func of Core in place of who calls this: context, its frame, func, -, depth
+func go_
+	local q:i32
+	skip5 =q
+	0 db
+	getl 0
+	getl 1
+	getl 2 12 ci wop 0x6c getl 0 ld32 X_FUNCS wop 0x6a
+	teel 3
+	ld32 4 7 ci wop 0x74 getl 0 ld32 X_INSTS wop 0x6a
+	getl 3 ld32 8 0x7fffffff ci wop 0x71 getl 0 ld32 X_CODE wop 0x6a
+	teel 3
+	ld32 4
+	getl 4
+	3 goplace
+	end__
+	q sized
+end
+
+global cpos:i32
+func cnum:i32
+	local c:i32 s:i32 v:i32
+	loop $l
+		cpos i32.load8_u =c
+		cpos 1 + =cpos
+		s 32 <u if v c 0x7f & s << | =v end
+		s 7 + =s
+		c 0x7f >u s 35 <u & br_if $l
+	end
+	v
+end
+# how many catches the try_table has whose op is before i, or -1 when that can't be one
+func catches:i32 i:i32
+	local n:i32 k:i32 c:i32
+	i =cpos
+	cpos i32.load8_u =c
+	c 0x63 == c 0x64 == | if cpos 1 + =cpos end
+	cnum drop
+	cnum =n
+	while k n <u do
+		cpos pe >=u if -1 return end
+		cpos i32.load8_u =c
+		cpos 1 + =cpos
+		c 3 >u if -1 return end
+		c 2 <u if cnum drop end
+		cnum drop
+		k 1 + =k
+	end
+	cpos pe <u if:i32 n else -1 end
+end
+# How many segments there can be: a byte of each op that makes one, wherever such a byte is
+func count_segs
+	local i:i32 c:i32 n:i32 s:i32
+	2 =bound
+	pc =i
+	while i pe <u do
+		i i32.load8_u =c
+		i 1 + =i
+		oneof c { 0x03 0x05 0x0b 0x0d 0x0e 0x10 0x11 0x40 } if bound 1 + =bound end
+		oneof c { 0x14 0xd5 0xd6 } if bound 1 + =bound end
+		oneof c { 0x08 0x0a 0x12 0x13 0x15 } if bound 2 + =bound end
+		c 0xfb ==
+		if
+			i i32.load8_u =n
+			n 1 <=u n 6 >=u n 10 <=u & | n 16 >=u n 21 <=u & | n 24 >=u n 25 <=u & | n 0x80 >=u | if bound 4 + =bound end
+		end
+		c 0xfc ==
+		if
+			i i32.load8_u =n
+			n 8 >=u n 17 <=u & n 0x80 >=u | if bound 2 + =bound end
+		end
+		c 0x1f ==
+		if
+			i catches =n
+			n 0 >=s if bound n + 1 + =bound end
+		end
+		c 0x0e ==
+		if
+			0 =n
+			0 =s
+			loop $l
+				i s + pe <u s 4 <u &
+				if
+					i s + i32.load8_u =c
+					n c 0x7f & s 7 * << + =n
+					s 1 + =s
+					c 0x7f >u br_if $l
+				end
+			end
+			n pe i - >u if pe i - =n end
+			bound n + 1 + =bound
+		end
+	end
+	# it's in 16 bits
+	bound 0xffff >u if e_room fail end
+end
+func m_enter:i32 np:i32
+	local i:i32 n:i32
+	me base 4 >>u + =findex
+	0 =nseg
+	0 =segat
+	0 =tleft
+	count_segs
+	o bound 5 * + nlocs 5 * + 4096 + needs
+	skip5 =fstart
+	# locals: 3 i32, 16 i64, 8 v128, 1 i64, 1 f64, 2 i32, 2 v128
+	7 db 3 db 0x7f db 16 db 0x7e db 8 db 0x7b db 1 db 0x7e db 1 db 0x7c db 2 db 0x7f db 2 db 0x7b db
+	0x02 db 0x40 db 0x03 db 0x40 db
+	0 =i
+	for i bound do 0x02 db 0x40 db end
+	getl SEGM
+	0x0e db
+	bound un
+	o =labels
+	# those that aren't places go where nothing should
+	bound 1 + =n
+	0 =i
+	while i bound <=u do
+		n 0x7f & 0x80 | db
+		n 7 >>u 0x7f & 0x80 | db
+		n 14 >>u db
+		i 1 + =i
+	end
+	here =entry
+	# is there room for its frame, & that of who it calls?
+	getl FP_
+	0x41 db
+	skip5 =fsize
+	wop 0x6a
+	getl CTX ld32 X_END wop 0x4b
+	getl CTX ld32 X_FTOP getl CTX ld32 X_FEND wop 0x4b
+	wop 0x72
+	if_
+	entry STACK leave
+	end__
+	entry ticked_
+	nlocs np - =n
+	n 8 >u
+	if
+		np callee 0 ci n 3 << ci
+		0xfc db 11 db 0 db
+	else
+		while np nlocs <u do
+			getl FP_ i64.const 0 cl
+			0x37 np 3 << mem
+			np 1 + =np
+		end
+	end
+	entry
+end
+func m_leave
+	local i:i32
+	fsize most 3 << at5
+	o bound + 64 + needs
+	0 db
+	nseg =i
+	while i bound <u do
+		0x0b db
+		i 1 + =i
+	end
+	0x0b db 0x0b db 0 db 0x0b db
+	fstart sized
+	# the last one's is what stays
+	secq sized
+end

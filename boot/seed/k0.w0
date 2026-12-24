@@ -1,97 +1,72 @@
-# k0: compiles wasm to x86-64. The seed runs it, it compiles itself, & what it writes is that with what's needed to boot it.
+# k0: compiles wasm to machine code. The seed runs it, it compiles itself, & what it writes is that with what's needed to boot it.
 # From there it runs programs by the seed's rule: each reads the next text on the tape & writes the next program.
 #   k0 <k0.wasm >image      the same, on Linux
+# Its text is this & then the part for a CPU: x86/k0.w0, arm64/k0.w0 or riscv/k0.w0, which have the machine code.
 # On the tape an empty text comes after k0's own, as it reads its wasm from there on Linux. The seed's k0 finds it in memory.
 # After the texts there can be a tar: programs can open its files. A text is also the program's args, split at blanks.
 #
-# Programs get the calls that are exported here. An export named "x86 HEX" is machine code to put where the func is called.
-# Elsewhere the func's own code runs. Args are on the stack, 8 bytes each, last one on top, & the code replaces them with the result.
+# Programs get the calls that are exported here. An export named "x86 HEX" is machine code to put where the func is called,
+# or "arm64 HEX" or "riscv HEX" on those. Elsewhere the func's own code runs.
+# Args are on the stack, 8 bytes each, last one on top, & the code replaces them with the result.
 #
-# Compiled code uses the x86 stack as wasm's. An i32's high half can be anything.
-# A frame, from rbp: params above, 256 words for rsp at the start of each open block, then locals.
+# Compiled code has wasm's stack in memory. An i32's high half can be anything.
+# A frame, from its register: params above, 256 words for the stack's place at the start of each open block, then locals.
 # Not done: GC, exceptions, tail calls, SIMD, most floats, more than one result, table or memory. Those stop with an error.
-# Addresses aren't checked, & wrap at 4 GiB. Neither are the types & places of call_indirect.
+# Addresses aren't checked, & wrap at 4 GiB. Neither are the types & places of call_indirect. Only x86 stops at a division by 0.
 #
-# Where all is, once booted. Memory is mapped 1:1, 4 GiB of it
-#   0x200000 page tables    0x206000 rsp to exit a program    0x207000 the stack, down from 0x300000
+# Where all is, once booted, from where RAM starts. Memory is mapped 1:1, 4 GiB of it
+#   0x200000 the CPU's own part    0x207000 the stack, down from 0x300000
 #   0x300000 our code, up to 0x400000    0x400000 our memory, 4 MiB
 #   0x800000 outputs, as the seed keeps them    0x1000000 the program's memory
+#
+# The part for a CPU has, with `export _start` last:
+#   ramat     where RAM starts
+#   near      1 if numbers are the 4 bytes after an instruction, & one in a jump counts from its own end.
+#             0 if they're in the instructions before them, & jumps have an address
+#   fix a v   puts v in the number that ends at a
+#   arch      how its exports start
+#   optab     each instruction is its byte, or 0x100 + the one after fc, or one of those under OPS, then = & code in hex.
+#             A capital letter is a number or something else to do, see operand
+# & machine code for the funcs under "what needs machine code"
 
 dataspan 0x1000 0x8000
 ops d_ops
 	"=00- unreachable =02B block loop if =05l else =0bE end =0cL br br_if =0f- return =1a- drop select "
 	"=28M i32.load =2dM i32.load8_u =36M i32.store =3aM i32.store8 =45- ! == != <s <u >s >u <=s <=u >=s >=u "
-	"=6a- + - * =71- & | ^ << >>s >>u =fc0az memory.copy =04t then =03w while =04o do =03f for =7er i64 i32 \0"
+	"=6a- + - * =71- & | ^ << >>s >>u =fc0az memory.copy =fc0bJ memory.fill =04t then =03w while =04o do =03f for =7er i64 i32 \0"
 
 import func fd_read:i32 "wasi_snapshot_preview1" "fd_read" fd:i32 iov:i32 n:i32 res:i32
 import func fd_write:i32 "wasi_snapshot_preview1" "fd_write" fd:i32 iov:i32 n:i32 res:i32
 memory ram 64
 export ram "memory"
 
-# Each instruction: its byte, or 0x100 + the one after fc, then = & code in hex. A capital letter is an operand or a func, see operand
-data optab
-	"00=66baf400b001eef4 01= 02=B 03=K 04=59T 05=E 0b=N 0c=R 0d=5985c9740eR 0e=W 0f=V 10=C 11=5889c08b04c5Xff10 "
-	"1a=58 1b=595885c9750448890424 20=ffb5L 21=8f85L 22=5850488985L 23=ff3425S 24=8f0425S "
-	# loads: pop rax, mov from [eax + number], push rax. i32 i64 f32 f64
-	"28=58678b80M50 29=5867488b80M50 2a=58678b80M50 2b=5867488b80M50 2c=58670fbe80M50 2d=58670fb680M50 2e=58670fbf80M50 2f=58670fb780M50 "
-	"30=5867480fbe80M50 31=58670fb680M50 32=5867480fbf80M50 33=58670fb780M50 34=5867486380M50 35=58678b80M50 "
-	# stores: pop rcx, pop rax, mov to [eax + number]
-	"36=5958678988M 37=595867488988M 38=5958678988M 39=595867488988M 3a=5958678888M 3b=595866678988M 3c=5958678888M 3d=595866678988M 3e=5958678988M "
-	"3f=Z68P 40=Z586aff 41=68I 42=48b8J50 43=68F 44=48b8G50 "
-	# compares: pop rcx, pop rax, cmp, setcc al, movzx eax al, push rax
-	"45=5931c085c90f94c050 46=595839c80f94c00fb6c050 47=595839c80f95c00fb6c050 48=595839c80f9cc00fb6c050 49=595839c80f92c00fb6c050 "
-	"4a=595839c80f9fc00fb6c050 4b=595839c80f97c00fb6c050 4c=595839c80f9ec00fb6c050 4d=595839c80f96c00fb6c050 "
-	"4e=595839c80f9dc00fb6c050 4f=595839c80f93c00fb6c050 "
-	"50=5931c04885c90f94c050 51=59584839c80f94c00fb6c050 52=59584839c80f95c00fb6c050 53=59584839c80f9cc00fb6c050 54=59584839c80f92c00fb6c050 "
-	"55=59584839c80f9fc00fb6c050 56=59584839c80f97c00fb6c050 57=59584839c80f9ec00fb6c050 58=59584839c80f96c00fb6c050 "
-	"59=59584839c80f9dc00fb6c050 5a=59584839c80f93c00fb6c050 "
-	# clz ctz popcnt. bsr & bsf say if it was 0, then cmovz takes a number that makes it right
-	"67=59b83f0000000fbdc90f44c883f11f51 68=59b8200000000fbcc90f44c851 69=59f30fb8c951 "
-	# + - * /s /u %s %u. %s by -1 is 0, as idiv can't do the least number
-	"6a=59010c24 6b=59290c24 6c=59580fafc150 6d=595899f7f950 6e=595831d2f7f150 6f=595883f9ff750431d2eb0399f7f952 70=595831d2f7f152 "
-	"71=59210c24 72=59090c24 73=59310c24 74=59d32424 75=59d33c24 76=59d32c24 77=59d30424 78=59d30c24 "
-	"79=59b87f000000480fbdc9480f44c84883f13f51 7a=59b840000000480fbcc9480f44c851 7b=59f3480fb8c951 "
-	"7c=5948010c24 7d=5948290c24 7e=5958480fafc150 7f=5958489948f7f950 80=595831d248f7f150 81=59584883f9ff750431d2eb05489948f7f952 82=595831d248f7f152 "
-	"83=5948210c24 84=5948090c24 85=5948310c24 86=5948d32424 87=5948d33c24 88=5948d32c24 89=5948d30424 8a=5948d30c24 "
-	# i32.wrap_i64, i64.extend_i32_s & u
-	"a7= ac=4863042448890424 ad=5889c050 "
-	# f32.convert_i64_u & f64's: from 2^63 on it's halved first, keeping a 1 that falls off, & doubled after
-	"b5=584885c07807f3480f2ac0eb1489c148d1e883e1014809c8f3480f2ac0f30f58c0660f7ec050 "
-	"ba=584885c07807f2480f2ac0eb1489c148d1e883e1014809c8f2480f2ac0f20f58c066480f7ec050 "
-	# reinterprets, & extends of i32 & i64
-	"bc= bd= be= bf= c0=580fbec050 c1=580fbfc050 c2=58480fbec050 c3=58480fbfc050 c4=4863042448890424 "
-	# memory.copy, from the end if it has to. memory.fill
-	"fc=D 10a=ZZ595e5f89c981c6A81c7A39f776098d740eff8d7c0ffffdf3a4fc 10b=Z59585f89c981c7Af3aa \0"
-
-# The start of the image, in 32 bit mode. eax is its address, ebx the hvm_start_info, edi the tape
-data stub
-	"b900000000"	# mov ecx, how much there is to copy, see _start
-	"89fd89c6bf00003000f3a4"	# ebp = edi, esi = eax, copy it all to 0x300000
-	"b90000800029f931c0f3aa"	# clear the rest up to 0x800000
-	"bf00002000b900180000f3ab"	# & the page tables
-	"bf000020000f22df"	# cr3 = 0x200000
-	"c70703102000"	# the only entry of the first table
-	"b8032020008984cf0010000005001000004183f90475ee"	# 4 of the next
-	"b88300000031c98984cf0020000005000020004181f90008000075eb"	# 2048 pages of 2 MiB
-	"0f20e00d200600000f22e0"	# cr4: PAE & SSE
-	"b9800000c00f320d000100000f30"	# EFER: long mode
-	"0f20c083e0fb0d030000800f22c0"	# cr0: paging
-	"0f01159d003000eab30030000800"	# lgdt, then jump to its code segment
-	"0f00a30030000000000000000000ffff0000009aaf00"	# the GDT
-	"bc0000300089ed89db5553"	# rsp = 0x300000, push the tape & start info
-	"b800000000ffd0f4 \0"	# mov eax, where boot is, see _start. call it
-
 const OPS 0x8000	# the code of each instruction
 const CTRL 0x9000	# open blocks, 16 bytes each: loop's start or 0, list of jumps to the end, results, if's jump to else
 const TYPES 0xa000	# 8 bytes each: params, results
-const FUNCS 0x12000	# 16 bytes each: x86 code or 0, type, the name if imported
+const FUNCS 0x12000	# 16 bytes each: machine code or 0, type, the name if imported
 const FDS 0x52000	# 8 bytes each: place, end
+const LINKS 0x60000	# this func's jumps to the end of a block, 8 bytes each: where its number ends, & the one before
 const BUF 0x100000	# code is made here
 const IMGMEM 0x200000	# in an image, where our memory goes: 1 MiB after its start
 const IN 0x300000	# stdin, on Linux
 const WASM 0x6d736100	# what wasm starts with
 const GUEST 0xc00000	# from a program's address to ours
-const SAVED 0x300200	# in all memory: the addresses of our own funcs, which come first after the stub
+const SAVED -0xffe00	# from ours to the addresses of our own funcs, which come first after the stub
+
+# not instructions, but code the others need, as numbers in OPS:
+const POP 0x200	# a result, to where T & O look
+const PUSH 0x201	# & back
+const SAVE 0x202	# keep the stack's place at Q in the frame
+const BACK 0x203	# get it back
+const JUMP 0x204	# to H
+const JZ 0x205	# to H if what was popped is 0
+const TABLE 0x206	# pop a number, & jump to where item number that of the table at H says, or the item Q if it's more
+const CALL 0x207	# the func whose address is at Q
+const ENTER 0x208	# start a func
+const ZERO 0x209	# push a local
+const LEAVE 0x20a	# drop the frame & Q bytes of params
+const RET 0x20b
+const STUB 0x20c	# the start of the image. Q is the address of boot & U the size
 
 global base:i32	# where our memory is, 0 till we boot
 global p:i32	# what's read
@@ -117,6 +92,7 @@ global host:i32	# our own wasm
 global tar:i32	# the rest are addresses in all memory: the tar, the tape, its end, the program's text
 global tape:i32
 global tend:i32
+global firm:i32	# & what the firmware gave
 global txt:i32
 global txe:i32
 global outp:i32	# where the next byte written goes
@@ -124,33 +100,31 @@ global nfd:i32
 global argn:i32
 global argz:i32
 global mused:i32	# how much memory the last program had
-global tape0:i32	# where the tape starts
+global tape0:i32	# where our part of the tape starts
+global hole:i32	# where the last H ends, a number that isn't known yet
+global link:i32	# where the next one goes in LINKS
+global val:i32	# the number for Q
+global imgsize:i32	# of the image
 
 # what needs machine code
-func outb port:i32 v:i32
+# one char to the serial port
+func serial c:i32
 end
-export outb "x86 585aee"
-func inb:i32 port:i32
-	0
+# ends QEMU, well if c is 0
+func quit c:i32
 end
-export inb "x86 5aec0fb6c050"
 # calls the code at a, & remembers how to get back
 func run a:i32
 end
-export run "x86 58554889242500602000ffd05d"
 # gets back from run
 func bye
 end
-export bye "x86 488b2425006020004883ec08c3"
-# jumps to the code at a
-func go a:i32 info:i32 t:i32
+# jumps to the code at a. What it gets is as from the seed
+func go a:i32 info:i32 t:i32 tend_:i32
 end
-export go "x86 5f5b58ffe0"
 
 func out c:i32
-	base if
-		while 0x3fd inb 0x20 & ! do end
-		0x3f8 c outb
+	base if c serial
 	else
 		0 8 i32.store
 		4 1 i32.store
@@ -174,7 +148,7 @@ func die msg:i32 a:i32 n:i32
 	end
 	a n puts
 	10 out
-	base if 0xf4 1 outb end
+	base if 1 quit end
 	unreachable
 end
 # the hex digit of v
@@ -195,7 +169,6 @@ data e_none "the program wrote nothing\0"
 data e_flag "can't do this kind of data, table or import\0"
 data n_start "_start"
 data n_boot "boot"
-data n_x86 "x86 "
 
 # a LEB number, its high half in hi. s is 1 for a signed one
 func num:i32 s:i32
@@ -240,11 +213,7 @@ func same:i32 a:i32 c:i32 n:i32
 	1
 end
 func zero a:i32 n:i32
-	n a + =n
-	while a n <u do
-		a 0 i32.store
-		a 4 + =a
-	end
+	a 0 n memory.fill 0
 end
 
 # write a byte or 4 of code
@@ -261,11 +230,11 @@ func digit:i32 c:i32
 end
 
 # The blocks. ct & e are places in CTRL
-# where the frame keeps rsp for block e
-func slot e:i32
-	-8 e CTRL - 1 >>u - w4
+# where the frame has the stack's place for block e
+func slot:i32 e:i32
+	-8 e CTRL - 1 >>u -
 end
-# opens a block with r results. mov [rbp + slot], rsp
+# opens a block with r results
 func open r:i32
 	ct 16 + =ct
 	ct (CTRL 0x1000 +) >=u if e_deep 0 0 die end
@@ -273,8 +242,7 @@ func open r:i32
 	ct 0 i32.store offset=4
 	ct r i32.store offset=8
 	ct 0 i32.store offset=12
-	0x48 b 0x89 b 0xa5 b
-	ct slot
+	SAVE ct slot with
 end
 # a block's type: how many results
 func btype:i32
@@ -283,35 +251,41 @@ func btype:i32
 	c 0x40 & ! if e_type 0 0 die end
 	c 0x40 !=
 end
-# writes c if there's a result, else a nop
-func ifres c:i32 r:i32
-	c 0x90 r select b
-end
 # jumps to the start of loop e, or its end, which isn't known yet
 func jump e:i32
-	0xe9 b
+	JUMP op
 	e i32.load
-	if e i32.load o 4 + - w4
+	if hole e i32.load target
 	else
-		e i32.load offset=4
-		e o i32.store offset=4
-		w4
+		link BUF >=u if e_room 0 0 die end
+		link hole i32.store
+		link e i32.load offset=4 i32.store offset=4
+		e link i32.store offset=4
+		link 8 + =link
 	end
 end
-# br to e, always 14 bytes: pop rax, mov rsp [rbp + slot], push rax, jmp
+# br to e
 func leave e:i32
-	0x58 e i32.load offset=8 ifres
-	0x48 b 0x8b b 0xa5 b
-	e slot
-	0x50 e i32.load offset=8 ifres
+	e i32.load offset=8 if POP op end
+	BACK e slot with
+	e i32.load offset=8 if PUSH op end
 	e jump
 end
 func label:i32
 	ct 0 num 4 << -
 end
-# makes the jump with its number at a come here
+# a number after the code so far, or in it
+func number v:i32
+	o near 2 << + =o
+	o v fix
+end
+# puts where a jump goes in it: its number ends at a, & to is a place like o
+func target a:i32 to:i32
+	a near if:i32 to a - else to dl + end fix
+end
+# makes the jump with its number ending at a come here
 func patch a:i32
-	a o a - 4 - i32.store
+	a o target
 end
 func toelse
 	ct i32.load offset=12
@@ -321,20 +295,20 @@ func toelse
 	end
 end
 func fin
-	local a:i32 next:i32
+	local a:i32
 	ct i32.load offset=4 =a
 	while a do
-		a i32.load =next
-		a patch
-		next =a
+		a i32.load patch
+		a i32.load offset=4 =a
 	end
 	toelse
 	ct 16 - =ct
 end
 
-# br_table: pop rcx, the least of it & n, times 14, + where the first br is
-data tabcode "6bc90e488d05050000004801c8ffe0 "
-
+# stops if there's too much code. No instruction has more than 4 KiB, & br_table looks for itself
+func room
+	o 4096 + 0x400000 IMGMEM base select >u if e_room 0 0 die end
+end
 # writes the code in hex at t, which ends in a blank or 0
 func emit t:i32
 	local c:i32
@@ -359,32 +333,36 @@ func op i:i32
 		18 i 15 & hex i32.store8
 		e_op 16 3 die
 	end
+	room
 	t emit
 end
+# op i with v as its Q
+func with i:i32 v:i32
+	v =val
+	i op
+end
 func operand c:i32
-	local i:i32
+	local i:i32 t:i32
 	c 'L' == if # a local
 		0 num =i
-		np i - 3 << 8 -2056 i np <u select + w4
+		np i - 3 << 8 -2056 i np <u select + number
 	else c 'M' == then # a load or store's offset
 		0 num drop
-		0 num mb + w4
-	else c 'I' == then 1 num w4
+		0 num mb + number
+	else c 'I' == then 1 num number
 	else c 'C' == then
 		0 num =i
 		i 4 << i32.load offset=(FUNCS)
 		if i 4 << i32.load offset=(FUNCS) emit
 		else
-			0xff b 0x14 b 0x25 b # call [address]
-			ftab i 3 << + dl + w4
+			CALL ftab i 3 << + dl + with
 		end
-	else c 'S' == then gtab 0 num 3 << + dl + w4
+	else c 'S' == then gtab 0 num 3 << + dl + number
 	else c 'J' == then 1 num w4 hi w4
 	else c 'T' == then # if
 		btype open
-		0x85 b 0xc9 b 0x0f b 0x84 b # test ecx, jz
-		ct o i32.store offset=12
-		0 w4
+		JZ op
+		ct hole i32.store offset=12
 	else c 'B' == then btype open
 	else c 'K' == then # loop. A br to it brings no result
 		btype drop
@@ -394,22 +372,39 @@ func operand c:i32
 	else c 'N' == then fin
 	else c 'R' == then label leave
 	else c 'V' == then CTRL leave
+	else c 'O' == then # br_if
+		JZ op
+		hole =i
+		label leave
+		i patch
 	else c 'W' == then # br_table
 		0 num =i
-		0x59 b 0xb8 b i w4 # pop rcx, mov eax n, cmp ecx eax, cmova ecx eax
-		0x39 b 0xc1 b 0x0f b 0x47 b 0xc8 b
-		tabcode emit
+		TABLE i with
+		hole o dl + fix
+		o =t
+		i 1 + 3 << o + =o
+		i 0xffff >u if e_room 0 0 die end
+		room
+		t o t - zero
 		while i 0 >=s do
+			room
+			t o dl + i32.store
+			t 8 + =t
 			label leave
 			i 1 - =i
 		end
-	else c 'A' == then mb w4
+	else c 'H' == then
+		0 number
+		o =hole
+	else c 'Q' == then val number
+	else c 'U' == then imgsize number
+	else c 'A' == then mb number
 	else c 'Z' == then 0 num drop
 	else c 'D' == then 0 num 0x100 + op
-	else c 'X' == then 0 num drop 0 num drop ttab dl + w4
-	else c 'P' == then mpages w4
+	else c 'X' == then 0 num drop 0 num drop ttab dl + number
+	else c 'P' == then mpages number
 	else # F & G, a float
-		p i32.load w4
+		c 'F' == if p i32.load number else p i32.load w4 end
 		p 4 + =p
 		c 'G' == if p i32.load w4 p 4 + =p end
 	end
@@ -436,20 +431,18 @@ func code
 	local q:i32 n:i32 c:i32 r:i32
 	0 num =n
 	p n + =q
-	# most instructions take less than 16 bytes for each of theirs. A br_table has more, but not this much
-	o n 4 << + 4096 + 0x400000 IMGMEM base select >u if e_room 0 0 die end
 	ftab nc 3 << + o dl + i32.store
 	nc 4 << i32.load offset=(FUNCS 4 +) =r
 	r i32.load =np
 	r i32.load offset=4 =r
-	0x55 b 0x48 b 0x89 b 0xe5 b # push rbp, mov rbp rsp, sub rsp 2048
-	0x48 b 0x81 b 0xec b 2048 w4
+	LINKS =link
+	ENTER op
 	0 num =n
 	while n do
 		0 num =c
 		p 1 + =p
 		while c do
-			0x6a b 0 b # push 0
+			ZERO op
 			c 1 - =c
 		end
 		n 1 - =n
@@ -458,11 +451,10 @@ func code
 	r open
 	while ct CTRL >=u do byte op end
 	p q != if e_func 0 0 die end
-	0x58 r ifres # pop rax, leave, pop rcx, add rsp, push rax, jmp rcx
-	0xc9 b 0x59 b
-	0x48 b 0x81 b 0xc4 b np 3 << w4
-	0x50 r ifres
-	0xff b 0xe1 b
+	r if POP op end
+	LEAVE np 3 << with
+	r if PUSH op end
+	RET op
 	nc 1 + =nc
 end
 
@@ -557,7 +549,9 @@ func doexport
 	kind if return end
 	n 6 == if name n_start 6 same if i =startf end end
 	n 4 == if name n_boot 4 same if i =bootf end end
-	n 4 >u if name n_x86 4 same if i 4 << name 4 + i32.store offset=(FUNCS) end end
+	0 =n
+	while arch n + i32.load8_u do n 1 + =n end
+	name arch n same if i 4 << name n + i32.store offset=(FUNCS) end
 end
 func doelem
 	local a:i32 n:i32
@@ -647,7 +641,7 @@ func ours:i32 a:i32
 		byte =next
 		0 num =i
 		next ! name a n same &
-		if i 3 << (SAVED) + base - i32.load return end
+		if i 3 << SAVED + i32.load return end
 		k 1 - =k
 	end
 	e_import a 1 + n 1 - die
@@ -681,17 +675,17 @@ func _start
 		end
 	end
 	BUF =o
-	0x300000 BUF - =dl
-	0x400000 =mb
+	ramat 0x300000 BUF - + =dl
+	ramat 0x400000 + =mb
 	IMGMEM =md
-	stub emit
 	(BUF 0x200 +) =o
 	m n module
-	BUF dtop BUF - i32.store offset=1
-	ftab bootf 3 << + i32.load =r
-	BUF r i32.store offset=0xbf
+	dtop BUF - =imgsize
+	BUF =o
+	STUB ftab bootf 3 << + i32.load with
+	o (BUF 0x200 +) >u if e_room 0 0 die end
 	0 BUF i32.store
-	4 dtop BUF - i32.store
+	4 imgsize i32.store
 	1 0 1 8 fd_write drop
 end
 
@@ -760,7 +754,7 @@ func h_write:i32 fd:i32 iov:i32 n:i32 res:i32
 		iov i32.load offset=4 =len
 		fd 1 ==
 		if
-			outp len + 0x1000000 >=u if e_room 0 0 die end
+			outp base - len + GUEST >=u if e_room 0 0 die end
 			outp base - a len memory.copy
 			outp len + =outp
 		else a len puts end
@@ -787,7 +781,7 @@ func h_prestat:i32 fd:i32 res:i32
 end
 export h_prestat "fd_prestat_get"
 func h_exit code_:i32
-	code_ if 0xf4 1 outb end
+	code_ if 1 quit end
 	bye
 end
 export h_exit "proc_exit"
@@ -826,18 +820,29 @@ func h_open:i32 dir:i32 dirflags:i32 path:i32 len:i32 oflags:i32 rights:i64 inhe
 	0
 end
 export h_open "path_open"
+# where the tar is in the program's memory, for one that reads it there. Its length goes to len, 0 if there's none
+func h_tar:i32 len:i32
+	len tar tend <u if:i32 tend tar - else 0 end i32.store offset=(GUEST)
+	tar base - GUEST -
+end
+export h_tar "tar"
+# where what the firmware gave is, as h_tar does: the device tree, or x86's start info
+func h_info:i32
+	firm base - GUEST -
+end
+export h_info "info"
 
 # runs the wasm of n bytes at m
 func program m:i32 n:i32
 	local i:i32
 	BUF =o
 	base =dl
-	0x1000000 =mb
+	ramat 0x1000000 + =mb
 	mb base - =md
 	# its data goes in as it's compiled, so clear the memory it had before
 	md mused zero
 	m n module
-	0x1000000 mpages 16 << + tape0 >u mpages 0x8000 >u | if e_room 0 0 die end
+	tape0 mb <u mpages tape0 mb - 16 >>u >u | if e_room 0 0 die end
 	mpages 16 << =mused
 	for i nimp do
 		ftab i 3 << +
@@ -855,15 +860,15 @@ func skiptext:i32 t:i32
 	while t tend <u if:i32 t base - i32.load8_u else 0 end do t 1 + =t end
 	t 1 +
 end
-func boot t:i32 info:i32
+func boot t:i32 info:i32 end_:i32
 	local m:i32 r:i32 n:i32
-	0x400000 =base
+	ramat 0x400000 + =base
 	teach
 	0x3000000 =mused # what the seed may have used
 	t =tape
-	info base - i32.load offset=16 base - =m
-	m i32.load =tape0
-	tape0 m i32.load offset=8 + =tend
+	t =tape0
+	end_ =tend
+	info =firm
 	# the tar has its magic at 257
 	t =tar
 	while tar tend <u if:i32 tar base - i32.load offset=257 0x61747375 != else 0 end do
@@ -896,7 +901,8 @@ func boot t:i32 info:i32
 		r 0 i32.store
 		m i32.load WASM == br_if $l
 	end
-	m base + info tape go
+	# machine code has to be aligned on some, so it goes where programs have their memory
+	GUEST m n memory.copy
+	ramat 0x1000000 + info tape tend go
 end
 export boot
-export _start

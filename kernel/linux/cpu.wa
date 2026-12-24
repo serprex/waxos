@@ -1,0 +1,293 @@
+# What Linux does for k1 on x86-64, in place of a PC. See ../cpu.wa
+include "../x86/math.wa"
+include "../x86/regs.wa"
+include "../term.wa"
+
+# Linux's call n. An address needs GUEST added. Gives what it does, an errno as a negative number
+func sys:i32 n:i32 a:i32 b:i32 c:i32 d:i32 e:i32 f:i32
+	0
+end
+enum { S_READ S_WRITE }
+const S_POLL 7
+const S_MMAP 9
+const S_SIGACTION 13
+const S_SIGMASK 14
+const S_IOCTL 16
+const S_MADVISE 28
+const S_SETITIMER 38
+const S_GETPID 39
+const S_FORK 57
+const S_KILL 62
+const S_SIGALTSTACK 131
+const S_PRCTL 157
+const S_AFFINITY 204
+const S_CLOCK 228
+const S_EXIT 231
+const S_PPOLL 271
+const EINTR_ -4
+const EAGAIN_ -11
+
+# what the seed gave, see INFOL in x86.wa
+import func k0_info:i32 "k0" "info"
+
+# The programs' memory & all else from SHARED on has to be the same for all cores, which are processes: see cores.wa.
+# The compiler's is each one's own, & what k0 left there isn't needed
+func ram_init end_:i32
+	S_MMAP SHARED GUEST + end_ SHARED - 7 0x4031 -1 0 sys SHARED GUEST + != if 125 quit end
+	S_MADVISE (GUEST 0x1000 +) (COMPILEREND 0x1000 -) 4 0 0 0 sys drop
+end
+func ram_end:i32
+	0
+end
+
+# The clock
+
+func cpu_ticks:i64
+	i64.const 0
+end
+reserve timespec 16
+# ns that clock n has
+func clock_of:i64 n:i32
+	S_CLOCK n timespec GUEST + 0 0 0 0 sys drop
+	timespec i64.load i64.const 1000000000 i64.mul timespec i64.load offset=8 i64.add
+end
+func clock_wall:i64
+	0 clock_of
+end
+# counts cpu_ticks for 10 ms
+func clock_init
+	local t:i64 from:i64 took:i64
+	1 clock_of =from
+	cpu_ticks =t
+	while 1 clock_of from i64.sub :=took i64.const 10000000 i64.lt_u do end
+	cpu_ticks t i64.sub i64.const 1000000000 i64.mul took i64.div_u =cpu_hz
+	clock_wall =wall0
+	cpu_ticks =ticks0
+end
+
+# Signals. SIGALRM is the timer, & what a core sends another to have it look at its mail
+
+const SIGHUP_ 1
+const SIGILL_ 4
+const SIGBUS_ 7
+const SIGFPE_ 8
+const SIGSEGV_ 11
+const SIGALRM_ 14
+const SIGTERM_ 15
+const SIGCHLD_ 17
+const SIGWINCH_ 28
+reserve ticked 8
+reserve resized 8	# goes up when the window's size may have changed
+reserve count_code 32
+reserve sigact 32
+reserve sigstack 0x8000
+reserve sigwas 8
+reserve timer_ 32
+const SIGS (0x206200 GUEST -)	# as in ops/linux.wa
+const SIGSTACK 0x208000	# as the CPU has it
+global faulting:i32
+reserve sig_at 8
+
+func signal n:i32 code_:i32
+	sigact code_ phys i64.store
+	# with what it was, on that stack, a call it comes in goes on, & we have the code to return. Not when a process stops
+	sigact i64.const 0x1c000005 i64.store offset=8
+	sigact on_back phys i64.store offset=16
+	sigact i64.const -1 i64.store offset=24
+	S_SIGACTION n sigact GUEST + 0 8 0 0 sys drop
+end
+# signal n adds 1 to what's at at_
+func signal_counts n:i32 at_:i32 code_:i32
+	code_ on_count 9 memory.copy
+	code_ at_ GUEST + i32.store offset=4
+	n code_ signal
+end
+data s_fault "\nk1: CPU fault\n\0"
+data s_core "k1: a core is gone\n\0"
+# as Linux has them. Those with no name aren't shown
+data reg_names "r8 \0 r9 \0 r10 \0 r11 \0 r12 \0 r13 \0 r14 \0 r15 \0\nrdi \0 rsi \0 rbp \0 rbx \0 rdx \0 rax \0 rcx \0 rsp \0"
+	"\nrip \0\0\0 code \0 fault \0\0 cr2 \0"
+# a signal that ends k1. After a fault, which is a bug in k1 or in what it compiled, it says where
+func signalled
+	local n:i32
+	# one in here
+	faulting if 125 quit end
+	1 =faulting
+	0 =out_n
+	2 =term_fd
+	SIGS i32.load offset=16 =n
+	n SIGHUP_ == n SIGTERM_ == | if n 128 + quit end
+	n SIGCHLD_ == if s_core say
+	else
+		s_fault say
+		SIGS i32.load offset=20 (GUEST 40 -) - reg_names 23 say_regs
+	end
+	125 quit
+end
+func timer_init
+	sigact sigstack phys i64.store
+	sigact i64.const 0 i64.store offset=8
+	sigact i64.const 0x8000 i64.store offset=16
+	S_SIGALTSTACK sigact GUEST + 0 0 0 0 0 sys drop
+	SIGS i64.const SIGSTACK i64.store
+	sig_at stack_born if signalled end
+	SIGS sig_at i64.load32_u i64.store offset=8
+	SIGHUP_ on_sig signal
+	SIGILL_ on_sig signal
+	SIGBUS_ on_sig signal
+	SIGFPE_ on_sig signal
+	SIGSEGV_ on_sig signal
+	SIGTERM_ on_sig signal
+	SIGCHLD_ on_sig signal
+	SIGALRM_ ticked count_code signal_counts
+	SIGWINCH_ resized count_code 16 + signal_counts
+	timer_on
+end
+# goes off each us, or not at all
+func timer_set us:i32
+	timer_ us i64.extend_i32_u i64.store offset=8
+	timer_ us i64.extend_i32_u i64.store offset=24
+	S_SETITIMER 0 timer_ GUEST + 0 0 0 0 sys drop
+end
+func timer_on
+	10000 timer_set
+end
+# Waits for ns, or till there's a signal, mail or a key. With ns -1 it's for as long as it takes.
+# Signals are held back from when it looks for mail till it sleeps, or one that comes between would do nothing
+func wait_ ns:i64
+	local keys:i32
+	0 timer_set
+	sigact i64.const (1 SIGALRM_ 1 - << 1 SIGWINCH_ 1 - << |) i64.store
+	S_SIGMASK 0 sigact GUEST + 0 8 0 0 sys drop
+	core core_at i32.load resized i32.load | !
+	if
+		term_on in_ended ! & in_at in_n == & tty_have i32.load AHEAD <u & =keys
+		timespec ns i64.const 1000000000 i64.div_u i64.store
+		timespec ns i64.const 1000000000 i64.rem_u i64.store offset=8
+		sigwas i64.const 0 i64.store
+		S_PPOLL polled GUEST + keys ns i64.const -1 i64.eq if:i32 0 else timespec GUEST + end sigwas GUEST + 8 0 sys drop
+	end
+	S_SIGMASK 1 sigact GUEST + 0 8 0 0 sys drop
+	timer_on
+end
+# until ns are over, 1 s at most, or less
+func idle ns:i64
+	# it may have been over before this
+	ns i64.const 0 i64.lt_s ns i64.const -1000000000000 i64.gt_s & if return end
+	ns i64.const 1000000000 i64.gt_u if i64.const 1000000000 =ns end
+	ns wait_
+end
+
+func quit v:i32
+	serial_flush
+	in_tty if S_IOCTL 0 0x5403 tio GUEST + 0 0 0 sys drop end
+	loop $l
+		S_EXIT v 0 0 0 0 0 sys drop
+		br $l
+	end
+end
+
+# The console: stdin, stdout & stderr
+
+reserve out_buf 4096
+global out_n:i32
+reserve in_buf 0x4000
+global in_at:i32
+global in_n:i32
+global in_ended:i32
+global in_tty:i32	# stdin is a terminal, & tio is how it was
+reserve tio 64
+reserve tio_raw 64
+data polled "\0\0\0\0\x01\0\0\0"	# a struct pollfd: stdin, to read
+
+func serial_flush
+	local p:i32 r:i32
+	out_buf =p
+	while out_n do
+		S_WRITE term_fd p GUEST + out_n 0 0 0 sys =r
+		r EAGAIN_ ==
+		if
+			sigact term_fd i32.store
+			sigact 4 i32.store offset=4
+			S_POLL sigact GUEST + 1 -1 0 0 0 sys drop
+		else r 0 >s then
+			p r + =p
+			out_n r - =out_n
+		else r EINTR_ != then
+			# nobody can have it
+			0 =out_n
+		end
+	end
+end
+func serial_put c:i32
+	out_n 4096 == if serial_flush end
+	out_buf out_n + c i32.store8
+	out_n 1 + =out_n
+end
+# rows & columns
+func window_size
+	sigact 0 i32.store
+	S_IOCTL 0 0x5413 sigact GUEST + 0 0 0 sys drop
+end
+# With a terminal its keys come as they are, as term.wa does what Linux would. Else what comes goes to os as it is
+func serial_start
+	tty_on 0 i32.store
+	in_tty !
+	if
+		S_IOCTL 0 0x5401 tio GUEST + 0 0 0 sys if return end
+		1 =in_tty
+	end
+	tty_on 1 i32.store
+	tio_raw tio 36 memory.copy
+	tio_raw 0 i32.store
+	# all but lines, echo, signals & ^V
+	tio_raw tio_raw i32.load offset=12 -0x800c & i32.store offset=12
+	# a read gives what there is
+	tio_raw 0 i32.store8 offset=22
+	tio_raw 1 i32.store8 offset=23
+	S_IOCTL 0 0x5402 tio_raw GUEST + 0 0 0 sys drop
+	window_size
+	tty_host sigact i32.load16_u i32.store
+	tty_host sigact i32.load16_u offset=2 i32.store offset=4
+end
+func serial_have:i32
+	local n:i32
+	resized i32.load
+	if
+		resized 0 i32.store
+		in_tty if window_size sigact i32.load16_u sigact i32.load16_u offset=2 os_resized end
+	end
+	in_at in_n <u if 1 return end
+	in_ended if 0 return end
+	S_POLL polled GUEST + 1 0 0 0 0 sys 0 <=s if 0 return end
+	S_READ 0 in_buf GUEST + 0x4000 0 0 0 sys =n
+	n EINTR_ == n EAGAIN_ == | if 0 return end
+	n 0 <=s
+	if
+		1 =in_ended
+		term_n if term_done end
+		os_eof
+		0 return
+	end
+	in_tty ! if in_buf n os_typed 0 return end
+	0 =in_at
+	n =in_n
+	1
+end
+func serial_get:i32
+	in_at 1 + =in_at
+	in_buf in_at 1 - + i32.load8_u
+end
+
+# see cores.wa for what uses it
+func core_sync
+end
+func code_new
+end
+func cas:i32 at_:i32 old:i32 new:i32
+	0
+end
+func relax
+end
+
+include "ops.wa"

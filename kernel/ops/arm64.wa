@@ -1,0 +1,153 @@
+# k1's machine code for ARM64. See risc.wa
+include "../../boot/seed/arm64/ins.wa"
+
+data arch "arm64 \0"
+data s_name "arm64.wa\n\0"
+
+# as those without the x, but for 64 bits
+macro ldx d a n { 0xf8400000 @d @a @n mem_ }
+macro sdx d a n { 0xf8000000 @d @a @n mem_ }
+macro pushx r { 0xf8000c00 @r SP -8 mem_ }
+macro popx r { 0xf8400400 @r SP 8 mem_ }
+
+macro tofp f r { 0x9e670000 @f @r 0 ins }
+macro fromfp r f { 0x9e660000 @r @f 0 ins }
+macro fadd { 0x1e602800 0 0 1 ins }
+macro fsub { 0x1e603800 0 0 1 ins }
+macro fmul { 0x1e600800 0 0 1 ins }
+macro fdiv { 0x1e601800 0 0 1 ins }
+macro fsqrt { 0x1e61c000 0 0 0 ins }
+# fcmp, then cset with mi, which a NaN isn't
+macro flt d { 0x1e602000 0 0 1 ins 0x1a9f57e0 @d | word }
+macro fromint r { 0x1e620000 0 @r 0 ins }
+macro toint r { 0x1e780000 @r 0 0 ins }
+
+# system registers
+macro mrs op r { @op @r | word }
+macro msr op r { @op @r | word }
+macro isb { 0xd5033fdf word }
+macro irq_on { 0xd50342ff word isb }	# isb, so that one that waits is taken now
+macro irq_off { 0xd50342df word }
+macro barrier { 0xd5033bbf word }	# dmb: other cores see what is before it first
+macro settle_ { 0xd5033f9f word isb }	# dsb: that, & devices & page tables too
+# the instruction caches of all cores. Memory isn't cached, so nothing has to be done for the data
+macro fresh_ { 0xd5033f9f word 0xd508711f word 0xd5033f9f word isb }
+
+data s_timer_hz "timer_hz\0"
+data s_cpu_ticks "cpu_ticks\0"
+data s_timer_in "timer_in\0"
+data s_vectors "vectors\0"
+data s_quit "quit\0"
+data s_cas "cas\0"
+data s_relax "relax\0"
+data s_store_sync "store_sync\0"
+data s_psci "psci\0"
+data s_timer_off "timer_off\0"
+data s_on_start "on_start\0"
+
+const BORNAT (RAM 0x2ff000 + 3072 -)	# as in kernel/pages.wa
+
+# semihosting's exit, with the address of its reason & status in A1. Without it, it's a fault
+macro leave_ { li A0 0x18 0xd45e0000 word }
+
+include "risc.wa"
+
+func machine
+	fn timer_hz mrs 0xd53be000 T0 pushx T0 endfn	# cntfrq
+	fn cpu_ticks isb mrs 0xd53be040 T0 pushx T0 endfn	# cntvct
+	fn timer_in popx T0 uxt T0 mv T0 T0 msr 0xd51be300 T0 li T0 1 msr 0xd51be320 T0 isb endfn	# cntv_tval & cntv_ctl
+	fn timer_off 0xd51be320 Z | word isb endfn
+	# vectors at state stack: vbar, tpidr & sp. We don't use sp, as k0 has its stack in SP, but compiled code & interrupts do
+	fn vectors
+	topop T0 0x91000000 31 T0 0 ins
+	topop T0 msr 0xd518d080 T0
+	topop T0 msr 0xd518c000 T0
+	isb
+	endfn
+	# compiled code has sp go on from our stack
+	fn enter
+	popx A0 mv A0 A0 popx T1 mv T1 T1
+	0x910003e0 T0 | word	# mov T0 sp
+	pushx T0
+	0x927cec00 T0 SP 0 ins	# and, so it's a multiple of 16
+	0x91000000 31 T0 0 ins	# mov sp T0
+	irq_on
+	callr T1
+	irq_off
+	popx T0
+	0x91000000 31 T0 0 ins
+	pushx A0
+	endfn
+	# an interrupt that comes right before wfi ends it too
+	fn halt 0xd503207f word irq_on irq_off endfn
+	# ldxr & stxr, which fails if another core wrote there in between
+	fn cas
+	popx A1 popx A0 topop T0
+	barrier
+	label 1
+	0x885f7c00 T1 T0 0 ins
+	bne T1 A0 f2
+	0x88007c00 A1 T0 T2 ins
+	bne T2 Z b1
+	label 2
+	barrier
+	pushx T1
+	endfn
+	fn relax 0xd503203f word endfn	# yield
+	fn store_sync settle_ endfn
+	# hvc, with 32 bit args
+	fn psci
+	popx A3 popx A2 popx A1 popx A0
+	mv A3 A3 mv A2 A2 mv A1 A1 mv A0 A0
+	0xd4000002 word
+	pushx A0
+	endfn
+	fn quit
+	popx T1 mv T1 T1 pushx T1
+	li T0 0x20026 pushx T0
+	mv A1 SP
+	leave_
+	endfn
+
+	# adds 1 to ticked, which tpidr has the address of, & has the timer go on for as long as it says after that. Then tells the GIC
+	s_on_tick dbegin
+	0xa9bf07e0 word	# stp x0 x1 [sp -16]!
+	mrs 0xd538d080 A0
+	ldx A1 A0 0
+	0x91000400 A1 A1 0 ins	# add 1
+	sdx A1 A0 0
+	ldx A1 A0 8
+	msr 0xd51be300 A1
+	li A0 0x08010000
+	lw A1 A0 0xc
+	sw A1 A0 0x10
+	0xa8c107e0 word	# ldp x0 x1 [sp] 16
+	0xd69f03e0 word	# eret
+	enddata
+	# Where cores_start has the others start, with their page tables in A0. As at the start of boot/seed/arm64/seed.wa, then on as stack_go does
+	s_on_start dbegin
+	irq_off
+	li T0 0x44 msr 0xd518a200 T0
+	li T0 0x800020 msr 0xd5182040 T0
+	msr 0xd5182000 A0
+	0xd508871f word	# tlbi
+	fresh_
+	li T0 0x30d00801 msr 0xd5181000 T0
+	isb
+	li T0 0x300000 msr 0xd5181040 T0	# floats, as in k0
+	isb
+	li SP BORNAT
+	popx FP popx T2
+	li T0 1
+	jr T2
+	enddata
+	# ends QEMU with 255
+	s_on_fault dbegin
+	la A1 f1
+	leave_
+	label 2
+	j b2
+	label 1
+	0x20026 word 0 word 255 word 0 word
+	enddata
+end

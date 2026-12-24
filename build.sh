@@ -1,16 +1,18 @@
 #!/bin/sh
-# Builds layers: each one's root dir, with all the files it has in waxos, in target/waxos/LAYER/root
+# Builds layers: each one's root dir, with all the files it has in waxos, in out/waxos/LAYER/root
 #   ./build.sh LAYER ..
-# wa, the assembler, & wawk, which is the awk used here, are built from nothing by boot/ with waxhost.
-# run.sh makes an initrd of a root, & web/build.sh a web page.
+# On Linux that's done in waxos itself, by boot/k1.sh, with nothing built before. There wa, the assembler, & wawk, which is the awk used here, are
+# built from nothing by boot/.
+#   BUILD=node ./build.sh ..    with waxos in node, through boot/js/node.sh. That still works when a change to kernel/ or jit/ breaks k1
+# run.sh boots a root in QEMU, & js/build.sh a web page.
 #
 # A layer is a dir in layers/ with a layer.sh, which sets any of:
 #   needs='a b'    layers that go in the root first; a later layer can replace their files
 #   tools='a b'    layers it's built with. They're built first, in roots of their own, & don't go in this one
 #   wa='src dest'  .wa files to build, one a line: the source from the top dir, & where it goes in the root
-#   init='cmd'     what waxhost runs when it's given no command, kept in /etc/waxos/init
+#   init='cmd'     what waxos runs when it's given no command, kept in /etc/waxos/init
 #   build() { }    makes any other files. Runs last, from the top dir, with these set, all full paths:
-#                  $root the root being made, $out the dir it's in, $roots/LAYER/root another layer's, $host waxhost
+#                  $root the root being made, $out the dir it's in, $roots/LAYER/root another layer's, $host waxrun, which runs a tool
 # Of each layer, in the root:
 #   root/        as is, at /
 #   user/*.wa    built with wa to /bin; scripts (#!) go as they are
@@ -18,10 +20,11 @@
 set -e
 cd "$(dirname "$0")"
 [ $# -gt 0 ] || { echo "usage: build.sh LAYER .." >&2; exit 2; }
-roots=$PWD/target/waxos
-# only waxos has this dir. There, the self layer's waxhost runs the tools
-if [ -d /etc/waxos ]; then host=/bin/waxhost
-else host=$PWD/target/x86_64-unknown-linux-musl/release/waxhost; fi
+roots=$PWD/out/waxos
+# only waxos has this dir. There, the self layer's waxrun runs the tools
+if [ -d /etc/waxos ]; then host=/bin/waxrun boot=/tmp/boot
+elif [ "$BUILD" = node ]; then exec sh boot/js/node.sh sh build.sh "$@"
+else exec sh boot/k1.sh sh build.sh "$@"; fi
 
 # reads a layer's layer.sh. Use it in a subshell, so one layer's settings don't reach another
 load() {
@@ -53,9 +56,8 @@ plan() {
 }
 for layer in "$@"; do plan "$layer" ""; done
 
-[ -d /etc/waxos ] || cargo build --release -q -p waxhost --target x86_64-unknown-linux-musl
-sh boot/boot.sh "$host" target/boot
-PATH=$PWD/target/boot/path:$PATH
+sh boot/boot.sh "$host" "$boot"
+PATH=$boot/path:$PATH
 
 # Builds the .wa files in a list of "src dest" lines, 8 at a time
 assemble() { xargs -n 2 -P 8 wa <"$1"; }
@@ -69,7 +71,7 @@ put() {
 
 # the .wa files of every layer that's in a root, built once. They wait here, in a dir for each layer.
 # Relative, as xargs splits the paths on spaces
-tmp=target/waxos/wa
+tmp=out/waxos/wa
 rm -rf "$tmp"
 mkdir -p "$tmp"
 order=

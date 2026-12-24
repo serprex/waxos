@@ -1,0 +1,92 @@
+# k1's machine code for ARM64 & RISC-V. arm64.wa & riscv.wa include this, & have macros for the instructions only this uses.
+# See ops.wa. boot/seed/k0-risc.wa has more on how such funcs work: args are at SP, 8 bytes each, & T0 T1 T2 A0 to A4 & HOLE are free.
+
+const TOCPU (RAM 0x1000000 +)	# what's added to an address of ours
+const STOPS (RAM 0x206100 +)	# where stop goes: SP, FP & the place. Then the same for prog_stop
+
+include "ops.wa"
+
+macro topop r { popx @r li T2 TOCPU add @r @r T2 uxt @r }
+macro stops n {
+	li T1 (STOPS @n +)
+	ldx SP T1 0 ldx FP T1 8 ldx T2 T1 16
+	li T0 1
+	jr T2
+}
+macro marks n {
+	li T1 (STOPS @n +)
+	sdx SP T1 0 sdx FP T1 8
+	la T2 f1
+	sdx T2 T1 16
+	li T0 0
+	label 1
+	pushx T0
+}
+macro float2 { popx T1 popx T0 tofp 1 T1 tofp 0 T0 }
+macro float1 { popx T0 tofp 0 T0 }
+macro fres { fromfp T0 0 pushx T0 }
+
+name stop
+name mark
+name prog_stop
+name prog_mark
+name kstack_at
+name stack_go
+name stack_born
+name code_new
+name enter
+name halt
+name f_add
+name f_sub
+name f_mul
+name f_div
+name f_sqrt
+name f_lt
+name f_from
+name f_to
+name on_tick
+name on_fault
+
+func seed
+	1 =plain
+	RAM base
+	s_head text_ s_name text_
+	fn stop stops 0 endfn
+	fn mark marks 0 endfn
+	fn prog_stop stops 32 endfn
+	fn prog_mark marks 32 endfn
+	fn kstack_at mv T0 SP pushx T0 endfn
+
+	# leaves the place & FP on this stack, & takes them off the other. T0 isn't 0 then, for stack_born
+	fn stack_go
+	popx T1 uxt T1 topop T0
+	la T2 f1
+	pushx T2 pushx FP
+	sw SP T0 0
+	mv SP T1
+	popx FP popx T2
+	li T0 1
+	jr T2
+	label 1
+	endfn
+	fn stack_born
+	topop T0
+	la T1 f1
+	sw T1 T0 0
+	li T0 0
+	label 1
+	pushx T0
+	endfn
+
+	fn code_new fresh_ endfn
+	machine
+
+	fn f_add float2 fadd fres endfn
+	fn f_sub float2 fsub fres endfn
+	fn f_mul float2 fmul fres endfn
+	fn f_div float2 fdiv fres endfn
+	fn f_sqrt float1 fsqrt fres endfn
+	fn f_lt float2 flt T0 pushx T0 endfn
+	fn f_from popx T0 fromint T0 fres endfn
+	fn f_to float1 toint T0 pushx T0 endfn
+end

@@ -1,4 +1,4 @@
-# What ARM64 & RISC-V do the same way. arm.wa & riscv.wa have what's under it: which registers, & funcs for an instruction or a few.
+# What ARM64 & RISC-V do the same way. arm64/cpu.wa & riscv/cpu.wa have what's under it: which registers, & funcs for an instruction or a few.
 #
 # T0 to T5 are for one op, & FAR for a number too large for an instruction, inside those funcs. ZERO is a register that's always 0.
 # CTX is the context, INST the instance's record, FP the frame. MB & ML are memory's address & length, when memok.
@@ -134,6 +134,8 @@ global s_out:i32
 global s_push:i32
 global s_ret:i32
 global s_callf:i32
+global s_go:i32	# goes to the func whose record is at T5
+global s_host:i32	# leaves for the host's func whose record is at T5, with its args at T3
 global s_copy:i32
 global s_fill:i32
 
@@ -220,27 +222,36 @@ func ret_
 	T0 RETURN mov32
 	s_out 0 stub
 end
+# d = the record of func r of Core, which is 3 u32: type, instance, place
+func infuncs d:i32 r:i32
+	1 d CTX X_FUNCS ld
+	d d r 3 index
+	d d r 2 index
+end
+# T5 = the same, & T4 = whether it's the host's. That has instance 0xffffffff
+func record r:i32
+	T5 r infuncs
+	T4 T5 4 ldu
+	T4 T4 1 adds
+	T4 T4 32 shri
+end
 # calls func T0 of Core, with the args at T3 & the place after in T1. Leaves when it's the host's or not compiled
 func callf_
 	local host:i32 no:i32
 	o =s_callf
-	# a func is 3 u32: type, instance, place
-	1 T5 CTX X_FUNCS ld
-	T5 T5 T0 3 index
-	T5 T5 T0 2 index
-	T0 T5 8 ldu
-	# the host's has instance 0xffffffff
-	T4 T5 4 ldu
-	T4 T4 1 adds
-	T4 T4 32 shri
+	T0 record
 	NE T4 ZERO hop =host
 	s_push 1 stub
 	1 FP T3 mov
+	o =s_go
 	T2 T5 4 ldu
 	T2 setinst
+	T0 T5 8 ldu
 	unready =no
 	goplace
 	host land
+	o =s_host
+	T0 T5 8 ldu
 	1 T0 CTX X_A0 st
 	T3 T3 inslots
 	1 T3 CTX X_A1 st
@@ -559,21 +570,19 @@ func getfunc r:i32 i:i32
 	1 T1 INST I_FUNCS ld
 	r T1 i 2 << ldu
 end
-# the func at e in table k, if it's of type n
 func m_callind a:i32 e:i32 k:i32 n:i32
+	e k n pickind
+	a callf
+end
+# T0 = the func at e in table k, if it's of type n
+func pickind e:i32 k:i32 n:i32
 	e k T_UNDEFINED atitem
 	T0 T1 0 ldu
 	EQ T0 ZERO T_UNINIT traps
 	T0 T0 -1 adds
-	1 T1 INST I_TYPES ld
-	T1 T1 n 2 << ldu
-	# 12 bytes for each func
-	1 T2 CTX X_FUNCS ld
-	T2 T2 T0 3 index
-	T2 T2 T0 2 index
+	T2 T0 infuncs
 	T2 T2 0 ldu
-	NE T1 T2 T_SIGNATURE traps
-	a callf
+	n TRAPS (T_SIGNATURE 2 <<) + subtype
 end
 
 # Tables & globals

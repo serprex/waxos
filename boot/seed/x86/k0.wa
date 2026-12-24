@@ -1,0 +1,348 @@
+# k0's part for x86-64. See ../k0-text.wa
+#
+# It runs as a Linux program too, see seed.wa. Then cs has 3 in its low bits. There are no page tables, & the serial port is stderr
+#
+# The CPU's stack is wasm's: ecx has the last operand, eax the one before & the result.
+# A number is the 4 or 8 bytes after an instruction. k0 puts it in place of its letter. What else is in memory, where k0.w0 says nothing is:
+#   0x200000 page tables    0x206000 rsp to exit a program
+include "ins.wa"
+
+const RAM 0
+const NEAR 1
+const HOME 0x300000	# where k0 goes
+const HOMEEND 0x800000	# where its memory ends
+const PAGES 0x200000
+const EXIT 0x206000
+data arch "x86 \0"
+data s_fix "func fix a:i32 v:i32\n\ta 4 - v i32.store\nend\n\0"
+include "../k0-text.wa"
+
+enum 16 { image gdtr gdt long }
+
+# operands with a number k0 puts in, r being the other one: [b + number], [number] & [i * 8 + number]
+func based r:i32 b:i32 c:i32
+	r 3 << 0x80 | b | byte
+	c 4 hole
+end
+func alone r:i32 sib_:i32 c:i32
+	r 3 << 4 | byte sib_ byte
+	c 4 hole
+end
+macro at4 r c { @r 0x25 @c alone }
+macro at8 r i c { @r @i 3 << 0xc5 | @c alone }
+macro num d c { 0xb8 @d | byte @c 4 hole }
+macro num8 d c { w 0xb8 @d | byte @c 8 hole }
+macro addnum d c { 0x81 @d 0 rr @c 4 hole }
+macro pushnum c { 0x68 byte @c 4 hole }
+macro pushi n { 0x6a byte @n byte }
+macro jmpnum c { 0xe9 byte @c 4 hole }
+# where a label of 0x20c is once that's copied
+func home:i32 l:i32
+	l place image place - HOME +
+end
+
+macro xori d n { 6 @d @n alui }
+macro imul d s { 0x0f byte 0xaf @s @d rr }
+macro cdq { 0x99 byte }	# edx = the sign of eax
+macro idiv r { 0xf7 @r 7 rr }
+macro div r { 0xf7 @r 6 rr }
+macro shr1 r { 0xd1 @r 5 rr }
+macro bsf d s { 0x0f byte 0xbc @s @d rr }
+macro bsr d s { 0x0f byte 0xbd @s @d rr }
+macro popcnt d s { 0x0f byte 0xb8 @s @d rr }
+macro cmove d s { 0x0f byte 0x44 @s @d rr }
+macro cmova d s { 0x0f byte 0x47 @s @d rr }
+macro setcc c { 0x0f byte 0x90 @c | eax 0 rr }	# al
+macro movsbr d s { 0x0f byte 0xbe @s @d rr }
+macro movswr d s { 0x0f byte 0xbf @s @d rr }
+macro extend32 { w 0x63 byte eax esp 0 rm w st { esp 0 } eax }	# what is on the stack, in place
+macro syscall { 0x0f byte 0x05 byte }
+# floats, with a prefix: 0xf3 for f32, 0xf2 for f64. x is 0 to 7 for xmm0 to xmm7
+macro cvt p x r { @p byte w 0x0f byte 0x2a @r @x rr }	# from an i64
+macro adds p d s { @p byte 0x0f byte 0x58 @s @d rr }
+macro movd r x { 0x66 byte 0x0f byte 0x7e @r @x rr }
+macro movqx r x { 0x66 byte w 0x0f byte 0x7e @r @x rr }
+
+macro two { pop ecx pop eax }
+macro res { push eax ends }
+macro resc { push ecx ends }
+# loads & stores. op is what comes before the operand. a32 has the address wrap at 4 GiB
+macro a32 { 0x67 byte }
+macro ldn n op { inst @n pop eax a32 @op eax eax 'M' based res }
+macro stn n op { inst @n two @op ecx eax 'M' based ends }
+macro comp n c { inst @n two cmp eax ecx setcc @c movzr eax eax res }
+macro compx n c { inst @n two w cmp eax ecx setcc @c movzr eax eax res }
+# those that work on what's under the last operand in place. sh are shifts, by cl
+macro onst n op { inst @n pop ecx @op byte ecx esp 0 rm ends }
+macro onstx n op { inst @n pop ecx w @op byte ecx esp 0 rm ends }
+macro sh n k { inst @n pop ecx 0xd3 byte @k esp 0 rm ends }
+macro shx n k { inst @n pop ecx w 0xd3 byte @k esp 0 rm ends }
+# from 2^63 on it's halved first, keeping a 1 that falls off, & doubled after
+macro tofloat p {
+	pop eax
+	w test eax eax
+	js f1
+	cvt @p 0 eax
+	jmp f2
+	label 1
+	mov ecx eax
+	w shr1 eax
+	andi ecx 1
+	w or eax ecx
+	cvt @p 0 eax
+	adds @p 0 0
+	label 2
+}
+
+func seed
+	k0head
+
+	inst 0x00 movdx 0xf4 movb al 1 outal hlt ends	# unreachable
+	inst 0x01 ends	# nop
+	inst 0x02 letter 'B' ends	# block
+	inst 0x03 letter 'K' ends	# loop
+	inst 0x04 pop ecx letter 'T' ends	# if
+	inst 0x05 letter 'E' ends	# else
+	inst 0x0b letter 'N' ends	# end
+	inst 0x0c letter 'R' ends	# br
+	inst 0x0d pop ecx letter 'O' ends	# br_if
+	inst 0x0e letter 'W' ends	# br_table
+	inst 0x0f letter 'V' ends	# return
+	inst 0x10 letter 'C' ends	# call
+	inst 0x11 pop eax mov eax eax 0x8b byte at8 eax eax 'X' callm { eax 0 } ends	# call_indirect
+	inst 0x1a pop eax ends	# drop
+	inst 0x1b pop ecx pop eax test ecx ecx jne f1 w st { esp 0 } eax label 1 ends	# select
+	inst 0x20 0xff byte 6 ebp 'L' based ends	# local.get
+	inst 0x21 0x8f byte 0 ebp 'L' based ends	# local.set
+	inst 0x22 pop eax push eax w 0x89 byte eax ebp 'L' based ends	# local.tee
+	inst 0x23 0xff byte at4 6 'S' ends	# global.get
+	inst 0x24 0x8f byte at4 0 'S' ends	# global.set
+
+	ldn 0x28 { 0x8b byte }	# i32.load
+	ldn 0x29 { w 0x8b byte }	# i64.load
+	ldn 0x2a { 0x8b byte }	# f32.load
+	ldn 0x2b { w 0x8b byte }	# f64.load
+	ldn 0x2c { 0x0f byte 0xbe byte }	# i32.load8_s
+	ldn 0x2d { 0x0f byte 0xb6 byte }	# i32.load8_u
+	ldn 0x2e { 0x0f byte 0xbf byte }	# i32.load16_s
+	ldn 0x2f { 0x0f byte 0xb7 byte }	# i32.load16_u
+	ldn 0x30 { w 0x0f byte 0xbe byte }	# i64.load8_s
+	ldn 0x31 { 0x0f byte 0xb6 byte }	# i64.load8_u
+	ldn 0x32 { w 0x0f byte 0xbf byte }	# i64.load16_s
+	ldn 0x33 { 0x0f byte 0xb7 byte }	# i64.load16_u
+	ldn 0x34 { w 0x63 byte }	# i64.load32_s
+	ldn 0x35 { 0x8b byte }	# i64.load32_u
+	stn 0x36 { a32 0x89 byte }	# i32.store
+	stn 0x37 { a32 w 0x89 byte }	# i64.store
+	stn 0x38 { a32 0x89 byte }	# f32.store
+	stn 0x39 { a32 w 0x89 byte }	# f64.store
+	stn 0x3a { a32 0x88 byte }	# i32.store8
+	stn 0x3b { 0x66 byte a32 0x89 byte }	# i32.store16
+	stn 0x3c { a32 0x88 byte }	# i64.store8
+	stn 0x3d { 0x66 byte a32 0x89 byte }	# i64.store16
+	stn 0x3e { a32 0x89 byte }	# i64.store32
+	inst 0x3f letter 'Z' pushnum 'P' ends	# memory.size
+	inst 0x40 letter 'Z' pop eax pushi -1 ends	# memory.grow never can
+	inst 0x41 pushnum 'I' ends	# i32.const
+	inst 0x42 num8 eax 'J' res	# i64.const
+	inst 0x43 pushnum 'F' ends	# f32.const
+	inst 0x44 num8 eax 'G' res	# f64.const
+
+	# what setcc takes: 2 is <u, 3 >=u, 4 =, 5 !=, 6 <=u, 7 >u, 12 <s, 13 >=s, 14 <=s, 15 >s
+	inst 0x45 pop ecx xor eax eax test ecx ecx setcc 4 res	# i32.eqz
+	comp 0x46 4	# eq
+	comp 0x47 5	# ne
+	comp 0x48 12	# lt_s
+	comp 0x49 2	# lt_u
+	comp 0x4a 15	# gt_s
+	comp 0x4b 7	# gt_u
+	comp 0x4c 14	# le_s
+	comp 0x4d 6	# le_u
+	comp 0x4e 13	# ge_s
+	comp 0x4f 3	# ge_u
+	inst 0x50 pop ecx xor eax eax w test ecx ecx setcc 4 res	# i64.eqz
+	compx 0x51 4	# eq
+	compx 0x52 5	# ne
+	compx 0x53 12	# lt_s
+	compx 0x54 2	# lt_u
+	compx 0x55 15	# gt_s
+	compx 0x56 7	# gt_u
+	compx 0x57 14	# le_s
+	compx 0x58 6	# le_u
+	compx 0x59 13	# ge_s
+	compx 0x5a 3	# ge_u
+
+	# bsr & bsf say if it was 0. Then cmove takes a number that makes it right
+	inst 0x67 pop ecx movi eax 63 bsr ecx ecx cmove ecx eax xori ecx 31 resc	# i32.clz
+	inst 0x68 pop ecx movi eax 32 bsf ecx ecx cmove ecx eax resc	# ctz
+	inst 0x69 pop ecx 0xf3 byte popcnt ecx ecx resc	# popcnt
+	onst 0x6a 0x01	# add
+	onst 0x6b 0x29	# sub
+	inst 0x6c two imul eax ecx res	# mul
+	inst 0x6d two cdq idiv ecx res	# div_s
+	inst 0x6e two xor edx edx div ecx res	# div_u
+	# by -1 it's 0, as idiv can't do the least number
+	inst 0x6f two cmpi ecx -1 jne f1 xor edx edx jmp f2 label 1 cdq idiv ecx label 2 push edx ends	# rem_s
+	inst 0x70 two xor edx edx div ecx push edx ends	# rem_u
+	onst 0x71 0x21	# and
+	onst 0x72 0x09	# or
+	onst 0x73 0x31	# xor
+	sh 0x74 4	# shl
+	sh 0x75 7	# shr_s
+	sh 0x76 5	# shr_u
+	sh 0x77 0	# rotl
+	sh 0x78 1	# rotr
+	inst 0x79 pop ecx movi eax 127 w bsr ecx ecx w cmove ecx eax w xori ecx 63 resc	# i64.clz
+	inst 0x7a pop ecx movi eax 64 w bsf ecx ecx w cmove ecx eax resc	# ctz
+	inst 0x7b pop ecx 0xf3 byte w popcnt ecx ecx resc	# popcnt
+	onstx 0x7c 0x01	# add
+	onstx 0x7d 0x29	# sub
+	inst 0x7e two w imul eax ecx res	# mul
+	inst 0x7f two w cdq w idiv ecx res	# div_s
+	inst 0x80 two xor edx edx w div ecx res	# div_u
+	inst 0x81 two w cmpi ecx -1 jne f1 xor edx edx jmp f2 label 1 w cdq w idiv ecx label 2 push edx ends	# rem_s
+	inst 0x82 two xor edx edx w div ecx push edx ends	# rem_u
+	onstx 0x83 0x21	# and
+	onstx 0x84 0x09	# or
+	onstx 0x85 0x31	# xor
+	shx 0x86 4	# shl
+	shx 0x87 7	# shr_s
+	shx 0x88 5	# shr_u
+	shx 0x89 0	# rotl
+	shx 0x8a 1	# rotr
+
+	inst 0xa7 ends	# i32.wrap_i64
+	inst 0xac extend32 ends	# i64.extend_i32_s
+	inst 0xad pop eax mov eax eax res	# i64.extend_i32_u
+	inst 0xb5 tofloat 0xf3 movd eax 0 res	# f32.convert_i64_u
+	inst 0xba tofloat 0xf2 movqx eax 0 res	# f64.convert_i64_u
+	inst 0xbc ends	# i32.reinterpret_f32
+	inst 0xbd ends	# i64.reinterpret_f64
+	inst 0xbe ends	# f32.reinterpret_i32
+	inst 0xbf ends	# f64.reinterpret_i64
+	inst 0xc0 pop eax movsbr eax eax res	# i32.extend8_s
+	inst 0xc1 pop eax movswr eax eax res	# i32.extend16_s
+	inst 0xc2 pop eax w movsbr eax eax res	# i64.extend8_s
+	inst 0xc3 pop eax w movswr eax eax res	# i64.extend16_s
+	inst 0xc4 extend32 ends	# i64.extend32_s
+	inst 0xfc letter 'D' ends	# what has a second byte
+
+	inst 0x10a letter 'Z' letter 'Z'	# memory.copy
+	pop ecx pop esi pop edi
+	mov ecx ecx
+	addnum esi 'A' addnum edi 'A'
+	cmp edi esi
+	jbe f1
+	lea esi { (ecx IX * IX + esi +) -1 }	# from the end, as they may overlap
+	lea edi { (ecx IX * IX + edi +) -1 }
+	std
+	label 1
+	rep movsb
+	cld
+	ends
+	inst 0x10b letter 'Z' pop ecx pop eax pop edi mov ecx ecx addnum edi 'A' rep stosb ends	# memory.fill
+
+# what k0.w0 has names for
+	inst 0x200 pop eax ends	# POP
+	inst 0x201 push eax ends	# PUSH
+	inst 0x202 w 0x89 byte esp ebp 'Q' based ends	# SAVE
+	inst 0x203 w 0x8b byte esp ebp 'Q' based ends	# BACK
+	inst 0x204 jmpnum 'H' ends	# JUMP
+	inst 0x205 test ecx ecx 0x0f byte 0x84 byte 'H' 4 hole ends	# JZ
+	inst 0x206 pop ecx num eax 'Q' cmp ecx eax cmova ecx eax 0xff byte at8 4 ecx 'H' ends	# TABLE. The least of ecx & Q, then jmp [ecx * 8 + H]
+	inst 0x207 0xff byte at4 2 'Q' ends	# CALL
+	inst 0x208 push ebp w mov ebp esp w subi esp 2048 ends	# ENTER
+	inst 0x209 pushi 0 ends	# ZERO
+	inst 0x20a leave_ pop ecx w addnum esp 'Q' ends	# LEAVE
+	inst 0x20b jmpr ecx ends	# RET
+
+# STUB, in 32 bit mode. eax is its address, ebx the hvm_start_info, edi the tape
+	inst 0x20c
+	label image
+	num ecx 'U'	# how much there is to copy
+	mov ebp edi
+	mov esi eax
+	movi edi HOME
+	rep movsb
+	movi ecx HOMEEND	# clear the rest
+	sub ecx edi
+	xor eax eax
+	rep stosb
+	movi edi PAGES	# & the page tables
+	movi ecx (0x6000 4 /u)
+	rep stosl
+	fromcs eax
+	testal 3	# on Linux: jump to its 64 bit code segment, right to what comes after the GDT
+	je f1
+	0xea byte long home word 0x33 half
+	label 1
+	movi edi PAGES
+	tocr 3 edi
+	sti { edi 0 } (PAGES 0x1003 +)	# the only entry of the first table
+	movi eax (PAGES 0x2003 +)	# 4 of the next
+	label 1
+	st { (ecx IX * BY8 + edi +) 0x1000 } eax
+	addi eax 0x1000
+	inc ecx
+	cmpi ecx 4
+	jne b1
+	movi eax 0x83	# 2048 pages of 2 MiB
+	xor ecx ecx
+	label 1
+	st { (ecx IX * BY8 + edi +) 0x2000 } eax
+	addi eax 0x200000
+	inc ecx
+	cmpi ecx 2048
+	jne b1
+	fromcr 4 eax ori eax 0x620 tocr 4 eax	# PAE & SSE
+	movi ecx 0xc0000080 rdmsr ori eax 0x100 wrmsr	# EFER: long mode
+	fromcr 0 eax andi eax -5 ori eax 0x80000003 tocr 0 eax	# paging
+	0x0f byte 0x01 byte 2 ABS gdtr home rm	# lgdt
+	0xea byte long home word 8 half	# jump to the code segment
+	label gdtr
+	15 half gdt home word
+	label gdt
+	0 word 0 word 0xffff word 0x00af9a00 word
+	label long
+	movi esp HOME
+	mov ebp ebp
+	mov ebx ebx
+	push ebp push ebx
+	ld eax { ebx 16 }	# where the tape ends: the first module of the start info has its address & size
+	ld ecx { eax 0 }
+	addm ecx { eax 8 }
+	push ecx
+	num eax 'Q'	# where boot is
+	callr eax
+	hlt
+	s_end text_
+
+# waits till the serial port has room. On Linux it's write(2, rsp, 1)
+	fn s_serial
+	pop eax mov ecx eax
+	fromcs eax testal 3 jne f2
+	movdx 0x3fd
+	label 1
+	inal testal 0x20 je b1
+	mov eax ecx
+	movdx 0x3f8 outal
+	jmp f3
+	label 2
+	push ecx
+	movi eax 1 movi edi 2 w mov esi esp movi edx 1 syscall
+	pop ecx
+	label 3
+	endfn
+# on Linux it's exit_group
+	fn s_quit
+	pop edi
+	fromcs eax testal 3 je f1
+	movi eax 231 syscall
+	label 1
+	mov eax edi movdx 0xf4 outal
+	endfn
+	fn s_run pop eax push ebp w st { AT EXIT } esp callr eax pop ebp endfn
+	fn s_bye w ld esp { AT EXIT } w subi esp 8 ret endfn
+	fn s_go pop ecx pop edi pop ebx pop eax jmpr eax endfn
+	s_last text_
+end

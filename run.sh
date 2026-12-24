@@ -2,54 +2,127 @@
 # Builds waxos & boots it in QEMU, with the serial console on this terminal.
 #   ./run.sh                       the posix layer, & its sh
 #   ./run.sh -l LAYER              pick a layer. build.sh builds them, & says what's in one
-#   ./run.sh -- wawk 'BEGIN { print 1 }'   run one command & power off, exiting with its status
-#   ./run.sh -n                    only build: the root is in target/waxos/LAYER/root
-#   ./run.sh -w                    only build the web page, with web/build.sh
+#   ./run.sh -- wawk 'BEGIN { print 1 }'   run one command & power off, exiting with its status, or 127 if that's more
+#   CPU=linux ./run.sh -r DIR      with this computer's own DIR in it, at its own path, where commands start. What they change there
+#                                  changes for real. -r DIR:AT has it at AT instead, as long as there's nothing there yet, & commands start
+#                                  where they do without it. There can be more than one -r, & the last DIR is where they start
+#   ./run.sh -p -- awk -f x.awk    say why programs' code stopped & how often, at the end. With CPU=linux also what took the time,
+#                                  see kernel/linux/prof.sh
+#   ./run.sh -n                    only build: the root is in out/waxos/LAYER/root, & what QEMU boots next to it
+#   ./run.sh -q ..                 quick: builds nothing, & uses what the last ./run.sh -n for that layer & CPU left
+#   ./run.sh -w                    only build the web page, with js/build.sh
 #   ./run.sh -w -l posix -l lua    a web page with a menu of layers. The first is the default, & names the dir
-#   STRACE=1 ./run.sh ..           log each syscall waxhost makes
-#   CPUS=1 ./run.sh ..             how many cores, all of this computer's if not set
 # ^C goes to waxos. ^A x stops QEMU
+#   CPU=arm64 ./run.sh ..         or riscv, emulated by QEMU. x86 if not set
+#   CPU=linux ./run.sh ..         without QEMU: the x86 seed runs as a program, with all else the same. ^C goes to waxos there too
+#   CPU=wasm ./run.sh ..          in node, where k1 is wasm & so is what it compiles programs to. -r works there too
+#   CPUS=1 ./run.sh ..             how many cores, all of this computer's if not set. arm64 has 8 at most, & riscv & wasm 1 so far
 #   QEMUFLAGS=.. ./run.sh ..       more flags for QEMU, as -monitor or -s
 set -e
+from=$PWD
 cd "$(dirname "$0")"
+. boot/tape.sh
+cpu=${CPU:-x86}
+seedcpu=$cpu
+case $cpu in
+x86) seed=seed tape=tape ;;
+arm64 | riscv) seed=seed-$cpu tape=tape-$cpu ;;
+linux) seed=seed tape=tape-linux seedcpu=x86 ;;
+wasm) tape=tape-wasm seedcpu=js ;;
+*) echo "run.sh: CPU is x86, linux, arm64, riscv or wasm" >&2; exit 2 ;;
+esac
 layers=
 build_only=
+quick=
 web=
-while getopts l:nw o; do
+profile=
+reals=
+start=
+while getopts l:npqr:w o; do
 	case $o in
+	r)
+		case $cpu in linux | wasm) ;; *) echo "run.sh: -r is only for CPU=linux & wasm" >&2; exit 2 ;; esac
+		case $OPTARG in *:/*) at=${OPTARG##*:} dir=${OPTARG%:*} ;; *) at= dir=$OPTARG ;; esac
+		dir=$(cd "$from" && cd -- "$dir" && pwd -P)
+		[ -n "$at" ] || at=$dir start=$dir
+		reals="${reals}real $(word "$dir") $(word "$at")
+" ;;
 	l) case " $layers " in *" $OPTARG "*) ;; *) layers="$layers $OPTARG" ;; esac ;;
 	n) build_only=1 ;;
+	p) profile=1 ;;
+	q) quick=1 ;;
 	w) web=1 ;;
 	*) exit 2 ;;
 	esac
 done
 shift $((OPTIND - 1))
 layers=${layers:-posix}
-[ -z "$web" ] || exec sh web/build.sh $layers
+[ -z "$web" ] || exec sh js/build.sh $layers
 layer=${layers# }
 case $layer in *" "*) echo "run.sh: only -w takes more than one layer" >&2; exit 2 ;; esac
 
-cargo build --release -q -p waxkernel --target x86_64-unknown-none
-./build.sh "$layer"
-# the initrd is the root & /waxhost
-out=$PWD/target/waxos/$layer
-./host/flat.sh "$out/waxhost"
-tar --format=ustar -cf "$out/initrd.tar" -C "$out/root" . -C "$out" ./waxhost
+out=$PWD/out/waxos/$layer
+if [ -z "$quick" ]; then
+	./build.sh "$layer"
+	if [ $cpu != wasm ]; then
+		# by a new name first, as one that runs can't be written to
+		seed_of $seedcpu >"$out/$seed.new"
+		chmod +x "$out/$seed.new"
+		mv "$out/$seed.new" "$out/$seed"
+	fi
+	# the files: the kernel's source, which the seed builds it from, & the root
+	rm -rf "$out/k1"
+	kernel_in "$out/k1"
+	tar --format=ustar -cf "$out/files.tar" -C "$out/k1" src -C "$out/root" .
+	rm -r "$out/k1"
+fi
+# tape [ARG ..]: what the seed reads. ARG .. is the command
+tape() {
+	texts_of $cpu $seedcpu
+	printf %s "$reals"
+	[ -z "$profile" ] || echo profile
+	[ -z "$start" ] || echo "cd $(word "$start")"
+	if [ $# -gt 0 ]; then
+		echo terminal
+		quoted "$@"
+	fi
+	printf '\0'
+	cat "$out/files.tar"
+}
+r=$reals s=$start p=$profile reals= start= profile=
+[ -n "$quick" ] || tape >"$out/$tape"
 [ -z "$build_only" ] || exit 0
 
-append="${STRACE:+strace}"
-if [ $# -gt 0 ]; then
-	# the kernel splits what follows -- on spaces, with '..' quoting
-	append="$append --"
-	for a in "$@"; do append="$append '$a'"; done
+tape=$out/$tape
+if [ $# -gt 0 ] || [ -n "$r$p" ]; then
+	reals=$r start=$s profile=$p
+	# others can run at the same time
+	tape=$(mktemp)
+	trap 'rm -f "$tape"' EXIT
+	tape "$@" >"$tape"
 fi
-accel="-accel kvm -cpu host"
-[ -w /dev/kvm ] || accel="-cpu max"
-set +e
-qemu-system-x86_64 $accel $QEMUFLAGS -smp "${CPUS:-$(nproc)}" -m 2G -no-reboot -display none -serial mon:stdio \
-	-device isa-debug-exit,iobase=0xf4,iosize=1 \
-	-kernel target/x86_64-unknown-none/release/waxkernel -initrd "$out/initrd.tar" -append "$append"
-st=$?
-# isa-debug-exit makes QEMU exit with (status << 1) | 1
-[ $((st & 1)) = 1 ] && st=$((st >> 1))
+st=0
+if [ $cpu = wasm ]; then
+	boot/seed/js/node.js "$tape" || st=$?
+	exit $st
+fi
+if [ $cpu = linux ]; then
+	if [ -n "$p" ]; then sh boot/boot.sh boot/js/host.js out/boot; sh kernel/linux/prof.sh boot/js/host.js out/boot "$out/$seed" "$tape" || st=$?
+	else "$out/$seed" "$tape" || st=$?; fi
+	exit $st
+fi
+set -- $QEMUFLAGS -m 2G -no-reboot -display none -serial mon:stdio -kernel "$out/$seed" -initrd "$tape"
+case $cpu in
+x86)
+	accel="-accel kvm -cpu host"
+	[ -w /dev/kvm ] || accel="-cpu max"
+	qemu-system-x86_64 $accel -smp "${CPUS:-$(nproc)}" -device isa-debug-exit,iobase=0xf4,iosize=1 "$@" || st=$?
+	# isa-debug-exit makes QEMU exit with (status << 1) | 1
+	[ $((st & 1)) = 1 ] && st=$((st >> 1)) ;;
+arm64)
+	n=${CPUS:-$(nproc)}
+	[ "$n" -le 8 ] || n=8
+	qemu-system-aarch64 -M virt -cpu cortex-a72 -smp "$n" -semihosting "$@" || st=$? ;;
+riscv) qemu-system-riscv64 -M virt -bios none "$@" || st=$? ;;
+esac
 exit $st

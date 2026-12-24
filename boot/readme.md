@@ -1,6 +1,7 @@
 # From nothing to wawk
 
 Build chain starts with 201 byte wasm file. `boot.sh` runs them, & `build.sh` runs that.
+On Linux `k1.sh` starts waxos to do that in, with nothing built before: `sh boot/k1.sh CMD ..` runs any command so, in the top dir. `start.sh` is its part inside waxos.
 
 - `hex.wasm` turns hex into bytes, & can be built from `hex.hex` by itself
 - `h1.hex` adds enough capabilities to evolve hex into assembler with macros etc
@@ -13,20 +14,35 @@ Build chain starts with 201 byte wasm file. `boot.sh` runs them, & `build.sh` ru
 ```
 wa a.wa a.wasm              # a.wa & all it includes make one module
 wa a.wa >a.wasm             # the same
-sh boot/check.sh WAXHOST target/boot      # test all this, with wasm-tools
-sh boot/test/run.sh WAXHOST wa            # only wa's tests, with WAXBIN=target/boot/bin
+sh boot/check.sh      # test all this, with wasm-tools
+sh boot/test/run.sh $PWD/boot/js/host.js wa            # only wa's tests, with WAXBIN=out/boot/bin
 ```
 
 On an error it writes `file:line: what's wrong`, exits with 1, & leaves `a.wasm` as it was. For what comes from a macro, it's the line the macro is used on.
 
-`test/` has a small file for each part of the language, with the bytes it should give in a `.hex`, & `bad.txt` has what each error looks like.
-`test/ops.wa` has every op. When a change to the bytes is meant, `run.sh -w WAXHOST wa` writes the `.hex` files again. Check their diff.
+`js/` runs wasm in node: `host.js` one program, & `node.sh` a command in waxos, as `k1.sh` does on Linux.
 
-`seed/` boots this chain with no host at all: 2 KB of x86 that runs hex, h1 & w0 in QEMU, then `k0.w0`, a compiler to x86-64 that runs wa.
+`test/` has a small file for each part of the language, with the bytes it should give in a `.hex`, & `bad.txt` has what each error looks like.
+`test/ops.wa` has every op. When a change to the bytes is meant, `run.sh -w $PWD/boot/js/host.js wa` writes the `.hex` files again. Check their diff.
+
+`seed/` boots this chain with no host at all. A seed is a few KB of machine code that runs hex, h1 & w0 in QEMU. There's one for x86, ARM64 & RISC-V.
+It goes on with `k0`, a compiler to that CPU's machine code that runs wa.
+The x86 one is a Linux program too, `seed TAPE`, for a kernel that can still run 32 bit programs.
+
+- `asm.wa` makes wa an assembler for machine code: labels, & a program that writes hex
+- `x86/`, `arm64/` & `riscv/` have for that CPU: `ins.wa`, its instructions, `seed.wa` & `k0.wa`
+- `seed.hex` there is made from `seed.wa` by `hex.sh`, & is all that's needed to build a seed. ARM64 & RISC-V share `risc.wa`
+- `k0.w0` is what k0 does on all of them. The CPU's own `k0.w0` goes after it, in the same text, with the code for each instruction
+- `k0.sh` makes those from each `k0.wa`. All share `k0-text.wa`, & ARM64 & RISC-V `k0-risc.wa`. Only x86's is in git: on Linux waxos starts with it, & then makes it again.
+  If a change to `k0.wa` breaks it so that waxos can't start, `git checkout boot/seed/x86/k0.w0` has the old one back. The same goes for `kernel/linux/ops.wa`
+
+`js/` is the seed where there's a JS engine, which runs wasm by itself. So there's no k0 on its tape, & it's in JS, not in hex. `seed.js` does what a seed & k0 do, &
+`node.js` runs it in node: `boot/seed/js/node.js TAPE`. Its part of the kernel is `kernel/wasm/`, & what that asks of it is imported from `k0`:
+modules made of code, other stacks, sleep, the clock & the console.
 
 ```
-sh boot/seed/test.sh WAXHOST target/boot  # boots it, & compares what it makes with what Linux does
-sh boot/seed/hex.sh                       # after a change to seed.s, writes seed.hex again
+sh boot/seed/test.sh  # boots all, & compares what they make with what Linux does. Add x86, arm64 or riscv for only that
+sh boot/seed/hex.sh $PWD/boot/js/host.js out/boot   # after a change to a seed.wa or what it includes, writes each seed.hex again
 ```
 
 ## The assembly language

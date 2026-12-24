@@ -36,29 +36,43 @@ func openstrm:?strm s:&bytes k:i32
 	r
 end
 
-# writes out what's in s's buffer
-func sflush s:&strm
-	local c:?strm
+# writes out what's in s's buffer. When s is a command that has ended, the text stays there & this gives 1, else 0.
+# It's not an error yet, as close still has to give the command's status. Printing more than the buffer holds is
+func sflush:i32 s:&strm
+	local c:?strm e:i32
 	cur =c
 	s useout
-	flush
+	s.kind F_POUT == if
+		out heap outlen tomem
+		outfd heap outlen trywrite =e
+		e if
+			e EPIPE != if writefail end
+		else
+			0 =outlen
+		end
+	else
+		flush
+	end
 	c ref.as_non_null useout
+	e 0 !=
 end
 
 # all output, so a command run now sees it & its output comes after ours
 func flushall
 	local i:i32 r:&strm
-	sout ref.as_non_null sflush
+	sout ref.as_non_null sflush drop
 	for i nstrs do
 		strs i array.get strms ref.as_non_null =r
-		r.kind isout if r sflush end
+		r.kind isout if r sflush drop end
 	end
 end
 
 # closes s, giving the status of a command or 0
 func closestrm:i32 s:&strm
-	s.kind isout if s sflush end
+	s.kind isout if s sflush drop end
 	s.kind F_POUT == if flushall end
+	# flushall mustn't write what's left once this is closed
+	s 0 struct.set strm len
 	s hangup
 end
 
@@ -81,7 +95,7 @@ end
 # at the end: stdout first, then the rest in the order they were opened
 func closeall
 	local i:i32
-	sout ref.as_non_null sflush
+	sout ref.as_non_null sflush drop
 	for i nstrs do
 		strs i array.get strms ref.as_non_null closestrm drop
 	end
@@ -183,7 +197,7 @@ func bclose:f64 v:?eq
 	st f64.convert_i32_s
 end
 
-# fflush() flushes all output, fflush(name) that stream. -1 when it isn't open for output
+# fflush() flushes all output, fflush(name) that stream. -1 when it isn't open for output, or its command has ended
 func bfflush:f64 v:?eq has:i32
 	local s:&bytes i:i32
 	has ! if
@@ -193,11 +207,11 @@ func bfflush:f64 v:?eq has:i32
 	v tostr =s
 	s 1 findstrm =i
 	i 0 >=s if
-		strs i array.get strms ref.as_non_null sflush
+		strs i array.get strms ref.as_non_null sflush if -1.0 return end
 		0.0 return
 	end
 	s s_stdout sameb s s_dash sameb | if
-		sout ref.as_non_null sflush
+		sout ref.as_non_null sflush drop
 		0.0 return
 	end
 	s s_stderr sameb if 0.0 return end

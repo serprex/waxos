@@ -1,0 +1,236 @@
+// The seed where the engine is one for JS. It does what the seed & k0 do on a CPU, but the engine runs wasm by itself, so there's no k0 on the tape:
+// each program reads the next text & writes the next program. The last is k1, see kernel/wasm/, which this has make modules, switch stacks & sleep.
+// It has nothing that's only in node or a page. host is what differs:
+//   write(fd, bytes)     for 1 & 2
+//   read(n)              what was typed, n bytes at most, null if there won't be more
+//   wait(ms)             a promise, for then or when there's something to read
+//   tty()                has a terminal give keys as they come. False if there's none
+//   size()               its [rows, columns]
+//   quit(status)         k1 ended
+//   memory               how many MiB k1 has, if it isn't to have all of its own
+//   real(u8, op, ..)     the computer's own files, see js/real.js. If it has them
+
+const GUESTFD = 3;
+const [EBADF, ENOENT, ENOSYS, EROFS] = [8, 44, 52, 69];
+const latin = (b) => Array.from(b, (c) => String.fromCharCode(c)).join("");
+
+class Exit extends Error {}
+
+// The first text is hex, with 0-9 & :;<=>? for digits. All else is ignored
+function unhex(text) {
+  const d = text.filter((c) => c >= 48 && c < 64);
+  return Uint8Array.from(
+    { length: d.length >> 1 },
+    (_, i) => ((d[2 * i] - 48) << 4) | (d[2 * i + 1] - 48),
+  );
+}
+
+// The files of a tar, by name
+function files(tar) {
+  const all = new Map();
+  for (let h = 0; h + 512 <= tar.length && tar[h]; ) {
+    const field = (at, n) =>
+      latin(tar.subarray(h + at, h + at + n)).replace(/\0.*/s, "");
+    const size = parseInt(field(124, 12), 8) || 0;
+    const dir = field(345, 155);
+    all.set(
+      ((dir && dir + "/") + field(0, 100)).replace(/^\.\//, ""),
+      tar.subarray(h + 512, h + 512 + size),
+    );
+    h += 512 + Math.ceil(size / 512) * 512;
+  }
+  return all;
+}
+
+export async function seed(tape, host) {
+  // the tar has its magic at 257, & starts right after a text
+  let tarat = 0;
+  while (
+    tarat < tape.length &&
+    latin(tape.subarray(tarat + 257, tarat + 262)) !== "ustar"
+  ) {
+    const end = tape.indexOf(0, tarat);
+    tarat = end < 0 ? tape.length : end + 1;
+  }
+  const tar = tape.subarray(tarat);
+  const texts = tape.subarray(0, tarat);
+  let at = 0;
+  const next = () => {
+    const end = texts.indexOf(0, at);
+    const t = texts.subarray(at, end < 0 ? texts.length : end);
+    at = end < 0 ? texts.length : end + 1;
+    return t;
+  };
+  let wasm = unhex(next());
+  while (at < texts.length) wasm = await program(wasm, next(), tar, host);
+}
+
+// Runs one with its text. Gives what it wrote
+async function program(wasm, text, tar, host) {
+  let x;
+  const u8 = () => new Uint8Array(x.memory.buffer);
+  const view = () => new DataView(x.memory.buffer);
+  const put = (p, v) => view().setUint32(p, v, true);
+  const args = [
+    "k0",
+    ...latin(text)
+      .split(/[\0- ]+/)
+      .filter(Boolean),
+  ].map((a) => Uint8Array.from(a + "\0", (c) => c.charCodeAt(0)));
+  const out = [];
+  const open = [{ data: text, at: 0 }];
+  let all;
+  const wasi_snapshot_preview1 = {
+    args_sizes_get(n, size) {
+      put(n, args.length);
+      put(
+        size,
+        args.reduce((s, a) => s + a.length, 0),
+      );
+      return 0;
+    },
+    args_get(list, to) {
+      for (const a of args) {
+        put(list, to);
+        u8().set(a, to);
+        list += 4;
+        to += a.length;
+      }
+      return 0;
+    },
+    fd_read(fd, iov, n, res) {
+      const f = open[fd];
+      if (!f) return EBADF;
+      const v = view();
+      let sum = 0;
+      for (; n > 0; n--, iov += 8) {
+        const b = f.data.subarray(f.at, f.at + v.getUint32(iov + 4, true));
+        u8().set(b, v.getUint32(iov, true));
+        f.at += b.length;
+        sum += b.length;
+      }
+      put(res, sum);
+      return 0;
+    },
+    fd_write(fd, iov, n, res) {
+      if (fd !== 1 && fd !== 2) return EBADF;
+      const v = view();
+      let sum = 0;
+      for (; n > 0; n--, iov += 8) {
+        const b = u8().slice(
+          v.getUint32(iov, true),
+          v.getUint32(iov, true) + v.getUint32(iov + 4, true),
+        );
+        if (fd === 1) out.push(b);
+        else host.write(2, b);
+        sum += b.length;
+      }
+      put(res, sum);
+      return 0;
+    },
+    fd_close: (fd) => (delete open[fd], 0),
+    fd_prestat_get(fd, res) {
+      if (fd !== GUESTFD) return EBADF;
+      put(res, 0);
+      put(res + 4, 1);
+      return 0;
+    },
+    // only to read
+    path_open(_dir, _flags, p, n, oflags, _rights, _inherit, _fdflags, res) {
+      if (oflags) return EROFS;
+      all ??= files(tar);
+      const data = all.get(latin(u8().subarray(p, p + n)));
+      if (!data) return ENOENT;
+      let fd = GUESTFD + 1;
+      while (open[fd]) fd++;
+      open[fd] = { data, at: 0 };
+      put(res, fd);
+      return 0;
+    },
+    proc_exit(status) {
+      throw Object.assign(new Exit(`it ended with ${status}`), { status });
+    },
+  };
+
+  // k1's stacks: who waits for each, by its number. The first time it goes to one that's not 0, that's a new thread
+  const waits = new Map([[0, null]]);
+  const wake = (to) => {
+    const go = waits.get(to);
+    waits.delete(to);
+    go();
+  };
+  let start;
+  // ends program, for what goes wrong in a thread
+  let fail;
+  const failed = new Promise((_, no) => (fail = no));
+  const k0 = {
+    // at the end of memory. k1 uses all that's before it
+    tar(len) {
+      const end = Math.min(
+        x.memory.buffer.byteLength,
+        (host.memory ?? Infinity) * 1048576,
+      );
+      const p = (end - tar.length) & -4096;
+      u8().set(tar, p);
+      put(len, tar.length);
+      return p;
+    },
+    code(p, n) {
+      try {
+        new WebAssembly.Instance(
+          new WebAssembly.Module(new Uint8Array(x.memory.buffer, p, n)),
+          { e: { m: x.memory, t: x.code } },
+        );
+        return 1;
+      } catch (e) {
+        host.write(2, new TextEncoder().encode(`seed: ${e.message}\n`));
+        return 0;
+      }
+    },
+    stack_go: new WebAssembly.Suspending(
+      (from, to) =>
+        new Promise((go) => {
+          waits.set(from, go);
+          if (waits.has(to)) wake(to);
+          else start(to).then(() => wake(0), fail);
+        }),
+    ),
+    clock: () => performance.now(),
+    wall: () => performance.timeOrigin + performance.now(),
+    wait: new WebAssembly.Suspending((ms) => host.wait(ms)),
+    write: (fd, p, n) => host.write(fd, u8().slice(p, p + n)),
+    read(p, n) {
+      const b = host.read(n);
+      if (!b) return -1;
+      u8().set(b, p);
+      return b.length;
+    },
+    tty: () => (host.tty() ? 1 : 0),
+    size() {
+      const [rows, columns] = host.size();
+      return (rows << 16) | columns;
+    },
+    real: (...a) => host.real?.(u8(), ...a) ?? -ENOSYS,
+    quit(status) {
+      host.quit(status);
+      throw new Exit("it quit");
+    },
+  };
+  x = new WebAssembly.Instance(new WebAssembly.Module(wasm), {
+    wasi_snapshot_preview1,
+    k0,
+  }).exports;
+  if (x.thread_start) start = WebAssembly.promising(x.thread_start);
+  try {
+    await Promise.race([WebAssembly.promising(x._start)(), failed]);
+  } catch (e) {
+    if (!(e instanceof Exit) || e.status) throw e;
+  }
+  const all_ = new Uint8Array(out.reduce((s, b) => s + b.length, 0));
+  let n = 0;
+  for (const b of out) {
+    all_.set(b, n);
+    n += b.length;
+  }
+  return all_;
+}

@@ -1,0 +1,356 @@
+# Tests cache.wa, see test.sh. Stops at the first check that fails, after saying which. Then writes machine code that ends QEMU with 0
+import func fd_write:i32 "wasi_snapshot_preview1" "fd_write" fd:i32 iov:i32 n:i32 res:i32
+dataspan 0x1000 0x40000
+memory ram 4
+export ram "memory"
+export _start
+include "cache.wa"
+reserve cache_mods (NMODS MSZ *)
+reserve cache_hash 1024
+reserve cache_words 16
+data quit "\x66\xba\xf4\x00\x31\xc0\xee\xf4"	# mov dx 0xf4, xor eax eax, out dx al, hlt
+data t_ok "ok\n"
+reserve line 16
+# The code area here is 64 units of 16 bytes, from 1 on. For each: the module whose code is there, & whether there ever was code
+const UNITS 64
+reserve owner 512
+reserve ever 512
+const NFILES 24
+reserve slots 128
+reserve vers 128	# which code a file should have
+const NTEXTS 48
+reserve texts 4096	# 64 bytes each
+# Who uses what: a module & its version
+const NUSES 40
+reserve uses 512
+global gones:i32
+global syncs:i32
+global seed:i32
+global ver:i32
+
+func write fd:i32 a:i32 n:i32
+	0 a i32.store
+	4 n i32.store
+	fd 0 1 8 fd_write drop
+end
+func check n:i32 good:i32
+	local i:i32
+	good if return end
+	8 =i
+	while i do
+		i 1 - =i
+		i line + n 10 %u '0' + i32.store8
+		n 10 /u =n
+	end
+	line 10 i32.store8 offset=8
+	2 line 9 write
+	unreachable
+end
+func cache_gone m:i32
+	gones 1 + =gones
+	900 m i32.load offset=(M_USERS) ! check
+	901 m i32.load offset=(M_LEN) ! check
+end
+func cache_sync syncs 1 + =syncs end
+func rnd:i32 n:i32
+	seed 1103515245 * 12345 + =seed
+	seed 16 >>u n %u
+end
+
+# puts code in m, n units of it. Checks that all cores were told if there was some before
+func fill m:i32 n:i32
+	local i:i32 e:i32 old:i32 s:i32
+	m i32.load offset=(M_AT) 4 >>u =i
+	i n + =e
+	910 i 0 >u e (UNITS 1 +) <=u & check
+	syncs =s
+	while i e <u do
+		old i 2 << i32.load offset=(ever) | =old
+		i 2 << 1 i32.store offset=(ever)
+		i 2 << m i32.load offset=(M_INFO) i32.store offset=(owner)
+		i 1 + =i
+	end
+	m n 4 << cache_ready
+	911 old ! syncs s != | check
+	912 m i32.load READY == check
+end
+# whether m's code is still what was put there for version v
+func whole:i32 m:i32 v:i32
+	local i:i32 e:i32
+	m i32.load offset=(M_AT) 4 >>u =i
+	i m i32.load offset=(M_LEN) 4 >>u + =e
+	i e == if 0 return end
+	while i e <u do
+		i 2 << i32.load offset=(owner) v != if 0 return end
+		i 1 + =i
+	end
+	1
+end
+func made:i32 slot:i32 a:i32 n:i32 units:i32
+	local m:i32
+	slot a n units 4 << cache_new =m
+	m
+	if
+		ver 1 + =ver
+		m ver i32.store offset=(M_INFO)
+	end
+	m
+end
+func reset
+	16 (UNITS 1 + 16 *) cache_init
+	slots 0 128 memory.fill
+	ever 0 512 memory.fill
+	uses 0 512 memory.fill
+	0 =gones
+	0 =syncs
+end
+
+func files
+	local a:i32 b:i32 c:i32
+	reset
+	1 slots cache_file ! check
+	slots 0 0 40 made =a
+	2 a 0 != check
+	3 a i32.load BUSY == check
+	4 slots cache_file a == check	# a second one that wants it waits
+	a 10 fill	# less than it asked for, so the rest is free
+	a cache_drop
+	a cache_drop
+	5 gones ! check
+	6 slots cache_file a == check
+	a cache_drop
+	slots 4 + 0 0 54 made =b
+	7 b 0 != gones ! & check
+	b 54 fill
+	8 syncs ! check
+	# a has no users, b has. So a goes, & its place is used again
+	slots 8 + 0 0 10 made =c
+	9 c 0 != gones 1 == & check
+	10 slots i32.load ! check
+	c 10 fill
+	11 syncs 1 == check
+	# both have users now
+	12 slots 0 0 1 made ! check
+	13 slots i32.load ! check
+	# the file of b changes while it runs
+	slots 4 + cache_forget
+	14 slots 4 + cache_file ! gones 1 == & check
+	15 b b i32.load offset=(M_INFO) whole check
+	b cache_drop
+	16 gones 2 == check
+	# & one's that doesn't
+	c cache_drop
+	slots 8 + cache_forget
+	17 gones 3 == slots 8 + i32.load ! & check
+	slots 8 + cache_forget
+	# never enough room, so nothing is freed for it
+	slots 0 0 4 made :=a 4 fill
+	a cache_drop
+	18 slots 4 + 0 0 65 made ! check
+	19 slots 4 + 0 0 -1 cache_new ! check
+	20 slots i32.load a == check
+	# more room than it asked for
+	slots 4 + 0 0 1 made =b
+	21 b 1024 cache_more check
+	22 slots i32.load ! check
+	b 64 fill
+	b cache_drop
+	# it fails while another waits
+	slots 0 0 1 made =a
+	slots cache_file drop
+	23 a 1040 cache_more ! check
+	a cache_failed
+	24 a i32.load BAD == slots cache_file ! & check
+	gones =c
+	a cache_drop
+	25 gones c == check
+	a cache_drop
+	26 gones c 1 + == check
+end
+# the least recently used goes first
+func order
+	local i:i32
+	reset
+	for i 4 do
+		slots i 2 << + 0 0 16 made 16 fill
+		slots i 2 << + i32.load cache_drop
+	end
+	slots cache_file cache_drop
+	slots 16 + 0 0 32 made drop
+	40 slots i32.load 0 != check
+	41 slots 4 + i32.load ! slots 8 + i32.load ! & check
+	42 slots 12 + i32.load 0 != check
+	# all go when asked, but the one with a user
+	43 cache_evict cache_evict & cache_evict ! & check
+end
+func same_
+	local a:i32 b:i32 i:i32 n:i32
+	reset
+	# texts of 0 to 47 bytes that differ only in their length or last byte
+	texts 7 4096 memory.fill
+	slots 0 0 1 made :=a 1 fill
+	a cache_drop
+	for i 40 do
+		50 texts i cache_text ! check
+		0 texts i 1 made :=b 1 fill
+		51 texts 1024 + i cache_text b == check
+		b cache_drop
+		b cache_drop
+	end
+	# module_new's push out only their own
+	52 gones (40 MAXTEXTS -) == slots i32.load a == & check
+	for n 40 do
+		texts n cache_text =b
+		53 b 0 != n (40 MAXTEXTS -) >=s == check
+		b if b cache_drop end
+	end
+	texts 8 i32.store8 offset=2063
+	54 texts 2048 + 16 cache_text ! check
+	55 texts 2048 + 15 cache_text :=b 0 != check
+	b cache_drop
+end
+
+# different texts with the same hash. cache_sum starts from the length, so 4 & no bytes both give 0
+func collide
+	local a:i32 b:i32
+	reset
+	texts 4 i32.store
+	60 texts 0 cache_sum texts 4 cache_sum == check
+	0 texts 0 1 made :=a 1 fill
+	61 texts 4 cache_text ! check
+	# the second word makes up for the first. 12 is 4 ^ 8, as the length is in it
+	texts 64 + (5 12 ^) i32.store
+	texts 68 + (6 12 ^) i32.store
+	texts 128 + 5 i32.store
+	texts 132 + 0 i32.store
+	texts 192 + 6 i32.store
+	texts 196 + texts 64 + 4 cache_sum texts 68 + 4 cache_sum ^ i32.store
+	62 texts 128 + 8 cache_sum texts 192 + 8 cache_sum == check
+	0 texts 128 + 8 1 made :=a 1 fill
+	63 texts 192 + 8 cache_text ! check
+	0 texts 192 + 8 1 made :=b 1 fill
+	# both are found, & one can go without the other
+	64 texts 128 + 8 cache_text a == check
+	a cache_drop
+	a cache_drop
+	65 cache_evict check
+	66 texts 128 + 8 cache_text ! texts 192 + 8 cache_text b == & check
+end
+
+# all lists & counts, against what we know
+func sound
+	local i:i32 n:i32 m:i32 p:i32 at:i32 total:i32 used:i32
+	# the code area's are in order & apart
+	AREA =m
+	16 =at
+	while m i32.load offset=(M_HIGHER) :=m do
+		100 m i32.load offset=(M_AT) at >=u check
+		m i32.load offset=(M_AT) m i32.load offset=(M_LEN) + =at
+		101 at (UNITS 1 + 16 *) <=u check
+		total 1 + =total
+		m i32.load offset=(M_USERS) if used 1 + =used end
+	end
+	# those with no users
+	FILES =p
+	loop $l
+		0 =n
+		p =m
+		while m i32.load offset=(M_NEXT) :=m p != do
+			102 m i32.load offset=(M_USERS) ! m i32.load offset=(M_LIST) p == & check
+			103 m i32.load offset=(M_NEXT) i32.load offset=(M_PREV) m == check
+			n 1 + =n
+		end
+		p FILES == if used n + =used TEXTS =p br $l end
+	end
+	104 n cache_words i32.load offset=(c_texts) == n MAXTEXTS <=u & check
+	105 total used n + == check
+	# free ones & those in use are all there are
+	cache_words i32.load offset=(c_free) =m
+	while m do total 1 + =total m i32.load offset=(M_CHAIN) =m end
+	106 total (NMODS 3 -) == check
+	for i NUSES do
+		i 3 << uses + i32.load =m
+		m if 107 m i 3 << i32.load offset=(uses 4 +) whole check end
+	end
+	0 =i
+	for i NFILES do
+		i 2 << i32.load offset=(slots) =m
+		m
+		if
+			108 m i32.load offset=(M_SLOT) i 2 << slots + == check
+			109 m i 2 << i32.load offset=(vers) whole check
+		end
+	end
+end
+# starts, ends & changes at random
+func random times:i32
+	local i:i32 u:i32 m:i32 f:i32 n:i32 want:i32
+	reset
+	texts 0 4096 memory.fill
+	for i NTEXTS do texts i 6 << + i i32.store8 offset=9 end
+	0 =i
+	for i times do
+		NUSES rnd 3 << uses + =u
+		NFILES rnd 2 << =f
+		u i32.load =m
+		m
+		if
+			m cache_drop
+			u 0 i32.store
+		else 8 rnd ! then
+			f slots + cache_forget
+		else
+			2 rnd =n
+			n if:i32 f slots + cache_file else NTEXTS rnd 6 << texts + =f f 10 cache_text end =m
+			m !
+			if
+				6 rnd 1 + =want
+				n if:i32 f slots + 0 0 want made else 0 f 10 want made end =m
+				m
+				if
+					8 rnd !
+					if
+						m cache_failed
+						m cache_drop
+						0 =m
+					else
+						4 rnd ! if want 2 + =want m want 4 << cache_more ! if m cache_failed m cache_drop 0 =m end end
+						m if m want rnd 1 + fill end
+						m 0 != n & if f m i32.load offset=(M_INFO) i32.store offset=(vers) end
+					end
+				end
+			end
+			m
+			if
+				u m i32.store
+				u m i32.load offset=(M_INFO) i32.store offset=4
+			end
+		end
+		sound
+	end
+	# with no users left all can go
+	0 =i
+	for i NUSES do
+		i 3 << uses + i32.load =m
+		m if m cache_drop end
+	end
+	uses 0 512 memory.fill
+	while cache_evict do end
+	sound
+	110 AREA i32.load offset=(M_HIGHER) ! check
+	111 gones 100 >u syncs 100 >u & check
+end
+
+func _start
+	local i:i32
+	files
+	order
+	same_
+	collide
+	for i 5 do
+		i =seed
+		3000 random
+	end
+	2 t_ok 3 write
+	1 quit 8 write
+end

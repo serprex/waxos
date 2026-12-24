@@ -1,0 +1,809 @@
+# The seed for ARM64 & RISC-V. arm64/seed.wa & riscv/seed.wa include this, & have macros for the instructions used here. It works as x86/seed.wa does, see there:
+# the tape has texts, each program reads the next one & writes the next program, which is compiled if it's wasm & jumped to if not.
+#
+# Where the tape is comes from the device tree. Machine code gets its address in A0, the device tree in A1,
+# what stops QEMU in A2, called with 0 in A0 when all went well, the rest of the tape in A3 & its end in A4.
+#
+# All is 32 bit: registers are 64, but memory is in the first 4 GiB. The wasm stack is at SP, 4 bytes for each value.
+# A frame, from FP: params above, 256 words for SP at the start of each open block, then locals.
+# A number an instruction needs is put in the code as is, right after what loads it, so nothing here has to know how instructions look.
+#
+# Comments after code can't have what x86/seed.wa says, nor can those in macros of many lines.
+#
+# Registers: T0 T1 T2 for a few instructions. A0 to A4 & HOLE are args & results. Z is 0. The rest:
+#   IN     what's read next                       O      where code goes next
+#   BLK    the innermost open block               REC    this program's output: its length, then the bytes
+#   TAPE   where the next read starts             TEND   where the tape ends
+#   INFO   the device tree                        OUTP   where the next write goes
+#   MEND   where the module ends                  NP     how many params the function being compiled has
+#   FUNCP  the next function to declare           CODEP  the next one to compile
+#   GLOBP  the next global                        TYPEP  the next type
+#   START  the number of _start
+
+const CTRL (RAM 0x120000 +)	# open blocks, 16 bytes each: loop's start or 0, list of jumps to the end, results, if's jump to else
+const TYPES (RAM 0x130000 +)	# 8 bytes each: params, results
+const FUNCS (RAM 0x140000 +)	# 8 bytes each: address, type
+const GLOBS (RAM 0x160000 +)
+const STACK (RAM 0x400000 +)	# its top
+const CODE (RAM 0x400000 +)
+const OUT (RAM 0x800000 +)	# what each program wrote, one after another, each with its length before it. Ends with a 0
+const MEM (RAM 0x1000000 +)	# the program's memory
+const MEMEND (RAM 0x4000000 +)
+
+enum 16 {
+	start next section run trap quit be leb sleb sects
+	s_type s_import s_func s_global constant s_export s_data none s_code
+	put copy ifpop ifpush op find optab opend
+	c_local c_global c_call c_mem c_more skip2 skip1
+	c_block open putslot blocktype c_loop c_if c_else toelse c_end c_return c_br c_brif leave jump
+	fdread fdwrite done memcopy memfill
+	t_two t_pop t_push t_zero t_enter t_leave t_ret t_save t_back t_if t_jump
+	table hexmod hexend
+}
+
+# Code to copy: how many instructions before & after the number, then those. How many is known from the pass before
+reserve counts 1024
+global parts:i32
+global from:i32
+func count
+	local n:i32
+	o from - 2 >>u =n
+	parts 255 >u n 255 >u | if unreachable end
+	counts parts + =from
+	from i32.load8_u n != if from n i32.store8 1 =moved end
+	parts 1 + =parts
+	o =from
+end
+func code_ op_:i32
+	op_ byte
+	parts i32.load8_u offset=(counts) byte
+	parts i32.load8_u offset=(counts 1 +) byte
+	0 byte
+	o =from
+end
+macro code { 0 code_ }
+macro number { count }	# the number goes here
+macro endcode { count parts 1 & if count end }
+# the same for instruction n, with func f to compile it or give its number in A0
+macro inst n f { @f at word @n code_ }
+
+macro byteto d { lb @d IN 0 addi IN IN 1 }
+macro framed r { add @r @r FP uxt @r }
+
+func seed
+	0 =parts
+	B base
+	head
+	li SP STACK
+# find the tape in the device tree
+	li TAPE 0
+	addi A1 INFO 8
+	call be	# where its nodes are
+	add A2 INFO A0
+	call be	# & the names of what is in them
+	add A3 INFO A0
+	mv A1 A2
+	label 1
+	call be
+	li T1 3
+	beq A0 T1 f3
+	li T1 1
+	beq A0 T1 f2
+	li T1 9	# the end
+	beq A0 T1 f6
+	j b1
+	label 2	# a node, skip its name
+	lb T0 A1 0
+	addi A1 A1 1
+	bne T0 Z b2
+	j f5
+	label 3	# a property
+	call be	# its length
+	mv A2 A0
+	call be	# its name
+	add A4 A3 A0
+	add A1 A1 A2
+	lw T0 A4 8
+	li T1 'itrd'
+	bne T0 T1 f5
+	addi A1 A1 -4	# the low half is last
+	call be
+	lw T0 A4 12
+	li T1 '-sta'
+	bne T0 T1 f4
+	mv TAPE A0
+	label 4
+	li T1 '-end'
+	bne T0 T1 f5
+	mv TEND A0
+	label 5
+	addi A1 A1 3
+	li T0 -4
+	and A1 A1 T0
+	j b1
+	label 6
+	beq TAPE Z trap
+	li REC OUT
+	la IN hexmod
+	li A0 { hexend place hexmod place - }
+
+# run the module at IN, of A zero bytes
+	label next
+	add MEND IN A0
+	li T0 MEM	# clear the memory
+	li T1 MEMEND
+	label 1
+	sw Z T0 0
+	addi T0 T0 4
+	bne T0 T1 b1
+	li TYPEP TYPES	# start all tables
+	li FUNCP FUNCS
+	mv CODEP FUNCP
+	li GLOBP GLOBS
+	li O CODE
+	sw Z REC 0	# no output so far
+	addi OUTP REC 4
+	addi IN IN 8	# skip the wasm header
+	label section
+	bgeu IN MEND run
+	byteto A0
+	push A0
+	call leb	# its length
+	add A0 A0 IN
+	pop T0
+	push A0	# where the next one is
+	li T1 12
+	bgeu T0 T1 f3
+	la T1 sects
+	shli T0 T0 2
+	add T1 T1 T0
+	lw T1 T1 0
+	push T1
+	call leb	# how many items
+	pop T1
+	label 2
+	beq A0 Z f3
+	push A0	# read each
+	push T1
+	callr T1
+	pop T1
+	pop A0
+	addi A0 A0 -1
+	j b2
+	label 3
+	pop IN
+	j section
+
+	label run
+	fresh
+	shli T0 START 3
+	li T1 FUNCS
+	add T0 T0 T1
+	lw T0 T0 0
+	callr T0
+	sub A0 OUTP REC
+	addi A0 A0 -4
+	beq A0 Z trap	# it wrote nothing
+	sw A0 REC 0
+	addi IN REC 4	# what it wrote is next
+	mv REC OUTP
+	label 1	# go past the end of its text
+	bgeu TAPE TEND f2
+	lb T0 TAPE 0
+	addi TAPE TAPE 1
+	bne T0 Z b1
+	label 2
+	lw T0 IN 0
+	li T1 0x6d736100	# is it wasm
+	beq T0 T1 next
+	li A1 CODE	# machine code has to be aligned, so it is moved
+	label 3
+	byteto T0
+	sb T0 A1 0
+	addi A1 A1 1
+	addi A0 A0 -1
+	bne A0 Z b3
+	fresh
+	li A0 CODE
+	mv T0 A0
+	mv A1 INFO
+	la A2 quit
+	mv A3 TAPE
+	mv A4 TEND
+	jr T0
+
+# stop QEMU with an error
+	label trap
+	li A0 1
+	label quit
+	stop
+	label 1
+	j b1
+
+# read the four bytes at A one to A zero, high one first, & go past them
+	label be
+	li A0 0
+	li T1 4
+	label 1
+	shli A0 A0 8
+	lb T0 A1 0
+	add A0 A0 T0
+	addi A1 A1 1
+	addi T1 T1 -1
+	bne T1 Z b1
+	ret
+
+# read a LEB number at IN to A zero
+	label leb
+	li A0 0
+	li T1 0
+	label 1
+	byteto T0
+	li T2 0x7f
+	and T2 T2 T0
+	shl T2 T2 T1
+	or A0 A0 T2
+	addi T1 T1 7
+	li T2 0x80
+	bgeu T0 T2 b1
+	ret
+# the same for a signed one
+	label sleb
+	push RA
+	call leb
+	pop RA
+	li T2 32
+	bgeu T1 T2 f1
+	li T2 0x40
+	bltu T0 T2 f1
+	li T2 -1	# fill in the sign
+	shl T2 T2 T1
+	or A0 A0 T2
+	label 1
+	ret
+
+# what reads an item of each section
+	label sects
+	none at word s_type at word s_import at word s_func at word none at word none at word	# custom type import function table memory
+	s_global at word s_export at word none at word none at word s_code at word s_data at word	# global export start elem code data
+
+	label s_type
+	lb T0 IN 1	# count of params
+	add IN IN T0
+	lb T1 IN 2	# & results
+	add IN IN T1
+	addi IN IN 3
+	sw T0 TYPEP 0
+	sw T1 TYPEP 4
+	addi TYPEP TYPEP 8
+	ret
+
+	label s_import
+	byteto T0	# skip the module name
+	add IN IN T0
+	byteto T0
+	lw T2 IN 3	# the name after fd and its underscore
+	add IN IN T0
+	byteto T0
+	bne T0 Z trap	# only functions
+	la A1 fdread
+	li T1 'read'
+	beq T2 T1 f1
+	la A1 fdwrite
+	li T1 'writ'
+	beq T2 T1 f1
+	la A1 trap	# others trap if called
+	label 1
+	addi CODEP FUNCP 8
+
+	label s_func
+	push RA
+	call leb	# its type
+	pop RA
+	li T1 TYPES
+	shli A0 A0 3
+	add A0 A0 T1
+	sw A1 FUNCP 0
+	sw A0 FUNCP 4
+	addi FUNCP FUNCP 8
+	ret
+
+	label s_global
+	push RA
+	addi IN IN 2	# skip its type
+	call constant
+	pop RA
+	sw A0 GLOBP 0
+	addi GLOBP GLOBP 4
+	ret
+
+# a const & end
+	label constant
+	byteto T0
+	li T1 0x41
+	bne T0 T1 trap
+	push RA
+	call sleb
+	pop RA
+	addi IN IN 1
+	ret
+
+	label s_export
+	byteto T0	# skip its name
+	add IN IN T0
+	byteto A1
+	push RA
+	call leb
+	pop RA
+	bne A1 Z f1
+	mv START A0	# the only function is the one to start
+	label 1
+	ret
+
+	label s_data
+	byteto T0
+	bne T0 Z trap
+	push RA
+	call constant
+	li T1 MEM
+	add A1 A0 T1
+	call leb
+	pop RA
+	label 1
+	beq A0 Z f2
+	byteto T0
+	sb T0 A1 0
+	addi A1 A1 1
+	addi A0 A0 -1
+	j b1
+	label 2
+	label none
+	ret
+
+	label s_code
+	push RA
+	call leb	# skip its length
+	sw O CODEP 0
+	lw T0 CODEP 4
+	addi CODEP CODEP 8
+	lw NP T0 0
+	lw A1 T0 4	# results
+	la A2 t_enter
+	call put
+	call leb	# locals
+	mv A3 A0
+	label 1
+	beq A3 Z f3
+	call leb	# how many
+	addi IN IN 1
+	label 2
+	beq A0 Z f4
+	la A2 t_zero
+	call put
+	addi A0 A0 -1
+	j b2
+	label 4
+	addi A3 A3 -1
+	j b1
+	label 3
+	mv A0 A1
+	li BLK (CTRL 16 -)
+	call open
+	label 5
+	call op
+	li T0 CTRL	# go on till the outermost one ends
+	bgeu BLK T0 b5
+	lw A1 T0 8	# results
+	call ifpop
+	shli A0 NP 2
+	la A2 t_leave
+	call put
+	call ifpush
+	la A2 t_ret
+	pop RA
+
+# write the code at A two, with the number A zero in it if it has one. HOLE is where that went
+	label put
+	lb T1 A2 1
+	lb T2 A2 2
+	addi A2 A2 4
+	push RA
+	call copy
+	pop RA
+	beq T2 Z none
+	mv HOLE O
+	sw A0 O 0
+	addi O O 4
+	mv T1 T2
+	label copy
+	beq T1 Z none
+	lw T0 A2 0
+	sw T0 O 0
+	addi A2 A2 4
+	addi O O 4
+	addi T1 T1 -1
+	j copy
+
+# if there are results in A one, take one off the stack to T zero, or put it back
+	label ifpop
+	la A2 t_pop
+	bne A1 Z put
+	ret
+	label ifpush
+	la A2 t_push
+	bne A1 Z put
+	ret
+
+# compile an instruction
+	label op
+	push RA
+	byteto A3
+# look for the instruction A three in optab
+	label find
+	la A2 optab
+	label 1
+	lb T0 A2 4
+	beq T0 A3 f2
+	lb T1 A2 5
+	lb T2 A2 6
+	add T1 T1 T2
+	shli T1 T1 2
+	add A2 A2 T1
+	addi A2 A2 8
+	la T0 opend
+	bltu A2 T0 b1
+	j trap
+	label 2
+	li T0 0x46
+	bltu A3 T0 f3
+	li T0 0x80
+	bgeu A3 T0 f3
+	push A2	# those with two operands
+	la A2 t_two
+	call put
+	pop A2
+	addi A2 A2 4
+	call put
+	la A2 t_push
+	pop RA
+	j put
+	label 3
+	lw T0 A2 0
+	addi A2 A2 4
+	push A2
+	callr T0
+	pop A2
+	pop RA
+	j put
+
+# what gives the number for an instruction
+	label c_local
+	push RA
+	call leb
+	pop RA
+	mv T1 A0
+	sub A0 NP A0
+	shli A0 A0 2
+	addi A0 A0 4	# params are above FP
+	bltu T1 NP none
+	addi A0 A0 -1032	# others are under the blocks
+	ret
+	label c_global
+	push RA
+	call leb
+	pop RA
+	shli A0 A0 2
+	li T1 GLOBS
+	add A0 A0 T1
+	ret
+	label c_call
+	push RA
+	call leb
+	pop RA
+	shli A0 A0 3
+	li T1 FUNCS
+	add A0 A0 T1
+	ret
+	label c_mem
+	push RA
+	call leb	# skip align
+	call leb
+	pop RA
+	li T1 MEM
+	add A0 A0 T1
+	ret
+	label c_more
+	pop T0
+	byteto A3
+	addi A3 A3 0xe0	# those after the fc prefix are from here in optab
+	j find
+	label skip2
+	addi IN IN 1
+	label skip1
+	addi IN IN 1
+	ret
+
+# blocks
+	label c_block
+	push RA
+	call blocktype
+	pop RA
+# open a block with A zero results
+	label open
+	addi BLK BLK 16
+	li T0 (CTRL 4096 +)	# there is room for so many
+	bgeu BLK T0 trap
+	sw A0 BLK 8
+	sw Z BLK 0
+	sw Z BLK 4
+	sw Z BLK 12
+	mv A4 BLK
+	la A2 t_save
+# put the code at A two, its number being where in the frame the block A four keeps SP
+	label putslot
+	li A0 CTRL
+	sub A0 A0 A4
+	li T1 2
+	sar A0 A0 T1
+	addi A0 A0 -4
+	j put
+	label blocktype
+	byteto T0
+	li T1 0x40
+	li A0 0	# none
+	beq T0 T1 none
+	bltu T0 T1 trap	# types by number are not done
+	li A0 1
+	ret
+	label c_loop
+	addi IN IN 1
+	li A0 0	# a jump to it brings no result
+	push RA
+	call open
+	pop RA
+	sw O BLK 0
+	ret
+	label c_if
+	push RA
+	call blocktype
+	call open
+	la A2 t_if
+	call put
+	pop RA
+	sw HOLE BLK 12
+	ret
+	label c_else
+	push RA
+	mv A4 BLK
+	call jump
+	pop RA
+	label toelse
+	lw T0 BLK 12
+	sw Z BLK 12
+	beq T0 Z none
+	sw O T0 0
+	ret
+	label c_end
+	lw T0 BLK 4	# all jumps to the end
+	label 1
+	beq T0 Z f2
+	lw T1 T0 0
+	sw O T0 0
+	mv T0 T1
+	j b1
+	label 2
+	push RA
+	call toelse	# an if with no else
+	pop RA
+	addi BLK BLK -16
+	ret
+
+	label c_brif
+	push RA
+	la A2 t_if
+	call put
+	push HOLE
+	call c_br
+	pop T0
+	pop RA
+	sw O T0 0	# go on here if it was zero
+	ret
+	label c_return
+	li A4 CTRL
+	j leave
+	label c_br
+	push RA
+	call leb
+	pop RA
+	shli A0 A0 4
+	sub A4 BLK A0
+# go to the label of the block A four
+	label leave
+	push RA
+	lw A1 A4 8
+	call ifpop
+	la A2 t_back
+	call putslot
+	call ifpush
+	pop RA
+	label jump
+	push RA
+	la A2 t_jump
+	call put
+	pop RA
+	lw T0 A4 0
+	bne T0 Z f1	# back to the loop
+	lw T0 A4 4	# not known yet, so it goes in the list
+	sw O A4 4
+	label 1
+	sw T0 O 0
+	addi O O 4
+	ret
+
+# what programs call. The args are on the stack, last one first
+	label fdread
+	li A3 MEM
+	lw T0 SP 8	# the iovec
+	add T0 T0 A3
+	lw A0 T0 0
+	lw A1 T0 4
+	add A0 A0 A3
+	uxt A0
+	li HOLE 0
+	label 1
+	beq A1 Z done
+	bgeu TAPE TEND done
+	lb T0 TAPE 0
+	beq T0 Z done	# the text ends here
+	sb T0 A0 0
+	addi TAPE TAPE 1
+	addi A0 A0 1
+	addi A1 A1 -1
+	addi HOLE HOLE 1
+	j b1
+	label fdwrite
+	li A3 MEM
+	li HOLE 0	# how many bytes
+	lw A4 SP 4
+	lw A2 SP 8	# iovecs
+	add A2 A2 A3
+	label 1
+	beq A4 Z done
+	addi A4 A4 -1
+	lw A0 A2 0
+	lw A1 A2 4
+	add A0 A0 A3
+	uxt A0
+	addi A2 A2 8
+	add HOLE HOLE A1
+	label 2
+	beq A1 Z b1
+	lb T2 A0 0
+	addi A0 A0 1
+	addi A1 A1 -1
+	lw T0 SP 12
+	li T1 1
+	bne T0 T1 f3
+	sb T2 OUTP 0	# to the output
+	addi OUTP OUTP 1
+	j b2
+	label 3
+	serial T2	# or to the serial port
+	j b2
+	label done
+	lw T0 SP 0
+	add T0 T0 A3
+	uxt T0
+	sw HOLE T0 0
+	addi SP SP 12
+	sw Z SP 0	# the result goes where the first arg was
+	ret
+	label memcopy
+	li A3 MEM
+	pop A1
+	pop A2
+	pop A0
+	add A2 A2 A3
+	uxt A2
+	add A0 A0 A3
+	uxt A0
+	bltu A2 A0 f2
+	label 1
+	beq A1 Z none
+	lb T0 A2 0
+	sb T0 A0 0
+	addi A2 A2 1
+	addi A0 A0 1
+	addi A1 A1 -1
+	j b1
+	label 2	# from the end, as they may overlap
+	beq A1 Z none
+	addi A1 A1 -1
+	add T0 A2 A1
+	lb T1 T0 0
+	add T0 A0 A1
+	sb T1 T0 0
+	j b2
+	label memfill
+	li A3 MEM
+	pop A1
+	pop A2
+	pop A0
+	add A0 A0 A3
+	uxt A0
+	label 1
+	beq A1 Z none
+	sb A2 A0 0
+	addi A0 A0 1
+	addi A1 A1 -1
+	j b1
+
+# code that more than one instruction needs
+	label t_two code pop T1 pop T0 endcode
+	label t_pop code pop T0 endcode
+	label t_push code push T0 endcode
+	label t_zero code push Z endcode
+	label t_enter code push RA push FP mv FP SP addi SP SP -1024 endcode
+	label t_leave code mv SP FP pop FP pop RA lit T1 number add SP SP T1 endcode	# T zero has the result
+	label t_ret code ret endcode
+	label t_save code lit T1 number framed T1 sw SP T1 0 endcode	# keep SP in its word of the frame
+	label t_back code lit T1 number framed T1 lw SP T1 0 endcode	# SP as it was
+	label t_if code pop T0 lit T1 number bne T0 Z f1 jr T1 label 1 endcode	# jump if zero
+	label t_jump code litjump T1 endcode	# where to comes after it
+
+# each instruction: what compiles it or gives its number, the instruction, then code
+	label optab
+	inst 0x00 none li T0 { trap at } jr T0 endcode	# unreachable
+	inst 0x02 c_block endcode	# block
+	inst 0x03 c_loop endcode	# loop
+	inst 0x04 c_if endcode	# if
+	inst 0x05 c_else endcode	# else
+	inst 0x0b c_end endcode	# end
+	inst 0x0c c_br endcode	# br
+	inst 0x0d c_brif endcode	# br_if
+	inst 0x0f c_return endcode	# return
+	inst 0x10 c_call lit T0 number lw T0 T0 0 callr T0 endcode	# call
+	inst 0x1a none pop T0 endcode	# drop
+	inst 0x1b none pop T2 pop T1 bne T2 Z f1 sw T1 SP 0 label 1 endcode	# select
+	inst 0x20 c_local lit T1 number framed T1 lw T0 T1 0 push T0 endcode	# local.get
+	inst 0x21 c_local lit T1 number framed T1 pop T0 sw T0 T1 0 endcode	# local.set
+	inst 0x22 c_local lit T1 number framed T1 lw T0 SP 0 sw T0 T1 0 endcode	# local.tee
+	inst 0x23 c_global lit T1 number lw T0 T1 0 push T0 endcode	# global.get
+	inst 0x24 c_global lit T1 number pop T0 sw T0 T1 0 endcode	# global.set
+	inst 0x28 c_mem lit T1 number pop T0 add T1 T1 T0 uxt T1 lw T0 T1 0 push T0 endcode	# load
+	inst 0x2d c_mem lit T1 number pop T0 add T1 T1 T0 uxt T1 lb T0 T1 0 push T0 endcode	# load a byte
+	inst 0x2f c_mem lit T1 number pop T0 add T1 T1 T0 uxt T1 lh T0 T1 0 push T0 endcode	# load two bytes
+	inst 0x36 c_mem lit T1 number pop T2 pop T0 add T1 T1 T0 uxt T1 sw T2 T1 0 endcode	# store
+	inst 0x3a c_mem lit T1 number pop T2 pop T0 add T1 T1 T0 uxt T1 sb T2 T1 0 endcode	# store a byte
+	inst 0x41 sleb lit T0 number push T0 endcode	# const
+	inst 0x45 none pop T0 seteq T0 T0 Z push T0 endcode	# eqz
+# from here to shr_u the operands are in T zero & T one, & the result goes to T zero
+	inst 0x46 none seteq T0 T0 T1 endcode	# eq
+	inst 0x47 none setne T0 T0 T1 endcode	# ne
+	inst 0x48 none sxt T0 sxt T1 setlt T0 T0 T1 endcode	# lt_s
+	inst 0x49 none setltu T0 T0 T1 endcode	# lt_u
+	inst 0x4a none sxt T0 sxt T1 setlt T0 T1 T0 endcode	# gt_s
+	inst 0x4b none setltu T0 T1 T0 endcode	# gt_u
+	inst 0x4c none sxt T0 sxt T1 setlt T0 T1 T0 not1 T0 endcode	# le_s
+	inst 0x4d none setltu T0 T1 T0 not1 T0 endcode	# le_u
+	inst 0x4e none sxt T0 sxt T1 setlt T0 T0 T1 not1 T0 endcode	# ge_s
+	inst 0x4f none setltu T0 T0 T1 not1 T0 endcode	# ge_u
+	inst 0x6a none add T0 T0 T1 endcode	# add
+	inst 0x6b none sub T0 T0 T1 endcode	# sub
+	inst 0x6c none mul T0 T0 T1 endcode	# mul
+	inst 0x71 none and T0 T0 T1 endcode	# and
+	inst 0x72 none or T0 T0 T1 endcode	# or
+	inst 0x73 none xor T0 T0 T1 endcode	# xor
+	inst 0x74 none shl T0 T0 T1 endcode	# shl
+	inst 0x75 none sar T0 T0 T1 endcode	# shr_s
+	inst 0x76 none shr T0 T0 T1 endcode	# shr_u
+	inst 0xfc c_more endcode	# what has a second byte
+	inst 0xea skip2 li T0 { memcopy at } callr T0 endcode	# memory.copy
+	inst 0xeb skip1 li T0 { memfill at } callr T0 endcode	# memory.fill
+	label opend
+
+	tail
+	label hexmod
+	module	# hex.wasm, see hex.hex
+	label hexend
+end

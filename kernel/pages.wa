@@ -1,0 +1,88 @@
+# What's private to each core, through page tables of its own. x86/cores.wa & arm64/cores.wa include this. See cores.wa
+#
+# Core 0 has k0's, with memory 1:1. For each other core 3 pages of 2 MiB are copied, with its own page tables in the first.
+# So these are its own, at the same addresses: 2 MiB from where RAM starts, with the page tables, where stop goes & the stack; 4 MiB from there, with
+# our globals; & what's declared here. The compiler's memory is its own too, but it only gets that once it needs it. Real RAM is still 1:1 elsewhere.
+#
+# Who includes this has
+#   LOW             where RAM starts
+#   ENTRIES         in the first of those pages, where the 2 MiB pages from LOW on are, 8 bytes each
+#   PAGEBITS        what's in such an entry besides the address
+#   tables_new f    makes the tables in the page at f, with all of memory 1:1
+#   store_sync      what was stored before is seen by all, by who reads page tables too
+
+const FRAME 0x200000
+const TABLES (LOW 0x200000 +)	# of who runs this
+const STACKTOP (LOW GUEST + 0x2ff000 +)	# where cores start, as the CPU has it
+const BORNAT (STACKTOP 3072 -)	# what stack_go would take off that stack is here
+global pages_have:i32	# how much of the compiler's memory there is
+reserve born 8
+
+# n pages of 2 MiB in a row, for good, or 0
+func frames:i32 n:i32
+	local a:i32 f:i32 e:i32 end_:i32
+	heap_lock
+	n 1 + 21 << heap_cut =a
+	heap_unlock
+	a ! if 0 return end
+	a 16 - =a
+	a a i32.load + =end_
+	a 16 + (FRAME 1 -) + (0 FRAME -) & =f
+	f n 21 << + =e
+	# what's before & after goes back
+	end_ e - 16 >u if e end_ heap_add end
+	f a - 16 >u if a f heap_add end
+	f
+end
+# page number i, from where RAM starts, is at f, one of ours
+func map_page tables:i32 i:i32 f:i32
+	tables (ENTRIES) + i 3 << + f phys i64.const (PAGEBITS) i64.or i64.store
+	store_sync
+end
+# Makes core k's memory. It starts at core_main, with its stack at BORNAT. Gives its first page, or 0
+func core_new:i32 k:i32
+	local f:i32 i:i32
+	3 frames =f
+	f ! if 0 return end
+	# its own of what's set here
+	k =core
+	pages_have =i
+	0 =pages_have
+	f TABLES FRAME memory.copy
+	f FRAME + LOW 0x400000 + FRAME memory.copy
+	f (FRAME 2 *) + 0x2000000 FRAME memory.copy
+	0 =core
+	i =pages_have
+	f tables_new
+	f 1 f map_page
+	f 2 f FRAME + map_page
+	f 24 f (FRAME 2 *) + map_page
+	8 =i
+	while i 24 <u do
+		f (ENTRIES) + i 3 << + i64.const 0 i64.store
+		i 1 + =i
+	end
+	# its stack is in the first one
+	born stack_born if core_main unreachable end
+	f (BORNAT TABLES GUEST + -) + =i
+	i i64.const (STACKTOP) i64.store
+	i born i64.load32_u i64.store offset=8
+	f
+end
+# has the compiler's memory up to end_, or gives 0
+func pages_to:i32 end_:i32
+	local f:i32
+	end_ (COMPILEREND) >u if 0 return end
+	while pages_have end_ <u do
+		loop $again
+			1 frames =f
+			f ! if FRAME heap_more br_if $again 0 return end
+		end
+		TABLES pages_have LOW - 21 >>u f map_page
+		pages_have FRAME + =pages_have
+		heap_lock
+		n_pages n_pages i32.load 1 + i32.store
+		heap_unlock
+	end
+	1
+end

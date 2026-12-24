@@ -1,0 +1,207 @@
+# What's x86's & a PC's: ports, the clock, the timer & the serial port. See ../cpu.wa
+include "math.wa"
+include "regs.wa"
+
+func port_out port:i32 v:i32
+end
+func port_in:i32 port:i32
+	0
+end
+
+func cpu_ticks:i64
+	i64.const 0
+end
+func cmos:i32 i:i32
+	0x70 i port_out
+	0x71 port_in
+end
+func cmos_num:i32 i:i32
+	i cmos =i
+	0xb cmos 4 & if i return end
+	i 4 >>u 10 * i 15 & +
+end
+# ns since 1970 as the PC's battery clock has it, so only to the second
+func clock_wall:i64
+	local s:i32 y:i32 m:i32 d:i32 t:i64
+	# what's read while it changes is wrong, so till it's the same twice
+	loop $l
+		while 0xa cmos 0x80 & do end
+		0 cmos =s
+		9 cmos_num 2000 + =y
+		8 cmos_num =m
+		7 cmos_num =d
+		# days since 1970, with years from March on
+		m 3 <u if y 1 - =y m 12 + =m end
+		y 365 * y 4 /u + y 100 /u - y 400 /u + m 3 - 153 * 2 + 5 /u + d + 719469 - =d
+		d i64.extend_i32_u i64.const 86400 i64.mul
+		4 cmos_num 3600 * 2 cmos_num 60 * + 0 cmos_num + i64.extend_i32_u i64.add =t
+		0 cmos s != br_if $l
+	end
+	t i64.const 1000000000 i64.mul
+end
+# counts cpu_ticks for 10 ms of the PIT's channel 2
+func clock_init
+	local t:i64
+	0x61 0x61 port_in 0xfc & port_out
+	0x43 0xb0 port_out	# that channel, low then high byte, once
+	0x42 11932 port_out	# of 1193182 a second
+	0x42 (11932 8 >>u) port_out
+	0x61 0x61 port_in 1 | port_out
+	cpu_ticks =t
+	while 0x61 port_in 0x20 & ! do end
+	cpu_ticks t i64.sub i64.const 100 i64.mul =cpu_hz
+	clock_wall =wall0
+	cpu_ticks =ticks0
+end
+
+# The timer, each core's own. Every 10 ms it adds 1 to ticked, which compiled code looks at in loops & calls
+
+const APIC (0xfee00000 GUEST -)
+const TIMER_INT 32	# its interrupt's number
+reserve ticked 8
+reserve idt 4096
+reserve idt_ptr 16
+# & ss = 0
+func lidt a:i32
+end
+global per_10ms:i32
+func on_int n:i32 at_:i32
+	at_ GUEST + =at_
+	idt n 4 << + =n
+	n at_ 0xffff & 0x80000 | i32.store
+	n at_ -0x10000 & 0x8e00 | i32.store offset=4
+end
+# A CPU fault, which is a bug in k1 or in what it compiled: says what & where, & ends QEMU with 251
+reserve fault_stubs 512	# 16 bytes each: they push a 0 if the CPU pushes no code, then their number, & jump to on_fault
+const FAULTS (0x206200 GUEST -)	# as in ops/x86.wa
+const FAULTSTACK 0x208000	# as the CPU has it. It's between where stop goes & the stack
+const FAULTCODES 0x60227d00	# a bit for each that comes with a code
+global faulting:i32
+reserve fault_at 8
+data s_fault "\nk1: CPU fault\n\0"
+# in the order they're on the stack. Those with no name aren't shown
+data fault_names "cr2 \0 r15 \0 r14 \0 r13 \0 r12 \0 r11 \0 r10 \0 r9 \0 r8 \0\nrdi \0 rsi \0 rbp \0\0 rbx \0 rdx \0 rcx \0 rax \0"
+	"\nfault \0 code \0 rip \0\0\0 rsp \0"
+func fault_show
+	local p:i32
+	# one in here
+	faulting if 125 quit end
+	1 =faulting
+	FAULTS i32.load offset=16 GUEST - =p
+	s_fault say
+	p fault_names 23 say_regs
+	125 quit
+end
+func faults_init
+	local i:i32 a:i32
+	for i 32 do
+		fault_stubs i 4 << + =a
+		a 0x9090 0x006a (FAULTCODES) i >>u 1 & select i32.store16
+		a i 8 << 0x6a | i32.store16 offset=2
+		a 0xe9 i32.store8 offset=4
+		a on_fault a 9 + - i32.store offset=5
+	end
+	FAULTS i64.const FAULTSTACK i64.store
+	fault_at stack_born if fault_show end
+	FAULTS fault_at i64.load32_u i64.store offset=8
+end
+func apic_on
+	APIC 0x1ff i32.store offset=0xf0
+	APIC 3 i32.store offset=0x3e0	# counts each 16th
+end
+func timer_init
+	local i:i32 t:i64
+	on_tick 5 + ticked GUEST + i32.store	# the address its inc has
+	faults_init
+	for i 256 do i fault_stubs i 4 << + on_other i 32 <u select on_int end
+	TIMER_INT on_tick on_int
+	idt_ptr 4095 i32.store16
+	idt_ptr idt GUEST + i32.store offset=2
+	idt_ptr lidt
+	# the old controllers stay quiet
+	0x21 0xff port_out
+	0xa1 0xff port_out
+	apic_on
+	# how fast it is
+	APIC 0x10000 i32.store offset=0x320
+	APIC -1 i32.store offset=0x380
+	cpu_ticks =t
+	while cpu_ticks t i64.sub cpu_hz i64.const 100 i64.div_u i64.lt_u do end
+	-1 APIC i32.load offset=0x390 - =per_10ms
+	timer_on
+end
+func timer_on
+	APIC (0x20000 TIMER_INT |) i32.store offset=0x320
+	APIC per_10ms per_10ms ! + i32.store offset=0x380
+end
+# waits for an interrupt, which can only come once it halted
+func halt
+end
+# waits for ns, 10 ms at most, or less
+func idle ns:i64
+	ns i64.const 10000000 i64.gt_u if i64.const 10000000 =ns end
+	APIC TIMER_INT i32.store offset=0x320
+	APIC ns per_10ms i64.extend_i32_u i64.mul i64.const 10000000 i64.div_u i32.wrap_i64 1 + i32.store offset=0x380
+	halt
+	timer_on
+end
+
+# ends QEMU, which exits with v * 2 + 1
+func quit v:i32
+end
+
+# The serial port
+
+const COM1 0x3f8
+func serial_put c:i32
+	while (COM1 5 +) port_in 0x20 & ! do end
+	COM1 c port_out
+end
+func serial_have:i32
+	(COM1 5 +) port_in 1 &
+end
+func serial_get:i32
+	COM1 port_in
+end
+
+# what's put there is sent at once
+func serial_flush
+end
+func serial_start
+	1 =term_cr
+end
+func ram_init end_:i32
+end
+
+# see cores.wa for what uses it
+func core_sync
+end
+# writing it was enough
+func code_new
+end
+# the tar is at the end of memory
+func ram_end:i32
+	0
+end
+
+func cas:i32 at_:i32 old:i32 new:i32
+	0
+end
+func relax
+end
+
+include "ops.wa"
+
+# there are no files but ours
+func host_real:i32 op:i32 h:i32 p:i32 n:i32 q:i32 r:i32 s:i32 at_:i64
+	-52
+end
+
+# see prof.wa
+func prof_line p:i32 n:i32
+	p n term_write
+end
+func prof_module m:i32
+end
+func prof_start
+end

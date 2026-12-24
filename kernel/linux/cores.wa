@@ -1,0 +1,76 @@
+# The other cores are processes. fork gives each a copy of what's private, & the memory from SHARED on is the same for all: see ram_init.
+# See ../cores.wa
+
+reserve cpu_set 128
+
+# the number after CPUS= in the environment, or 0
+func cpus_set:i32
+	local a:i32 s:i32 n:i32
+	k0_info i32.load offset=24 GUEST - =a
+	a a i32.load 2 + 2 << + =a	# past argc & argv
+	while a i32.load :=s do
+		s GUEST - =s
+		s i32.load 'CPUS' == s i32.load8_u offset=4 '=' == &
+		if
+			s 5 + =s
+			while s i32.load8_u '0' - 10 <u n 1000 <u & do
+				n 10 * s i32.load8_u + '0' - =n
+				s 1 + =s
+			end
+			n return
+		end
+		a 4 + =a
+	end
+	0
+end
+# as many as CPUS says, or as Linux lets us use, but no more than one for each 32 MiB
+func cores_start
+	local n:i32 k:i32 most:i32 i:i32 p:i32
+	cpus_set =n
+	n !
+	if
+		S_AFFINITY 0 128 cpu_set GUEST + 0 0 0 sys drop
+		for i 32 do n cpu_set i 2 << + i32.load i32.popcnt + =n end
+	end
+	heap_left 25 >>u =most
+	n most >u if most =n end
+	n MAXCORES >u if MAXCORES =n end
+	S_GETPID 0 0 0 0 0 0 sys =p
+	0 core_at p i32.store offset=(C_ID)
+	1 =k
+	loop $l
+		k n <u
+		if
+			S_FORK 0 0 0 0 0 0 sys =i
+			i !
+			if
+				k =core
+				# it ends when core 0 does
+				S_PRCTL 1 9 0 0 0 0 sys drop
+				core_main
+			end
+			i 0 >s
+			if
+				k core_at i i32.store offset=(C_ID)
+				k 1 + =k
+				br $l
+			end
+		end
+	end
+	NCORES k i32.store
+end
+func core_init
+	core core_at S_GETPID 0 0 0 0 0 0 sys i32.store offset=(C_ID)
+	timer_on
+end
+func core_wake id:i32
+	S_KILL id SIGALRM_ 0 0 0 0 sys drop
+end
+# till it's told to look at its mail
+func core_halt
+	i64.const -1 wait_
+end
+# Linux gives it once it's used
+func pages_to:i32 end_:i32
+	end_ (COMPILEREND) <=u
+end

@@ -1,0 +1,838 @@
+# Vectors for x86-64, with SSE up to 4.2. xmm0 to xmm3 are for one op, xmm4 to xmm15 hold values: registers 20 to 31 for jit.wa.
+# Here r is always the xmm register for the result, & has the first value when an op starts. The others may be in their own
+# registers, which aren't changed.
+
+global vpool:i32 fixed = 0xfff00000 end
+
+# for two: the values go the other way round, & then all bits are flipped
+const SWAP 0x1000000
+const NOT 0x2000000
+
+const MOVAPS 0x0f28
+const MOVUPS 0x0f10
+const MOVUPSTO 0x0f11
+# 66 0f
+const PUNPCKLBW 0x10f60
+const PUNPCKHBW 0x10f68
+const PUNPCKLDQ 0x10f62
+const PACKSSWB 0x10f63
+const PACKSSDW 0x10f6b
+const PCMPEQB 0x10f74
+const PCMPEQW 0x10f75
+const PCMPEQD 0x10f76
+const PSHUFD 0x10f70
+const PMOVMSKB 0x10fd7
+const PAND 0x10fdb
+const PANDN 0x10fdf	# ~r & m
+const POR 0x10feb
+const PXOR 0x10fef
+const PADDB 0x10ffc
+const PADDW 0x10ffd
+const PADDD 0x10ffe
+const PADDQ 0x10fd4
+const PADDUSB 0x10fdc
+const PSUBB 0x10ff8
+const PSUBW 0x10ff9
+const PSUBD 0x10ffa
+const PSUBQ 0x10ffb
+const PMULLW 0x10fd5
+const PMULUDQ 0x10ff4
+const PMADDWD 0x10ff5
+# 66 0f 38
+const PSHUFB 0x210f00
+const PMADDUBSW 0x210f04
+const PMULHRSW 0x210f0b
+const PTEST 0x210f17
+const PABSB 0x210f1c
+const PABSW 0x210f1d
+const PABSD 0x210f1e
+const PMOVSXBW 0x210f20
+const PMOVSXWD 0x210f23
+const PMOVSXDQ 0x210f25
+const PMULDQ 0x210f28
+const PCMPEQQ 0x210f29
+const PMOVZXBW 0x210f30
+const PMOVZXWD 0x210f33
+const PMOVZXDQ 0x210f35
+const PCMPGTQ 0x210f37
+const PMAXSD 0x210f3d
+const PMULLD 0x210f40
+# shifts by a number
+const PSRLW 0x02010f71
+const PSLLW 0x06010f71
+const PSRLD 0x02010f72
+const PSRAD 0x04010f72
+const PSLLD 0x06010f72
+const PSRLQ 0x02010f73
+const PSLLQ 0x06010f73
+# floats: f32 as is, f64 with P66
+const ANDP 0x0f54
+const ANDNP 0x0f55
+const ORP 0x0f56
+const XORP 0x0f57
+const ADDP 0x0f58
+const MULP 0x0f59
+const SUBP 0x0f5c
+const MINP 0x0f5d
+const MAXP 0x0f5f
+const CMPP 0x0fc2	# then a byte: 0 == 1 < 2 <= 3 either is a NaN, 4 !=
+const TOF32 0x0f5b	# from i32
+const TRUNC32 (0x0f5b PF3 |)	# f32 to i32. The lowest int when it doesn't fit
+
+func vv op:i32 r:i32 m:i32
+	0 op r m rr
+end
+func vvb op:i32 r:i32 m:i32 n:i32
+	op r m vv
+	n db
+end
+func shiftn op:i32 r:i32 n:i32
+	0 op r n oneb
+end
+func zero r:i32
+	PXOR r r vv
+end
+func ones r:i32
+	PCMPEQD r r vv
+end
+# r = lo & hi
+func vconst r:i32 lo:i64 hi:i64
+	lo hi i64.or i64.eqz if r zero return end
+	lo hi i64.and i64.const -1 i64.eq if r ones return end
+	RAX lo movi
+	1 TOX r RAX rr
+	hi i64.eqz if return end
+	lo hi i64.eq if PSHUFD r r 0x44 vvb return end
+	RAX hi movi
+	1 (0x0f22 P66 | P3A |) r RAX rr	# pinsrq
+	1 db
+end
+# r = v in each 4 bytes
+func each r:i32 v:i32
+	RAX v seti
+	0 TOX r RAX rr
+	PSHUFD r r 0 vvb
+end
+# xmm r = value e. Changes rax too, when it's a constant
+func vload r:i32 e:i32
+	local a:i32
+	e i32.load offset=(E_SRC) REG ==
+	if
+		e reg 15 & =a
+		a r != if MOVAPS r a vv end
+		return
+	end
+	e i32.load offset=(E_SRC) CON ==
+	if
+		r e reg i64.load e reg i64.load offset=8 vconst
+		return
+	end
+	0 MOVUPS r RBP e vplace rm
+end
+func vplace:i32 e:i32
+	e i32.load offset=(E_SRC) LOC == if:i32 e reg else e slot end 3 <<
+end
+# the xmm register e is in, which is r when it had none
+func vreg:i32 e:i32 r:i32
+	e i32.load offset=(E_SRC) REG == if e reg 15 & return end
+	r e vload
+	r
+end
+func vstore r:i32 s:i32
+	0 MOVUPSTO r RBP s 3 << rm
+end
+func vput e:i32 s:i32
+	e 0 vreg s vstore
+end
+
+# r = the compare ? x : y
+func m_vecselect r:i32 x:i32 y:i32
+	local end_:i32
+	r 15 & =r
+	r x vload
+	flagged hop =end_
+	r y vload
+	end_ land
+end
+func m_vecget r:i32 i:i32
+	0 MOVUPS r 15 & RAX i global_ rm
+end
+func m_vecset e:i32 i:i32
+	local v:i32
+	e 0 vreg =v
+	0 MOVUPSTO v RAX i global_ rm
+end
+
+# r = x op y, or op x when there's no y
+func two op:i32 r:i32 x:i32 y:i32
+	local m:i32
+	y ! if op r x r vreg vv
+	else op SWAP & then
+		x 1 vreg =m
+		# y goes where it may be
+		m r == if MOVAPS 1 m vv 1 =m end
+		r y vload
+		op 0xffffff & r m vv
+	else
+		r x vload
+		op 0xffffff & r y 1 vreg vv
+	end
+	op NOT & if 0 ones PXOR r 0 vv end
+end
+# the low or high half of x, with its lanes made twice as wide by op, in xmm d
+func half op:i32 d:i32 x:i32 high:i32
+	local m:i32
+	x d vreg =m
+	high if PSHUFD d m 0xee vvb d =m end
+	op d m vv
+end
+func extmul r:i32 x:i32 y:i32 high:i32 ext:i32 mul:i32
+	ext 0 x high half
+	ext 1 y high half
+	mul 0 1 vv
+	MOVAPS r 0 vv
+end
+# the same from 32 bits, where the mul takes every other lane
+func extmul64 r:i32 x:i32 y:i32 high:i32 mul:i32
+	local way:i32
+	high if:i32 0xfa else 0x50 end =way
+	PSHUFD 0 x 0 vreg way vvb
+	PSHUFD 1 y 1 vreg way vvb
+	mul 0 1 vv
+	MOVAPS r 0 vv
+end
+# r = 0 - x
+func negate op:i32 r:i32 x:i32
+	local m:i32
+	x 1 vreg =m
+	0 zero
+	op 0 m vv
+	MOVAPS r 0 vv
+end
+# r = whether x is the lowest or highest of the two, by op, in each lane. eq is the compare
+func least op:i32 eq:i32 r:i32 x:i32 y:i32 not_:i32
+	r x vload
+	MOVAPS 0 r vv
+	op 0 y 1 vreg vv
+	eq r 0 vv
+	not_ if 0 ones PXOR r 0 vv end
+end
+# sets r, not an xmm one, to condition c
+func setcc r:i32 c:i32
+	0 SETCC c | BYTE | 0 r rr
+	0 (MOVZX8 BYTE |) r r rr
+end
+func alltrue eq:i32 r:i32 x:i32
+	local m:i32
+	x 1 vreg =m
+	0 zero
+	eq 0 m vv
+	PTEST 0 0 vv
+	r IFE setcc
+end
+
+# xmm1 & ecx = y, how far to shift, for lanes of n bits
+func amount y:i32 n:i32 more_:i32
+	RCX y load
+	0 AND RCX n 1 - ri
+	more_ if 0 ADD RCX more_ ri end
+	0 TOX 1 RCX rr
+end
+func shift op:i32 r:i32 x:i32 y:i32 n:i32
+	r x vload
+	y n 0 amount
+	op r 1 vv
+end
+# x86 has none for bytes: they're shifted as i16, & what came from the byte next to it is taken off
+func shift8 op:i32 r:i32 x:i32 y:i32 digit:i32
+	r x vload
+	y 8 0 amount
+	RAX 0xff seti
+	0 0xd3 digit RAX rr	# shl or shr eax, cl
+	0 MOVZX8 RAX RAX rr
+	0 0x69 RAX RAX rr
+	0x01010101 dd
+	0 TOX 0 RAX rr
+	PSHUFD 0 0 0 vvb
+	op r 1 vv
+	PAND r 0 vv
+end
+# signed: each byte goes in the high half of an i16
+func shift8s r:i32 x:i32 y:i32
+	r x vload
+	y 8 8 amount
+	MOVAPS 0 r vv
+	PUNPCKLBW 0 0 vv
+	PUNPCKHBW r r vv
+	0x10fe1 0 1 vv	# psraw
+	0x10fe1 r 1 vv
+	PACKSSWB 0 r vv
+	MOVAPS r 0 vv
+end
+# signed: as unsigned, & then what was the sign bit is made the sign again
+func shift64s r:i32 x:i32 y:i32
+	r x vload
+	y 64 0 amount
+	0 ones
+	PSLLQ 0 63 shiftn
+	0x10fd3 r 1 vv	# psrlq
+	0x10fd3 0 1 vv
+	PXOR r 0 vv
+	PSUBQ r 0 vv
+end
+
+func popcnt r:i32 x:i32
+	r x vload
+	1 0x0f0f0f0f each
+	MOVAPS 0 r vv
+	PSRLW 0 4 shiftn
+	PAND 0 1 vv
+	PAND r 1 vv
+	# how many bits the numbers up to 15 have
+	2 i64.const 0x0302020102010100 i64.const 0x0403030203020201 vconst
+	MOVAPS 3 2 vv
+	PSHUFB 2 r vv
+	PSHUFB 3 0 vv
+	PADDB 2 3 vv
+	MOVAPS r 2 vv
+end
+# r = each two lanes of x added
+func pairs k:i32 r:i32 x:i32
+	local m:i32
+	k 0x7c ==
+	if
+		x 1 vreg =m
+		0 ones
+		PABSB 0 0 vv	# 1 in each
+		PMADDUBSW 0 m vv	# the first is unsigned, the second signed
+		MOVAPS r 0 vv
+		return
+	end
+	r x vload
+	k 0x7f ==
+	if
+		MOVAPS 0 r vv
+		PSRLD 0 16 shiftn
+		PSLLD r 16 shiftn
+		PSRLD r 16 shiftn
+		PADDD r 0 vv
+		return
+	end
+	0 ones
+	k 0x7d == if PABSB 0 0 vv PMADDUBSW r 0 vv
+	else PABSW 0 0 vv PMADDWD r 0 vv end
+end
+func q15 r:i32 x:i32 y:i32
+	PMULHRSW r x y two
+	# only -1 * -1 is too large
+	0 ones
+	PSLLW 0 15 shiftn
+	PCMPEQW 0 r vv
+	PXOR r 0 vv
+end
+func mul64 r:i32 x:i32 y:i32
+	local m:i32
+	r x vload
+	y 1 vreg =m
+	MOVAPS 0 r vv
+	PSRLQ 0 32 shiftn
+	PMULUDQ 0 m vv
+	MOVAPS 2 m vv
+	PSRLQ 2 32 shiftn
+	PMULUDQ 2 r vv
+	PADDQ 0 2 vv
+	PSLLQ 0 32 shiftn
+	PMULUDQ r m vv
+	PADDQ r 0 vv
+end
+func abs64 r:i32 x:i32
+	r x vload
+	0 zero
+	PCMPGTQ 0 r vv
+	PXOR r 0 vv
+	PSUBQ r 0 vv
+end
+# r = x & y as i8, multiplied & each two added to an i16, which can wrap round
+func dot8 r:i32 x:i32 y:i32
+	local a:i32 b:i32
+	x 2 vreg =a
+	y 1 vreg =b
+	PMOVSXBW 0 a vv
+	PMOVSXBW 3 b vv
+	PMADDWD 0 3 vv
+	PSHUFD 2 a 0xee vvb
+	PMOVSXBW 2 2 vv
+	PSHUFD 3 b 0xee vvb
+	PMOVSXBW 3 3 vv
+	PMADDWD 2 3 vv
+	PSLLD 0 16 shiftn
+	PSRAD 0 16 shiftn
+	PSLLD 2 16 shiftn
+	PSRAD 2 16 shiftn
+	PACKSSDW 0 2 vv
+	MOVAPS r 0 vv
+end
+
+# Floats. d is P66 for f64, or 0
+
+func fcmpv d:i32 r:i32 x:i32 y:i32 how:i32
+	CMPP d | r x y two
+	how db
+end
+func roundv d:i32 r:i32 x:i32 how:i32
+	d if:i32 (0x0f09 P66 | P3A |) else (0x0f08 P66 | P3A |) end r x 0 two
+	how db
+end
+# the sign bits of x, taken off or flipped
+func signs d:i32 r:i32 x:i32 neg:i32
+	r x vload
+	0 ones
+	neg if d if:i32 PSLLQ else PSLLD end 0 d if:i32 63 else 31 end shiftn PXOR r 0 vv
+	else d if:i32 PSRLQ else PSRLD end 0 1 shiftn PAND r 0 vv end
+end
+# x86's give the second value when one is a NaN or both are 0. So it's done both ways, & what differs is put right.
+# At the end a NaN loses all but its top bits
+func minmaxv d:i32 r:i32 x:i32 y:i32 max:i32
+	local m:i32
+	r x vload
+	y 1 vreg =m
+	MOVAPS 0 m vv
+	max if:i32 MAXP else MINP end d | 0 r vv
+	max if:i32 MAXP else MINP end d | r m vv
+	max
+	if
+		XORP r 0 vv
+		ORP 0 r vv
+		SUBP d | 0 r vv
+		CMPP d | r 0 3 vvb
+	else
+		ORP 0 r vv
+		CMPP d | r 0 3 vvb
+		ORP 0 r vv
+	end
+	d if PSRLQ r 13 shiftn else PSRLD r 10 shiftn end
+	ANDNP r 0 vv
+end
+# r = x * y + z, or z - x * y
+func madd d:i32 r:i32 x:i32 y:i32 z:i32 neg:i32
+	MULP d | r x y two
+	neg
+	if
+		0 ones
+		d if:i32 PSLLQ else PSLLD end 0 d if:i32 63 else 31 end shiftn
+		PXOR r 0 vv
+	end
+	ADDP d | r z 0 vreg vv
+end
+# f32 to i32. What doesn't fit is the nearest that does, & a NaN 0
+func trunc32 r:i32 x:i32
+	r x vload
+	MOVAPS 0 r vv
+	CMPP 0 0 0 vvb
+	PAND r 0 vv
+	PXOR 0 r vv	# its top bit is 1 for what isn't less than 0
+	TRUNC32 r r vv
+	PAND 0 r vv
+	PSRAD 0 31 shiftn
+	PXOR r 0 vv
+end
+func trunc32u r:i32 x:i32
+	r x vload
+	0 zero
+	MAXP r 0 vv
+	1 ones
+	PSRLD 1 1 shiftn
+	TOF32 1 1 vv	# 2 to the 31
+	# what's from there on, by itself
+	MOVAPS 2 r vv
+	SUBP 2 1 vv
+	CMPP 1 2 2 vvb
+	TRUNC32 2 2 vv
+	PXOR 2 1 vv
+	PMAXSD 2 0 vv
+	TRUNC32 r r vv
+	PADDD r 2 vv
+end
+# f64 to the low two i32
+func trunc64 r:i32 x:i32
+	r x vload
+	MOVAPS 0 r vv
+	(CMPP P66 |) 0 0 0 vvb
+	1 i64.const 0x41dfffffffc00000 i64.const 0x41dfffffffc00000 vconst	# the highest i32
+	PAND 0 1 vv
+	(MINP P66 |) r 0 vv
+	0x10fe6 r r vv	# cvttpd2dq
+end
+const TWO52 0x4330000000000000	# an f64 from here on has an int in its low bits
+func trunc64u r:i32 x:i32
+	r x vload
+	0 zero
+	(MAXP P66 |) r 0 vv
+	1 i64.const 0x41efffffffe00000 i64.const 0x41efffffffe00000 vconst
+	(MINP P66 |) r 1 vv
+	(0x0f09 P66 | P3A |) r r 11 vvb
+	1 i64.const TWO52 i64.const TWO52 vconst
+	(ADDP P66 |) r 1 vv
+	0x0fc6 r 0 0x88 vvb	# shufps
+end
+# u32 to f32: its halves by themselves, as both fit
+func fromu32 r:i32 x:i32
+	r x vload
+	MOVAPS 0 r vv
+	PSLLD 0 16 shiftn
+	PSRLD 0 16 shiftn
+	PSUBD r 0 vv
+	TOF32 0 0 vv
+	PSRLD r 1 shiftn	# or it'd be less than 0
+	TOF32 r r vv
+	ADDP r r vv
+	ADDP r 0 vv
+end
+func fromu32d r:i32 x:i32
+	r x vload
+	0 0x43300000 each
+	PUNPCKLDQ r 0 vv
+	0 i64.const TWO52 i64.const TWO52 vconst
+	(SUBP P66 |) r 0 vv
+end
+
+# Lanes. k is the op's number
+
+# r = the low bytes of it in all lanes. log is a lane's size
+func splat r:i32 log:i32
+	switch log
+	case 0 0 zero PSHUFB r 0 vv
+	case 1
+		(0x0f70 PF2 |) r r 0 vvb	# pshuflw
+		PSHUFD r r 0 vvb
+	case 2 PSHUFD r r 0 vvb
+	case 3 PSHUFD r r 0x44 vvb
+	end
+end
+data laneout 0x14 0x15 0x16 0x16	# pextrb, w, d & q
+func putin:i32 log:i32
+	switch log
+	case 0 (0x0f20 P66 | P3A |) return
+	case 1 0x10fc4 return
+	end
+	(0x0f22 P66 | P3A |)
+end
+func lanes k:i32 r:i32 x:i32 y:i32 n:i32
+	local log:i32 m:i32
+	# from 0x15 on: get signed, unsigned & replace for i8 & i16, get & replace for the others
+	k 0x1b <u if k 0x15 - 3 /u =log else k 0x1b - 1 >>u 1 & 2 + =log end
+	y
+	if
+		r x vload
+		RAX y load
+		log 3 == log putin r RAX rr
+		n db
+		return
+	end
+	x 0 vreg =m
+	log 3 == (0x0f00 P66 | P3A |) laneout log + i32.load8_u | m r rr
+	n db
+	k 0x15 == if 0 (MOVSX8 BYTE |) r r rr end
+	k 0x18 == if 0 MOVSX16 r r rr end
+end
+# r = the 16 lanes at p of x & y
+reserve pick 32
+func m_shuffle r:i32 x:i32 y:i32 p:i32
+	local i:i32 b:i32 ofx:i32 ofy:i32 m:i32
+	r 15 & =r
+	# pshufb gives 0 where the top bit is 1
+	pick 0x80 32 memory.fill
+	while i 16 <u do
+		p i + i32.load8_u =b
+		pick b 0x10 & + i + b 15 & i32.store8
+		b 0x10 & if 1 =ofy else 1 =ofx end
+		i 1 + =i
+	end
+	ofy ofx & if MOVAPS 2 y 1 vreg vv end
+	r ofx if:i32 x else y end vload
+	0 pick ofx if:i32 0 else 16 end + i64.load pick ofx if:i32 8 else 24 end + i64.load vconst
+	PSHUFB r 0 vv
+	ofy ofx &
+	if
+		0 pick i64.load offset=16 pick i64.load offset=24 vconst
+		PSHUFB 2 0 vv
+		POR r 2 vv
+	end
+end
+func swizzle r:i32 x:i32 y:i32
+	local m:i32
+	y 1 vreg =m
+	# has the top bit of all from 16 on be 1
+	0 0x70707070 each
+	PADDUSB 0 m vv
+	r x vload
+	PSHUFB r 0 vv
+end
+
+# Memory
+
+data widens 0x20 0x30 0x23 0x33 0x25 0x35	# pmovsx & pmovzx, from op 1 on
+# r = what's at e + off, n bytes. x has the other lanes, when it's one, & lane says which
+func m_vecload k:i32 r:i32 e:i32 off:i64 n:i32 x:i32 lane_:i32
+	local log:i32
+	r 15 & =r
+	x if r x vload end
+	e off n address
+	n i32.ctz =log
+	x
+	if
+		log 3 == log putin r disp mem
+		lane_ db
+		return
+	end
+	k ! if 0 MOVUPS r disp mem return end
+	k 7 <u if 0 widens k + 1 - i32.load8_u (0x0f00 P66 | P38 |) | r disp mem return end
+	log 2 <u
+	if
+		0 log if:i32 MOVZX16 else MOVZX8 end RAX disp mem
+		0 TOX r RAX rr
+	else log 3 == TOX r disp mem end
+	k 0x5c <u if r log splat end
+end
+func m_vecstore k:i32 e:i32 off:i64 n:i32 v:i32 lane_:i32
+	local m:i32 log:i32
+	v 0 vreg =m
+	e off n address
+	k 11 == if 0 MOVUPSTO m disp mem return end
+	n i32.ctz =log
+	log 3 == (0x0f00 P66 | P3A |) laneout log + i32.load8_u | m disp mem
+	lane_ db
+end
+
+# r = op k of x, & of y & z if it has those. n is which lane
+func m_vec k:i32 r:i32 x:i32 y:i32 z:i32 n:i32
+	local op:i32 m:i32
+	k 0x15 >=u k 0x22 <=u & if k y if:i32 r 15 & else r end x y n lanes return end
+	# those that give an i32
+	switch k
+	case 0x53	# any_true
+		x 0 vreg =m
+		PTEST m m vv
+		r IFNE setcc
+		return
+	case 0x63 PCMPEQB r x alltrue return
+	case 0x83 PCMPEQW r x alltrue return
+	case 0xa3 PCMPEQD r x alltrue return
+	case 0xc3 PCMPEQQ r x alltrue return
+	case 0x64 0 PMOVMSKB r x 0 vreg rr return	# bitmask
+	case 0x84
+		x 0 vreg =m
+		m if MOVAPS 0 m vv end
+		PACKSSWB 0 0 vv
+		0 PMOVMSKB r 0 rr
+		0 MOVZX8 BYTE | r r rr
+		return
+	case 0xa4 0 0x0f50 r x 0 vreg rr return
+	case 0xc4 0 0x10f50 r x 0 vreg rr return
+	end
+	r 15 & =r
+	block $one
+	switch $done k
+	case 0x0e case 0x100 r x y swizzle
+	case 0x0f case 0x10 case 0x11 case 0x12 case 0x13 case 0x14
+		RAX x load
+		k 0x12 == k 0x14 == | TOX r RAX rr
+		r k 0x13 >=u if:i32 k 0x11 - else k 0x0f - end splat
+	# compares
+	case 0x23 PCMPEQB =op br $one
+	case 0x24 (PCMPEQB NOT |) =op br $one
+	case 0x25 (0x10f64 SWAP |) =op br $one	# pcmpgtb
+	case 0x26 0x10fde PCMPEQB r x y 1 least	# pmaxub
+	case 0x27 0x10f64 =op br $one
+	case 0x28 0x10fda PCMPEQB r x y 1 least	# pminub
+	case 0x29 (0x10f64 NOT |) =op br $one
+	case 0x2a 0x10fda PCMPEQB r x y 0 least
+	case 0x2b (0x10f64 SWAP | NOT |) =op br $one
+	case 0x2c 0x10fde PCMPEQB r x y 0 least
+	case 0x2d PCMPEQW =op br $one
+	case 0x2e (PCMPEQW NOT |) =op br $one
+	case 0x2f (0x10f65 SWAP |) =op br $one	# pcmpgtw
+	case 0x30 0x210f3e PCMPEQW r x y 1 least	# pmaxuw
+	case 0x31 0x10f65 =op br $one
+	case 0x32 0x210f3a PCMPEQW r x y 1 least	# pminuw
+	case 0x33 (0x10f65 NOT |) =op br $one
+	case 0x34 0x210f3a PCMPEQW r x y 0 least
+	case 0x35 (0x10f65 SWAP | NOT |) =op br $one
+	case 0x36 0x210f3e PCMPEQW r x y 0 least
+	case 0x37 PCMPEQD =op br $one
+	case 0x38 (PCMPEQD NOT |) =op br $one
+	case 0x39 (0x10f66 SWAP |) =op br $one	# pcmpgtd
+	case 0x3a 0x210f3f PCMPEQD r x y 1 least	# pmaxud
+	case 0x3b 0x10f66 =op br $one
+	case 0x3c 0x210f3b PCMPEQD r x y 1 least	# pminud
+	case 0x3d (0x10f66 NOT |) =op br $one
+	case 0x3e 0x210f3b PCMPEQD r x y 0 least
+	case 0x3f (0x10f66 SWAP | NOT |) =op br $one
+	case 0x40 0x210f3f PCMPEQD r x y 0 least
+	case 0x41 0 r x y 0 fcmpv
+	case 0x42 0 r x y 4 fcmpv
+	case 0x43 0 r x y 1 fcmpv
+	case 0x44 SWAP r x y 1 fcmpv
+	case 0x45 0 r x y 2 fcmpv
+	case 0x46 SWAP r x y 2 fcmpv
+	case 0x47 P66 r x y 0 fcmpv
+	case 0x48 P66 r x y 4 fcmpv
+	case 0x49 P66 r x y 1 fcmpv
+	case 0x4a (SWAP P66 |) r x y 1 fcmpv
+	case 0x4b P66 r x y 2 fcmpv
+	case 0x4c (SWAP P66 |) r x y 2 fcmpv
+	case 0xd6 PCMPEQQ =op br $one
+	case 0xd7 (PCMPEQQ NOT |) =op br $one
+	case 0xd8 (PCMPGTQ SWAP |) =op br $one
+	case 0xd9 PCMPGTQ =op br $one
+	case 0xda (PCMPGTQ NOT |) =op br $one
+	case 0xdb (PCMPGTQ SWAP | NOT |) =op br $one
+	# bits
+	case 0x4d
+		r x vload
+		0 ones
+		PXOR r 0 vv
+	case 0x4e PAND =op br $one
+	case 0x4f (PANDN SWAP |) =op br $one
+	case 0x50 POR =op br $one
+	case 0x51 PXOR =op br $one
+	case 0x52 case 0x109 case 0x10a case 0x10b case 0x10c	# x where z has a 1, else y
+		r x vload
+		y 1 vreg =m
+		PXOR r m vv
+		PAND r z 0 vreg vv
+		PXOR r m vv
+	# i8
+	case 0x60 PABSB =op br $one
+	case 0x61 PSUBB r x negate
+	case 0x62 r x popcnt
+	case 0x65 PACKSSWB =op br $one
+	case 0x66 0x10f67 =op br $one	# packuswb
+	case 0x6b 0x10ff1 r x y 4 shift8	# psllw
+	case 0x6c r x y shift8s
+	case 0x6d 0x10fd1 r x y 5 shift8	# psrlw
+	case 0x6e PADDB =op br $one
+	case 0x6f 0x10fec =op br $one	# the sums that stop at the end of the range
+	case 0x70 PADDUSB =op br $one
+	case 0x71 PSUBB =op br $one
+	case 0x72 0x10fe8 =op br $one
+	case 0x73 0x10fd8 =op br $one
+	case 0x76 0x210f38 =op br $one	# min & max, signed then unsigned
+	case 0x77 0x10fda =op br $one
+	case 0x78 0x210f3c =op br $one
+	case 0x79 0x10fde =op br $one
+	case 0x7b 0x10fe0 =op br $one	# pavgb
+	case 0x7c case 0x7d case 0x7e case 0x7f k r x pairs
+	# i16
+	case 0x80 PABSW =op br $one
+	case 0x81 PSUBW r x negate
+	case 0x82 case 0x111 r x y q15
+	case 0x85 PACKSSDW =op br $one
+	case 0x86 0x210f2b =op br $one	# packusdw
+	case 0x87 case 0x88 PMOVSXBW r x k 0x88 == half
+	case 0x89 case 0x8a PMOVZXBW r x k 0x8a == half
+	case 0x8b 0x10ff1 r x y 16 shift
+	case 0x8c 0x10fe1 r x y 16 shift
+	case 0x8d 0x10fd1 r x y 16 shift
+	case 0x8e PADDW =op br $one
+	case 0x8f 0x10fed =op br $one
+	case 0x90 0x10fdd =op br $one
+	case 0x91 PSUBW =op br $one
+	case 0x92 0x10fe9 =op br $one
+	case 0x93 0x10fd9 =op br $one
+	case 0x95 PMULLW =op br $one
+	case 0x96 0x10fea =op br $one
+	case 0x97 0x210f3a =op br $one
+	case 0x98 0x10fee =op br $one
+	case 0x99 0x210f3e =op br $one
+	case 0x9b 0x10fe3 =op br $one	# pavgw
+	case 0x9c case 0x9d r x y k 0x9d == PMOVSXBW PMULLW extmul
+	case 0x9e case 0x9f r x y k 0x9f == PMOVZXBW PMULLW extmul
+	# i32
+	case 0xa0 PABSD =op br $one
+	case 0xa1 PSUBD r x negate
+	case 0xa7 case 0xa8 PMOVSXWD r x k 0xa8 == half
+	case 0xa9 case 0xaa PMOVZXWD r x k 0xaa == half
+	case 0xab 0x10ff2 r x y 32 shift
+	case 0xac 0x10fe2 r x y 32 shift
+	case 0xad 0x10fd2 r x y 32 shift
+	case 0xae PADDD =op br $one
+	case 0xb1 PSUBD =op br $one
+	case 0xb5 PMULLD =op br $one
+	case 0xb6 0x210f39 =op br $one
+	case 0xb7 0x210f3b =op br $one
+	case 0xb8 PMAXSD =op br $one
+	case 0xb9 0x210f3f =op br $one
+	case 0xba PMADDWD =op br $one
+	case 0xbc case 0xbd r x y k 0xbd == PMOVSXWD PMULLD extmul
+	case 0xbe case 0xbf r x y k 0xbf == PMOVZXWD PMULLD extmul
+	# i64
+	case 0xc0 r x abs64
+	case 0xc1 PSUBQ r x negate
+	case 0xc7 case 0xc8 PMOVSXDQ r x k 0xc8 == half
+	case 0xc9 case 0xca PMOVZXDQ r x k 0xca == half
+	case 0xcb 0x10ff3 r x y 64 shift
+	case 0xcc r x y shift64s
+	case 0xcd 0x10fd3 r x y 64 shift
+	case 0xce PADDQ =op br $one
+	case 0xd1 PSUBQ =op br $one
+	case 0xd5 r x y mul64
+	case 0xdc case 0xdd r x y k 0xdd == PMULDQ extmul64
+	case 0xde case 0xdf r x y k 0xdf == PMULUDQ extmul64
+	# floats: 10 is up, 9 down, 11 toward 0 & 8 nearest
+	case 0x67 0 r x 10 roundv
+	case 0x68 0 r x 9 roundv
+	case 0x69 0 r x 11 roundv
+	case 0x6a 0 r x 8 roundv
+	case 0x74 1 r x 10 roundv
+	case 0x75 1 r x 9 roundv
+	case 0x7a 1 r x 11 roundv
+	case 0x94 1 r x 8 roundv
+	case 0xe0 0 r x 0 signs
+	case 0xe1 0 r x 1 signs
+	case 0xec P66 r x 0 signs
+	case 0xed P66 r x 1 signs
+	case 0xe3 0x0f51 =op br $one	# sqrt
+	case 0xe4 ADDP =op br $one
+	case 0xe5 SUBP =op br $one
+	case 0xe6 MULP =op br $one
+	case 0xe7 0x0f5e =op br $one	# div
+	case 0xe8 case 0x10d 0 r x y 0 minmaxv
+	case 0xe9 case 0x10e 0 r x y 1 minmaxv
+	# these are just what x86's do, the other way round
+	case 0xea (MINP SWAP |) =op br $one
+	case 0xeb (MAXP SWAP |) =op br $one
+	case 0xef 0x10f51 =op br $one
+	case 0xf0 (ADDP P66 |) =op br $one
+	case 0xf1 (SUBP P66 |) =op br $one
+	case 0xf2 (MULP P66 |) =op br $one
+	case 0xf3 0x10f5e =op br $one
+	case 0xf4 case 0x10f P66 r x y 0 minmaxv
+	case 0xf5 case 0x110 P66 r x y 1 minmaxv
+	case 0xf6 (MINP P66 | SWAP |) =op br $one
+	case 0xf7 (MAXP P66 | SWAP |) =op br $one
+	case 0x105 case 0x106 0 r x y z k 0x106 == madd
+	case 0x107 case 0x108 P66 r x y z k 0x108 == madd
+	# from one type to another
+	case 0x5e 0x10f5a =op br $one	# cvtpd2ps
+	case 0x5f 0x0f5a =op br $one
+	case 0xf8 case 0x101 r x trunc32
+	case 0xf9 case 0x102 r x trunc32u
+	case 0xfa TOF32 =op br $one
+	case 0xfb r x fromu32
+	case 0xfc case 0x103 r x trunc64
+	case 0xfd case 0x104 r x trunc64u
+	case 0xfe (0x0fe6 PF3 |) =op br $one	# cvtdq2pd
+	case 0xff r x fromu32d
+	case 0x112 r x y dot8
+	case 0x113
+		r x y dot8
+		0 ones
+		PABSW 0 0 vv
+		PMADDWD r 0 vv
+		PADDD r z 0 vreg vv
+	end
+	return
+	end
+	op r x y two
+end

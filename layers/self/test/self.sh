@@ -3,6 +3,6 @@
 cd /src/waxos && sh build.sh "$@" || exit
 echo "== built"
 for l in "$@"; do
-	(cd target/waxos/$l/root && find . -type f -exec cksum {} + | sed "s/^/$l /" | sort)
+	(cd out/waxos/$l/root && find . -type f -exec cksum {} + | sed "s/^/$l /" | sort)
 done
 echo "== end"

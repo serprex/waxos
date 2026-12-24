@@ -119,7 +119,7 @@ int main(void) {
 }
 X
 ok 0 '' c17 -o c c.c
-x ./c >c.out
+./c >c.out
 while read -r n v; do
 	case $n in FILESIZEBITS | LINK_MAX | MAX_* | NAME_MAX | PATH_MAX | PIPE_BUF | SYMLINK_MAX | TEXTDOMAIN_MAX) p=/ ;; *) p= ;; esac
 	ok 0 "$v\n" getconf $n $p

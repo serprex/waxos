@@ -63,7 +63,7 @@ ok 0 '' pax -w -o linkdata -f pax.ld hl
 ok 0 'hl 0\nhl/x 1\nhl/y 1\n' pax -o 'listopt=%F %(size)d' -f pax.ld
 ok 0 '' pax -r -s ,hl,hm, -f pax.ld
 ok 0 '' test hm/x -ef hm/y
-x touch -d 2001-02-03T04:05:06.25Z hl/x
+touch -d 2001-02-03T04:05:06.25Z hl/x
 ok 0 '' pax -w -o times -f pax.t hl/x
 ok 0 'hl/x|981173106|Feb  3 04:05 2001|2001-02-03\n' pax -o 'listopt=%(path)s|%(mtime)s|%T|%(mtime=%F)T' -f pax.t
 ok 0 '1\n' sh -c 'grep -c "mtime=981173106.250000000" pax.t'
@@ -90,7 +90,5 @@ ok 0 '' pax -w -f pax.dev /dev/null
 ok 0 'c 1 3 1,3\n' pax -o 'listopt=%.1M %(devmajor)d %(devminor)d %D' -f pax.dev
 ok 0 '' pax -w -x cpio -f pax.dev2 /dev/null
 ok 0 'c 1,3\n' pax -o 'listopt=%.1M %D' -f pax.dev2
-if [ -d /etc/waxos ]; then
-	ok 0 '' pax -r -s ,/dev/,hl/, -f pax.dev
-	ok 0 '' test -c hl/null
-fi
+ok 0 '' pax -r -s ,/dev/,hl/, -f pax.dev
+ok 0 '' test -c hl/null

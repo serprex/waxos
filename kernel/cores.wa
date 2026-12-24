@@ -1,0 +1,145 @@
+# The cores. Each has a kernel of its own: what's declared in k1, its globals & the compiler's memory are private to each core,
+# at the same addresses. So nearly all of k1 is as it would be with one core. The heap, the code area & what's at SHARED are one for all.
+#
+# Core 0 has os. The others only run programs. A program stays on the core it started on.
+# A core owns the records of its programs. Core 0 tells it what's new for one with bits at PR_TOLD: see tell.
+# Programs send core 0 what they ask of os: see ask in host.wa. Both go in a mailbox, a list others add to & its owner takes whole.
+# Locks are only held for a moment, with interrupts off: one for the heap's list & one for cache.wa. Who has cache's can take the heap's.
+
+const MAXCORES 32
+# What others see of a core
+const C_MAIL 0
+const C_STATE 4	# one of the below. Who sends mail interrupts it if it's needed
+const C_ID 8	# for the interrupt
+const C_ASLEEP 12	# how many of its programs wait for os. Only a hint
+const C_PROGS 64	# how many it has. It has a cache line to itself, as core 0 writes it too
+const CSZ 128
+enum { RUNS LOOKS HALTS }	# it runs a program; it looks at its mail; it only wakes up for an interrupt
+
+global core:i32	# which one this is
+global synced:i32	# SYNCS when it last did core_sync
+
+func core_at:i32 k:i32
+	k 7 << (CORES) +
+end
+func add_at:i32 a:i32 n:i32
+	local old:i32
+	loop $l
+		a i32.load =old
+		a old old n + cas old != br_if $l
+	end
+	old n +
+end
+func swap:i32 a:i32 v:i32
+	local old:i32
+	loop $l
+		a i32.load =old
+		a old v cas old != br_if $l
+	end
+	old
+end
+func lock_ a:i32
+	while a 0 1 cas do while a i32.load do relax end end
+end
+func unlock_ a:i32
+	a 1 0 cas drop
+end
+func heap_lock (HEAPLOCK) lock_ end
+func heap_unlock (HEAPLOCK) unlock_ end
+func cache_lock (CACHELOCK) lock_ end
+func cache_unlock (CACHELOCK) unlock_ end
+
+# Code may be where other code was. Each core has to know before it runs that
+func cache_sync
+	SYNCS 1 add_at drop
+end
+func core_synced
+	SYNCS i32.load synced != if SYNCS i32.load =synced core_sync end
+end
+
+# Adds the letter at m, whose first word is for the next one, to core k's mail. urgent: even if it runs a program
+func mail_add k:i32 m:i32 urgent:i32
+	local c:i32 old:i32 state:i32
+	k core_at =c
+	loop $l
+		c i32.load =old
+		m old i32.store
+		c old m cas old != br_if $l
+	end
+	# it says what it does & then looks for mail, we add mail & then see what it does. So one of us sees the other
+	c i32.load offset=(C_STATE) =state
+	state HALTS == state RUNS == urgent & | if c i32.load offset=(C_ID) core_wake end
+end
+# all this core's mail, the oldest first
+func mail_take:i32
+	local m:i32 list:i32 next:i32
+	core core_at i32.load ! if 0 return end
+	core core_at 0 swap =m
+	while m do
+		m i32.load =next
+		m list i32.store
+		m =list
+		next =m
+	end
+	list
+end
+func core_state v:i32
+	core core_at C_STATE + v swap drop
+end
+# looks for mail for a while, as waking up takes longer than most waits
+const LOOKNS 50000
+func core_look
+	local t:i64 c:i32
+	core core_at =c
+	cpu_ticks =t
+	while cpu_ticks t i64.sub ns_of i64.const (LOOKNS) i64.lt_u do
+		c i32.load if return end
+		relax
+	end
+end
+# with nothing to do
+func core_rest
+	core_look
+	HALTS core_state
+	core core_at i32.load ! if core_halt end
+	LOOKS core_state
+end
+
+# What core 0 tells another core of a program, a bit each. The answer has to be at PR_MSG before that
+const TO_NEW 1
+const TO_ANSWER 2
+const TO_WOKE 4
+const TO_GONE 8
+const TO_STOP 16
+const TO_CONT 32
+const TO_SIG 64
+const TO_NOSIG 128
+# Sets these bits, & clears those. The program can be gone right after, unless it waits for more
+func tell p:i32 bits:i32 clear:i32
+	local old:i32
+	p i32.load offset=(PR_CORE) core == if p bits told return end
+	loop $l
+		p i32.load offset=(PR_TOLD) =old
+		p PR_TOLD + old old clear -1 ^ & bits | cas old != br_if $l
+	end
+	# with bits there already, it's in the mail
+	old ! if p i32.load offset=(PR_CORE) p PR_LINK + bits (TO_GONE TO_STOP |) & mail_add end
+end
+# on the program's own core
+func told p:i32 bits:i32
+	local a:i32
+	bits TO_SIG & if p 1 i32.store offset=(PR_SIG) end
+	bits TO_NOSIG & if p 0 i32.store offset=(PR_SIG) end
+	bits TO_STOP & if p 1 i32.store offset=(PR_STOPPED) end
+	bits TO_CONT & if p 0 i32.store offset=(PR_STOPPED) end
+	bits TO_GONE & if p 1 i32.store offset=(PR_GONE) end
+	bits (TO_GONE TO_CONT |) & if p host_unpark end
+	bits (TO_ANSWER TO_WOKE |) &
+	if
+		core core_at C_ASLEEP + =a
+		a a i32.load 1 - i32.store
+		# it goes on at once if its time isn't up, after an answer
+		p p i64.load offset=(PR_SLICE) ticked i64.load i64.eq bits TO_ANSWER & 0 != & ready_add
+	end
+	bits TO_NEW & if p 0 ready_add end
+end

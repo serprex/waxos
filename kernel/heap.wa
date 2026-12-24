@@ -1,0 +1,98 @@
+# The kernel's memory: programs' memories & stacks, files, & what goes with a compiled module
+# A block is 16 bytes, of which the first 4 are how many it has with these, then what was asked for. Free ones are in a list by address
+# Who includes this has 8 bytes at heap_list: how much is free, then the first one, & funcs heap_lock & heap_unlock
+const B_NEXT 4
+
+# from a to b, multiples of 16
+func heap_init a:i32 b:i32
+	a b a - i32.store
+	a 0 i32.store offset=(B_NEXT)
+	heap_list b a - i32.store
+	heap_list a i32.store offset=(B_NEXT)
+end
+# more, somewhere else
+func heap_add a:i32 b:i32
+	a b a - i32.store
+	a 16 + heap_drop
+end
+# room for n bytes, whatever is in it. Who calls it has the lock
+func heap_cut:i32 n:i32
+	local p:i32 b:i32 have:i32 rest:i32
+	n 0x40000000 >u if 0 return end
+	n 31 + -16 & =n
+	heap_list =p
+	while p i32.load offset=(B_NEXT) :=b do
+		b i32.load =have
+		have n >=u
+		if
+			b i32.load offset=(B_NEXT) =rest
+			have n - 32 >=u
+			if
+				b n + have n - i32.store
+				b n + rest i32.store offset=(B_NEXT)
+				b n + =rest
+				b n i32.store
+			end
+			p rest i32.store offset=(B_NEXT)
+			heap_list heap_list i32.load b i32.load - i32.store
+			b 16 + return
+		end
+		b =p
+	end
+	0
+end
+func heap_find:i32 n:i32
+	heap_lock
+	n heap_cut =n
+	heap_unlock
+	n
+end
+# n bytes, all 0. Who includes this has heap_more n:i32, which makes room & gives 1 if there may be some now. Gives 0 when there's no room
+func heap_new:i32 n:i32
+	local a:i32
+	loop $again
+		n heap_find =a
+		a if a 0 n memory.fill a return end
+		n heap_more br_if $again
+	end
+	0
+end
+global shaking:i32	# for tests, see shake in run.wa. It's how often
+global shaken:i32
+# whether it's time to again
+func shakes:i32
+	shaking ! if 0 return end
+	shaken 1 + =shaken
+	shaken shaking <u if 0 return end
+	0 =shaken
+	1
+end
+# a can be 0
+func heap_drop a:i32
+	local p:i32 b:i32
+	a ! if return end
+	shaking if a 0xdb a 16 - i32.load 16 - memory.fill end
+	heap_lock
+	a 16 - =a
+	heap_list heap_list i32.load a i32.load + i32.store
+	heap_list =p
+	while p i32.load offset=(B_NEXT) :=b if:i32 b a <u else 0 end do b =p end
+	a b i32.store offset=(B_NEXT)
+	p a i32.store offset=(B_NEXT)
+	# joins those next to it
+	a a i32.load + b ==
+	if
+		a a i32.load b i32.load + i32.store
+		a b i32.load offset=(B_NEXT) i32.store offset=(B_NEXT)
+	end
+	p heap_list != if:i32 p p i32.load + a == else 0 end
+	if
+		p p i32.load a i32.load + i32.store
+		p a i32.load offset=(B_NEXT) i32.store offset=(B_NEXT)
+	end
+	heap_unlock
+end
+# how much is free
+func heap_left:i32
+	heap_list i32.load
+end

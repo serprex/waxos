@@ -842,7 +842,7 @@ REQ["initialize"] = function(params)
 	local w = caps.workspace and caps.workspace.didChangeWatchedFiles
 	WATCH = w and w.dynamicRegistration
 	loadops(ROOT)
-	local p = io.popen("find " .. shq(ROOT) .. " \\( -name target -o -name .git -o -name node_modules \\) -prune -o -type f \\( -name '*.wa' -o -name '*.w0' \\) -print 2>/dev/null </dev/null")
+	local p = io.popen("find " .. shq(ROOT) .. " \\( -name out -o -name .git -o -name node_modules \\) -prune -o -type f \\( -name '*.wa' -o -name '*.w0' \\) -print 2>/dev/null </dev/null")
 	for path in p:lines() do load(normal(path)) end
 	p:close()
 	return {

@@ -1,0 +1,148 @@
+# What test.sh runs in the kernel & in node, which have to give the same: main-test WHAT [FILE]
+import func fd_write:i32 "wasi_snapshot_preview1" "fd_write" fd:i32 iov:i32 n:i32 res:i32
+import func fd_read:i32 "wasi_snapshot_preview1" "fd_read" fd:i32 iov:i32 n:i32 res:i32
+import func fd_close:i32 "wasi_snapshot_preview1" "fd_close" fd:i32
+import func path_open:i32 "wasi_snapshot_preview1" "path_open" dir:i32 dirflags:i32 path:i32 len:i32 oflags:i32 rights:i64 inherit:i64 fdflags:i32 res:i32
+import func path_unlink_file:i32 "wasi_snapshot_preview1" "path_unlink_file" dir:i32 path:i32 len:i32
+import func args_sizes_get:i32 "wasi_snapshot_preview1" "args_sizes_get" n:i32 size:i32
+import func args_get:i32 "wasi_snapshot_preview1" "args_get" av:i32 buf:i32
+import func proc_exit "wasi_snapshot_preview1" "proc_exit" code:i32
+import func module_new:i32 "waxos" "module_new" p:i32 n:i32
+import func module_error:i32 "waxos" "module_error" h:i32 p:i32 n:i32
+import func drop_ "waxos" "drop" h:i32
+dataspan 0x1000 0x4000
+memory ram 4 4096
+export ram "memory"
+export _start
+start first
+reserve iov 16
+reserve av 64
+reserve argbuf 256
+reserve num_ 16
+const BUF 0x8000
+data more passive "passive"
+type op2 func:i32 a:i32 b:i32
+table ops_:funcref { plus minus_ }
+elem others:funcref { minus_ plus }
+global started:i32
+global big:i64 = i64.const 0x100000000 i64.const 5 i64.add end
+data nl "\n"
+data tiny "\x00asm\x01\x00\x00\x00"
+
+func first 7 =started end
+func plus:i32 a:i32 b:i32 a b + end
+func minus_:i32 a:i32 b:i32 a b - end
+func write a:i32 n:i32
+	iov a i32.store
+	iov n i32.store offset=4
+	1 iov 1 iov 8 + fd_write drop
+end
+func say v:i32
+	local p:i32
+	(num_ 12 +) =p
+	p 10 i32.store8
+	loop $l
+		p 1 - =p
+		p v 10 %u '0' + i32.store8
+		v 10 /u :=v br_if $l
+	end
+	p (num_ 13 +) p - write
+end
+func len:i32 s:i32
+	local n:i32
+	while s n + i32.load8_u do n 1 + =n end
+	n
+end
+func open:i32 name:i32 how:i32
+	3 0 name name len how i64.const 0x42 i64.const 0 0 iov path_open
+	if 1 say 9 proc_exit end
+	iov i32.load
+end
+# reads the file to BUF, & gives how long it is
+func slurp:i32 name:i32
+	local fd:i32 n:i32
+	name 0 open =fd
+	loop $l
+		iov BUF n + i32.store
+		iov 0x10000 i32.store offset=4
+		fd iov 1 iov 8 + fd_read drop
+		iov i32.load offset=8 n + =n
+		iov i32.load offset=8 br_if $l
+	end
+	fd fd_close drop
+	n
+end
+func deep:i32 n:i32
+	n ! if 0 return end
+	n 1 - deep 1 +
+end
+# grows memory & the stack, & uses a table, a start func & passive data
+func machine
+	local i:i32 a:i32
+	started say
+	big i32.wrap_i64 say
+	memory.size say
+	BUF 0x12345 i32.store
+	100 memory.grow say
+	300 memory.grow say
+	5000 memory.grow say
+	BUF i32.load say
+	memory.size 16 << 4 - =a
+	a i32.load say
+	a 77 i32.store
+	a i32.load say
+	7 3 1 call_indirect ops_ op2 say
+	0 0 2 table.init ops_ others
+	7 3 1 call_indirect ops_ op2 say
+	BUF 0 7 memory.init more
+	BUF 7 write
+	nl 1 write
+	data.drop more
+end
+# module_new with FILE, two times
+func modules name:i32
+	local n:i32 h:i32
+	name slurp =n
+	BUF n module_new =h
+	h 0 >s say
+	BUF n module_new 0 >s say
+	h drop_
+	BUF n module_new 0 >s say
+	tiny 8 module_new 0 >s say
+	BUF n 1 - module_new =h
+	h 0 <s say
+	h BUF 100 module_error 0 >s say
+	BUF n module_new 0 >s say
+end
+# puts FILE where we are, & goes on. a0 is our own name
+func replace me:i32 name:i32
+	local n:i32 fd:i32
+	name slurp =n
+	me 9 open =fd
+	iov BUF i32.store
+	iov n i32.store offset=4
+	fd iov 1 iov 8 + fd_write drop
+	fd fd_close drop
+	100 deep say
+end
+func remove name:i32
+	3 name name len path_unlink_file say
+	3 0 name name len 0 i64.const 0x42 i64.const 0 0 iov path_open say
+end
+func _start
+	local w:i32 f:i32
+	iov iov 4 + args_sizes_get drop
+	av argbuf args_get drop
+	av i32.load offset=4 i32.load8_u =w
+	av i32.load offset=8 =f
+	w 'm' == if machine end
+	w 'n' == if f modules end
+	w 'r' == if av i32.load f replace end
+	w 'u' == if f remove end
+	w 'd' == if 100000 deep say end
+	w 'x' == if 5 proc_exit end
+	w 'g' == if while 16 memory.grow -1 != do end 1 say end
+	w '0' == if 1 0 /u say end
+	w 'l' == if -4 i32.load say end
+	w 's' == if -1 deep say end
+end

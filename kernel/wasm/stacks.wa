@@ -1,0 +1,94 @@
+# As ../stacks.wa, for wasm. Code is ended from anywhere with exceptions. Each thread is a call of thread_start, which the seed can
+# have wait in stack_go while others run
+tag stopped
+tag prog_stopped
+
+func stop
+	throw stopped
+end
+func mod_try:i32 m:i32
+	block $bad
+		try_table catch stopped $bad
+			m mod_compile
+			1 return
+		end
+	end
+	0
+end
+
+func prog_stop
+	throw prog_stopped
+end
+func prog_try:i32
+	block $bad
+		try_table catch prog_stopped $bad
+			prog_run return
+		end
+	end
+	die_why
+end
+
+# The funcs of all modules. One whose code is at at_ in the code area has them from at_ / 16 on, see jit/wasm/cpu.wa
+table codes:funcref 1024
+export codes "code"
+# has the seed make a module of the n bytes at at_, with our memory & table. Gives 0 if the engine won't have it
+import func seed_code:i32 "k0" "code" at_:i32 n:i32
+func code_at at_:i32 n:i32
+	local more:i32
+	n ! if return end
+	at_ CODEAT - n + 4 >>u 1 + table.size codes - =more
+	more 0 >s if ref.null func more table.size codes + table.grow codes -1 == check e_room end
+	at_ n seed_code ! check e_room
+end
+
+type compiled func:i32 ctx:i32 frame:i32 instance:i32 segment:i32 depth:i32
+const MOSTCOUNT (1 18 <<)	# at a ns each that's 0.3 ms, & to leave & go on takes about 0.001
+global counts:i32 = MOSTCOUNT end	# how far compiled code counts till it asks for the time
+# at_ is where the module is, but the place has all it takes
+func enter:i32 at_:i32 x:i32
+	local rec:i32 why:i32 t:i64
+	loop $again
+		cpu_ticks =t
+		ticked x i64.load offset=(X_SEEN) ticked i64.load i64.eq if:i32 counts else 1 end i32.store offset=(COUNTDOWN)
+		x i32.load offset=(X_PLACE) 0x7fffffff & CODEAT + =rec
+		x
+		x i32.load offset=(X_STACK) x i32.load offset=(X_FRAME) 3 << +
+		x i32.load offset=(X_INSTS) x i32.load offset=(X_INST) 7 << +
+		rec i32.load offset=4
+		0
+		rec i32.load call_indirect codes compiled =why
+		why TICK !=  if why return end
+		cpu_ticks t i64.sub =t
+		# the time is up
+		x i64.load offset=(X_SEEN) ticked i64.load i64.ne if why return end
+		# some 1 ms at a time, whatever is in its loops
+		t i64.const 1000000 i64.gt_u counts 256 >u & if counts 1 >>u =counts end
+		t i64.const 500000 i64.lt_u counts MOSTCOUNT <u & if counts 1 << =counts end
+		br $again
+	end
+	why
+end
+
+const MOSTNEST 16
+func stack_low:i32
+	pr i32.load offset=(PR_NEST) MOSTNEST >=u
+end
+
+# waits till someone goes to from, & goes to the thread to, which starts at thread_start if it's new. 0 is core 0's own
+import func stack_go "k0" "stack_go" from:i32 to:i32
+export thread_start
+func thread_start p:i32
+	prog_main
+end
+func thread_new p:i32 stack_:i32
+	p stack_ i32.store offset=(PR_KSTACK)
+end
+func thread_go p:i32
+	0 p stack_go
+end
+func thread_leave
+	pr 0 stack_go
+end
+# thread_start returns after this, & then the seed goes to 0
+func thread_end
+end

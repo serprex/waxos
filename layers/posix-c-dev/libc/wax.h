@@ -1,4 +1,4 @@
-// What waxos gives programs, see host/src/wasi.rs, & what libc's files share
+// What waxos gives programs, see os_names in os/os.wa, & what libc's files share
 #include <stdint.h>
 #include <stddef.h>
 #include <stdarg.h>
@@ -9,7 +9,7 @@
 #define WAX(name) static _Import("waxos", #name) int __wax_##name
 
 typedef struct { const void *p; unsigned n; } Iovec;
-// What poll_oneoff waits for & what it gives, see poll in host/src/wasi.rs. Types: 0 a clock, 1 to read, 2 to write
+// What poll_oneoff waits for & what it gives, see op_poll in os/os.wa. Types: 0 a clock, 1 to read, 2 to write
 typedef struct { long long data; int type, pad, id, pad2; long long time, prec; int abs, pad3; } Sub;
 typedef struct { long long data; short err; char type; long long n; short gone; } Event;
 

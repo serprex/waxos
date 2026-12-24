@@ -1,0 +1,99 @@
+# The instructions for ARM64, as in QEMU's virt machine, & what the seed & k0 both need there. For seed.wa & k0.wa
+include "../asm.wa"
+
+const RAM 0x40000000
+
+enum { A0 A1 A2 A3 A4 HOLE }
+enum 9 { T0 T1 T2 IN O BLK TAPE TEND INFO }
+enum 19 { REC OUTP MEND FUNCP CODEP GLOBP TYPEP START NP SP FP RA Z }
+
+# an instruction with a result & 2 sources
+func ins op_:i32 d:i32 n:i32 m:i32
+	op_ d | n 5 << | m 16 << | word
+end
+func li_ d:i32 v:i32
+	0x52800000 v 0xffff & 5 << | d | word
+	v 16 >>u if 0x72a00000 v 16 >>u 5 << | d | word end
+end
+func addi_ d:i32 n:i32 v:i32
+	v -4096 <=s v 4096 >=s | if unreachable end
+	v 0 <s if 0x51000000 0 v - 10 << | d n 0 ins return end
+	0x11000000 v 10 << | d n 0 ins
+end
+# loads & stores of r at a + n
+func mem_ op_:i32 r:i32 a:i32 n:i32
+	n -256 <s n 255 >s | if unreachable end
+	op_ n 0x1ff & 12 << | r a 0 ins
+end
+# how far label l is
+func to:i32 l:i32
+	l place o - 2 >>s
+end
+func branch c:i32 a:i32 b:i32 l:i32
+	0x6b000000 Z a b ins	# cmp
+	0x54000000 l to 0x7ffff & 5 << | c | word
+end
+func set c:i32 d:i32 a:i32 b:i32
+	0x6b000000 Z a b ins
+	0x1a9f07e0 c 1 ^ 12 << | d | word	# cset
+end
+
+macro li d v { @d @v li_ }
+macro la d l { 0x10000000 @l to 0x7ffff & 5 << | @d | word }
+macro mv d a { 0x2a000000 @d Z @a ins }
+macro add d a b { 0x0b000000 @d @a @b ins }
+macro sub d a b { 0x4b000000 @d @a @b ins }
+macro and d a b { 0x0a000000 @d @a @b ins }
+macro or d a b { 0x2a000000 @d @a @b ins }
+macro xor d a b { 0x4a000000 @d @a @b ins }
+macro mul d a b { 0x1b007c00 @d @a @b ins }
+macro shl d a b { 0x1ac02000 @d @a @b ins }
+macro shr d a b { 0x1ac02400 @d @a @b ins }
+macro sar d a b { 0x1ac02800 @d @a @b ins }
+macro addi d a n { @d @a @n addi_ }
+macro shli d a n { (0x53000000 31 @n - 10 << |) @d @a (32 @n -) ins }
+macro lw d a n { 0xb8400000 @d @a @n mem_ }
+macro lh d a n { 0x78400000 @d @a @n mem_ }
+macro lb d a n { 0x38400000 @d @a @n mem_ }
+macro sw d a n { 0xb8000000 @d @a @n mem_ }
+macro sb d a n { 0x38000000 @d @a @n mem_ }
+macro push r { 0xb8000c00 @r SP -4 mem_ }
+macro pop r { 0xb8400400 @r SP 4 mem_ }
+macro beq a b l { 0 @a @b @l branch }
+macro bne a b l { 1 @a @b @l branch }
+macro bgeu a b l { 2 @a @b @l branch }
+macro bltu a b l { 3 @a @b @l branch }
+macro seteq d a b { 0 @d @a @b set }
+macro setne d a b { 1 @d @a @b set }
+macro setltu d a b { 3 @d @a @b set }
+macro setlt d a b { 11 @d @a @b set }
+macro not1 d { 0x52000000 @d @d 0 ins }
+macro j l { 0x14000000 @l to 0x3ffffff & | word }
+macro call l { 0x94000000 @l to 0x3ffffff & | word }
+macro jr r { 0xd61f0000 0 @r 0 ins }
+macro callr r { 0xd63f0000 0 @r 0 ins }
+macro ret { jr RA }
+# 32 bit instructions make the high half 0, & only look at the low one
+macro uxt d { }
+macro sxt d { }
+# loads the number that comes next, & goes on after it
+macro lit d { 0x18000040 @d | word 0x14000002 word }
+macro litjump d { 0x18000040 @d | word jr @d }
+# after code was written. Memory isn't cached, so only what's fetched already matters
+macro fresh { 0xd5033f9f word 0xd5033fdf word }
+
+macro serial r {
+	li T0 0x09000000	# the serial port's registers
+	label 9
+	lw T1 T0 0x18
+	0x372fffe0 T1 | word	# tbnz, go back while it is full
+	sb @r T0 0
+}
+# semihosting's exit takes the address of 2 64 bit words, the reason & A0
+macro stop {
+	push Z push A0 push Z
+	li T0 0x20026 push T0
+	mv A1 SP
+	li A0 0x18
+	0xd45e0000 word	# hlt with the number semihosting has
+}

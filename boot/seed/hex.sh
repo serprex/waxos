@@ -1,50 +1,77 @@
 #!/bin/sh
-# Writes seed.hex from seed.s, for after a change to seed.s. Only this needs an x86 assembler & objcopy
-#   sh boot/seed/hex.sh      from the top dir
+# Writes the seed.hex of each CPU from its seed.wa, for after a change to those. No other assembler is needed
+#   sh boot/seed/hex.sh HOST OUT      from the top dir, as boot.sh has them
 set -e
+host=$(cd "$(dirname "$1")" && pwd)/${1##*/}
+out=$(cd "$2" && pwd)
 d=boot/seed
 t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT
 export LC_ALL=C
-as --32 -aln="$t/list" -o "$t/o" $d/seed.s
-objcopy -O binary -j .text "$t/o" "$t/bin"
-od -An -v -tx1 "$t/bin" | tr -s ' ' '\n' | sed '/^$/d' >"$t/bytes"
-{
-	cat <<'EOF'
-the seed, which boots with nothing under it & runs raw wasm. Made from seed.s by hex.sh, see there for how it works.
-See hex.hex for how to read this. Names in brackets are labels in seed.s
+cp "$out/bin/wa" "$out/bin/hex" "$t"
+export WAXBIN="$t"
 
-EOF
-	# the listing says where the bytes of each line start, & the bytes come from the file
-	awk -v bytes="$t/bytes" '
-	function flush(  i, s) {
-		if (at == "") return
-		for (i = at; i < to; i++) { s = s (s == "" ? "" : " ") b[i]; if (i % 16 == at % 16 + 15 || (i - at) % 16 == 15) { if (i < to - 1) { print s; s = "" } } }
-		print s (note == "" ? "" : "  " note)
+# puts `N line` before what's on each line of func seed & of macros that take many lines. notes gets each N's label & comment
+# numbers NAME FROM: FROM is what's added to N, so that files differ
+numbers() {
+	awk -v from="$2" -v notes="$t/notes" '
+	/^func seed$|^macro .*{$/ { on = 1; print; next }
+	/^(end|})/ { on = 0 }
+	on && /^\t[^#]/ {
+		n = NR + from
+		lab = note = ""
+		if (match($0, /label [a-z_]+( |$)/)) { lab = substr($0, RSTART + 6, RLENGTH - 6); sub(/ $/, "", lab) }
+		if (match($0, /\t#.*/)) { note = substr($0, RSTART + 2); sub(/^ */, "", note) }
+		if (note ~ /[0-9:;<=>?]/) { print "hex.sh: hex would read some of this comment: " note >"/dev/stderr"; exit 1 }
+		print n "\t" lab "\t" note >>notes
+		print "\t" n " line " substr($0, 2)
+		next
 	}
-	function hex(s,  i, n) {
-		s = tolower(s)
-		for (i = 1; i <= length(s); i++) n = n * 16 + index("0123456789abcdef", substr(s, i, 1)) - 1
-		return n
-	}
-	BEGIN { while ((getline x < bytes) > 0) { gsub(/a/, ":", x); gsub(/b/, ";", x); gsub(/c/, "<", x); gsub(/d/, "=", x); gsub(/e/, ">", x); gsub(/f/, "?", x); b[total++] = x } }
-	# line number, place, bytes, then a tab & the source. Lines that go on have no source
-	!/^ *[0-9]+ / { next }
+	{ print }' "$d/$1" >"$t/$1"
+}
+mkdir "$t/x86" "$t/arm64" "$t/riscv"
+numbers asm.wa 0
+numbers risc.wa 10000
+numbers arm64/ins.wa 30000
+numbers riscv/ins.wa 40000
+numbers x86/ins.wa 50000
+for a in x86 arm64 riscv; do
+	grep -v '^2[0-9][0-9][0-9][0-9]	' "$t/notes" >"$t/n2" || :
+	mv "$t/n2" "$t/notes"
+	numbers $a/seed.wa 20000
+	"$host" wa "$t/$a/seed.wa" "$t/prog"
+	"$host" prog <boot/hex.hex >"$t/lines"
 	{
-		tab = index($0, "\t")
-		src = tab ? substr($0, tab + 1) : ""
-		n = split(tab ? substr($0, 1, tab - 1) : $0, f, " ")
-		if (match(src, /^[a-z][a-z0-9]*:/)) { lab = substr(src, 1, RLENGTH - 1); if (lab !~ /[0-9]/) { pend = lab } }
-		if (n < 3 || f[2] !~ /^[0-9a-f][0-9a-f][0-9a-f][0-9a-f]$/ || f[1] == last) next
-		last = f[1]
-		to = hex(f[2])
-		flush()
-		at = to
-		if (pend != "") { print "\n(" pend ")"; pend = "" }
-		note = ""
-		if (match(src, /#.*/)) { note = substr(src, RSTART + 1); sub(/^ */, "", note) }
-		if (note ~ /[0-9:;<=>?]/) { print "hex.sh: hex would read some of this comment: " note >"/dev/stderr"; bad = 1; exit 1 }
-	}
-	END { if (bad) exit 1; to = total; flush() }' "$t/list"
-} >"$t/hex"
-cp "$t/hex" $d/seed.hex
+		cat <<'EOF'
+the seed, which boots with nothing under it & runs raw wasm. Made by hex.sh from the .wa of the same name, see there for how it works.
+See ../../hex.hex for how to read this. Names in brackets are labels
+EOF
+		awk '
+		function flush(  i, s) {
+			for (i = 1; i <= n; i++) {
+				s = s (s == "" ? "" : " ") b[i]
+				if (i % 16 == 0 && i < n) { print s; s = "" }
+			}
+			if (n) print s (note == "" ? "" : "  " note)
+			n = 0
+		}
+		BEGIN { FS = "\t" }
+		FNR == NR { labels[$1] = $2; notes[$1] = $3; next }
+		/^@/ {
+			flush()
+			split($0, f, " ")
+			at = substr(f[1], 2) + 0
+			if (labels[at] != "") print "\n(" labels[at] ")"
+			note = notes[at]
+			n = split($0, f, " ") - 1
+			for (i = 1; i <= n; i++) b[i] = f[i + 1]
+			next
+		}
+		END { flush() }' "$t/notes" "$t/lines"
+	} >"$t/$a/seed.hex"
+	# the notes can't have changed a byte
+	WAXBIN="$out/bin" "$host" wa $d/$a/seed.wa "$t/plain"
+	"$host" plain <boot/hex.hex | "$host" hex >"$t/want"
+	"$host" hex <"$t/$a/seed.hex" | cmp - "$t/want"
+	cp "$t/$a/seed.hex" $d/$a/seed.hex
+done

@@ -1,5 +1,5 @@
 # lib/bre.wa & base/ere.wa, through /test/retest, which writes start,end of the match & each group
-re=$root/test/retest
+re=/test/retest
 # BRE
 ok 0 '1,3\n' $re 'b*c' abc
 ok 0 '0,3 1,2\n' $re 'a\(.\)c' abc

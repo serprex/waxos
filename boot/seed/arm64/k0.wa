@@ -1,0 +1,71 @@
+# k0's part for ARM64. See ../k0-risc.wa
+include "ins.wa"
+
+const NEAR 0
+data arch "arm64 \0"
+data s_fix "func fix a:i32 v:i32\n\t# movz & movk, each with half of it\n\ta 8 - =a\n"
+	"\ta a i32.load 0xffe0001f & v 0xffff & 5 << | i32.store\n"
+	"\ta a i32.load offset=4 0xffe0001f & v 16 >>u 5 << | i32.store offset=4\nend\n\0"
+# loads a number that k0 will put in
+macro load0 d { 0x52800000 @d | word 0x72a00000 @d | word }
+
+func setx_ c:i32 d:i32 a:i32 b:i32
+	0xeb000000 Z a b ins	# cmp
+	0x1a9f07e0 c 1 ^ 12 << | d | word	# cset
+end
+
+# as those without the x, but for 64 bits
+macro ldx d a n { 0xf8400000 @d @a @n mem_ }
+macro sdx d a n { 0xf8000000 @d @a @n mem_ }
+macro pushx r { 0xf8000c00 @r SP -8 mem_ }
+macro popx r { 0xf8400400 @r SP 8 mem_ }
+macro litx d { 0x58000040 @d | word 0x14000003 word }
+macro addx d a b { 0x8b000000 @d @a @b ins }
+macro subx d a b { 0xcb000000 @d @a @b ins }
+macro andx d a b { 0x8a000000 @d @a @b ins }
+macro orx d a b { 0xaa000000 @d @a @b ins }
+macro xorx d a b { 0xca000000 @d @a @b ins }
+macro mulx d a b { 0x9b007c00 @d @a @b ins }
+macro shlx d a b { 0x9ac02000 @d @a @b ins }
+macro shrx d a b { 0x9ac02400 @d @a @b ins }
+macro sarx d a b { 0x9ac02800 @d @a @b ins }
+macro seteqx d a b { 0 @d @a @b setx_ }
+macro setnex d a b { 1 @d @a @b setx_ }
+macro setltux d a b { 3 @d @a @b setx_ }
+macro setltx d a b { 11 @d @a @b setx_ }
+
+# loads that fill in the sign
+macro lbs d a n { 0x38800000 @d @a @n mem_ }
+macro lhs d a n { 0x78800000 @d @a @n mem_ }
+macro lws d a n { 0xb8800000 @d @a @n mem_ }
+macro sh d a n { 0x78000000 @d @a @n mem_ }
+# makes the high half 0, or the sign of the low n bits
+macro zextx d { mv @d @d }
+macro sextx d n { (0x93400000 @n 1 - 10 << |) @d @d 0 ins }
+
+macro div d a b { 0x1ac00c00 @d @a @b ins }
+macro divu d a b { 0x1ac00800 @d @a @b ins }
+macro divx d a b { 0x9ac00c00 @d @a @b ins }
+macro divux d a b { 0x9ac00800 @d @a @b ins }
+# msub: a - T2 * b
+macro rem d a b { div T2 @a @b (0x1b008000 @a 10 << |) @d T2 @b ins }
+macro remu d a b { divu T2 @a @b (0x1b008000 @a 10 << |) @d T2 @b ins }
+macro remx d a b { divx T2 @a @b (0x9b008000 @a 10 << |) @d T2 @b ins }
+macro remux d a b { divux T2 @a @b (0x9b008000 @a 10 << |) @d T2 @b ins }
+
+macro clz d { 0x5ac01000 @d @d 0 ins }
+macro clzx d { 0xdac01000 @d @d 0 ins }
+# rbit first
+macro ctz d { 0x5ac00000 @d @d 0 ins clz @d }
+macro ctzx d { 0xdac00000 @d @d 0 ins clzx @d }
+# fmov, cnt & addv, all on v0, & fmov back
+macro popcntx d { 0x9e670000 0 @d 0 ins 0x0e205800 word 0x0e31b800 word 0x1e260000 @d 0 0 ins }
+macro popcnt d { zextx @d popcntx @d }
+
+# ucvtf & fmov
+macro tof32 d { 0x9e230000 0 @d 0 ins 0x1e260000 @d 0 0 ins }
+macro tof64 d { 0x9e630000 0 @d 0 ins 0x9e660000 @d 0 0 ins }
+# lets us use floats: cpacr
+macro floats { li T0 0x300000 0xd5181040 T0 | word 0xd5033fdf word }
+
+include "../k0-risc.wa"

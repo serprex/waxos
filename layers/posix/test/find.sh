@@ -2,9 +2,9 @@ mkdir -p find.d/s/t
 : >find.d/a
 printf abc >find.d/s/b
 ln -s a find.d/l
-x chmod 600 find.d/a
-x chmod 644 find.d/s/b
-x touch -t 200001010000 find.d/a
+chmod 600 find.d/a
+chmod 644 find.d/s/b
+touch -t 200001010000 find.d/a
 ok 0 'find.d\nfind.d/a\nfind.d/l\nfind.d/s\nfind.d/s/b\nfind.d/s/t\n' find find.d
 ok 0 'find.d/a\nfind.d/s/b\n' find find.d -type f
 ok 0 'find.d/l\n' find find.d -type l

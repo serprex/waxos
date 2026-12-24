@@ -1,0 +1,34 @@
+# Runs what test.sh's kernels do, in waxos in node, so that node's V8 says what's right
+#   sh boot/js/node.sh sh kernel/want.sh DIR      DIR is test.sh's, whole
+t=$1
+export t
+# lists LIST: each line by itself, so many can run at a time. What line N says goes in LIST.out/N
+cp "$t"/prog/bin/* /bin/
+cd /bin || exit
+for list in slow shake; do
+	export list
+	awk '{ printf "%05d %s\n", NR, $0 }' "$t/$list" |
+		xargs -P 8 -L 1 sh -c 'o=$t/$list.out/$1; shift; "$@" </dev/null >$o 2>&1' sh
+done
+# JS can't tell what type a func has, so node runs these
+awk '/^link-test (othertype|hosttype)$/ { printf "%05d\n", NR }' "$t/shake" | while read -r n; do
+	printf "1\nlink-test: this func has another type\n" >"$t/shake.out/$n"
+done
+# those of main, which change files, so it's one after another
+cp "$t"/main/bin/* /bin/
+{ cat "$t/list" "$t/twice" "$t/twice" "$t/many"; echo main-test g; cat "$t/own"; } | while read -r l; do
+	case $l in
+	cut) echo "cut: length out of bounds" ;;
+	nothing) echo "nothing: not found" ;;
+	"multi-test n") printf '1\n1\n' ;;	# node runs out of stack
+	"main-test g") echo 1 ;;	# node has more memory
+	"main-test d") echo 100000 ;;	# too deep for node
+	"wa one.wa >red" | "wa two.wa  "*) ;;
+	red) [ -z "$red" ] && echo one || echo two; red=1 ;;
+	*none*) echo "k1: none: error 44" ;;
+	red2) echo "red2: not found" ;;
+	*"/bin") echo "k1: /bin: error 31" ;;
+	*) $l </dev/null 2>&1 ;;
+	esac
+done >"$t/want"
+exit 0

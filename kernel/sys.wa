@@ -1,0 +1,440 @@
+# What programs can ask for: WASI, waxos & math. Files, processes & the like are os's to do, see os/os.wa. The rest is done here.
+# A call's args are in 8 byte slots at argsat, & its result goes in the first
+
+# Ours, in the order of the cases in do_sys: w for WASI, x for waxos or m for math, the name, then the types of what it takes & gives:
+# i32 i64 f64 or func. MATH0 on are the math module's, see math
+data sysnames "wargs_sizes_get ii:i\0" "wargs_get ii:i\0" "wenviron_sizes_get ii:i\0" "wenviron_get ii:i\0" "wproc_exit i:\0"
+	"xmodule_new ii:i\0" "xmodule_error iii:i\0" "xdrop i:\0" "xinstantiate iiii:i\0" "xexport_func iiiF:F\0"
+	"xmem_read iiii:i\0" "xmem_write iiii:i\0" "wclock_time_get iIi:i\0" "wclock_res_get ii:i\0" "wsched_yield :i\0" "wrandom_get ii:i\0"
+	"msin D:D\0" "mcos D:D\0" "mtan D:D\0" "masin D:D\0" "macos D:D\0" "matan D:D\0" "mexp D:D\0" "mlog D:D\0"
+	"matan2 DD:D\0" "mfmod DD:D\0" "mpow DD:D\0" "\0"
+const MATH0 16
+const OSCALLS 64	# + one of OP_, for os's
+reserve os_kinds 512	# for each of those, what it's given: see os_names
+reserve sys_hash 2048	# 256 of a name in those lists, with the module before it, & its number. More than twice what there are
+global sys_sig:i32	# the types of what sys_find found, or its kinds
+data s_wasi "wasi_snapshot_preview1"
+data s_waxos "waxos"
+data s_math "math"
+# which of our modules has that name, or 0
+func system:i32 a:i32 n:i32
+	a n s_wasi 22 same_text if 'w' return end
+	a n s_waxos 5 same_text if 'x' return end
+	a n s_math 4 same_text 'm' *
+end
+# where a name of module mod is in sys_hash, or would go. All imports are looked up each time a program starts
+func sys_place:i32 mod:i32 name:i32 n:i32
+	local h:i32 i:i32 p:i32 s:i32
+	mod =h
+	while i n <u do
+		h 31 * name i + i32.load8_u + =h
+		i 1 + =i
+	end
+	loop $l
+		sys_hash h 255 & 3 << + =p
+		p i32.load =s
+		s ! if p return end
+		s i32.load8_u mod == if:i32 s 1 + n + i32.load8_u ' ' == else 0 end
+		if s 1 + name n cache_same if p return end end
+		h 1 + =h
+		br $l
+	end
+	0
+end
+# the number of a call, or -1
+func sys_find:i32 mod:i32 name:i32 n:i32
+	local p:i32 i:i32
+	n 32 >u if -1 return end
+	mod name n sys_place =p
+	p i32.load ! if -1 return end
+	p i32.load n + 2 + =sys_sig
+	p i32.load offset=4
+end
+func sys_add s:i32 k:i32
+	local n:i32 p:i32
+	while s i32.load8_u do
+		0 =n
+		while s 1 + n + i32.load8_u ' ' != do n 1 + =n end
+		s i32.load8_u s 1 + n sys_place =p
+		p s i32.store
+		p k i32.store offset=4
+		k OSCALLS >=u if k OSCALLS - 2 << s n + 2 + i32.store offset=(os_kinds) end
+		k 1 + =k
+		s s text_len + 1 + =s
+	end
+end
+func sys_init
+	sysnames 0 sys_add
+	os_names OSCALLS sys_add
+end
+func sys_type:i32 c:i32
+	c 'i' == if I32 return end
+	c 'I' == if I64 return end
+	c 'D' == if F64 return end
+	FUNCREF
+end
+func sys_types:i32 a:i32 n:i32 end_:i32
+	while sys_sig i32.load8_u end_ != do
+		n ! if 0 return end
+		a i32.load16_u sys_sig i32.load8_u sys_type != if 0 return end
+		a 2 + =a
+		n 1 - =n
+		sys_sig 1 + =sys_sig
+	end
+	sys_sig 1 + =sys_sig
+	n !
+end
+# whether all n types at a are what kinds say
+func os_types:i32 kinds:i32 a:i32 n:i32
+	local c:i32 k:i32 t:i32
+	while kinds i32.load8_u :=c do
+		kinds 1 + =kinds
+		c '0' - 9 >u
+		if
+			1 =k
+			c 'I' == if:i32 I64 else I32 end =t
+			c 'p' == if 3 =k else c 'a' >=u c 'i' != & c 'o' != & then 2 =k end
+			while k do
+				n ! if 0 return end
+				a i32.load16_u t != if 0 return end
+				a 2 + =a
+				n 1 - =n
+				k 1 - =k
+			end
+		end
+	end
+	n !
+end
+# whether what sys_find found, number k, has type t
+func sys_fits:i32 k:i32 t:i32
+	t coretype =t
+	k OSCALLS >=u
+	if
+		# some have no result
+		t i32.load offset=(T_NR) 1 >u if 0 return end
+		t i32.load offset=(T_NR) if t i32.load offset=(T_RP) i32.load16_u I32 != if 0 return end end
+		sys_sig t i32.load offset=(T_PP) t i32.load os_types return
+	end
+	t i32.load offset=(T_PP) t i32.load ':' sys_types if:i32 t i32.load offset=(T_RP) t i32.load offset=(T_NR) 0 sys_types else 0 end
+end
+
+const ASTRAY 0x80000001	# what a call gives when one isn't, which ends the program
+# Programs give addresses in the first instance's memory, whichever one calls. Whether n bytes at a are all in it
+func has:i32 a:i32 n:i32
+	local len:i32
+	our_mem i32.load offset=8 =len
+	n len <=u if:i32 a len n - <=u else 0 end
+end
+# our address for one of the program's
+func user:i32 a:i32
+	a our_mem i32.load GUEST - +
+end
+reserve no_mem 16
+func our_mem:i32
+	0 inst i32.load offset=(N_INFO) O_MEMS many_ ! if no_mem return end
+	V_MEMS 0 I_MEMS 0 numbered 16 at_in
+end
+
+func obj_free i:i32
+	local o:i32
+	V_OBJS i 8 at_in =o
+	o i32.load OB_MOD == if o i32.load offset=4 mod_drop end
+	o i32.load OB_ERR == if o i32.load offset=4 heap_drop end
+	o OB_NONE i32.store
+end
+# keeps v as an object, & gives its handle. An error's is less than 0
+func obj_add:i32 kind:i32 v:i32
+	local i:i32 a:i32 n:i32
+	kind OB_ERR ==
+	if
+		v text_len 1 + =n
+		n get_room =a
+		a v n memory.copy
+		a =v
+	end
+	while i V_OBJS many_in <u if:i32 V_OBJS i 8 at_in i32.load else 0 end do i 1 + =i end
+	i V_OBJS many_in == if V_OBJS 8 add_to drop end
+	V_OBJS i 8 at_in =a
+	a kind i32.store
+	a v i32.store offset=4
+	i 1 + =i
+	kind OB_ERR == if:i32 0 i - else i end
+end
+# what handle h is, when it's of that kind, or -1
+func obj:i32 h:i32 kind:i32
+	h 1 - =h
+	h V_OBJS many_in >=u if -1 return end
+	V_OBJS h 8 at_in =h
+	h i32.load kind == if:i32 h i32.load offset=4 else -1 end
+end
+
+# texts that each end in 0, as args_get & environ_get give them
+func sys_texts:i32 a:i32 len:i32
+	local i:i32 p:i32 e:i32
+	arg 0 a len texts_in 2 << has ! arg 1 len has ! | if ASTRAY return end
+	arg 1 user a len memory.copy
+	arg 0 user =p
+	a =i
+	a len + =e
+	while i e <u do
+		p i a - arg 1 + i32.store
+		p 4 + =p
+		i i text_len + 1 + =i
+	end
+	0
+end
+func texts_in:i32 a:i32 len:i32
+	local n:i32
+	while len do
+		len 1 - =len
+		a len + i32.load8_u ! n + =n
+	end
+	n
+end
+func sys_sizes:i32 a:i32 len:i32
+	arg 0 4 has ! arg 1 4 has ! | if ASTRAY return end
+	arg 0 user a len texts_in i32.store
+	arg 1 user len i32.store
+	0
+end
+
+# compiles the wasm at arg 0
+func sys_module:i32
+	local m:i32
+	arg 0 arg 1 has ! if ASTRAY return end
+	0 arg 0 user arg 1 mod_find =m
+	m if m mod_mine mod_ready =m end
+	m if:i32 OB_MOD m obj_add else OB_ERR load_err obj_add end
+end
+func sys_error:i32
+	local h:i32 n:i32 s:i32
+	arg 0 =h
+	h 0 <s if 0 h - =h end
+	h OB_ERR obj =s
+	s -1 == if 0 return end
+	s text_len =n
+	arg 2 n <u if:i32 arg 2 else n end =h
+	arg 1 h has ! if ASTRAY return end
+	arg 1 user s h memory.copy
+	n
+end
+data w_notmod "not a module\0"
+data w_notinst "rt is not an instance\0"
+global sys_why:i32	# for sys: 1 when it exited meanwhile
+# makes an instance of module arg 0. arg 1 is the instance for rt's imports. The rest are the caller's exports
+func sys_instantiate:i32
+	local m:i32 rt:i32 from:i32 why:i32
+	arg 0 OB_MOD obj =m
+	m -1 == if OB_ERR w_notmod obj_add return end
+	-1 =rt
+	arg 1
+	if
+		arg 1 OB_INST obj =rt
+		rt -1 == if OB_ERR w_notinst obj_add return end
+	end
+	pr i32.load offset=(X_INST) =from
+	m rt from arg 2 arg 3 make_inst =why
+	why 1 == if 1 =sys_why 0 return end
+	why if:i32 OB_ERR why obj_add else OB_INST made obj_add end
+end
+# the func instance arg 0 exports by that name, or null. With arg 3 not null it's made one of that one's type
+func sys_export:i32
+	local n:i32
+	arg 0 OB_INST obj =n
+	arg 1 arg 2 has ! if ASTRAY return end
+	n -1 == if 0 return end
+	see_types
+	n arg 1 user arg 2 0 find_export ! if 0 return end
+	arg 3 if found V_FUNCS arg 3 1 - 12 at_in i32.load as_type =found moved end
+	found 1 +
+end
+# the first memory an instance exports, or -1
+func mem_of:i32 n:i32
+	local info:i32 p:i32 k:i32
+	n -1 == if -1 return end
+	n inst i32.load offset=(N_INFO) =info
+	info O_EXPORTS list_ =p
+	info O_EXPORTS many_ =k
+	while k do
+		p i32.load offset=8 2 == if n I_MEMS p i32.load offset=12 numbered return end
+		p 16 + =p
+		k 1 - =k
+	end
+	-1
+end
+# copies n bytes between ours & the memory of instance arg 0, whose address at_ is in
+func sys_mem:i32 at_:i32 ours:i32 n:i32 out_:i32
+	local m:i32 end_:i32
+	arg 0 OB_INST obj mem_of =m
+	m -1 == if EBADF return end
+	ours n has ! if EFAULT return end
+	at_ n + =end_
+	end_ at_ <u if EFAULT return end
+	end_ V_MEMS m 16 at_in i32.load offset=8 >u
+	if
+		out_ ! if EFAULT return end
+		m end_ 1 - 16 >>u 1 + mem_to ! if EFAULT return end
+		moved
+	end
+	V_MEMS m 16 at_in i32.load GUEST - at_ + =at_
+	ours user =ours
+	out_ if at_ ours n memory.copy else ours at_ n memory.copy end
+	0
+end
+
+# A call of os. Its args go in the message, with our addresses, after a check that all they point to is in the program's memory.
+# Gives what kind of end that has: one of OS_, & the result is in os_said
+global os_said:i32
+func sys_os:i32 op:i32
+	local kinds:i32 c:i32 to:i32 a:i32 n:i32 size:i32
+	pr i32.load offset=(PR_PID) =os_said
+	op OP_GETPID == if OS_DONE return end
+	0 =os_said
+	op OP_SIGTAKE == pr i32.load offset=(PR_SIG) ! & if OS_DONE return end
+	op 2 << i32.load offset=(os_kinds) =kinds
+	argsat =a
+	pr (PR_MSG MS_ARGS +) + =to
+	ASTRAY =os_said
+	while kinds i32.load8_u :=c do
+		kinds 1 + =kinds
+		a i32.load =size
+		a i32.load offset=8 =n
+		switch $s c
+		case 'i' case 'I'
+			to a i64.load i64.store
+			br $s
+		case 'e' case 's' case 'b' case 'f' case 'r' case 'w'
+			c 'e' == n -1 == &
+			if
+				to 0 i32.store
+			else
+				c 'e' == c 's' == | c 'b' == |
+				if size n has ! if OS_DONE return end
+				else
+					n 0 <s c 'f' == n 1024 >u & | if EINVAL =os_said OS_DONE return end
+					# as many as it can say how much of went
+					n 1024 >u if 1024 =n end
+					size n 3 << has ! if OS_DONE return end
+				end
+				size user =size
+				c 'r' == c 'w' == | if size n sys_list =size size ! if OS_DONE return end end
+				to size i32.store
+			end
+			to n i32.store offset=8
+			a 8 + =a
+			to 8 + =to
+			br $s
+		case 'p'
+			a i32.load offset=16 =n
+			n 1 - 0x10000 >=u if EINVAL =os_said OS_DONE return end
+			size n 48 * has ! a i32.load offset=8 n 5 << has ! | if OS_DONE return end
+			to size user i32.store
+			to a i32.load offset=8 user i32.store offset=8
+			to n i32.store offset=16
+			a 16 + =a
+			to 16 + =to
+			br $s
+		default
+			# words, & how many is in the text
+			0 =n
+			while kinds i32.load8_u '0' - 9 <=u do
+				n 10 * kinds i32.load8_u '0' - + =n
+				kinds 1 + =kinds
+			end
+			size n 2 << has ! if OS_DONE return end
+			to size user i32.store
+		end
+		a 8 + =a
+		to 8 + =to
+	end
+	pr op i32.store offset=(PR_MSG MS_OP +)
+	MS_CALL ask =op
+	pr i32.load offset=(PR_LIST) heap_drop
+	pr 0 i32.store offset=(PR_LIST)
+	op if op return end
+	pr i32.load offset=(PR_MSG MS_RES +) =os_said
+	OS_DONE
+end
+# a copy of a list of n addresses & lengths, with our addresses. 0 when one isn't in memory, or there's no room for it
+func sys_list:i32 from:i32 n:i32
+	local to:i32 i:i32 p:i32 len:i32
+	pr PR_IOV + =to
+	n 12 >u
+	if
+		n 3 << heap_new =to
+		to ! if ENOMEM =os_said 0 return end
+		pr to i32.store offset=(PR_LIST)
+	end
+	while i n <u do
+		from i 3 << + =p
+		p i32.load offset=4 =len
+		p i32.load =p
+		p len has !
+		if
+			pr i32.load offset=(PR_LIST) heap_drop
+			pr 0 i32.store offset=(PR_LIST)
+			0 return
+		end
+		to i 3 << + p user i32.store
+		to i 3 << + len i32.store offset=4
+		i 1 + =i
+	end
+	to
+end
+
+# Does call n, with its args from slot on. Gives 0 to go on, 1 when the program exits, or why it ends
+func do_sys:i32 n:i32 slot:i32
+	local r:i32
+	slot slot_at =argsat
+	n OSCALLS >=u
+	if
+		n OSCALLS - sys_os if 1 return end
+		os_said ASTRAY == if t_memory return end
+		slot slot_at os_said i64.extend_i32_u i64.store
+		0 return
+	end
+	n MATH0 >=u if argsat n MATH0 - math i64.store 0 return end
+	switch $s n
+	case 0 pr i32.load offset=(PR_ARGS) pr i32.load offset=(PR_ARGZ) sys_sizes =r br $s
+	case 1 pr i32.load offset=(PR_ARGS) pr i32.load offset=(PR_ARGZ) sys_texts =r br $s
+	case 2 pr i32.load offset=(PR_ENV) pr i32.load offset=(PR_ENVZ) sys_sizes =r br $s
+	case 3 pr i32.load offset=(PR_ENV) pr i32.load offset=(PR_ENVZ) sys_texts =r br $s
+	case 4
+		pr arg 0 i32.store offset=(PR_EXIT)
+		1 return
+	case 5 sys_module =r br $s
+	case 6 sys_error =r br $s
+	case 7
+		arg 0 1 - V_OBJS many_in <u if arg 0 1 - obj_free end
+		0 return
+	case 8
+		0 =sys_why
+		sys_instantiate =r
+		sys_why if 1 return end
+		br $s
+	case 9 sys_export =r br $s
+	case 10 arg 1 arg 2 arg 3 0 sys_mem =r br $s
+	case 11 arg 1 arg 2 arg 3 1 sys_mem =r br $s
+	case 12
+		arg 0 3 >u if EINVAL =r br $s end
+		arg 2 8 has ! if ASTRAY =r br $s end
+		arg 2 user now i64.store
+		br $s
+	case 13
+		arg 0 3 >u if EINVAL =r br $s end
+		arg 1 8 has ! if ASTRAY =r br $s end
+		arg 1 user i64.const 1000 i64.store
+		br $s
+	case 14
+		thread_yield
+		pr i32.load offset=(PR_GONE) if 1 return end
+		br $s
+	case 15
+		arg 0 arg 1 has ! if ASTRAY =r br $s end
+		arg 0 user arg 1 random
+	end
+	r ASTRAY == if t_memory return end
+	# instantiate can move the stack
+	slot slot_at r i64.extend_i32_u i64.store
+	0
+end

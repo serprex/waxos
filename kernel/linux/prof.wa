@@ -1,0 +1,147 @@
+# Where all code is, for prof.sh: lines to fd 3, which it opened. All numbers are decimal, & T is CLOCK_MONOTONIC in ns
+#   T k ADDR I          k1's func I
+#   T m ADDR LEN NAME   a module of the program NAME, with a + if it's from module_new. Those lines after it are its funcs
+#   T f ADDR NAME       NAME is its number if it has none
+# What was at an address before isn't there any more. Each write has whole lines, as other cores write too
+
+const FTAB (0x500000 GUEST -)	# where k0 puts the addresses of our funcs, 8 bytes each
+const MAPSZ 4096
+reserve map_buf (MAPSZ)
+global map_n:i32
+global map_t:i64
+global map_p:i32	# what's read of the wasm, & its end
+global map_e:i32
+
+func prof_line p:i32 n:i32
+	S_WRITE 3 p GUEST + n 0 0 0 sys drop
+end
+func map_flush
+	map_buf map_n prof_line
+	0 =map_n
+end
+func map_c c:i32
+	map_buf map_n + c i32.store8
+	map_n 1 + =map_n
+end
+func map_num v:i64
+	v i64.const 9 i64.gt_u if v i64.const 10 i64.div_u map_num end
+	v i64.const 10 i64.rem_u i32.wrap_i64 '0' + map_c
+end
+# with no blanks, & not too long
+func map_text p:i32 n:i32
+	local i:i32 c:i32
+	n 200 >u if 200 =n end
+	for i n do
+		p i + i32.load8_u =c
+		c ' ' >u if:i32 c else '_' end map_c
+	end
+end
+func map_line kind:i32 at_:i32
+	map_n (MAPSZ 512 -) >u if map_flush end
+	map_t map_num
+	' ' map_c kind map_c ' ' map_c
+	at_ i64.extend_i32_u map_num
+	' ' map_c
+end
+
+func prof_start
+	local i:i32 a:i32 was:i32
+	1 clock_of =map_t
+	loop $l
+		FTAB i 3 << + i32.load =a
+		a was >u
+		if
+			'k' a map_line
+			i i64.extend_i32_u map_num
+			10 map_c
+			a =was
+			i 1 + =i
+			br $l
+		end
+	end
+	map_flush
+end
+
+func map_uleb:i32
+	local v:i32 s:i32 c:i32
+	loop $l
+		map_p map_e >=u if v return end
+		map_p i32.load8_u =c
+		map_p 1 + =map_p
+		v c 0x7f & s << | =v
+		s 7 + =s
+		c 0x80 & br_if $l
+	end
+	v
+end
+data s_name "name"
+# goes to the funcs' names, & gives how many there are
+func map_names:i32
+	local id:i32 next:i32 end_:i32
+	map_e =end_
+	while map_p end_ <u do
+		map_uleb =id
+		map_uleb map_p + =next
+		id ! if:i32 map_uleb 4 == else 0 end
+		if
+			map_p s_name 4 cache_same
+			if
+				map_p 4 + =map_p
+				next end_ <u if next =map_e end
+				while map_p map_e <u do
+					map_uleb =id
+					map_uleb map_p + =next
+					id 1 == if map_uleb return end
+					next =map_p
+				end
+				0 return
+			end
+		end
+		next =map_p
+	end
+	0
+end
+func prof_module m:i32
+	local at_:i32 info:i32 f:i32 i:i32 n:i32 names:i32 k:i32 len:i32
+	PROFILING i32.load ! if return end
+	1 clock_of =map_t
+	m i32.load offset=(M_AT) (CODEAT GUEST +) + =at_
+	'm' at_ map_line
+	m i32.load offset=(M_LEN) i64.extend_i32_u map_num
+	' ' map_c
+	pr i32.load offset=(PR_ARGS) pr i32.load offset=(PR_ARGS) text_len map_text
+	m i32.load offset=(M_SLOT) ! if '+' map_c end
+	10 map_c
+	m i32.load offset=(M_TEXT) =map_p
+	map_p m i32.load offset=(M_TLEN) + =map_e
+	map_p 8 + =map_p
+	map_names =names
+	-1 =k
+	names if map_uleb =k end
+	m i32.load offset=(M_INFO) =info
+	info O_FUNCS list_ =f
+	info O_FUNCS many_ =n
+	for i n do
+		while names 0 != k i <u & do
+			map_uleb map_p + =map_p
+			names 1 - =names
+			names if map_uleb =k end
+		end
+		f i32.load offset=4 =len
+		len
+		if
+			# it's from the code area's start
+			'f' len 0x7fffffff & (CODEAT GUEST +) + map_line
+			names 0 != k i == &
+			if
+				map_uleb =len
+				map_p map_p len map_text len + =map_p
+				names 1 - =names
+				names if map_uleb =k end
+			else i i64.extend_i32_u map_num end
+			10 map_c
+		end
+		f 16 + =f
+	end
+	map_flush
+end

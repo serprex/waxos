@@ -1,0 +1,112 @@
+# What test.sh links plugins with: link-test FILE.. makes an instance of each, which can import what's exported here & with rt what
+# the one before exports. Then it calls the export "run" of each
+include "link-types.wa"
+import func fd_read:i32 "wasi_snapshot_preview1" "fd_read" fd:i32 iov:i32 n:i32 res:i32
+import func path_open:i32 "wasi_snapshot_preview1" "path_open" dir:i32 dirflags:i32 path:i32 len:i32 oflags:i32 rights:i64 inherit:i64 fdflags:i32 res:i32
+import func args_sizes_get:i32 "wasi_snapshot_preview1" "args_sizes_get" n:i32 size:i32
+import func args_get:i32 "wasi_snapshot_preview1" "args_get" av:i32 buf:i32
+import func module_new:i32 "waxos" "module_new" p:i32 n:i32
+import func module_error:i32 "waxos" "module_error" h:i32 p:i32 n:i32
+import func instantiate:i32 "waxos" "instantiate" h:i32 rt:i32 base:i32 tbase:i32
+import func export_func:funcref "waxos" "export_func" h:i32 p:i32 n:i32 like:funcref
+import func mem_write:i32 "waxos" "mem_write" h:i32 to:i32 from:i32 n:i32
+import func mem_read:i32 "waxos" "mem_read" h:i32 from:i32 to:i32 n:i32
+memory ram 2 40
+export ram "memory"
+dataspan 0x1000 0x2000
+table funcs:funcref 8 20
+export funcs
+export _start
+global count:i32 = 5 end
+export count
+global shape:?box = 77 struct.new box end
+export shape
+global wrong:i64
+export wrong
+tag oops i32 ?box
+export oops
+tag quiet
+export quiet
+reserve av 64
+reserve argbuf 256
+data s_run "run"
+data s_none "none"
+data s_thrown "caught "
+const BUF 0x8000
+
+func pair:i32:i32 a:i32 b:i32 b a end
+export pair
+# its param is a type others can't name if theirs is in another group
+func unbox:i32 b:?box
+	b ref.is_null if -1 return end b.v end
+export unbox
+func anybox:anyref v:i32 v struct.new box end
+export anybox
+func noany:anyref ref.null none end
+export noany
+func thrower v:i32 v v 1 + struct.new box throw oops end
+export thrower
+func like:nothing end
+elem likes:funcref { like }
+
+func open:i32 name:i32
+	local fd:i32 n:i32
+	3 0 name name len 0 i64.const 2 i64.const 0 0 iov path_open if unreachable end
+	iov i32.load =fd
+	loop $l
+		iov BUF n + i32.store
+		iov 0x8000 i32.store offset=4
+		fd iov 1 iov 8 + fd_read drop
+		iov i32.load offset=8 n + =n
+		iov i32.load offset=8 br_if $l
+	end
+	n
+end
+func failed h:i32
+	local i:i32
+	BUF 0 201 memory.fill
+	0 h - BUF 200 module_error drop
+	while BUF i + i32.load8_u 10 != i 200 <u & BUF i + i32.load8_u 0 != & do i 1 + =i end
+	BUF i write
+	nl 1 write
+end
+func _start
+	local n:i32 h:i32 i:i32 last:i32 f:funcref b:?box
+	iov iov 4 + args_sizes_get drop
+	iov i32.load =n
+	av argbuf args_get drop
+	1 =i
+	while $next i n <u do
+		BUF 0 0x8000 memory.fill
+		BUF av i 2 << + i32.load open module_new =h
+		i 1 + =i
+		h 0 <s if h failed br $next end
+		h last 0x3000 2 instantiate =h
+		h 0 <s if h failed br $next end
+		h =last
+		h s_none 4 ref.null func export_func ref.is_null say
+		h s_run 3 ref.func like export_func =f
+		f ref.is_null if br $next end
+		block $done
+			block:i32:?box $caught
+				block $quiet
+					try_table catch oops $caught catch quiet $quiet
+						f ref.cast &nothing call_ref nothing
+					end
+					br $done
+				end
+				nl 1 write
+				br $done
+			end
+			=b
+			s_thrown 7 write
+			say
+			b unbox say
+		end
+		count say
+		memory.size say
+		h 0x20000 s_run 3 mem_write say
+		h 0x20000 0x2800 3 mem_read say
+		0x2800 i32.load say
+	end
+end

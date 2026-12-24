@@ -1,0 +1,74 @@
+# What test.sh runs jit/tests/gc.awk's modules with: load-test FILE N says what the module's func fN gives & a sum of its memory
+import func fd_write:i32 "wasi_snapshot_preview1" "fd_write" fd:i32 iov:i32 n:i32 res:i32
+import func fd_read:i32 "wasi_snapshot_preview1" "fd_read" fd:i32 iov:i32 n:i32 res:i32
+import func path_open:i32 "wasi_snapshot_preview1" "path_open" dir:i32 dirflags:i32 path:i32 len:i32 oflags:i32 rights:i64 inherit:i64 fdflags:i32 res:i32
+import func args_sizes_get:i32 "wasi_snapshot_preview1" "args_sizes_get" n:i32 size:i32
+import func args_get:i32 "wasi_snapshot_preview1" "args_get" av:i32 buf:i32
+import func module_new:i32 "waxos" "module_new" p:i32 n:i32
+import func module_error:i32 "waxos" "module_error" h:i32 p:i32 n:i32
+import func instantiate:i32 "waxos" "instantiate" h:i32 rt:i32 base:i32 tbase:i32
+import func export_func:funcref "waxos" "export_func" h:i32 p:i32 n:i32 like:funcref
+import func mem_read:i32 "waxos" "mem_read" h:i32 from:i32 to:i32 n:i32
+type gives func:i64
+dataspan 0x1000 0x2000
+memory ram 32
+export ram "memory"
+export _start
+reserve iov 16
+reserve av 64
+reserve argbuf 256
+reserve hex 24
+const BUF 0x8000
+const MEM 0x4000
+
+func write a:i32 n:i32
+	iov a i32.store
+	iov n i32.store offset=4
+	1 iov 1 iov 8 + fd_write drop
+end
+func say v:i64
+	local i:i32 d:i32
+	for i 16 do
+		v i64.const 60 i64.shr_u i32.wrap_i64 =d
+		hex i + d d 9 >u if:i32 87 else '0' end + i32.store8
+		v i64.const 4 i64.shl =v
+	end
+	hex 10 i32.store8 offset=16
+	hex 17 write
+end
+func len:i32 s:i32
+	local n:i32
+	while s n + i32.load8_u do n 1 + =n end
+	n
+end
+# export_func gives a func of its type
+func like:gives i64.const 0 end
+elem likes:funcref { like }
+func bad h:i32
+	0 h - BUF 200 module_error =h
+	BUF h 200 <u if:i32 h else 200 end write
+	unreachable
+end
+func _start
+	local n:i32 h:i32 fd:i32 i:i32 sum:i64
+	iov iov 4 + args_sizes_get drop
+	av argbuf args_get drop
+	3 0 av i32.load offset=4 av i32.load offset=4 len 0 i64.const 2 i64.const 0 0 iov path_open if unreachable end
+	iov i32.load =fd
+	loop $l
+		iov BUF n + i32.store
+		iov 0x10000 i32.store offset=4
+		fd iov 1 iov 8 + fd_read drop
+		iov i32.load offset=8 n + =n
+		iov i32.load offset=8 br_if $l
+	end
+	BUF n module_new =h
+	h 0 <s if h bad end
+	h 0 0 0 instantiate =h
+	h 0 <s if h bad end
+	av i32.load offset=8 =fd
+	h fd fd len ref.func like export_func ref.cast &gives call_ref gives say
+	h 0 MEM 4096 mem_read if return end
+	for i 512 do sum i64.const 31 i64.mul MEM i 3 << + i64.load i64.add =sum end
+	sum say
+end

@@ -1,0 +1,83 @@
+# Runs all the instructions the seeds have on awkward numbers & writes what they give, 4 bytes each, to stderr.
+# test.sh compares that with node
+ops d_ops at=0x200
+	"=02B block loop if =05l else =0bE end =0cL br br_if =0f- return =1a- drop select "
+	"=28M i32.load =2dM i32.load8_u =2fM i32.load16_u =36M i32.store =3aM i32.store8 =45- ! == != <s <u >s >u <=s <=u >=s >=u "
+	"=6a- + - * =71- & | ^ << >>s >>u =fc0az memory.copy =fc0bJ memory.fill =04t then =03w while =04o do =7fr i32 \0"
+import func fd_write:i32 "wasi_snapshot_preview1" "fd_write" fd:i32 iov:i32 n:i32 res:i32
+memory ram 1
+export ram "memory"
+export _start
+data quit at=0x80 "\x66\xba\xf4\x00\x31\xc0\xee\xf4"	# mov dx 0xf4, xor eax eax, out dx al, hlt
+data nums at=0x1000 "\x00\x00\x00\x00\x01\x00\x00\x00\x02\x00\x00\x00\x1f\x00\x00\x00\x20\x00\x00\x00\x21\x00\x00\x00"
+	"\xff\x00\x00\x00\x00\x80\x00\x00\xff\xff\xff\x7f\x00\x00\x00\x80\x01\x00\x00\x80\xfe\xff\xff\xff\xff\xff\xff\xff\x78\x56\x34\x92"
+const LAST 0x1038
+global out:i32 = 0x2000 end
+global g:i32 = -5 end
+func put v:i32
+	out v i32.store
+	out 4 + =out
+end
+func write fd:i32 p:i32 n:i32
+	0 p i32.store
+	4 n i32.store
+	fd 0 1 8 fd_write drop
+end
+func pair a:i32 b:i32
+	a b == put a b != put
+	a b <s put a b <u put a b >s put a b >u put
+	a b <=s put a b <=u put a b >=s put a b >=u put
+	a b + put a b - put a b * put
+	a b & put a b | put a b ^ put
+	a b << put a b >>s put a b >>u put
+	a b a select put
+	a b a b <s select put
+end
+# a br with a result, past values that are left on the stack
+func early:i32 a:i32
+	7 8 9
+	block:i32 $l
+		1 2 a
+		a br_if $l
+		drop drop drop
+		a ! if 33 return end
+		44
+	end
+	+ + +
+end
+func pick:i32 a:i32
+	a 3 <u if:i32 a 100 + else a 200 - end
+end
+func _start
+	local p:i32 q:i32 t:i32
+	0x1000 =p
+	while p LAST <u do
+		p i32.load ! put
+		p i32.load early put
+		p i32.load pick put
+		0x1000 =q
+		while q LAST <u do
+			p i32.load q i32.load pair
+			q 4 + =q
+		end
+		p 4 + =p
+	end
+	# loads & stores that aren't aligned, & only some of the bytes
+	0x1001 i32.load put 0x1016 i32.load16_u offset=2 put 0x1019 i32.load16_u put 0x101d i32.load8_u put
+	0x1101 0x89abcdef i32.store 0x1102 0x177 i32.store8 0x1100 i32.load put 0x1104 i32.load put
+	g put g 1 + =g g put
+	3 :=t t + put
+	# copies that overlap, both ways
+	0x1201 0x1000 56 memory.copy
+	0x1203 0x1201 40 memory.copy
+	0x1240 0x1243 0 memory.copy
+	0x1210 0x1215 30 memory.copy
+	0x1231 0x1a5 9 memory.fill 0
+	0x1200 =p
+	while p 0x1250 <u do
+		p i32.load put
+		p 4 + =p
+	end
+	2 0x2000 out 0x2000 - write
+	1 0x80 8 write
+end

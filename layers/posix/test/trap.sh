@@ -11,12 +11,12 @@ ok 0 'b\n' sh -c 'trap "" TERM; sh -c "trap \"echo no\" TERM; kill \$\$; echo b"
 ok 0 '143\n' sh -c 'trap ":" TERM; sleep 9 & kill $!; wait $!; echo $?'
 ok 143 '' sh -c 'trap "echo no" TERM; exec sh -c "kill \$\$; echo no"'
 # the trap runs once the command ends
-ok 0 'c\nt\n' sh -c 'trap "echo t" USR1; (sleep 0.1; kill -USR1 $$) & sh -c "sleep 0.4; echo c"'
+ok 0 'c\nt\n' sh -c 'trap "echo t" USR1; (sleep 0.1; kill -USR1 $$) & sh -c "sleep 1; echo c"'
 # but wait ends at once, with the signal's status
 ok 0 't\n138\n' sh -c 'trap "echo t" USR1; sleep 9 & p=$!; (sleep 0.1; kill -USR1 $$) & wait $p; echo $?; kill $p'
 ok 0 't\n138\n' sh -c 'trap "r=\$?; echo t" USR1; sleep 1 & (sleep 0.1; kill -USR1 $$) & wait; echo $?'
-# as does read
-ok 0 't\n1\n' sh -c 'trap "echo t" USR1; (sleep 0.1; kill -USR1 $$; sleep 0.3) | { read x; [ $? -gt 128 ]; echo $?; } & (sleep 9 & p=$!; trap "kill $p" USR1; sleep 0.2; kill $p); wait'
+# as does read. We have the FIFO open for writing too, so it can't end before the signal comes
+ok 0 't\n138\n' sh -c 'mkfifo trap.f; trap "echo t" USR1; exec 3<>trap.f; (sleep 0.1; kill -USR1 $$) & read x <&3; echo $?; rm trap.f'
 # in a loop with only builtins
 ok 5 '' sh -c 'trap "exit 5" TERM; (sleep 0.1; kill $$) & while :; do :; done'
 ok 0 'out\n' sh -c 'trap "break" TERM; (sleep 0.1; kill $$) & while :; do :; done; echo out'

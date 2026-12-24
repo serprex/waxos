@@ -1,0 +1,78 @@
+# Starting the other cores of a PC. See ../cores.wa, & ../pages.wa for what's private to each
+# It's meant for QEMU: a PC would want its MTRRs copied too.
+
+const LOW (0 GUEST -)
+const ENTRIES 0x2000
+const PAGEBITS 0x83
+include "../pages.wa"
+
+# What the start of on_start is copied to has to be under 1 MiB. After it come how many cores came by, & for each its page tables & stack
+const START (LOW 0x8000 +)
+const CAME (START 0x200 +)
+const GIVEN (START 0x400 +)
+
+# 4 GiB, with 4 levels as k0 has them: f was copied from those, so only what points to a table changes
+func tables_new f:i32
+	local i:i32
+	f f 0x1000 + phys i64.const 3 i64.or i64.store
+	for i 4 do f 0x1000 + i 3 << + f 0x2000 + i 12 << + phys i64.const 3 i64.or i64.store end
+end
+# x86 does that by itself
+func store_sync
+end
+func pause_ us:i32
+	local t:i64
+	cpu_ticks =t
+	while cpu_ticks t i64.sub ns_of us 1000 * i64.extend_i32_u i64.lt_u do relax end
+end
+# for all others. See Intel's volume 3, 11.4.4
+func to_others how:i32
+	APIC (0xc4000) how | i32.store offset=0x300
+end
+# Starts the other cores, once all else is set up. There are as many as it finds, but no more than one for each 32 MiB
+func cores_start
+	local n:i32 now_:i32 k:i32 most:i32 f:i32
+	(COMPILEREND) =pages_have
+	0 core_at APIC i32.load offset=0x20 24 >>u i32.store offset=(C_ID)
+	START 0 4096 memory.fill
+	START on_start 0x200 memory.copy
+	CAME 1 i32.store
+	0x500 to_others
+	10000 pause_
+	0x608 to_others
+	200 pause_
+	0x608 to_others
+	# they've all come once none did for 10 ms
+	loop $l
+		10000 pause_
+		CAME i32.load =now_
+		now_ n != if now_ =n br $l end
+	end
+	heap_left 25 >>u =most
+	n most >u if most =n end
+	1 =k
+	while k n <u k MAXCORES <u & if:i32 k core_new :=f else 0 end do
+		GIVEN k 3 << + (BORNAT) i32.store offset=4
+		GIVEN k 3 << + f GUEST + i32.store
+		k 1 + =k
+	end
+	NCORES k i32.store
+end
+# what a core does first
+func core_init
+	idt_ptr lidt
+	apic_on
+	timer_on
+	core core_at APIC i32.load offset=0x20 24 >>u i32.store offset=(C_ID)
+end
+# interrupts the core with this id
+func core_wake id:i32
+	APIC id 24 << i32.store offset=0x310
+	APIC (0x4000 TIMER_INT |) i32.store offset=0x300
+end
+# till it's interrupted by another core
+func core_halt
+	APIC 0x10000 i32.store offset=0x320
+	halt
+	timer_on
+end

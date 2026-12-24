@@ -1,0 +1,76 @@
+# What's ARM64's & QEMU's virt machine's. See ../cpu.wa
+include "../cpu-risc.wa"
+
+func cpu_ticks:i64
+	i64.const 0
+end
+func timer_hz:i64
+	i64.const 0
+end
+func clock_init
+	timer_hz =cpu_hz
+	clock_set
+end
+const RTC (0x09010000 GUEST -)
+# ns since 1970. It counts seconds
+func clock_wall:i64
+	RTC i64.load32_u i64.const 1000000000 i64.mul
+end
+
+# The timer. Its interrupt comes through the GIC, as number 27
+
+const GICD (0x08000000 GUEST -)
+const GICC (0x08010000 GUEST -)
+reserve irq_stack 256
+reserve vectors_ 4096	# 2 KiB of it, from a multiple of that on
+func timer_in n:i32
+end
+func timer_set n:i64
+	n i32.wrap_i64 timer_in
+end
+func vectors_at:i32
+	vectors_ GUEST + 2047 + -2048 & GUEST -
+end
+func vectors at_:i32 state_:i32 stack_:i32
+end
+# the CPU's own part of what interrupts need
+func irq_init
+	vectors_at ticked irq_stack 256 + vectors
+	GICD (1 27 << 1 |) i32.store offset=0x100	# the timer, & 0 is what core_wake sends
+	GICC 0xff i32.store offset=4
+	GICC 1 i32.store
+end
+func timer_init
+	local a:i32 i:i32
+	vectors_at =a
+	# 16 of 128 bytes. The one at 5 is for interrupts, from where we are
+	for i 16 do
+		a i 7 << +
+		i 5 == if:i32 on_tick else on_fault end
+		128 memory.copy
+	end
+	code_new
+	ticked per_10ms i64.store offset=8
+	GICD 1 i32.store
+	irq_init
+	timer_on
+end
+
+func quit v:i32
+end
+
+# The serial port, a PL011
+
+const UART (0x09000000 GUEST -)
+func serial_put c:i32
+	while UART i32.load offset=0x18 0x20 & do end
+	UART c i32.store
+end
+func serial_have:i32
+	UART i32.load offset=0x18 0x10 & !
+end
+func serial_get:i32
+	UART i32.load 0xff &
+end
+
+include "ops.wa"

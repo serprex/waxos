@@ -12,6 +12,8 @@ cat >t.c <<'X'
 #include <unistd.h>
 static int bad;
 #define T(e) do if (!(e)) { printf("line %d: %s\n", __LINE__, #e); bad = 1; } while (0)
+// waits for signals until e. pause could miss one that comes just after e was looked at
+#define UNTIL(e) do { sigset_t all, was; sigfillset(&all); sigprocmask(SIG_BLOCK, &all, &was); while (!(e)) sigsuspend(&was); sigprocmask(SIG_SETMASK, &was, NULL); } while (0)
 extern char **environ;
 static volatile int many;
 static siginfo_t last;
@@ -62,26 +64,26 @@ int main(int argc, char **argv) {
 	sigprocmask(SIG_SETMASK, &none, NULL);
 	p = sh("exit 0");
 	T(waitpid(p, &st, 0) == p && !st);
-	while (many < 2) pause();
+	UNTIL(many >= 2);
 	// by a signal, & by a status that looks like one
 	p = run(NULL, "sleep", "9", NULL);
 	kill(p, SIGTERM);
 	T(waitpid(p, &st, 0) == p && WIFSIGNALED(st) && WTERMSIG(st) == SIGTERM && !WIFEXITED(st) && !WIFSTOPPED(st) && !WCOREDUMP(st));
-	while (many < 3) pause();
+	UNTIL(many >= 3);
 	T(last.si_code == CLD_KILLED && last.si_status == SIGTERM && last.si_pid == p);
 	p = sh("exit 143");
 	T(!waitid(P_PID, p, &i, WEXITED) && i.si_code == CLD_EXITED && i.si_status == 143);
 	T((st = system("kill -HUP $$")) != -1 && WIFSIGNALED(st) && WTERMSIG(st) == SIGHUP);
-	while (many < 4) pause();
+	UNTIL(many >= 4);
 
 	// stops too, unless SA_NOCLDSTOP
 	many = 0;
 	p = sh("kill -STOP $$; exit 3");
-	while (!many) pause();
+	UNTIL(many);
 	T(last.si_code == CLD_STOPPED && last.si_status == SIGSTOP && waitpid(p, &st, WUNTRACED) == p && WIFSTOPPED(st));
 	kill(p, SIGCONT);
 	waitpid(p, &st, 0);
-	while (many < 2) pause();
+	UNTIL(many >= 2);
 	a.sa_flags |= SA_NOCLDSTOP;
 	sigaction(SIGCHLD, &a, NULL);
 	many = 0;
@@ -89,7 +91,7 @@ int main(int argc, char **argv) {
 	T(waitpid(p, &st, WUNTRACED) == p && WIFSTOPPED(st) && !many);
 	kill(p, SIGCONT);
 	T(waitpid(p, &st, 0) == p && WEXITSTATUS(st) == 3);
-	while (!many) pause();
+	UNTIL(many);
 	T(many == 1 && last.si_code == CLD_EXITED);
 	signal(SIGCHLD, SIG_DFL);
 

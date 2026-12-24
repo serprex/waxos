@@ -29,9 +29,9 @@ ok 1 '' [ ]
 bad 2 '' [ a
 bad 2 '' test a -eq 1
 bad 2 '' test a b c d e
-printf x >m; x chmod 644 m
+printf x >m; chmod 644 m
 ok 1 '' test -x m
-x chmod 654 m
+chmod 654 m
 ok 0 '' test -x m
 ok 0 '' test -x d
 ok 0 '' test -r m
@@ -40,16 +40,16 @@ ok 1 '' test -w nosuch
 ok 1 '' test -u m
 ok 1 '' test -g m
 ok 1 '' test -k m
-x chmod 4644 m; ok 0 '' test -u m
-x chmod 2654 m; ok 0 '' test -g m
-x chmod 1755 d; ok 0 '' test -k d
-x mkfifo tpipe
+chmod 4644 m; ok 0 '' test -u m
+chmod 2654 m; ok 0 '' test -g m
+chmod 1755 d; ok 0 '' test -k d
+mkfifo tpipe
 ok 0 '' test -p tpipe
 ok 1 '' test -p f
 ok 1 '' test -f tpipe
 ok 0 '' test -c /dev/null
 ok 1 '' test -b /dev/null
-x ln -s nosuch l
+ln -s nosuch l
 ok 0 '' test -h l
 ok 0 '' test -L l
 ok 1 '' test -e l

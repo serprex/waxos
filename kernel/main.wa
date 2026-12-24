@@ -1,0 +1,236 @@
+# k1, the kernel in .wa, as far as it is. k0 runs it, as the last program on its tape.
+# The files are those of the tar after it, & os/ does all with files, processes & the like. host.wa is what goes between
+# Its text is a list of commands, one a line, that run one after another. In a word '..' keeps blanks & all else as is, & \ the next char.
+# Each is the first process of a system of its own, but all have
+# the same files. With no commands but cd & real there's a terminal, & what runs is the command in /etc/waxos/init.
+# These it does itself, unless a word has quotes:
+#   cd DIR      where the commands after it start. It's / at first
+#   real DIR AT the computer's own dir DIR is at AT, a whole path that's not there yet or an empty dir. What changes in it changes for real.
+#               Only on Linux. If it can't be done nothing more is, & it ends with 1
+#   cache       says how many modules were compiled, found compiled & freed so far, the most code there was at once,
+#               how many modules are in use, what memory compilers have got & keep, & how much is free
+#   evict       frees all modules nothing uses
+#   terminal    what comes after has the terminal. Without this there's nothing to read
+#   shake [N]   from here on, all of a program that can move does whenever it asks for something, or each Nth time. For tests
+#   profile     from here on, counts why compiled code stops, & says so at the end. On Linux it's for linux/prof.sh, which has fd 3
+#   # ..        nothing
+# At the end of a line <FILE & >FILE, as in sh, are what a program reads & where its stdout goes. >FILE makes or empties the file
+# What programs write to 1 & 2 goes to the serial port. When all have run, it ends QEMU, with 0 or how the last that failed ended.
+# linux/ has k1 as a program, with stdout & stderr for that
+#
+# main.wa in x86/, linux/, arm64/, riscv/ & wasm/ is what k0 runs, or a JS engine for wasm/. Each has where its memory is, its part of the kernel & its compiler, & includes this.
+# See base.wa for what is where in memory, & cpu.wa for what each CPU has
+
+include "cpu.wa"
+include "heap.wa"
+include "../os/os.wa"
+include "load.wa"
+include "inst.wa"
+include "cores.wa"
+include "gc.wa"
+include "math.wa"
+include "term.wa"
+include "host.wa"
+include "run.wa"
+include "sys.wa"
+include "prof.wa"
+
+const TEXTSZ 0x10000
+reserve text (TEXTSZ)
+reserve iov 16
+reserve line (TEXTSZ)
+reserve cwd 4096
+global cwd_n:i32
+global quoted:i32
+data env "HOME=/\0PATH=/bin\0TERM=vt100\0TMPDIR=/tmp\0LC_ALL=C\0MAIL=/var/mail/root\0"
+const ENVSZ 69
+data c_cache "cache\0"
+data c_cd "cd\0"
+data c_real "real\0"
+data s_real "k1: real \0"
+data s_k1 "k1: \0"
+data s_error ": error \0"
+data s_line "\n\0"
+data s_many "k1: too many commands\n\0"
+data c_shake "shake\0"
+data c_profile "profile\0"
+data c_evict "evict\0"
+data c_terminal "terminal\0"
+data s_compiled " compiled \0"
+data s_found " found \0"
+data s_freed " freed, \0"
+data s_code " KiB of code, \0"
+data s_used " in use, \0"
+data s_pages " MiB with compilers, \0"
+data s_free " bytes free\n\0"
+func cache_inuse:i32
+	local i:i32 n:i32
+	for i NMODS do
+		i 2 >u if n cache_mods i MSZ * + i32.load offset=(M_USERS) 0 != + =n end
+	end
+	n
+end
+
+global sets:i32	# the command only sets something for others
+
+# has n bytes: the word real, DIR & AT
+func real_dir n:i32
+	local at_:i32 an:i32
+	line n + 0 i32.store8
+	line 5 + text_n =n
+	line 6 + n + =at_
+	at_ text_n =an
+	line 5 + n at_ an os_real =an
+	an ! if return end
+	s_real say line 5 + say s_error say an saynum s_line say
+	1 quit
+end
+
+# Where in line the names after < & > are, + 1, & where the first of them is. Those before are the command
+reserve redirects 8
+global words_n:i32
+func redirect:i32
+	local k:i32 p:i32 e:i32
+	for k 2 do
+		redirects k 2 << + i32.load =p
+		redirects k 2 << + 0 i32.store
+		p 0 != e ! &
+		if
+			line p + 1 - =p
+			k p p text_n cwd cwd_n os_redirect =e
+			e if s_k1 say p say s_error say e saynum s_line say boot_drop end
+		end
+	end
+	e
+end
+
+func terminal
+	1 =term_on
+	tty_on 1 i32.store
+	tty_ended 0 i32.store
+	serial_start
+end
+
+# line has n bytes of words, each with a 0 after it
+func command:i32 n:i32
+	local every:i32 p:i32
+	0 =sets
+	quoted if line n env ENVSZ cwd cwd_n core_run return end
+	line i32.load8_u '#' == if 0 return end
+	n 6 >=u if:i32 line 6 c_shake 6 same_text else 0 end
+	if
+		# its digits
+		6 =p
+		while p n <u if:i32 line p + i32.load8_u else 0 end do every 10 * line p + i32.load8_u + '0' - =every p 1 + =p end
+		SHAKING every if:i32 every else 1 end i32.store
+		0 return
+	end
+	line n c_profile 8 same_text if PROFILING 1 i32.store prof_start 1 =sets 0 return end
+	line n c_evict 6 same_text if while 0 heap_more do end 0 return end
+	line n c_terminal 9 same_text if terminal 0 return end
+	line n c_cache 6 same_text
+	if
+		n_compiled i32.load saynum s_compiled say
+		n_found i32.load saynum s_found say
+		n_freed i32.load saynum s_freed say
+		cache_words i32.load offset=(c_top) 10 >>u saynum s_code say
+		cache_inuse saynum s_used say
+		n_pages i32.load 2 * saynum s_pages say
+		heap_left saynum s_free say
+		0 return
+	end
+	n 4 >u if:i32 line c_cd 3 cache_same else 0 end
+	if
+		n 4 - =cwd_n
+		cwd line 3 + cwd_n memory.copy
+		1 =sets
+		0 return
+	end
+	n 5 >u if:i32 line c_real 5 cache_same else 0 end
+	if
+		n real_dir
+		1 =sets
+		0 return
+	end
+	line n env ENVSZ cwd cwd_n core_run
+end
+
+func _start
+	local p:i32 c:i32 n:i32 in:i32 r:i32 failed:i32 any_:i32 many:i32
+	iov text i32.store
+	iov (TEXTSZ 1 -) i32.store offset=4
+	0 iov 1 iov 8 + k0_read drop
+	iov i32.load offset=8 TEXTSZ 1 - == =many
+	iov k0_tar =p
+	p -4096 & HEAPEND iov i32.load select =n
+	n ram_init
+	SHARED 0 (SHAREDSZ) memory.fill
+	LOOKS core_state
+	HEAPAT n heap_init
+	16 CODESZ cache_init
+	# what's after the tar, if there's one
+	ram_end =n
+	p iov i32.load + 31 + -16 & =c
+	iov i32.load 0 != n c 4096 + >u & if c n -16 & heap_add end
+	0 =n 0 =c
+	clock_init
+	timer_init
+	sys_init
+	0 os_init
+	p iov i32.load fs_tar drop
+	fs_devs
+	cores_start
+	# with 2 GiB that is 128 MiB
+	heap_left 4 >>u =fs_spare
+	many if s_many say 1 quit end
+	# with commands there's nothing to read
+	tty_ended 1 i32.store
+	text =p
+	-1 =words_n
+	loop $l
+		p i32.load8_u =c
+		p 1 + =p
+		c '\'' ==
+		if
+			1 =quoted
+			1 =in
+			while p i32.load8_u =c p 1 + =p c 0 != c '\'' != & do line n + c i32.store8 n 1 + =n end
+			c br_if $l
+		end
+		c '<' == c '>' == | in ! &
+		if
+			redirects c '>' == 2 << + n 1 + i32.store
+			words_n -1 == if n =words_n end
+			br $l
+		end
+		c ' ' >u
+		if
+			c '\\' == if p i32.load8_u =c p 1 + =p end
+			line n + c i32.store8
+			n 1 + =n
+			1 =in
+			br $l
+		end
+		in if line n + 0 i32.store8 n 1 + =n 0 =in end
+		c 10 == c ! | n 0 != &
+		if
+			words_n -1 != if words_n =n end
+			-1 =words_n
+			redirect if 1 =r else n command =r end
+			r if r =failed end
+			sets ! if 1 =any_ end
+			0 =n
+			0 =quoted
+		end
+		c br_if $l
+	end
+	any_ !
+	if
+		terminal
+		0 0 env ENVSZ cwd cwd_n core_run =failed
+	end
+	prof_end
+	# QEMU has 7 bits for it
+	failed 0x7f >u if 0x7f =failed end
+	failed quit
+end

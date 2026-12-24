@@ -1,0 +1,157 @@
+# What the seed does for k1 on wasm, in place of a PC. See ../cpu.wa
+include "../math-risc.wa"
+func f_add:i64 a:i64 b:i64
+	a f64.reinterpret_i64 b f64.reinterpret_i64 f64.add i64.reinterpret_f64
+end
+func f_sub:i64 a:i64 b:i64
+	a f64.reinterpret_i64 b f64.reinterpret_i64 f64.sub i64.reinterpret_f64
+end
+func f_mul:i64 a:i64 b:i64
+	a f64.reinterpret_i64 b f64.reinterpret_i64 f64.mul i64.reinterpret_f64
+end
+func f_div:i64 a:i64 b:i64
+	a f64.reinterpret_i64 b f64.reinterpret_i64 f64.div i64.reinterpret_f64
+end
+func f_sqrt:i64 a:i64
+	a f64.reinterpret_i64 f64.sqrt i64.reinterpret_f64
+end
+func f_lt:i32 a:i64 b:i64
+	a f64.reinterpret_i64 b f64.reinterpret_i64 f64.lt
+end
+func f_from:i64 n:i32
+	n f64.convert_i32_s i64.reinterpret_f64
+end
+func f_to:i32 a:i64
+	a f64.reinterpret_i64 i32.trunc_sat_f64_s
+end
+
+# ms, since it started & since 1970
+import func seed_clock:f64 "k0" "clock"
+import func seed_wall:f64 "k0" "wall"
+# waits this long, or till there's something to read. Meanwhile the engine can do what else it has to
+import func seed_wait "k0" "wait" ms:f64
+import func seed_quit "k0" "quit" v:i32
+import func seed_write "k0" "write" fd:i32 p:i32 n:i32
+# puts what was typed, n bytes at most, at p. Gives how many, 0 for none so far, or -1 if there won't be more
+import func seed_read:i32 "k0" "read" p:i32 n:i32
+# has a terminal give its keys as they come. Gives 0 if there's none
+import func seed_tty:i32 "k0" "tty"
+# the terminal's rows << 16 | columns
+import func seed_size:i32 "k0" "size"
+# see os/real.wa
+import func host_real:i32 "k0" "real" op:i32 h:i32 p:i32 n:i32 q:i32 r:i32 s:i32 at_:i64
+
+# Nothing can add to ticked while a program runs, so that's done here, each time the clock is read. What compiled code counts down is after it
+reserve ticked 16
+func cpu_ticks:i64
+	local t:i64
+	seed_clock 1000000.0 f64.mul i64.trunc_sat_f64_u =t
+	ticked t i64.const 10000000 i64.div_u i64.store
+	t
+end
+func clock_wall:i64
+	seed_wall 1000000.0 f64.mul i64.trunc_sat_f64_u
+end
+func clock_init
+	i64.const 1000000000 =cpu_hz
+	clock_wall =wall0
+	cpu_ticks =ticks0
+end
+func timer_init
+end
+func timer_on
+end
+global waited:i64	# when it last did
+func wait_ ms:f64
+	ms seed_wait
+	cpu_ticks =waited
+end
+# until ns are over, 1 s at most, or less
+func idle ns:i64
+	# it may have been over before this
+	ns i64.const 0 i64.lt_s ns i64.const -1000000000000 i64.gt_s & if return end
+	ns i64.const 1000000000 i64.gt_u if i64.const 1000000000 =ns end
+	ns f64.convert_i64_u 1000000.0 f64.div wait_
+end
+
+func quit v:i32
+	serial_flush
+	v seed_quit
+	unreachable
+end
+
+# The console: stdin, stdout & stderr
+
+reserve out_buf 4096
+global out_n:i32
+const INSZ 0x4000
+reserve in_buf (INSZ)
+global in_at:i32
+global in_n:i32
+global in_ended:i32
+global in_tty:i32	# stdin is a terminal
+global tty_was:i32	# its size, as we last heard
+
+func serial_flush
+	out_n if term_fd out_buf out_n seed_write end
+	0 =out_n
+end
+func serial_put c:i32
+	out_n 4096 == if serial_flush end
+	out_buf out_n + c i32.store8
+	out_n 1 + =out_n
+end
+# With a terminal its keys come as they are, as term.wa does what the terminal would. Else what comes goes to os as it is
+func serial_start
+	seed_tty =in_tty
+	tty_on in_tty i32.store
+	in_tty ! if return end
+	seed_size =tty_was
+	tty_host tty_was 16 >>u i32.store
+	tty_host tty_was 0xffff & i32.store offset=4
+end
+func serial_have:i32
+	local n:i32
+	in_tty
+	if
+		seed_size =n
+		n tty_was != if n =tty_was n 16 >>u n 0xffff & os_resized end
+	end
+	in_at in_n <u if 1 return end
+	in_ended if 0 return end
+	# with a program that's always busy nothing else would let keys in
+	cpu_ticks waited i64.sub i64.const 10000000 i64.gt_u if 0.0 wait_ end
+	in_buf (INSZ) seed_read =n
+	n ! if 0 return end
+	n 0 <s
+	if
+		1 =in_ended
+		term_n if term_done end
+		os_eof
+		0 return
+	end
+	in_tty ! if in_buf n os_typed 0 return end
+	0 =in_at
+	n =in_n
+	1
+end
+func serial_get:i32
+	in_at 1 + =in_at
+	in_buf in_at 1 - + i32.load8_u
+end
+
+func ram_init end_:i32
+end
+# the tar is at the end of memory
+func ram_end:i32
+	0
+end
+
+# see ../prof.wa
+func prof_line p:i32 n:i32
+	p n term_write
+end
+func prof_module m:i32
+end
+func prof_start
+end

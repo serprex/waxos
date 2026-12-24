@@ -1,5 +1,5 @@
 # a spool of its own on Linux, & the real one in waxos
-if [ -d /etc/waxos ]; then spool=/var/spool/lp; else spool=$root/var/spool/lp; fi
+spool=/var/spool/lp
 had=$(ls "$spool" 2>/dev/null)
 printf 'one\n' >p1
 printf 'two\n' >p2

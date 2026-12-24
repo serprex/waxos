@@ -1,8 +1,9 @@
 # Checks what boot.sh made, & runs wa's tests.
-#   sh boot/check.sh WAXHOST OUT     from the top dir, OUT being boot.sh's
+#   sh boot/check.sh     from the top dir
 # Wants wasm-tools, which checks that all wasm is valid
-host=$(cd "$(dirname "$1")" && pwd)/${1##*/}
-out=$(cd "$2" && pwd) bad=0
+host=$PWD/boot/js/host.js out=$PWD/out/boot
+sh boot/boot.sh "$host" "$out"
+bad=0
 d=boot
 export LC_ALL=C WAXBIN="$out/bin"
 same() { if cmp "$2" "$3"; then echo "ok $1"; else echo "BAD $1"; bad=1; fi; }

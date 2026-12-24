@@ -1,0 +1,232 @@
+# The files Linux has, for os/real.wa, whose layout.wa says what each op does. Only core 0 does this.
+# A handle for a file is a fd that only names it, from O_PATH. What Linux won't do with one of those goes through its path in /proc/self/fd
+
+const S_OPEN 2
+const S_CLOSE 3
+const S_FSTAT 5
+const S_LSEEK 8
+const S_PREAD 17
+const S_PWRITE 18
+const S_FDATASYNC 75
+const S_FTRUNCATE 77
+const S_READLINK 89
+const S_CHMOD 90
+const S_CHOWN 92
+const S_UMASK 95
+const S_GETEUID 107
+const S_GETEGID 108
+const S_FSTATFS 138
+const S_GETDENTS 217
+const S_OPENAT 257
+const S_MKDIRAT 258
+const S_MKNODAT 259
+const S_NEWFSTATAT 262
+const S_UNLINKAT 263
+const S_RENAMEAT 264
+const S_LINKAT 265
+const S_SYMLINKAT 266
+const S_READLINKAT 267
+const S_UTIMENSAT 280
+const S_PRLIMIT 302
+const S_PWRITEV2 328
+const HERE_ -100	# AT_FDCWD
+
+# as sys, for what takes 64 bits: an address in b needs GUEST too
+func sys8:i32 n:i32 a:i32 b:i64 c:i32 d:i64
+	0
+end
+
+reserve name1 (PATHMAX 8 +)
+reserve name2 (PATHMAX 8 +)
+reserve fdpath 32
+reserve sysbuf 256
+const DENTS 8192
+reserve dents (DENTS)
+global my_uid:i32
+global my_gid:i32
+
+# Linux's errnos from 0 on, as WASI has them
+data errnos "\x00\x3f\x2c\x47\x1b\x1d\x3c\x01\x2d\x08\x0c\x06\x30\x02\x15\x1d\x0a\x14\x4b\x2b\x36\x1f\x1c\x29\x21\x3b\x4a\x16\x33\x46\x45\x22\x40\x12\x44\x10\x25\x2e\x34\x37\x20"
+func errno_of:i32 e:i32
+	e 40 <=u if errnos e + i32.load8_u return end
+	e 75 == if 61 return end
+	e 95 == if ENOTSUP return end
+	e 122 == if 19 return end
+	EIO
+end
+
+# puts n bytes at p in b with a 0 after. Gives 0 or an error
+func name_to:i32 b:i32 p:i32 n:i32
+	local i:i32
+	n PATHMAX >=u if -36 return end
+	for i n do p i + i32.load8_u ! if -22 return end end
+	b p n memory.copy
+	b n + 0 i32.store8
+	0
+end
+data t_fd "/proc/self/fd/"
+# the path of fd n, as the CPU has it
+func fd_named:i32 n:i32
+	local p:i32 k:i32
+	fdpath t_fd 14 memory.copy
+	n =k
+	(fdpath 14 +) =p
+	while p 1 + =p k 10 /u :=k do end
+	p 0 i32.store8
+	while p 1 - =p p (fdpath 14 +) >=u do
+		p n 10 %u '0' + i32.store8
+		n 10 /u =n
+	end
+	fdpath GUEST +
+end
+
+# Programs in here run as root, so what belongs to whoever runs k1 is root's. What's really root's is nobody's then, as in a container
+func id_of:i32 id:i32 mine:i32
+	id mine == if 0 return end
+	id if:i32 id else 65534 end
+end
+func times_at:i64 p:i32
+	p i64.load i64.const 1000000000 i64.mul p i64.load offset=8 i64.add
+end
+func real_stat:i32 h:i32 p:i32
+	local r:i32
+	S_FSTAT h sysbuf GUEST + 0 0 0 0 sys =r
+	r if r return end
+	p sysbuf 16 memory.copy
+	p sysbuf i32.load offset=24 i32.store offset=16
+	p sysbuf i32.load offset=16 i32.store offset=20
+	p sysbuf i32.load offset=28 my_uid id_of i32.store offset=24
+	p sysbuf i32.load offset=32 my_gid id_of i32.store offset=28
+	p sysbuf i64.load offset=48 i64.store offset=32
+	p sysbuf 72 + times_at i64.store offset=40
+	p sysbuf 88 + times_at i64.store offset=48
+	p sysbuf 104 + times_at i64.store offset=56
+	p sysbuf i64.load offset=64 i64.store offset=64
+	p sysbuf i64.load offset=40 i64.store offset=72
+	0
+end
+# Linux's type of an entry as WASI's
+func dent_type:i32 f:i32 name:i32 t:i32
+	# not all file systems say. The mode has the same numbers
+	t ! if S_NEWFSTATAT f name GUEST + sysbuf GUEST + 0x100 0 0 sys ! if sysbuf i32.load offset=24 12 >>u =t end end
+	t 8 == if 4 return end
+	t 4 == if 3 return end
+	t 10 == if 7 return end
+	t 6 == if 1 return end
+	t 2 == 2 *
+end
+func dir_list:i32 h:i32 p:i32 at_:i64
+	local f:i32 r:i32 e:i32 end_:i32 n:i32 to:i32
+	S_OPEN h fd_named 0x10000 0 0 0 0 sys =f
+	f 0 <s if f return end
+	S_LSEEK f at_ 0 i64.const 0 sys8 drop
+	p =to
+	loop $l
+		S_GETDENTS f dents GUEST + DENTS 0 0 0 sys =r
+		r 0 >s
+		if
+			dents =e
+			e r + =end_
+			while e end_ != do
+				e 19 + text_n =n
+				e i32.load8_u offset=19 '.' == n 1 == n 2 == e i32.load8_u offset=20 '.' == & | & !
+				if
+					to e i64.load offset=8 i64.store
+					to e i64.load i64.store offset=8
+					to n i32.store offset=16
+					to f e 19 + e i32.load8_u offset=18 dent_type i32.store offset=20
+					to 24 + e 19 + n memory.copy
+					to 24 + n + =to
+				end
+				e e i32.load16_u offset=16 + =e
+			end
+			# those may all have been . & ..
+			to p == br_if $l
+		end
+	end
+	S_CLOSE f 0 0 0 0 0 sys drop
+	r 0 <s if r return end
+	to p -
+end
+func real_make:i32 h:i32 mode:i32
+	local kind:i32 r:i32
+	mode 0xf000 & =kind
+	kind S_DIR == if S_MKDIRAT h name1 GUEST + mode 0xfff & 0 0 0 sys return end
+	kind S_LNK == if S_SYMLINKAT name2 GUEST + h name1 GUEST + 0 0 0 sys return end
+	kind S_FIFO == if S_MKNODAT h name1 GUEST + mode 0 0 0 sys return end
+	kind S_REG != if -1 return end
+	# only if it isn't there
+	S_OPENAT h name1 GUEST + 0xc1 mode 0xfff & 0 0 sys =r
+	r 0 <s if r return end
+	S_CLOSE r 0 0 0 0 0 sys
+end
+func time_to p:i32 t:i64 given:i32 now_:i32
+	p t i64.const 1000000000 i64.div_u i64.store
+	p t i64.const 1000000000 i64.rem_u i64.store offset=8
+	given ! if p i64.const 0x3ffffffe i64.store offset=8 end
+	now_ if p i64.const 0x3fffffff i64.store offset=8 end
+end
+# before the first one
+func real_init
+	S_UMASK 0 0 0 0 0 0 sys drop
+	S_GETEUID 0 0 0 0 0 0 sys =my_uid
+	S_GETEGID 0 0 0 0 0 0 sys =my_gid
+	# each open file takes 2 fds, so we want as many as we may have
+	S_PRLIMIT 0 7 0 sysbuf GUEST + 0 0 sys drop
+	sysbuf sysbuf i64.load offset=8 i64.store
+	S_PRLIMIT 0 7 sysbuf GUEST + 0 0 0 sys drop
+end
+
+func real_sys:i32 op:i32 h:i32 p:i32 n:i32 q:i32 r:i32 s:i32 at_:i64
+	local to:i32
+	p GUEST + =to
+	# those with a name
+	op RL_ROOT == op RL_LOOK == | op RL_REMOVE == | op RL_MOVE == | op RL_LINK == | op RL_MAKE == |
+	if name1 p n name_to =p p if p return end end
+	op RL_MOVE == op RL_MAKE == | if name2 r s name_to =p p if p return end end
+	switch op
+	case RL_ROOT
+		real_init
+		S_OPEN name1 GUEST + 0x210000 0 0 0 0 sys return
+	case RL_LOOK S_OPENAT h name1 GUEST + 0x220000 0 0 0 sys return
+	case RL_DROP S_CLOSE h 0 0 0 0 0 sys return
+	case RL_STAT h p real_stat return
+	case RL_READLINK
+		name1 0 i32.store8
+		S_READLINKAT h name1 GUEST + to n 0 0 sys return
+	case RL_PATH S_READLINK h fd_named to n 0 0 0 sys return
+	case RL_LIST h p at_ dir_list return
+	case RL_OPEN
+		# for reading, writing or both, & never as our terminal or waiting
+		S_OPEN h fd_named q 3 & 1 - q 4 & 7 << | 0x900 | 0 0 0 0 sys return
+	case RL_READ S_PREAD h to i64.extend_i32_u n at_ sys8 return
+	case RL_WRITE
+		at_ i64.const 0 i64.ge_s if S_PWRITE h to i64.extend_i32_u n at_ sys8 return end
+		sysbuf to i64.extend_i32_u i64.store
+		sysbuf n i64.extend_i32_u i64.store offset=8
+		S_PWRITEV2 h sysbuf GUEST + 1 0 0 0x10 sys return
+	case RL_SIZE S_FTRUNCATE h at_ 0 i64.const 0 sys8 return
+	case RL_SYNC S_FDATASYNC h 0 0 0 0 0 sys return
+	case RL_MAKE h q real_make return
+	case RL_REMOVE S_UNLINKAT h name1 GUEST + q 9 << 0 0 0 sys return
+	case RL_MOVE S_RENAMEAT h name1 GUEST + q name2 GUEST + 0 0 sys return
+	case RL_LINK S_LINKAT HERE_ q fd_named h name1 GUEST + 0x400 0 sys return
+	case RL_MODE S_CHMOD h fd_named q 0 0 0 0 sys return
+	case RL_OWNER
+		S_CHOWN h fd_named q my_uid q select r my_gid r select 0 0 0 sys return
+	case RL_TIMES
+		sysbuf p i64.load q 3 & q 2 & time_to
+		sysbuf 16 + p i64.load offset=8 q 12 & q 8 & time_to
+		S_UTIMENSAT HERE_ h fd_named sysbuf GUEST + 0 0 0 sys return
+	case RL_FREE
+		S_FSTATFS h sysbuf GUEST + 0 0 0 0 sys =n
+		p sysbuf 8 + 48 memory.copy
+		n return
+	end
+	-38
+end
+func host_real:i32 op:i32 h:i32 p:i32 n:i32 q:i32 r:i32 s:i32 at_:i64
+	op h p n q r s at_ real_sys =n
+	n 0 <s if 0 0 n - errno_of - return end
+	n
+end

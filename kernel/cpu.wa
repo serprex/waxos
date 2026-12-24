@@ -1,0 +1,34 @@
+# The clock. What differs is in cpu.wa & cores.wa in x86/, linux/, arm64/, riscv/ & wasm/, which have:
+#   cpu_ticks               a counter that goes on by cpu_hz each second
+#   clock_init              sets cpu_hz, wall0 & ticks0
+#   timer_init              from here on, ticked goes up by 1 every 10 ms, when interrupts are on. Compiled code looks at it in loops & calls
+#   timer_on                it starts over, so the next is in 10 ms
+#   idle ns                 waits for ns, 10 ms at most, or less
+#   quit v                  ends QEMU or, on Linux, k1, with 0 if all went well
+#   serial_put c            & serial_have, whether there's something to read, & serial_get
+#   serial_flush            sends what was put, if that waits
+#   serial_start            what's typed is wanted from now on. Sets term_cr if lines have to end with a \r too
+#   core_sync               has this core forget what code it has read already, before it runs code that's where other code was
+#   cas at_ old new         puts new at at_ if old is there, & gives what was there. No other core can come between, & what's before it is seen first
+#   relax                   in a loop that waits for another core
+#   cores_start             starts the other cores, each at core_main, & sets NCORES. core_init is what they do first
+#   core_wake id            interrupts a core, so that ticked goes up there
+#   core_halt               waits for that, without the timer
+#   pages_to end_           has the compiler's memory up to end_, or gives 0
+#   code_new                after code was written, before it's run. Not wasm/
+#   ram_end                 where memory ends, or 0 if it's no further than the tar
+#   ram_init end_           before anything from SHARED up to end_ is used
+# & x86/math.wa or math-risc.wa. The machine code of others is in each one's ops.wa, which ops/hex.sh makes from ops/, & what they do with stacks in stacks.wa
+# Interrupts are only on while a program's code runs, & while there's nothing to do. So nothing else has to expect them
+
+# On Linux they are signals, which can come at any time, but all they do is add 1 to ticked
+global cpu_hz:i64	# cpu_ticks in a second
+global ticks0:i64	# at the start, & what time it was
+global wall0:i64
+func ns_of:i64 t:i64
+	t cpu_hz i64.div_u i64.const 1000000000 i64.mul
+	t cpu_hz i64.rem_u i64.const 1000000000 i64.mul cpu_hz i64.div_u i64.add
+end
+func now:i64
+	wall0 cpu_ticks ticks0 i64.sub ns_of i64.add
+end

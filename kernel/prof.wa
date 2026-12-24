@@ -1,0 +1,64 @@
+# Counts for the tape's profile command: how often compiled code stops to have k1 do something, & what for
+#
+# Each CPU has
+#   prof_line p n     writes a line
+#   prof_module m     m's code is in its place now
+#   prof_start        it was turned on
+
+# in the order of jit.wa's enums
+data prof_ops "memory.init\0data.drop\0memory.copy\0memory.fill\0table.init\0elem.drop\0table.copy\0table.size\0table.fill\0array.new\0array.new_default\0"
+	"array.new_fixed\0array.new_data\0array.new_elem\0array.fill\0array.copy\0array.init_data\0array.init_elem\0struct.new\0throw\0throw_ref\0table.grow\0\0"
+data prof_whys "return\0host\0tick\0stack\0memory.grow\0trap\0call\0help\0\0"
+data prof_gc "gc\0"
+reserve prof_num_ 32
+
+# only call this when PROFILING is on
+func prof_count i:i32
+	local a:i32
+	core 8 << COUNTS + i 2 << + =a
+	a a i32.load 1 + i32.store
+end
+func prof_total:i32 i:i32
+	local k:i32 n:i32
+	for k MAXCORES do n k 8 << COUNTS + i 2 << + i32.load + =n end
+	n
+end
+# a line: count NAME N
+func prof_say name:i32 n:i32
+	local p:i32
+	n ! if return end
+	s_count 6 prof_part
+	name name text_len prof_part
+	(prof_num_ 31 +) =p
+	p 10 i32.store8
+	while n do
+		p 1 - =p
+		p n 10 %u '0' + i32.store8
+		n 10 /u =n
+	end
+	p 1 - =p
+	p ' ' i32.store8
+	p (prof_num_ 32 +) p - prof_part
+	prof_text prof_n prof_line
+	0 =prof_n
+end
+data s_count "count "
+reserve prof_text 128
+global prof_n:i32
+func prof_part p:i32 n:i32
+	prof_text prof_n + p n memory.copy
+	prof_n n + =prof_n
+end
+func prof_list names:i32 i:i32
+	while names i32.load8_u do
+		names i prof_total prof_say
+		names names text_len + 1 + =names
+		i 1 + =i
+	end
+end
+func prof_end
+	PROFILING i32.load ! if return end
+	prof_ops 0 prof_list
+	prof_whys (PROFOPS) prof_list
+	prof_gc PROFGC prof_total prof_say
+end

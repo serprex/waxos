@@ -16,10 +16,10 @@ enum { NSIG = 32 };
 #define NEVER (BIT(SIGKILL) | BIT(SIGSTOP)) // can't be caught or held
 static struct sigaction acts[NSIG];
 static sigset_t mask, pending;
-typedef struct { int pid, code, status, over; } Why; // as sigfrom in host/src/wasi.rs
+typedef struct { int pid, code, status, over; } Why; // as waxos.sigfrom gives it
 static Why why[NSIG];
 static unsigned known;              // those we asked the host about
-static unsigned char told[NSIG];    // what the host does with each: signal's how in host/src/wasi.rs
+static unsigned char told[NSIG];    // what the host does with each: op_signal's how in os/os.wa
 int __over[TIMERS];
 union sigval __sigval[TIMERS];
 static unsigned ran;                // counts the handlers that ran

@@ -1,0 +1,390 @@
+# What os/ wants of whoever runs programs, & core 0, which has os.
+#
+# Each program is a thread with a kernel stack of its own. What it wants of os it asks with a message, & then it sleeps. Core 0 takes the
+# messages one at a time, so os has no locks. The others run programs too: see cores.wa
+# A thread goes on till it asks for something or its time is up, & only ends by itself: one that's to be stopped gets OS_GONE for an answer
+
+# A program's message, which it has only one of. os reads the args where they are, so they stay till it's answered
+const MS_NEXT 0
+const MS_FROM 4	# the program
+const MS_KIND 8
+const MS_PID 12
+const MS_OP 16	# or its exit status, or a text
+const MS_N 20	# the text's length
+const MS_USER 24	# CPU time it had since the last one, in cpu_ticks
+const MS_SYS 32
+const MS_STATE 40	# the answer: one of OS_, & the result
+const MS_RES 44
+const MS_ARGS 48
+const MSSZ 128
+enum { MS_CALL MS_EXIT MS_SAY }
+
+global runs:i32	# programs that can go on, & the last of them
+global runs_last:i32
+global tick_at:i64	# when to call os_tick next
+global halted:i32	# the first process ended, & how
+global halt_status:i32
+
+func heap_more:i32 n:i32
+	cache_lock
+	cache_evict =n
+	cache_unlock
+	n
+end
+func file_changed slot:i32
+	cache_lock
+	slot cache_forget
+	cache_unlock
+end
+# good enough for hash seeds, not for keys
+func random p:i32 n:i32
+	local x:i64
+	cpu_ticks i64.const 1 i64.or =x
+	while n do
+		x x i64.const 13 i64.shl i64.xor =x
+		x x i64.const 7 i64.shr_u i64.xor =x
+		x x i64.const 17 i64.shl i64.xor =x
+		p x i64.store8
+		p 1 + =p
+		n 1 - =n
+	end
+end
+func con_out fd:i32 p:i32 n:i32
+	fd 2 == if 2 =term_fd end
+	p n term_write
+	1 =term_fd
+end
+# it's never full, as whoever writes to it waits for the serial port
+func con_full:i32
+	0
+end
+
+# Threads
+
+# p can go on. With first_ before all others
+func ready_add p:i32 first_:i32
+	p i32.load offset=(PR_READY) if return end
+	p 1 i32.store offset=(PR_READY)
+	p 0 i32.store offset=(PR_NEXT)
+	runs ! if p =runs p =runs_last return end
+	first_ if p runs i32.store offset=(PR_NEXT) p =runs return end
+	runs_last p i32.store offset=(PR_NEXT)
+	p =runs_last
+end
+# what's to run now, or 0. One that's stopped stays out till it's told to go on, unless others wait for what it compiles
+func ready_take:i32
+	local p:i32
+	loop $l
+		runs =p
+		p ! if 0 return end
+		p i32.load offset=(PR_NEXT) =runs
+		p 0 i32.store offset=(PR_READY)
+		p i32.load offset=(PR_STOPPED) p i32.load offset=(PR_GONE) p i32.load offset=(PR_MINE) | ! &
+		if
+			p 1 i32.store offset=(PR_PARKED)
+			br $l
+		end
+	end
+	p
+end
+# Has p run till it sleeps
+func thread_run p:i32
+	p =pr
+	SHAKING i32.load =shaking
+	gc_load
+	pr cpu_ticks i64.store offset=(PR_SINCE)
+	pr ticked i64.load i64.store offset=(PR_SLICE)
+	p thread_go
+	gc_save
+	0 =pr
+	p i32.load offset=(PR_ENDED)
+	if
+		p i32.load offset=(PR_KSTACK) heap_drop
+		p heap_drop
+		core core_at C_PROGS + -1 add_at drop
+		# core 0 waits for that at the end
+		NPROGS -1 add_at !
+		if 0 core_at i32.load offset=(C_STATE) HALTS == if 0 core_at i32.load offset=(C_ID) core_wake end end
+	end
+end
+# the program that runs leaves it to core 0 what runs next
+func thread_sleep
+	time_sys
+	thread_leave
+end
+# its CPU time since PR_SINCE was spent in here, or in its own code
+func time_sys
+	local t:i64
+	cpu_ticks =t
+	pr pr i64.load offset=(PR_SYS) t pr i64.load offset=(PR_SINCE) i64.sub i64.add i64.store offset=(PR_SYS)
+	pr t i64.store offset=(PR_SINCE)
+end
+func time_user
+	local t:i64
+	cpu_ticks =t
+	pr pr i64.load offset=(PR_USER) t pr i64.load offset=(PR_SINCE) i64.sub i64.add i64.store offset=(PR_USER)
+	pr t i64.store offset=(PR_SINCE)
+end
+# others get their turn
+func thread_yield
+	pr 0 ready_add
+	thread_sleep
+end
+
+
+# Messages
+
+# The program that runs asks core 0. Gives one of OS_, never OS_WAIT. After OS_GONE & OS_EXEC it has to end
+func ask:i32 kind:i32
+	local m:i32
+	pr i32.load offset=(PR_GONE) if OS_GONE return end
+	pr PR_MSG + =m
+	m kind i32.store offset=(MS_KIND)
+	m pr i32.store offset=(MS_FROM)
+	m pr i32.load offset=(PR_PID) i32.store offset=(MS_PID)
+	time_sys
+	m pr i64.load offset=(PR_USER) i64.store offset=(MS_USER)
+	m pr i64.load offset=(PR_SYS) i64.store offset=(MS_SYS)
+	pr i64.const 0 i64.store offset=(PR_USER)
+	pr i64.const 0 i64.store offset=(PR_SYS)
+	m OS_WAIT i32.store offset=(MS_STATE)
+	core core_at C_ASLEEP + =kind
+	kind kind i32.load 1 + i32.store
+	0 m 1 mail_add
+	thread_sleep
+	m i32.load offset=(MS_STATE) =kind
+	kind if pr 1 i32.store offset=(PR_GONE) end
+	kind
+end
+# writes n bytes to the program's stderr
+func ask_say p:i32 n:i32
+	# core 0 can't see what's ours
+	pr PR_SAID + p n memory.copy
+	pr pr PR_SAID + i32.store offset=(PR_MSG MS_OP +)
+	pr n i32.store offset=(PR_MSG MS_N +)
+	MS_SAY ask drop
+end
+func answer p:i32 state_:i32
+	p state_ i32.store offset=(PR_MSG MS_STATE +)
+	p TO_ANSWER 0 tell
+end
+# Whose message this is. What os says of that one goes with its answer, as its core can free it once it's told that it ended
+global asking:i32
+global asking_woke:i32
+func mail_do m:i32
+	local p:i32 pid:i32 q:i32 kind:i32 r:i32
+	m i32.load offset=(MS_FROM) =p
+	p =asking
+	0 =asking_woke
+	p i32.load offset=(PR_DEAD) if p OS_GONE answer return end
+	m i32.load offset=(MS_PID) =pid
+	m i32.load offset=(MS_KIND) =kind
+	pid pc_find =q
+	q
+	if
+		q q ld8 PC_USER m i64.load offset=(MS_USER) ns_of i64.add st8 PC_USER
+		q q ld8 PC_SYS m i64.load offset=(MS_SYS) ns_of i64.add st8 PC_SYS
+	end
+	os_enter
+	kind MS_SAY == if pid m i32.load offset=(MS_OP) m i32.load offset=(MS_N) os_say p OS_DONE answer return end
+	kind MS_EXIT == if:i32 pid m i32.load offset=(MS_OP) os_exit else pid m i32.load offset=(MS_OP) m MS_ARGS + os_call end =r
+	r ! if m os_r i32.store offset=(MS_RES) end
+	asking_woke if OS_DONE =r end
+	p i32.load offset=(PR_DEAD) if OS_GONE =r end
+	r OS_WAIT == if return end
+	# another thread will have the process
+	r OS_EXEC == if q 0 st PC_HOST end
+	p r answer
+end
+
+# What os says while it does something
+
+func host_woke p:i32 r:i32
+	p ld PC_HOST =p
+	p ! if return end
+	p r i32.store offset=(PR_MSG MS_RES +)
+	p asking == if 1 =asking_woke return end
+	p OS_DONE i32.store offset=(PR_MSG MS_STATE +)
+	p TO_WOKE 0 tell
+end
+func host_sig p:i32 on:i32
+	p ld PC_HOST =p
+	p ! if return end
+	on if p TO_SIG TO_NOSIG tell else p TO_NOSIG TO_SIG tell end
+end
+func host_end p:i32 asleep:i32
+	p ld PC_HOST =p
+	p ! if return end
+	p 1 i32.store offset=(PR_DEAD)
+	p asking == if return end
+	asleep if p OS_GONE i32.store offset=(PR_MSG MS_STATE +) p (TO_GONE TO_WOKE |) 0 tell
+	else p TO_GONE 0 tell end
+end
+func host_stop p:i32 on:i32
+	p ld PC_HOST =p
+	p ! if return end
+	on if p TO_STOP TO_CONT tell else p TO_CONT TO_STOP tell end
+end
+func host_unpark p:i32
+	p i32.load offset=(PR_PARKED) if p 0 i32.store offset=(PR_PARKED) p 0 ready_add end
+end
+
+# The core a new program is for: the one with the fewest that don't wait. Core 0 has os to do, so it only gets one when all others have some
+func core_free:i32
+	local k:i32 a:i32 n:i32 best:i32 least:i32
+	0x7fffffff =least
+	for k NCORES i32.load do
+		k core_at =a
+		a i32.load offset=(C_PROGS) a i32.load offset=(C_ASLEEP) - k ! + =n
+		n least <s n least == best ! & | if n =least k =best end
+	end
+	best
+end
+# All that other cores do
+func core_main
+	local m:i32 next:i32 p:i32
+	core_init
+	LOOKS core_state
+	loop $l
+		mail_take =m
+		while m do
+			m i32.load =next
+			m PR_LINK - =p
+			p p PR_TOLD + 0 swap told
+			next =m
+		end
+		ready_take =m
+		m ! if core_rest br $l end
+		RUNS core_state
+		m thread_run
+		LOOKS core_state
+		br $l
+	end
+end
+
+# Core 0
+
+# runs process p's program. It gets a copy of the args & environment, as os may drop its own while the program still runs
+func prog_new p:i32
+	local i:i32 m:i32 q:i32 stack_:i32 a:i32 e:i32 pid:i32
+	p ld PC_PID =pid
+	# one that was stopped as it asked for exec still waits
+	p ld PC_HOST =q
+	p 0 st PC_HOST
+	q if q OS_EXEC answer end
+	p ld PC_PROG =i
+	i IN_SLOT + i ld IN_BUF i ld IN_HAVE mod_find =m
+	m !
+	if
+		p ld PC_ARGS load_err said
+		pid said_at said_n os_say
+		pid 126 os_exit drop
+		return
+	end
+	mod_mine =i
+	PRSZ heap_new =q
+	# it needn't be cleared
+	KSTACK heap_find =stack_
+	stack_ ! if KSTACK heap_new =stack_ end
+	p ld PC_ARGS p ld PC_ARGZ copy_of =a
+	p ld PC_ENV p ld PC_ENVZ copy_of =e
+	q 0 != stack_ 0 != & a 0 != & e 0 != & !
+	if
+		# others may have found it already, so it has to be compiled
+		i if m mod_make end
+		q heap_drop
+		stack_ heap_drop
+		a heap_drop
+		e heap_drop
+		m mod_drop
+		p ld PC_ARGS w_room said
+		pid said_at said_n os_say
+		pid 126 os_exit drop
+		return
+	end
+	q m i32.store offset=(PR_MODULE)
+	q i i32.store offset=(PR_MINE)
+	q pid i32.store offset=(PR_PID)
+	q a i32.store offset=(PR_ARGS)
+	q p ld PC_ARGZ i32.store offset=(PR_ARGZ)
+	q e i32.store offset=(PR_ENV)
+	q p ld PC_ENVZ i32.store offset=(PR_ENVZ)
+	q p ld PC_PEND p ld PC_CAUGHT & 0 != i32.store offset=(PR_SIG)
+	p q st PC_HOST
+	NPROGS 1 add_at drop
+	core_free =i
+	q i i32.store offset=(PR_CORE)
+	i core_at C_PROGS + 1 add_at drop
+	q stack_ thread_new
+	q TO_NEW 0 tell
+end
+func events
+	local k:i32
+	loop $l
+		os_event =k
+		k ! if return end
+		k EV_EXEC <=u if ev_a prog_new end
+		k EV_HALT == if 1 =halted ev_a =halt_status end
+		k EV_MODES == if term_modes end
+		k EV_TICK == if i64.const 0 =tick_at end
+		br $l
+	end
+end
+# Runs all there is till the first process ended, & gives its status. See os_boot for the args
+func core_run:i32 args:i32 n:i32 env:i32 envz:i32 cwd:i32 cwdn:i32
+	local m:i32 next:i32 t:i64 last:i64 rested:i32
+	0 =halted
+	os_enter
+	args n env envz cwd cwdn os_boot drop
+	events
+	loop $l
+		mail_take =m
+		while m do
+			m i32.load offset=(MS_NEXT) =next
+			m mail_do
+			0 =asking
+			events
+			next =m
+		end
+		# looking at the time & the port is slow, so only before it halts, & each 5 ms
+		rested cpu_ticks last i64.sub cpu_hz i64.const 200 i64.div_u i64.gt_u | tick_at i64.eqz |
+		if
+			cpu_ticks =last
+			os_enter
+			term_poll
+			events
+			now =t
+			t tick_at i64.ge_u
+			if
+				i64.const -1 =tick_at
+				os_tick =tick_at
+				events
+				br $l
+			end
+		end
+		ready_take =m
+		m
+		if
+			0 =rested
+			RUNS core_state
+			m thread_run
+			LOOKS core_state
+			br $l
+		end
+		# those that are left were told to end
+		halted NPROGS i32.load ! & if halt_status return end
+		0 core_at i32.load br_if $l
+		rested !
+		if
+			NCORES i32.load 1 >u if core_look end
+			1 =rested
+			br $l
+		end
+		0 =rested
+		HALTS core_state
+		0 core_at i32.load ! if tick_at now i64.sub idle end
+		LOOKS core_state
+		br $l
+	end
+	0
+end

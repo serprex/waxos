@@ -1,9 +1,39 @@
 # Exceptions, structs & arrays, refs with types, tail calls, & the ops on segments & whole tables. What a kind of CPU has to do
-# for them is in x86-gc.wa, or nogc.wa for those that don't yet.
+# for them is in x86/gc.wa or risc-gc.wa.
+#
+# An object is at the heap's start + its ref * 4: its type in Core, an array's length, then what it has.
 #
 # Much of it is left to the runtime: m_help leaves with which op it is, the slot of its first arg, & two numbers. An op that
 # makes something has what it gives in that slot after. When there's no room for that yet, it's done again from where it left.
 
+# more of the context
+const X_HEAP 40
+const X_FREE 144
+const X_TYPES 152
+# a type in Core, 16 bytes: where its supertypes are, from the topmost to itself, how many, & its kind
+const Y_COUNT 8
+const Y_KIND 12
+# jit.wa's kinds, & the type of what the host makes
+const HOSTS 1
+# how many supertypes type i has, & itself
+func depth:i32 i:i32
+	local n:i32
+	loop $l
+		n 1 + =n
+		i type i32.load offset=(T_SUP) =i
+		i if i 1 - =i br $l end
+	end
+	n
+end
+# sizes of the heap's cells in words. Larger objects are left to the runtime
+data cells "\x01\x02\x03\x04\x05\x06\x07\x08\x0a\x0c\x0e\x10\x14\x18\x1c\x20\x28\x30\x38\x40\x50\x60\x70\x80\xa0\xc0"
+const MOSTWORDS 0xc0
+# which of those an object of that many words is in
+func cellof:i32 words:i32
+	local c:i32
+	while cells c + i32.load8_u words <u do c 1 + =c end
+	c
+end
 # has the runtime do op k. Its args were popped, & are in slots from a on
 func help k:i32 a:i32 x:i32 y:i32
 	k a x y m_help
@@ -180,9 +210,7 @@ func try_
 		o n 128 * + 256 + needs
 		skips 0 i32.store
 		skips 0 m_go
-		o =at_
-		n dd
-		o n 4 << + =o
+		n m_catches =at_
 		p =pc
 		0 =i
 		while i n <u do
@@ -192,8 +220,7 @@ func try_
 			k tag catch_ =d
 			s d dest i32.store offset=4
 			s k 1 & i32.store offset=8
-			me dd
-			s o place i32.store offset=12
+			s m_catch i32.store offset=12
 			d jumps
 			i 1 + =i
 		end
@@ -313,6 +340,18 @@ func newarray k:i32 x:i32
 	k wanted gt x help
 	gt refto NONNULL | pushs
 end
+# The same, but m_newzero & m_copyitems came first. They do it here when it's small & nothing's wrong, or jump by skips
+func slowly k:i32 a:i32 x:i32
+	skips2 0 m_go
+	skips i32.load o m_patch
+	k a x 0 help
+	skips2 i32.load o m_patch
+end
+func quickly
+	o 512 + needs
+	skips 0 i32.store
+	skips2 0 i32.store
+end
 func structnew zero:i32
 	local t:i32 n:i32 i:i32 r:i32
 	struct_ =t
@@ -424,7 +463,12 @@ func gcop
 		array_ i32.load16_u unpack =t
 		k 6 == if t want else t defaults ! check e_type end
 		I32 want
-		k 6 == if:i32 ARRNEW else ARRZERO end 0 newarray
+		k 6 == if ARRNEW 0 newarray return end
+		wanted =n
+		quickly
+		n gt gt type i32.load offset=(T_RP) i32.load16_u sizelog m_newzero
+		ARRZERO n gt slowly
+		gt refto NONNULL | pushs
 		return
 	case 8	# array.new_fixed
 		array_ i32.load16_u unpack =t
@@ -467,7 +511,10 @@ func gcop
 		array_ i32.load16_u =f
 		f t isa ! check e_type
 		gt refto want I32 want I32 want
-		ARRCOPY wanted n 0 help
+		wanted =e
+		quickly
+		e t sizelog m_copyitems
+		ARRCOPY e n slowly
 		return
 	case 20 case 21
 		k 21 == casts =t

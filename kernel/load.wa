@@ -1,0 +1,187 @@
+# From wasm to a compiled module that's in the cache. x86/main.wa & such include the compiler, see jit/jit.wa
+include "cache.wa"
+
+# the compiler's memory ends here
+func needs end_:i32
+	end_ pages_to ! check e_room
+end
+
+func cache_gone m:i32
+	m i32.load offset=(M_TEXT) heap_drop
+	m i32.load offset=(M_INFO) heap_drop
+	n_freed n_freed i32.load 1 + i32.store
+end
+
+# What's kept of a module, at M_INFO: a copy of OUT, then of the lists it has, then of the types' own lists.
+# Addresses in the module's bytes are of the copy at M_TEXT.
+# How large the items of each list are
+data itemsizes "\x00\x28\x18\x10\x10\x0c\x0c\x10\x1c\x10\x10\x00\x00\x00\x04\x08"
+# the lists' fields that are such addresses: list, field
+data itemaddrs "\x10\x00\x10\x08\x30\x08\x38\x00\x40\x08\x40\x14\x48\x04\x48\x08\x78\x04\x00"
+
+# how many module info has of a kind, & where the list is
+func many_:i32 info:i32 kind:i32
+	info kind + i32.load
+end
+func list_:i32 info:i32 kind:i32
+	info kind + i32.load offset=4
+end
+# how long the lists of a type are, at T_PP & T_RP, as multiples of 8
+func pp_size:i32 t:i32
+	t i32.load 1 << 7 + -8 &
+end
+func rp_size:i32 t:i32
+	t i32.load offset=(T_KIND) if:i32 t i32.load 3 << else t i32.load offset=(T_NR) 1 << 7 + -8 & end
+end
+# keeps what the last compile gave, 0 if there's no room. text is where the bytes at HEAP are now
+func keep_info:i32 text:i32
+	local i:i32 n:i32 info:i32 a:i32 p:i32 e:i32
+	128 =n
+	for i 16 do
+		itemsizes i + i32.load8_u =e
+		e if OUT i 3 << + i32.load e * 7 + -8 & n + =n end
+	end
+	0 =i
+	OUT O_TYPES list_ =p
+	for i O_TYPES count do n p pp_size + p rp_size + =n p TYPESZ + =p end
+	n heap_new =info
+	info ! if 0 return end
+	info OUT 128 memory.copy
+	info 128 + =a
+	0 =i
+	for i 16 do
+		itemsizes i + i32.load8_u =e
+		e
+		if
+			OUT i 3 << + i32.load e * =n
+			a OUT i 3 << + i32.load offset=4 n memory.copy
+			info i 3 << + a i32.store offset=4
+			a n 7 + -8 & + =a
+		end
+	end
+	0 =i
+	info O_TYPES list_ =p
+	for i O_TYPES count do
+		a p i32.load offset=(T_PP) p pp_size memory.copy
+		p a i32.store offset=(T_PP)
+		a p pp_size + =a
+		a p i32.load offset=(T_RP) p rp_size memory.copy
+		p a i32.store offset=(T_RP)
+		a p rp_size + =a
+		p TYPESZ + =p
+	end
+	itemaddrs =i
+	while i i32.load8_u :=n do
+		info n list_ =a
+		itemsizes n 3 >>u + i32.load8_u =e
+		info n many_ e * a + =n
+		i i32.load8_u offset=1 a + =p
+		while p n <u do
+			p p i32.load HEAP - text + i32.store
+			p e + =p
+		end
+		i 2 + =i
+	end
+	info
+end
+
+# One more user, or less
+func mod_use m:i32
+	cache_lock
+	m cache_use
+	cache_unlock
+end
+func mod_drop m:i32
+	cache_lock
+	m cache_drop
+	cache_unlock
+end
+
+global load_err:i32	# why there's no module
+global mod_mine:i32	# mod_find made a new one, so who called it has to have mod_ready compile it
+
+func mod_look:i32 slot:i32 a:i32 n:i32
+	slot if:i32 slot cache_file else a n cache_text end =slot
+	slot if n_found n_found i32.load 1 + i32.store end
+	slot
+end
+# The module of the n bytes at a, with one more user, or 0. slot is its file's, or 0 for module_new. Call mod_ready before it's used
+func mod_find:i32 slot:i32 a:i32 n:i32
+	local m:i32 t:i32
+	0 =mod_mine
+	cache_lock
+	slot a n mod_look =m
+	cache_unlock
+	m if m return end
+	e_room =load_err
+	n heap_new =t
+	t ! if 0 return end
+	t a n memory.copy
+	cache_lock
+	# another core may have been first
+	slot a n mod_look =m
+	m !
+	if
+		slot t n n CODEPER * 4096 + cache_new =m
+		m
+		if
+			1 =mod_mine
+			m t i32.store offset=(M_TEXT)
+			m n i32.store offset=(M_TLEN)
+			0 =t
+		end
+	end
+	cache_unlock
+	t heap_drop
+	m
+end
+func mod_make m:i32
+	0 =typesof	# it uses the same buckets
+	m mod_try if return end
+	cache_lock
+	m cache_failed
+	m err i32.store offset=(M_HASH)
+	cache_unlock
+end
+# compiles it. That ends in stop when it's bad, see stacks.wa
+func mod_compile m:i32
+	local t:i32 n:i32 out_at:i32 len:i32
+	m i32.load offset=(M_TEXT) =t
+	m i32.load offset=(M_TLEN) =n
+	loop $again
+		n room t n memory.copy
+		HEAP n m i32.load offset=(M_AT) compile =out_at
+		out_at i32.load =len
+		len m i32.load offset=(M_LEN) >u
+		if
+			cache_lock
+			m len cache_more =len
+			cache_unlock
+			len ! if e_room fail end
+			br $again
+		end
+	end
+	t keep_info =len
+	len ! if e_room fail end
+	m len i32.store offset=(M_INFO)
+	m i32.load offset=(M_AT) CODEAT + out_at i32.load offset=4 out_at i32.load memory.copy
+	m i32.load offset=(M_AT) CODEAT + out_at i32.load code_at
+	m prof_module
+	cache_lock
+	m out_at i32.load cache_ready
+	n_compiled n_compiled i32.load 1 + i32.store
+	cache_unlock
+end
+# Compiles it if it's mine to do, or waits while another core does. Gives 0 if it can't be used, & then it has one less user
+func mod_ready:i32 m:i32 mine:i32
+	local state_:i32
+	mine if m mod_make end
+	loop $l
+		cache_lock
+		m i32.load =state_
+		cache_unlock
+		state_ BUSY == if thread_yield br $l end
+	end
+	state_ BAD == if m i32.load offset=(M_HASH) =load_err m mod_drop 0 return end
+	m
+end

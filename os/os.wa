@@ -1,0 +1,1596 @@
+# The system programs run on: files, fds, pipes, processes, signals & the terminal. The same for all hosts, a host being what
+# runs the wasm. A host includes this, or uses alone.wa, & has these funcs:
+#   now:i64                 ns since 1970
+#   random p n              puts n random bytes at p
+#   heap_new:i32 n:i32      n bytes, all 0, or gives 0. heap_drop p frees them, & p can be 0. As in heap.wa
+#   heap_left:i32           how much is free, & heap_more:i32 n:i32, as heap.wa wants it. A host whose memory doesn't grow sets fs_spare, see fs.wa
+#   file_changed slot:i32   a file changed, so what's compiled of it is out of date. The slot isn't 0
+#   con_out fd:i32 p:i32 n:i32, & con_full:i32, whether the console has too much to show yet. It calls os_wrote once it hasn't
+# & these, which only note it, & don't call os:
+#   host_woke p:i32 r:i32   process p's call that waited is done & gives r
+#   host_sig p:i32 on:i32   whether there's a caught signal for p to take
+#   host_end p:i32 asleep:i32   p ended, though it didn't ask for that. asleep: it's in a call, which won't be answered
+#   host_stop p:i32 on:i32  p stopped, or goes on. os keeps its answers back meanwhile, so this can do nothing
+# & one for the computer's own files, which can give -ENOSYS for all it's asked. os only asks once os_real was called:
+#   host_real:i32 op:i32 h:i32 p:i32 n:i32 q:i32 r:i32 s:i32 at_:i64    see RL_ROOT in layout.wa, & real.wa
+# What else the host has to do is in a queue, see os_event.
+#
+# A call never blocks here. One that can't be done yet is tried again when what it waits for changes.
+# All addresses are in the memory this is in, & only one thread calls it, so nothing here has a lock
+
+include "layout.wa"
+include "fs.wa"
+include "real.wa"
+include "fd.wa"
+include "proc.wa"
+include "tty.wa"
+
+
+# ---- the calls
+
+# The WASI & waxos imports that are done here, in the order of OP_READ .. OP_GETPID. A w or x for the module, the name, & what it's given:
+#   i I     a number, i32 or i64
+#   s       the address of bytes it reads, & how many
+#   e       as s, or how many is -1 for none
+#   b       the address of bytes it writes, & how many there's room for. os_used is how many it wrote
+#   r w     a list of addresses & lengths, for it to write to or read from, & how many
+#   >N <N   the address of N words it writes or reads, =N does both. Of o3 it writes os_used bytes, 12 at most
+#   f       pairs of words, & how many pairs
+#   p       WASI's subscriptions, where to put events, & how many
+# What it writes only counts when it gives 0. All give an i32, though for some the import has no result
+data os_names "wfd_read ir>1\0" "wfd_write iw>1\0" "wfd_pread irI>1\0" "wfd_pwrite iwI>1\0" "wfd_seek iIi>2\0" "wfd_tell i>2\0"
+	"wfd_sync i\0" "wfd_datasync i\0" "wfd_renumber ii\0" "wfd_close i\0" "wfd_fdstat_get i>6\0" "wfd_fdstat_set_flags ii\0"
+	"wfd_filestat_get i>16\0" "wpath_filestat_get iis>16\0" "wfd_prestat_get i>2\0" "wfd_prestat_dir_name ib\0"
+	"wpath_open iisiIIi>1\0" "wfd_readdir ibI>1\0" "wpath_create_directory is\0" "wpath_unlink_file is\0"
+	"wpath_remove_directory is\0" "wpath_rename isis\0" "wpath_link iisis\0" "wpath_symlink sis\0" "wpath_readlink isb>1\0"
+	"wpath_filestat_set_times iisIIi\0" "wfd_filestat_set_times iIIi\0" "wfd_filestat_set_size iI\0" "wpoll_oneoff p>1\0"
+	"xpoll p>1\0" "xspawn sef>1\0" "xexec sef\0" "xwait iio3\0" "xtimes >8\0" "xpipe >2\0" "xtextfd s>1\0" "xchdir s\0"
+	"xgetcwd b>1\0" "xfdpath ib>1\0" "xgetppid \0" "xkill ii\0" "xgroup i\0" "xfront i\0" "xpgrp i>3\0" "xsetpgid ii\0"
+	"xsetsid \0" "xttymay i\0" "xttysize iii\0" "xttyget i>9\0" "xttyset i<9\0" "xsignal ii\0" "xsigtake \0" "xsigfrom i>4\0"
+	"xhold ii\0" "xtimer iiII>4\0" "xtitle s\0" "xproc ib>1\0" "xfiles ib>1\0" "xstat si>20\0" "xfstat i>20\0" "xchmod si\0"
+	"xchown siii\0" "xfdchmod ii\0" "xfdchown iii\0" "xlock ii=6\0" "xumask i\0" "xmkfifo si\0" "xmknod siI\0" "xstatvfs s>12\0"
+	"xgetpid \0" "\0"
+
+# whose call it is, where its args are, 8 bytes each, & what became of it
+global os_me:i32
+global os_args:i32
+global os_state:i32
+global os_caller:i32	# whose os_call this is, until it returns
+global os_used:i32
+func os_a:i32 n:i32
+	os_args n 3 << + i32.load
+end
+func os_a8:i64 n:i32
+	os_args n 3 << + i64.load
+end
+# puts a number at the address arg n is
+func os_put n:i32 v:i32
+	n os_a v i32.store
+end
+
+func op_read:i32 f:i32 iov:i32 n:i32 at_:i64 seeks:i32 res:i32
+	local i:i32 q:i32 p:i32 len:i32 sum:i32 e:i32 pos:i64 dev:i32 have:i32
+	f ! if os_err return end
+	f ld OF_R ! if EBADF return end
+	at_ i64.const 0 i64.lt_s seeks & if EINVAL return end
+	res 0 i32.store
+	f ld OF_PIPE =q
+	f ld OF_IN =i
+	f of_istty =dev
+	q if:i32 q ld PI_SIZE ! else 0 end
+	if
+		while n 0 != len ! & do iov i32.load offset=4 =len iov 8 + =iov n 1 - =n end
+		len ! q ld PI_W ! | if 0 return end
+		f ld OF_NB if EAGAIN return end
+		q pc_key
+		i64.const 0 pc_wait return
+	end
+	i if:i32 i ld IN_KIND S_REG == else 0 end
+	if
+		seeks if:i64 at_ else f ld8 OF_POS end =pos
+		i os_now st8 IN_ATIME
+	end
+	while n do
+		iov i32.load =p
+		iov i32.load offset=4 =len
+		dev
+		if
+			p len f ld OF_NB tty_read =e
+			os_state if 0 return end
+			e if e return end
+			tty_n =e
+		else q
+		then q p len pipe_take =e
+		else i ld IN_KIND S_CHR ==
+		then
+			i ld IN_BUF DEV_NULL == if 0 =len end
+			i ld IN_BUF DEV_RANDOM == if p len random else p 0 len memory.fill end
+			len =e
+		else f ld OF_H
+		then
+			f RL_READ p len pos of_move =e
+			e 0 <s if sum ! if e real_e return end 0 =e end
+			pos e i64.extend_i32_u i64.add =pos
+		else
+			0 =e
+			pos i i64.load32_u offset=(IN_SIZE) i64.lt_u
+			if
+				i ld IN_SIZE pos i32.wrap_i64 - =e
+				e len >u if len =e end
+				# what it has, then zeros
+				0 =have
+				pos i i64.load32_u offset=(IN_HAVE) i64.lt_u
+				if
+					i ld IN_HAVE pos i32.wrap_i64 - =have
+					have e >u if e =have end
+					p i ld IN_BUF pos i32.wrap_i64 + have memory.copy
+				end
+				p have + 0 e have - memory.fill
+				pos e i64.extend_i32_u i64.add =pos
+			end
+		end
+		sum e + =sum
+		# the terminal gives one line
+		e len != dev e 0 != & | if 1 =n end
+		iov 8 + =iov
+		n 1 - =n
+	end
+	i if:i32 i ld IN_KIND S_REG == seeks ! & else 0 end if f pos st8 OF_POS end
+	res sum i32.store
+	0
+end
+
+func iov_sum:i64 iov:i32 n:i32
+	local s:i64
+	while n do
+		s iov i64.load32_u offset=4 i64.add =s
+		iov 8 + =iov
+		n 1 - =n
+	end
+	s
+end
+func op_write:i32 f:i32 iov:i32 n:i32 at_:i64 seeks:i32 res:i32
+	local i:i32 q:i32 p:i32 len:i32 sum:i32 e:i32 all:i64 room_:i32 skip_:i32 pos:i64
+	f ! if os_err return end
+	f ld OF_W ! if EBADF return end
+	at_ i64.const 0 i64.lt_s seeks & if EINVAL return end
+	f ld OF_PIPE =q
+	f ld OF_IN =i
+	f of_istty
+	if
+		tty_stop i32.load if SIG_TTOU tty_behind =e e if e return end end
+		con_full
+		if
+			f ld OF_NB if EAGAIN return end
+			K_OUT pc_key
+			i64.const 0 pc_wait return
+		end
+		while n do
+			iov i32.load =p
+			iov i32.load offset=4 =len
+			len if f ld OF_T OF_CON == if:i32 f ld OF_N else 1 end p len con_out end
+			sum len + =sum
+			iov 8 + =iov
+			n 1 - =n
+		end
+		res sum i32.store
+		0 return
+	end
+	q
+	if
+		# PC_ST is how much went in so far
+		iov n iov_sum =all
+		os_me ld8 PC_ST i32.wrap_i64 =sum
+		all i64.const 0x7fffffff i64.gt_u if i64.const 0x7fffffff =all end
+		all i32.wrap_i64 =room_
+		loop $more
+			sum room_ >=u if res sum i32.store 0 return end
+			q ld PI_R ! if EPIPE return end
+			q pipe_room =e
+			# little goes in whole or not at all
+			sum ! e all i64.const 4096 i64.gt_u if:i32 1 else room_ end <u &
+			sum 0 != e ! & |
+			if
+				f ld OF_NB if sum ! if EAGAIN return end res sum i32.store 0 return end
+				sum 0 != os_me ld PC_PEND os_me ld PC_CAUGHT & 0 != & if res sum i32.store 0 return end
+				os_me sum i64.extend_i32_u st8 PC_ST
+				q pc_key
+				i64.const 0 pc_wait return
+			end
+			# finds where sum is
+			sum =skip_
+			iov =p
+			while skip_ p i32.load offset=4 >=u do skip_ p i32.load offset=4 - =skip_ p 8 + =p end
+			p i32.load offset=4 skip_ - =len
+			len e >u if e =len end
+			q p i32.load skip_ + len pipe_put ! if os_err return end
+			sum len + =sum
+			br $more
+		end
+	end
+	i ld IN_KIND S_CHR ==
+	if
+		i ld IN_BUF DEV_FULL == if ENOSPC return end
+		res iov n iov_sum i32.wrap_i64 i32.store
+		0 return
+	end
+	f ld OF_H if f iov n at_ seeks res real_write return end
+	seeks if at_ =pos else f ld OF_APPEND then i i64.load32_u offset=(IN_SIZE) =pos else f ld8 OF_POS =pos end
+	# room for all of it at once
+	iov n iov_sum pos i64.add =all
+	all i64.const 0xffffffff i64.gt_u if EFBIG return end
+	n 1 >u all i i64.load32_u offset=(IN_HAVE) i64.gt_u & if i all i32.wrap_i64 in_room ! if os_err return end end
+	while n do
+		iov i32.load offset=4 =len
+		i pos iov i32.load len in_write =e
+		e if e return end
+		pos len i64.extend_i32_u i64.add =pos
+		sum len + =sum
+		iov 8 + =iov
+		n 1 - =n
+	end
+	seeks ! if f pos st8 OF_POS end
+	res sum i32.store
+	0
+end
+
+func op_seek:i32 f:i32 to:i64 how:i32 res:i32
+	f ! if os_err return end
+	how 2 >u if EINVAL return end
+	f ld OF_IN ld IN_KIND S_CHR == if res i64.const 0 i64.store 0 return end
+	how 1 == if to f ld8 OF_POS i64.add =to end
+	how 2 == if f ld OF_IN in_load to f ld OF_IN in_size i64.add =to end
+	to i64.const 0 i64.lt_s if EINVAL return end
+	f to st8 OF_POS
+	res to i64.store
+	0
+end
+
+# When a read or write of fd wouldn't wait 1 is given, with ready_n how many bytes it can move if that's known, & ready_gone whether
+# a pipe's other end is gone. Else 0, & me has a key for it. -1 is an error
+global ready_n:i32
+global ready_gone:i32
+func op_ready:i32 fd:i32 write_:i32
+	local f:i32 q:i32 keys_:i32
+	0 =ready_n
+	0 =ready_gone
+	os_me fd fd_get =f
+	f ! if -1 return end
+	f ld OF_T OF_DIR == if ENOTSUP =os_err -1 return end
+	f ld OF_PIPE =q
+	q 0 != f ld OF_T OF_CON == |
+	if write_ if:i32 f ld OF_W else f ld OF_R end ! if EBADF =os_err -1 return end end
+	q
+	if
+		write_ if:i32 q pipe_room else q ld PI_SIZE end =ready_n
+		write_ if:i32 q ld PI_R else q ld PI_W end ! =ready_gone
+		ready_n PIPE_BUF 1 write_ select >=u ready_gone | if 1 return end
+		q pc_key
+		0 return
+	end
+	f of_istty ! if 1 return end
+	write_
+	if
+		con_full ! if 1 return end
+		K_OUT pc_key
+		0 return
+	end
+	1 =keys_
+	tty_chars i32.load8_u offset=(TTY_TIME) ! tty_chars i32.load8_u offset=(TTY_MIN) 1 >u & if tty_chars i32.load8_u offset=(TTY_MIN) =keys_ end
+	tty_ended i32.load if 1 return end
+	tty_modes i32.load if:i32 tty_in i32.load 0 != else tty_have i32.load keys_ >=u end if 1 return end
+	EV_WANT 0 0 ev_add
+	K_TTY pc_key
+	0
+end
+
+# n of WASI's subscriptions at subs, for events. A clock's time is from now, or in now's. Type 3, for waxos.poll only, waits for the
+# command with a pid to end, any with -1
+func op_poll:i32 subs:i32 events:i32 n:i32 res:i32 kids:i32
+	local i:i32 s:i32 type_:i32 id:i32 e:i32 at_:i64 first_:i64 got:i32 r:i32 o:i32
+	n ! if EINVAL return end
+	os_me ld8 PC_ST i64.eqz if os_me os_now st8 PC_ST end
+	for i n do subs i 48 * + i32.load8_u offset=8 kids 2 + >u if EINVAL return end end
+	i64.const -1 =first_
+	0 =i
+	events =e
+	for i n do
+		subs i 48 * + =s
+		s i32.load8_u offset=8 =type_
+		s i32.load offset=16 =id
+		0 =os_err
+		0 =ready_n
+		0 =ready_gone
+		type_ !
+		if
+			id 3 >u if EINVAL =os_err 1 =r
+			else
+				s i64.load offset=24 =at_
+				s i32.load16_u offset=40 1 & !
+				if
+					os_me ld8 PC_ST at_ i64.add =at_
+					# longer than there is time
+					at_ s i64.load offset=24 i64.lt_u if i64.const -1 =at_ end
+				end
+				at_ os_now i64.le_u =r
+				at_ first_ i64.lt_u if at_ =first_ end
+			end
+		else type_ 3 ==
+		then
+			0 =r
+			0 =got
+			pc_first i32.load =o
+			while o do
+				id o pc_ischild if 1 =got o ld PC_DEAD if 1 =r end end
+				o ld PC_NEXT =o
+			end
+			got ! if ECHILD =os_err 1 =r else r ! then os_me pc_key end
+		else
+			id type_ 1 - op_ready =r
+			r 1 == if 0 =os_err end
+		end
+		r
+		if
+			e s i64.load i64.store
+			e os_err type_ 16 << | i32.store offset=8
+			e 0 i32.store offset=12
+			e ready_n i64.extend_i32_u i64.store offset=16
+			e ready_gone i64.extend_i32_u i64.store offset=24
+			e 32 + =e
+		end
+	end
+	e events == if i64.const 0 first_ first_ i64.const -1 i64.eq select pc_wait return end
+	res e events - 5 >>u i32.store
+	0
+end
+
+# whether o is one me started that pid means
+func pc_ischild:i32 pid:i32 o:i32
+	o ld PC_PARENT os_me != if 0 return end
+	pid -1 == if 1 return end
+	pid 0 >s if o ld PC_PID pid == return end
+	o ld PC_GROUP pid if:i32 0 pid - else os_me ld PC_GROUP end ==
+end
+# how: 1 not to wait, 2 & 8 for one that stopped or went on too, 16 to leave it, 32 not one that ended & 4 for its signal too
+func op_wait:i32 pid:i32 how:i32 res:i32
+	local o:i32 any_:i32 hit:i32 st_:i32 sig:i32
+	8 how 4 & + =os_used
+	pc_first i32.load =o
+	while o 0 != hit ! & do
+		pid o pc_ischild
+		if
+			1 =any_
+			o ld PC_DEAD how 32 & ! & if o =hit end
+		end
+		o ld PC_NEXT =o
+	end
+	hit
+	if
+		hit ld PC_STATUS =st_
+		hit ld PC_ENDSIG =sig
+		res hit ld PC_PID i32.store
+		how 16 & !
+		if
+			os_me os_me ld8 PC_KUSER hit ld8 PC_USER i64.add hit ld8 PC_KUSER i64.add st8 PC_KUSER
+			os_me os_me ld8 PC_KSYS hit ld8 PC_SYS i64.add hit ld8 PC_KSYS i64.add st8 PC_KSYS
+			hit pc_unlink
+		end
+	else
+		any_ ! if ECHILD return end
+		pc_first i32.load =o
+		while o 0 != hit ! & do
+			pid o pc_ischild
+			if
+				o ld PC_STOPSIG 0 != o ld PC_DEAD ! &
+				if how 8 2 o ld PC_STOPSIG SIG_CONT == select & if o =hit end end
+			end
+			o ld PC_NEXT =o
+		end
+		hit
+		if
+			hit ld PC_STOPSIG =sig
+			256 sig + =st_
+			0 sig - =sig
+			res hit ld PC_PID i32.store
+			how 16 & ! if hit 0 st PC_STOPSIG end
+		else
+			how 1 & ! if os_me pc_key i64.const 0 pc_wait return end
+			res 0 i32.store
+		end
+	end
+	res st_ i32.store offset=4
+	how 4 & if res sig i32.store offset=8 end
+	0
+end
+
+# ---- paths
+
+# oflags: 1 create, 2 directory, 4 excl, 8 trunc. Rights: 2 read, 64 write. fdflags: 1 append, 4 not to wait for a fifo
+func op_open:i32 dir:i32 p:i32 n:i32 of:i32 rights:i32 flags_:i32 res:i32
+	local i:i32 f:i32 q:i32 r:i32 w:i32 fd:i32 made:i32
+	os_me ld PC_ST2
+	if
+		# this waits for the other end of a fifo. PC_ST is how often that was opened
+		os_me ld PC_ST2 1 - =fd
+		os_me fd fd_get =f
+		f ld OF_PIPE =q
+		f ld OF_R if:i32 q ld PI_WOPENS else q ld PI_ROPENS end os_me ld8 PC_ST i32.wrap_i64 ==
+		if q pc_key i64.const 0 pc_wait return end
+		res fd i32.store
+		0 return
+	end
+	dir ! if os_err return end
+	dir p n of 5 & 5 != fs_look =i
+	of 2 &
+	if
+		i ! if os_err return end
+		i ld IN_KIND S_DIR != if ENOTDIR return end
+	end
+	i if:i32 i ld IN_KIND S_DIR == of 1 & ! of 2 & | & 0 != else 0 end
+	if
+		os_me i of_dir fd_add =fd
+		fd -1 == if os_err return end
+		res fd i32.store
+		0 return
+	end
+	flags_ 1 & =made
+	rights 64 & 0 != of 9 & 0 != | made | =w
+	rights 2 & 0 != w ! | =r
+	made of 8 & 0 != & if EINVAL return end
+	0 =made
+	i !
+	if
+		os_err ENOENT != of 1 & ! | if os_err return end
+		dir p n S_REG 0x1b6 os_me ld PC_UMASK -1 ^ & fs_make =i
+		i ! if os_err return end
+		1 =made
+	end
+	made ! of 5 & 5 == & if EEXIST return end
+	i ld IN_KIND S_DIR == if EISDIR return end
+	i ld IN_KIND S_REG == i ld IN_H ! & of 8 & 0 != & if i ld IN_SIZE if i i64.const 0 in_resize drop end end
+	i ld IN_KIND S_FIFO == if i ld IN_BUF =q end
+	flags_ 4 & 0 != r ! & i ld IN_KIND S_FIFO == & if q if:i32 q ld PI_R ! else 1 end if ENXIO return end end
+	OF_FILE of_new =f
+	f ! if os_err return end
+	i in_hold
+	f i st OF_IN
+	f r st OF_R
+	f w st OF_W
+	f flags_ 1 & st OF_APPEND
+	f flags_ 4 & st OF_NB
+	i ld IN_H
+	if
+		f i of 8 & 0 != made of_real =fd
+		fd if f of_hold f of_drop fd return end
+		i ld IN_KIND S_FIFO == if i ld IN_BUF =q end
+	end
+	q if q 1 st PI_FIFO f q st OF_PIPE end
+	os_me f fd_add =fd
+	fd -1 == if os_err return end
+	q
+	if
+		q pc_wake
+		# opening one end of a fifo waits for the other
+		flags_ 4 & r w & | ! if:i32 r if:i32 q ld PI_W else q ld PI_R end ! else 0 end
+		if
+			os_me fd 1 + st PC_ST2
+			os_me r if:i32 q ld PI_WOPENS else q ld PI_ROPENS end i64.extend_i32_u st8 PC_ST
+			q pc_key
+			i64.const 0 pc_wait return
+		end
+	end
+	res fd i32.store
+	0
+end
+
+# Entries from number at_: next number u64, inode u64, name length u32, type u8, 3 pad, the name.
+# A full buffer tells the caller there may be more
+reserve de_head 24
+func op_readdir:i32 d:i32 buf:i32 len:i32 at_:i64 res:i32
+	local e:i32 i:i32 used:i32 n:i32 k:i32
+	d ! if os_err return end
+	d ld IN_KIND S_DIR != if ENOTDIR return end
+	d ld IN_NLINK ! if ENOENT return end
+	d ld IN_H if d buf len at_ res real_readdir return end
+	while at_ d i64.load32_u offset=(IN_SIZE) i64.lt_u used len <u & do
+		d ld IN_BUF at_ i32.wrap_i64 DE_SZ * + =e
+		at_ i64.const 1 i64.add =at_
+		e ld DE_IN =i
+		e ld DE_NAME =e
+		de_head at_ i64.store
+		de_head i i64.load32_u offset=(IN_INO) i64.store offset=8
+		de_head e i32.load i32.store offset=16
+		de_head i in_type i32.store offset=20
+		len used - =n
+		24 n n 24 >u select =k
+		buf used + de_head k memory.copy
+		used k + =used
+		n k - =n
+		e i32.load n n e i32.load >u select =k
+		buf used + e 4 + k memory.copy
+		used k + =used
+	end
+	res used i32.store
+	used =os_used
+	0
+end
+# whether it's one of the devices we have
+func dev_ours:i32 d:i32
+	d DEV_NULL == d DEV_ZERO == | d DEV_FULL == | d DEV_RANDOM == | d DEV_TTY == |
+end
+func op_mknod:i32 p:i32 n:i32 mode:i32 rdev:i64
+	local kind:i32 i:i32 d:i32
+	mode 0xf000 & =kind
+	kind ! if S_REG =kind end
+	rdev i32.wrap_i64 =d
+	kind S_CHR == if:i32 d dev_ours else kind S_FIFO == kind S_REG == | end
+	! if EPERM return end
+	os_me ld PC_CWD p n kind mode os_me ld PC_UMASK -1 ^ & fs_make =i
+	i ! if os_err return end
+	kind S_CHR == i ld IN_H ! & if i d st IN_BUF end
+	0
+end
+func op_symlink:i32 to:i32 len:i32 dir:i32 p:i32 n:i32
+	local i:i32 a:i32
+	len ! if ENOENT return end
+	dir p n fs_slot =i
+	i ! if os_err return end
+	i ld IN_H if RL_MAKE i real_h last last_n (S_LNK 0x1ff |) to len i64.const 0 host_real real_e return end
+	to len copy_of =a
+	a ! if ENOSPC return end
+	dir p n S_LNK 0x1ff fs_make =i
+	i ! if a heap_drop os_err return end
+	i a st IN_BUF
+	i len st IN_SIZE
+	i len st IN_CAP
+	0
+end
+# WASI's filestat. 0 is the console
+func op_filestat:i32 i:i32 p:i32
+	p 0 64 memory.fill
+	i ! if p 2 i32.store8 offset=16 0 return end
+	p 1 i32.store
+	p i ld IN_INO i32.store offset=8
+	p i in_type i32.store8 offset=16
+	p i in_links i32.store offset=24
+	p i in_bytes i32.store offset=32
+	p i ld8 IN_ATIME i64.store offset=40
+	p i ld8 IN_MTIME i64.store offset=48
+	p i ld8 IN_CTIME i64.store offset=56
+	i ld IN_H
+	if
+		p i IN_ST + 16 memory.copy
+		p i ld IN_NLINK i32.store offset=24
+		p 32 + i (IN_ST 32 +) + 32 memory.copy
+	end
+	0
+end
+# waxos.stat's result. 0 is the console
+func op_stat:i32 i:i32 p:i32
+	p 0 80 memory.fill
+	i !
+	if
+		p S_CHR 0x190 | i32.store offset=16
+		p 1 i32.store offset=20
+		p os_now i64.store offset=40
+		p os_now i64.store offset=48
+		p os_now i64.store offset=56
+		p 0x401 i32.store offset=72
+		0 return
+	end
+	i ld IN_H if p i IN_ST + 80 memory.copy 0 return end
+	p 1 i32.store
+	p i ld IN_INO i32.store offset=8
+	p i ld IN_KIND i ld IN_MODE | i32.store offset=16
+	p i in_links i32.store offset=20
+	p i ld IN_UID i32.store offset=24
+	p i ld IN_GID i32.store offset=28
+	p i in_bytes i32.store offset=32
+	p i ld8 IN_ATIME i64.store offset=40
+	p i ld8 IN_MTIME i64.store offset=48
+	p i ld8 IN_CTIME i64.store offset=56
+	p i in_bytes i64.extend_i32_u i64.const 511 i64.add i64.const 9 i64.shr_u i64.store offset=64
+	i ld IN_KIND S_CHR == if p i ld IN_BUF i32.store offset=72 end
+	0
+end
+func op_mode:i32 i:i32 mode:i32
+	i ! if os_err return end
+	i ld IN_H if RL_MODE i real_h 0 0 mode 0xfff & 0 0 i64.const 0 host_real real_e return end
+	i mode 0xfff & st IN_MODE
+	i os_now st8 IN_CTIME
+	0
+end
+func op_owner:i32 i:i32 uid:i32 gid:i32
+	i ! if os_err return end
+	i ld IN_H if RL_OWNER i real_h 0 0 uid gid 0 i64.const 0 host_real real_e return end
+	uid 0 >=s if i uid st IN_UID end
+	gid 0 >=s if i gid st IN_GID end
+	i os_now st8 IN_CTIME
+	0
+end
+# WASI's fstflags: 1 at_ is given, 2 it's now, 4 mt is given, 8 it's now
+func op_times:i32 i:i32 at_:i64 mt:i64 how:i32
+	i ! if os_err return end
+	i ld IN_H
+	if
+		de_head at_ i64.store
+		de_head mt i64.store offset=8
+		RL_TIMES i real_h de_head 0 how 0 0 i64.const 0 host_real real_e return
+	end
+	how 3 & if i os_now at_ how 2 & select st8 IN_ATIME end
+	how 12 & if i os_now mt how 8 & select st8 IN_MTIME end
+	i os_now st8 IN_CTIME
+	0
+end
+# puts the path of dir i at p, for getcwd & fdpath
+func op_path:i32 i:i32 p:i32 n:i32 res:i32
+	i ! if os_err return end
+	i fs_path ! if os_err return end
+	path_n n >u if ERANGE return end
+	p path_at path_n memory.copy
+	path_n =os_used
+	res path_n i32.store
+	0
+end
+# block size, blocks, free blocks, free blocks for users, inodes, free inodes. Of 1 GB & 2^20 inodes
+const FS_ROOM 0x40000000
+func op_statvfs:i32 p:i32
+	local left:i64
+	i64.const FS_ROOM fs_used i64.load i64.sub =left
+	left i64.const 0 i64.lt_s if i64.const 0 =left end
+	left i64.const 12 i64.shr_u =left
+	p i64.const 4096 i64.store
+	p i64.const (FS_ROOM 12 >>u) i64.store offset=8
+	p left i64.store offset=16
+	p left i64.store offset=24
+	p i64.const 0x100000 i64.store offset=32
+	p i64.const 0x100000 fs_count i64.load32_u i64.sub i64.store offset=40
+	0
+end
+
+# ---- fds
+
+func op_fdstat:i32 fd:i32 p:i32
+	local f:i32 t:i32
+	os_me fd fd_get =f
+	f ! if os_err return end
+	f ld OF_T OF_CON == if tty_on i32.load 2 * =t
+	else f of_istty then 2 =t
+	else f ld OF_T OF_DIR == then 3 =t
+	else f ld OF_T OF_FILE == then f ld OF_IN ld IN_KIND S_REG == 4 * =t end
+	p t f ld OF_APPEND 0 != f ld OF_NB 0 != 4 * | 16 << | i32.store
+	p 0 i32.store offset=4
+	p i64.const -1 i64.store offset=8
+	p i64.const -1 i64.store offset=16
+	0
+end
+func op_setflags:i32 fd:i32 flags_:i32
+	os_me fd fd_get =fd
+	fd ! if os_err return end
+	fd ld OF_T OF_DIR == if 0 return end
+	fd flags_ 4 & st OF_NB
+	fd ld OF_IN if:i32 fd ld OF_IN ld IN_KIND S_REG == else 0 end if fd flags_ 1 & st OF_APPEND end
+	0
+end
+func op_renumber:i32 from:i32 to:i32
+	local e:i32
+	os_me from fd_get ! os_me to fd_get ! | if EBADF return end
+	from to == if 0 return end
+	os_me to fd_shut
+	os_me ld PC_FDS from 2 << + =e
+	os_me ld PC_FDS to 2 << + e i32.load i32.store
+	e 0 i32.store
+	0
+end
+func op_pipe:i32 res:i32 q:i32
+	local f:i32 r:i32 w:i32
+	q ! if PI_SZ heap_new =q q ! if ENOMEM return end end
+	q 1 of_pipe =f
+	f ! if q heap_drop os_err return end
+	os_me f fd_add =r
+	r -1 == if os_err return end
+	res r i32.store
+	0
+end
+func op_pipe2:i32 res:i32
+	local r:i32 f:i32
+	res 0 op_pipe =f
+	f if f return end
+	res i32.load =r
+	os_me os_me r fd_get ld OF_PIPE 0 of_pipe fd_add =f
+	f -1 == if os_me r fd_shut os_err return end
+	res f i32.store offset=4
+	0
+end
+# a fd to read n bytes from, with nothing more to come
+func op_textfd:i32 p:i32 n:i32 res:i32
+	local q:i32
+	PI_SZ heap_new =q
+	q ! if ENOMEM return end
+	q p n pipe_put ! if q heap_drop os_err return end
+	res q op_pipe
+end
+# what: 0 to read it, 1 to write it, 2 nothing. how: 0 asks, 1 sets it or fails, 2 waits, & 4 the open file has it, not the process
+func op_lock:i32 fd:i32 how:i32 a:i32
+	local f:i32 w:i32 c:i32 first_:i32 what:i32
+	os_me fd fd_get =f
+	f ! if os_err return end
+	f ld OF_IN if:i32 f ld OF_IN ld IN_KIND S_REG == else 0 end ! if EINVAL return end
+	a i32.load =what
+	LK_SZ heap_new =w
+	w ! if ENOMEM return end
+	w f ld OF_IN st LK_IN
+	w how 4 & if:i32 f else os_me end st LK_BY
+	w how 4 & ! st LK_ISPC
+	w what 1 == st LK_WRITE
+	w a i64.load offset=8 st8 LK_FROM
+	w i64.const -1 a i64.load offset=8 a i64.load offset=16 i64.add a i64.load offset=16 i64.eqz select st8 LK_TO
+	what 2 !=
+	if
+		while w c lk_clash :=c do
+			first_ if:i32 c ld8 LK_FROM first_ ld8 LK_FROM i64.lt_u else 1 end if c =first_ end
+		end
+	end
+	how 3 & !
+	if
+		w heap_drop
+		first_ ! if a 2 i32.store 0 return end
+		a first_ ld LK_WRITE i32.store
+		a first_ ld LK_ISPC if:i32 first_ ld LK_BY ld PC_PID else -1 end i32.store offset=4
+		a first_ ld8 LK_FROM i64.store offset=8
+		a i64.const 0 first_ ld8 LK_TO first_ ld8 LK_FROM i64.sub first_ ld8 LK_TO i64.const -1 i64.eq select i64.store offset=16
+		0 return
+	end
+	first_
+	if
+		how 3 & 1 == if w heap_drop EAGAIN return end
+		w ld LK_ISPC !
+		if w heap_drop
+		else os_me w 0 lk_stuck
+		then w heap_drop EDEADLK return
+		else os_me w st PC_WANT end
+		f ld OF_IN pc_key
+		i64.const 0 pc_wait return
+	end
+	w what 2 == lk_set
+	w heap_drop
+	0
+end
+
+# ---- processes
+
+func op_spawn:i32 argv:i32 n:i32 env:i32 envz:i32 list:i32 pairs:i32 res:i32
+	local fds:i32 e:i32
+	pairs SPAWNFDS >u if EINVAL return end
+	os_me list pairs fds_for =fds
+	fds ! if os_err return end
+	argv n os_me ld PC_CWD args_for ! if fds fds_n pc_close os_err return end
+	envz -1 == if os_me ld PC_ENV os_me ld PC_ENVZ copy_of =e os_me ld PC_ENVZ =envz
+	else env envz texts_of =e texts_n =envz end
+	os_me e envz os_me ld PC_CWD os_me ld PC_UMASK fds pc_new =e
+	res e ld PC_PID i32.store
+	0
+end
+# Runs a program in me's place. Gives an errno, or the state is OS_EXEC or OS_GONE
+func op_exec:i32 argv:i32 n:i32 env:i32 envz:i32 list:i32 pairs:i32
+	local fds:i32 e:i32 i:i32 k:i32 f:i32 old:i32 nold:i32
+	pairs SPAWNFDS >u if EINVAL return end
+	os_me list pairs fds_for =fds
+	fds ! if os_err return end
+	argv n os_me ld PC_CWD args_for ! if fds fds_n pc_close os_err return end
+	envz -1 != if env envz texts_of =e texts_n =envz os_me ld PC_ENV heap_drop os_me e st PC_ENV os_me envz st PC_ENVZ end
+	os_me ld PC_FDS =old
+	os_me ld PC_NFDS =nold
+	os_me fds st PC_FDS
+	os_me fds_n st PC_NFDS
+	# locks on files it no longer has go
+	for i nold do
+		old i 2 << + i32.load -2 & =f
+		f if:i32 f ld OF_IN else 0 end =e
+		e
+		if
+			0 =k
+			for k fds_n do
+				fds k 2 << + i32.load -2 & =f
+				f if f ld OF_IN e == if 0 =e end end
+			end
+			e if e os_me lk_free end
+		end
+	end
+	old nold pc_close
+	os_me ld PC_ARGS heap_drop
+	os_me args_p st PC_ARGS
+	os_me args_n st PC_ARGZ
+	os_me 0 st PC_CAUGHT
+	os_me os_me ld PC_PEND SIGS_NONE -1 ^ & st PC_PEND
+	os_me -2 tm_stop
+	os_me 0 host_sig
+	os_me ld PC_PROG in_drop
+	os_me 0 st PC_PROG
+	os_me pc_load =k
+	# one that was stopped as it asked isn't being answered, so its host has to know
+	k if os_me k 0 os_caller os_me != pc_end OS_GONE =os_state 0 return end
+	os_me EV_EXEC pc_run
+	OS_EXEC =os_state
+	0
+end
+
+func op_kill:i32 pid:i32 n:i32
+	local o:i32 q:i32 top:i32 any_:i32 hit:i32
+	n 31 >u if EINVAL return end
+	pid 0 <s if 0 pid - =top else os_me ld PC_PID =top end
+	pc_first i32.load =o
+	while o do
+		0 =hit
+		o ld PC_DEAD !
+		if
+			pid -1 == if o ld PC_PID 1 != o os_me != & =hit
+			else pid 0 >s then o ld PC_PID pid == =hit
+			else
+				pid 0 != o ld PC_GROUP top == & =hit
+				# or it's below top, while the ones between still run
+				o =q
+				while q if:i32 q ld PC_PID top >s else 0 end do q ld PC_PARENT =q end
+				q if:i32 q ld PC_PID top == else 0 end hit | =hit
+			end
+			hit if 1 =any_ n if o n os_me ld PC_PID 0 0 0 pc_signal end end
+		end
+		o ld PC_NEXT =o
+	end
+	any_ if:i32 0 else ESRCH end
+end
+func op_setpgid:i32 pid:i32 g:i32
+	local o:i32 there:i32
+	pid 0 != pid os_me ld PC_PID != &
+	if
+		pc_first i32.load =o
+		while o do
+			o ld PC_PID pid == o ld PC_PARENT os_me == & if EACCES return end
+			o ld PC_NEXT =o
+		end
+		ESRCH return
+	end
+	pc_first i32.load =o
+	while o do
+		o ld PC_GROUP g == o ld PC_SESSION os_me ld PC_SESSION == & o ld PC_DEAD ! & there | =there
+		o ld PC_NEXT =o
+	end
+	os_me ld PC_SESSION os_me ld PC_PID == g os_me ld PC_PID != there ! & | if EPERM return end
+	os_me g st PC_GROUP
+	0
+end
+func op_setsid:i32
+	local o:i32
+	pc_first i32.load =o
+	while o do
+		o ld PC_GROUP os_me ld PC_PID == o ld PC_DEAD ! & if EPERM return end
+		o ld PC_NEXT =o
+	end
+	os_me os_me ld PC_PID st PC_GROUP
+	os_me os_me ld PC_PID st PC_SESSION
+	0
+end
+func op_pgrp:i32 pid:i32 res:i32
+	pid if pid pc_find =pid pid ! if os_err return end else os_me =pid end
+	res pid ld PC_GROUP i32.store
+	res pid ld PC_SESSION i32.store offset=4
+	res tty_front i32.load i32.store offset=8
+	0
+end
+func pc_ppid:i32 p:i32
+	p ld PC_PARENT if p ld PC_PARENT ld PC_PID return end
+	p ld PC_PID 1 !=
+end
+# the first with a pid of at least this: pid, parent, state, length of args, when it started, CPU time, memory & args
+func op_proc:i32 pid:i32 buf:i32 n:i32 res:i32
+	local o:i32 state_:i32 cpu:i64
+	pc_first i32.load =o
+	while o if:i32 o ld PC_PID pid <s o ld PC_DEAD | else 0 end do o ld PC_NEXT =o end
+	o ! if ESRCH return end
+	o ld PC_WAITS o ld PC_RESUME | if:i32 'S' else 'R' end =state_
+	o ld8 PC_USER o ld8 PC_SYS i64.add =cpu
+	state_ 'R' == if cpu os_now o ld8 PC_SINCE i64.sub i64.add =cpu end
+	o ld PC_STOPPED if 'T' =state_ end
+	de_head o ld PC_PID i32.store
+	de_head o pc_ppid i32.store offset=4
+	de_head state_ i32.store offset=8
+	de_head o ld PC_ARGZ i32.store offset=12
+	buf 0 40 n 40 n <u select memory.fill
+	buf de_head 16 n 16 n <u select memory.copy
+	n 40 >=u
+	if
+		buf o ld8 PC_START i64.store offset=16
+		buf cpu i64.store offset=24
+		buf 40 + o ld PC_ARGS o ld PC_ARGZ n 40 - o ld PC_ARGZ n 40 - <u select memory.copy
+	end
+	o ld PC_ARGZ 40 + =state_
+	res state_ i32.store
+	n state_ n state_ <u select =os_used
+	0
+end
+global files_n:i32
+func files_add i:i32 how:i32 fd:i32
+	local p:i32
+	i ! if return end
+	files_n 24 + 2 os_a <=u
+	if
+		1 os_a files_n + =p
+		p i64.const 1 i64.store
+		p i i64.load32_u offset=(IN_INO) i64.store offset=8
+		i ld IN_H if p i IN_ST + 16 memory.copy end
+		p how i32.store offset=16
+		p fd i32.store offset=20
+	end
+	files_n 24 + =files_n
+end
+data t_console "/dev/console"
+# what a process has open: device, inode, & c for its current dir, r for the top one or f, with the fd
+func op_files:i32 pid:i32 n:i32 res:i32
+	local o:i32 f:i32 i:i32 k:i32
+	pid pc_find =o
+	o ! if os_err return end
+	0 =files_n
+	o ld PC_CWD 'c' 0 files_add
+	fs_root i32.load 'r' 0 files_add
+	for k o ld PC_NFDS do
+		o ld PC_FDS k 2 << + i32.load -2 & =f
+		f
+		if
+			f ld OF_IN =i
+			f ld OF_T OF_CON == if fs_root i32.load t_console 12 1 fs_look =i end
+			i 'f' k files_add
+		end
+	end
+	res files_n i32.store
+	files_n n files_n n <u select =os_used
+	0
+end
+
+# Sets what signal n does: 0 the default, 1 nothing, 2 it's caught, 3 the same but not when one stops or goes on.
+# Gives what it did, or -1
+func op_signal:i32 n:i32 how:i32
+	local b:i32 old:i32 c:i32
+	n 1 - 31 >=u how 3 >u | if -1 return end
+	1 n << =b
+	os_me ld PC_CAUGHT =c
+	os_me ld PC_IGN b & if 1 =old
+	else c b & then 2 =old n SIG_CHLD == os_me ld PC_NOSTOP & if 3 =old end end
+	n SIG_KILL == n SIG_STOP == | if old return end
+	os_me os_me ld PC_IGN b -1 ^ & b 0 how 1 == select | st PC_IGN
+	os_me c b -1 ^ & b 0 how 2 >=u select | st PC_CAUGHT
+	n SIG_CHLD == if os_me how 3 == st PC_NOSTOP end
+	how 1 == how ! b SIGS_NONE & 0 != & | if os_me os_me ld PC_PEND b -1 ^ & st PC_PEND end
+	os_me pc_act
+	old
+end
+func op_sigtake:i32
+	local b:i32
+	os_me ld PC_PEND os_me ld PC_CAUGHT & =b
+	b ! if os_me 0 host_sig 0 return end
+	b i32.ctz =b
+	os_me os_me ld PC_PEND 1 b << -1 ^ & st PC_PEND
+	os_me ld PC_PEND os_me ld PC_CAUGHT & ! if os_me 0 host_sig end
+	b
+end
+func op_hold:i32 mask_:i32 kids:i32
+	local old:i32
+	os_me ld PC_HELD =old
+	os_me mask_ (1 1 9 << | 1 19 << | -1 ^) & st PC_KIDHELD
+	kids ! if os_me os_me ld PC_KIDHELD st PC_HELD os_me pc_act end
+	old
+end
+# Timer id sends signal sig at a time, 0 to stop it & less to change nothing, & then after each every ns, or once with 0. Puts how
+# long it had left & its every at res
+func op_timer:i32 id:i32 sig:i32 at_:i64 every_:i64 res:i32
+	local t:i32 left:i64
+	id 63 >u sig 31 >u | every_ i64.const 0 i64.lt_s | if EINVAL return end
+	os_me ld PC_TIMERS =t
+	while t if:i32 t ld TM_ID id != else 0 end do t i32.load =t end
+	res i64.const 0 i64.store
+	res i64.const 0 i64.store offset=8
+	t
+	if
+		t ld8 TM_AT os_now i64.sub =left
+		left i64.const 1 i64.lt_s if i64.const 1 =left end
+		res left i64.store
+		res t ld8 TM_EVERY i64.store offset=8
+	end
+	at_ i64.const 0 i64.lt_s if 0 return end
+	os_me id tm_stop
+	at_ i64.eqz if 0 return end
+	TM_SZ heap_new =t
+	t ! if ENOMEM return end
+	t id st TM_ID
+	t sig st TM_SIG
+	t at_ st8 TM_AT
+	every_ i64.eqz ! every_ i64.const 1000000 i64.lt_u & if i64.const 1000000 =every_ end
+	t every_ st8 TM_EVERY
+	t os_me ld PC_TIMERS i32.store
+	os_me t st PC_TIMERS
+	at_ os_due
+	0
+end
+
+# ---- the terminal
+
+func op_tty:i32 fd:i32
+	os_me fd fd_get =fd
+	fd ! if os_err return end
+	tty_on i32.load ! fd of_istty ! | if ENOTTY return end
+	0
+end
+# whether me may change it
+func op_ttymay:i32 fd:i32
+	fd op_tty =fd
+	fd if fd return end
+	SIG_TTOU tty_behind
+end
+func tty_sizes:i32
+	tty_sized i32.load if tty_size return end
+	tty_host
+end
+func op_ttyget:i32 fd:i32 p:i32
+	fd op_tty =fd
+	fd if fd return end
+	p tty_modes 12 memory.copy
+	p tty_sizes i64.load i64.store offset=12
+	p tty_stop i32.load i32.store offset=20
+	p 24 + tty_chars 12 memory.copy
+	0
+end
+func op_ttyset:i32 fd:i32 p:i32
+	local i:i32
+	fd op_ttymay =fd
+	fd if fd return end
+	for i 3 do tty_modes i 2 << + p i 2 << + i32.load 0 != i32.store end
+	tty_stop p i32.load offset=20 0 != i32.store
+	tty_chars p 24 + 12 memory.copy
+	EV_MODES 0 0 ev_add
+	0
+end
+func op_ttysize:i32 fd:i32 rows:i32 cols:i32
+	local old:i64
+	fd op_ttymay =fd
+	fd if fd return end
+	tty_sizes i64.load =old
+	tty_size rows 0xffff & i32.store
+	tty_size cols 0xffff & i32.store offset=4
+	tty_sized 1 i32.store
+	old tty_size i64.load i64.ne if tty_winch end
+	0
+end
+
+# does me's call, its args being at os_args
+func os_do:i32 op:i32
+	local r:i32 p:i32
+	os_me =p
+	switch op
+	case OP_READ p 0 os_a fd_get 1 os_a 2 os_a i64.const 0 0 3 os_a op_read return
+	case OP_WRITE p 0 os_a fd_get 1 os_a 2 os_a i64.const 0 0 3 os_a op_write return
+	case OP_PREAD p 0 os_a fd_seekable 1 os_a 2 os_a 3 os_a8 1 4 os_a op_read return
+	case OP_PWRITE p 0 os_a fd_seekable 1 os_a 2 os_a 3 os_a8 1 4 os_a op_write return
+	case OP_SEEK p 0 os_a fd_seekable 1 os_a8 2 os_a 3 os_a op_seek return
+	case OP_TELL p 0 os_a fd_seekable i64.const 0 1 1 os_a op_seek return
+	case OP_SYNC case OP_DATASYNC
+		p 0 os_a fd_get =r
+		r ! if EBADF return end
+		r ld OF_H if RL_SYNC r ld OF_H 1 - 0 0 real_do real_e return end
+		r ld OF_T =r
+		0 EINVAL r OF_FILE == r OF_DIR == | select return
+	case OP_RENUMBER 0 os_a 1 os_a op_renumber return
+	case OP_CLOSE
+		p 0 os_a fd_get ! if EBADF return end
+		p 0 os_a fd_shut
+		0 return
+	case OP_FDSTAT 0 os_a 1 os_a op_fdstat return
+	case OP_SETFLAGS 0 os_a 1 os_a op_setflags return
+	case OP_FDFILESTAT
+		p 0 os_a fd_get =r
+		r ! if EBADF return end
+		p r of_in 1 os_a op_filestat return
+	case OP_FILESTAT
+		p 0 os_a fd_dir 2 os_a 3 os_a 1 os_a 1 & fs_look =r
+		r ! if os_err return end
+		r 4 os_a op_filestat return
+	case OP_PRESTAT
+		p 0 os_a fd_get =r
+		r ! if EBADF return end
+		# other fds have type 1, which libcs skip: they look from 3 up to the first that isn't open
+		r ld OF_T OF_DIR == r ld OF_IN ! & =r
+		1 r ! os_put
+		1 os_a r i32.store offset=4
+		0 return
+	case OP_PRENAME
+		p 0 os_a fd_get =r
+		r ! if EBADF return end
+		r ld OF_T OF_DIR == r ld OF_IN ! & ! if EBADF return end
+		2 os_a if 1 os_a '.' '/' r ld OF_N 1 == select i32.store8 1 =os_used end
+		0 return
+	case OP_OPEN p 0 os_a fd_dir 2 os_a 3 os_a 4 os_a 5 os_a 7 os_a 8 os_a op_open return
+	case OP_READDIR
+		p 0 os_a fd_dir 1 os_a 2 os_a 3 os_a8 4 os_a op_readdir return
+	case OP_MKDIR
+		p 0 os_a fd_dir 1 os_a 2 os_a S_DIR 0x1ff p ld PC_UMASK -1 ^ & fs_make if 0 return end
+		os_err return
+	case OP_UNLINK p 0 os_a fd_dir 1 os_a 2 os_a 0 fs_remove return
+	case OP_RMDIR p 0 os_a fd_dir 1 os_a 2 os_a 1 fs_remove return
+	case OP_RENAME p 0 os_a fd_dir 1 os_a 2 os_a p 3 os_a fd_dir 4 os_a 5 os_a fs_rename return
+	case OP_LINK p 0 os_a fd_dir 2 os_a 3 os_a 1 os_a 1 & fs_look p 4 os_a fd_dir 5 os_a 6 os_a fs_link return
+	case OP_SYMLINK 0 os_a 1 os_a p 2 os_a fd_dir 3 os_a 4 os_a op_symlink return
+	case OP_READLINK
+		p 0 os_a fd_dir 1 os_a 2 os_a 0 fs_look =r
+		r ! if os_err return end
+		r ld IN_KIND S_LNK != if EINVAL return end
+		4 os_a r ld IN_SIZE 4 os_a r ld IN_SIZE <u select =os_used
+		3 os_a r ld IN_BUF os_used memory.copy
+		5 os_used os_put
+		0 return
+	case OP_UTIMES p 0 os_a fd_dir 2 os_a 3 os_a 1 os_a 1 & fs_look 4 os_a8 5 os_a8 6 os_a op_times return
+	case OP_FUTIMES
+		p 0 os_a fd_get =r
+		r ! if EBADF return end
+		r ld OF_IN ! if EINVAL return end
+		r ld OF_IN 1 os_a8 2 os_a8 3 os_a op_times return
+	case OP_TRUNCATE
+		p 0 os_a fd_get =r
+		r ! if EBADF return end
+		r ld OF_T OF_FILE != r ld OF_W ! | 1 os_a8 i64.const 0 i64.lt_s | if EINVAL return end
+		r ld OF_H if r RL_SIZE 0 0 1 os_a8 of_move real_e return end
+		r ld OF_IN =r
+		r ld IN_KIND S_REG != if EINVAL return end
+		r 1 os_a8 in_resize return
+	case OP_POLL 0 os_a 1 os_a 2 os_a 3 os_a 0 op_poll return
+	case OP_XPOLL 0 os_a 1 os_a 2 os_a 3 os_a 1 op_poll return
+	case OP_SPAWN 0 os_a 1 os_a 2 os_a 3 os_a 4 os_a 5 os_a 6 os_a op_spawn return
+	case OP_EXEC 0 os_a 1 os_a 2 os_a 3 os_a 4 os_a 5 os_a op_exec return
+	case OP_WAIT 0 os_a 1 os_a 2 os_a op_wait return
+	case OP_TIMES
+		0 os_a p PC_USER + 32 memory.copy
+		0 return
+	case OP_PIPE 0 os_a op_pipe2 return
+	case OP_TEXTFD 0 os_a 1 os_a 2 os_a op_textfd return
+	case OP_CHDIR
+		p ld PC_CWD 0 os_a 1 os_a 1 fs_look =r
+		r ! if os_err return end
+		r ld IN_KIND S_DIR != if ENOTDIR return end
+		r in_hold
+		p ld PC_CWD in_drop
+		p r st PC_CWD
+		0 return
+	case OP_GETCWD p ld PC_CWD 0 os_a 1 os_a 2 os_a op_path return
+	case OP_FDPATH p 0 os_a fd_dir 1 os_a 2 os_a 3 os_a op_path return
+	case OP_GETPPID p pc_ppid return
+	case OP_KILL 0 os_a 1 os_a op_kill return
+	case OP_GROUP
+		p 0 os_a -3 0 os_a -3 >s select st PC_KIDGROUP
+		p ld PC_GROUP return
+	case OP_FRONT
+		tty_front 0 os_a 0 0 os_a 0 >s select i32.store
+		K_TTY pc_wake
+		0 return
+	case OP_PGRP 0 os_a 1 os_a op_pgrp return
+	case OP_SETPGID 0 os_a 1 os_a op_setpgid return
+	case OP_SETSID op_setsid return
+	case OP_TTYMAY 0 os_a op_ttymay return
+	case OP_TTYSIZE 0 os_a 1 os_a 2 os_a op_ttysize return
+	case OP_TTYGET 0 os_a 1 os_a op_ttyget return
+	case OP_TTYSET 0 os_a 1 os_a op_ttyset return
+	case OP_SIGNAL 0 os_a 1 os_a op_signal return
+	case OP_SIGTAKE op_sigtake return
+	case OP_SIGFROM
+		0 os_a 1 - 31 >=u if EINVAL return end
+		1 os_a p PC_WHYS + 0 os_a 4 << + 16 memory.copy
+		0 return
+	case OP_HOLD 0 os_a 1 os_a op_hold return
+	case OP_TIMER 0 os_a 1 os_a 2 os_a8 3 os_a8 4 os_a op_timer return
+	case OP_TITLE
+		0 os_a 1 os_a texts_of =r
+		r if p ld PC_ARGS heap_drop p r st PC_ARGS p texts_n st PC_ARGZ end
+		0 return
+	case OP_PROC 0 os_a 1 os_a 2 os_a 3 os_a op_proc return
+	case OP_FILES 0 os_a 2 os_a 3 os_a op_files return
+	case OP_STAT
+		p ld PC_CWD 0 os_a 1 os_a 2 os_a 0 != fs_look =r
+		r ! if os_err return end
+		r 3 os_a op_stat return
+	case OP_FSTAT
+		p 0 os_a fd_get =r
+		r ! if EBADF return end
+		r ld OF_T OF_ISPIPE ==
+		if
+			# a pipe has only its mode & a link
+			1 os_a 0 80 memory.fill
+			1 os_a (0x1000 0x180 |) i32.store offset=16
+			1 os_a 1 i32.store offset=20
+			0 return
+		end
+		p r of_in 1 os_a op_stat return
+	case OP_CHMOD p ld PC_CWD 0 os_a 1 os_a 1 fs_look 2 os_a op_mode return
+	case OP_CHOWN p ld PC_CWD 0 os_a 1 os_a 4 os_a 0 != fs_look 2 os_a 3 os_a op_owner return
+	case OP_FDCHMOD p 0 os_a fd_in 1 os_a op_mode return
+	case OP_FDCHOWN p 0 os_a fd_in 1 os_a 2 os_a op_owner return
+	case OP_LOCK 0 os_a 1 os_a 2 os_a op_lock return
+	case OP_UMASK
+		p ld PC_UMASK =r
+		p 0 os_a 0x1ff & st PC_UMASK
+		r return
+	case OP_MKFIFO 0 os_a 1 os_a 2 os_a 0xfff & S_FIFO | i64.const 0 op_mknod return
+	case OP_MKNOD 0 os_a 1 os_a 2 os_a 3 os_a8 op_mknod return
+	case OP_STATVFS
+		p ld PC_CWD 0 os_a 1 os_a 1 fs_look =r
+		r ! if os_err return end
+		r ld IN_H if RL_FREE r real_h 2 os_a 0 real_do real_e return end
+		2 os_a op_statvfs return
+	case OP_GETPID p ld PC_PID return
+	end
+	EINVAL
+end
+
+
+reserve ev_first 4
+reserve ev_last 4
+func ev_add kind:i32 a:i32 b:i32
+	local e:i32
+	16 heap_new =e
+	e ! if return end
+	e kind st EV_KIND
+	e a st EV_A
+	e b st EV_B
+	ev_first i32.load if ev_last i32.load e i32.store else ev_first e i32.store end
+	ev_last e i32.store
+end
+global ev_a:i32
+global ev_b:i32
+# Gives the next event's kind, or 0. For START & EXEC ev_a is the process. The host looks at PC_PROG, PC_ARGS & PC_ENV
+func os_event:i32
+	local e:i32 kind:i32 p:i32
+	loop $again
+		ev_first i32.load =e
+		e ! if 0 return end
+		e ld EV_KIND =kind
+		e ld EV_A =ev_a
+		e ld EV_B =ev_b
+		ev_first e i32.load i32.store
+		e heap_drop
+		kind EV_EXEC <=u
+		if
+			ev_a pc_find =p
+			p ! br_if $again
+			p p ld PC_STARTS 1 - st PC_STARTS
+			p ld PC_PROG p ld PC_PROG ld IN_STARTS 1 - st IN_STARTS
+			p =ev_a
+		end
+	end
+	kind
+end
+
+# ---- what the host calls
+
+reserve os_next 8	# when os_tick is called next
+
+func os_enter
+	real_sweep
+	0 =os_timed
+	0 =os_me
+	OS_DONE =os_state
+end
+# does me's call again
+func os_retry p:i32
+	local r:i32
+	p =os_me
+	p ld PC_ARGP =os_args
+	OS_DONE =os_state
+	0 =os_used
+	p ld PC_OP os_do =r
+	os_state ! if p os_used st PC_USED p r pc_answer end
+	0 =os_me
+end
+# Does what the last call made possible: calls that waited, signals & programs that end
+func os_settle
+	local p:i32 bits:i32 how:i32
+	while pc_todo i32.load :=p do
+		pc_todo p ld PC_TNEXT i32.store
+		p ld PC_TODO =bits
+		p 0 st PC_TODO
+		bits DO_END & if p p ld PC_STATUS p ld PC_ENDSIG 1 pc_end
+		else
+			bits DO_RESUME & 0 != p ld PC_STOPPED ! &
+			if
+				p ld PC_RESUME =how
+				# one that ends sleeps until then, see pc_end
+				how PC_RESUME_EXIT != if p 0 st PC_RESUME end
+				how PC_RESUME_ANS == if p p ld PC_RES host_woke end
+				how PC_RESUME_CALL == if p os_retry end
+				how PC_RESUME_EXIT == if p p ld PC_STATUS 0 1 pc_end 0 =bits end
+			end
+			bits DO_RETRY & p ld PC_WAITS &
+			if
+				p pc_unwait
+				p ld PC_STOPPED if p PC_RESUME_CALL st PC_RESUME else p os_retry end
+			end
+			bits DO_INTR & if p ld PC_WAITS p ld PC_STOPPED ! & if p os_intr end end
+		end
+	end
+end
+func os_intr p:i32
+	local op:i32 r:i32
+	p ld PC_KEYS K_OUT == if return end
+	p pc_unwait
+	p ld PC_OP =op
+	EINTR =r
+	# part of a write may be done
+	op OP_WRITE == p ld8 PC_ST i64.eqz ! &
+	if
+		p ld PC_ARGP i32.load offset=24 p ld8 PC_ST i32.wrap_i64 i32.store
+		0 =r
+	end
+	r if p pc_cancel end
+	p r pc_answer
+end
+
+# Does call op of process pid, with args at a, where they have to stay with all they point to until it's done.
+# Gives OS_DONE, & os_r is the result, OS_WAIT if host_woke will follow, OS_GONE if it ended, or OS_EXEC if another program follows
+global os_r:i32
+func os_call:i32 pid:i32 op:i32 a:i32
+	local p:i32 state_:i32
+	pid pc_find =p
+	p ! if OS_GONE return end
+	p i64.const 0 st8 PC_ST
+	p 0 st PC_ST2
+	p 0 st PC_NKEYS
+	p 0 st PC_KEYS
+	p op st PC_OP
+	p a st PC_ARGP
+	p ld PC_STOPPED if p PC_RESUME_CALL st PC_RESUME OS_WAIT return end
+	p =os_me
+	p =os_caller
+	a =os_args
+	0 =os_used
+	op os_do =os_r
+	os_state =state_
+	0 =os_me
+	state_ ! if p os_used st PC_USED p os_now st8 PC_SINCE end
+	# it may have stopped or ended itself
+	state_ ! if p ld PC_STOPPED if p os_r st PC_RES p PC_RESUME_ANS st PC_RESUME OS_WAIT =state_ end end
+	os_settle
+	0 =os_caller
+	state_ OS_GONE != if pid pc_find ! if OS_GONE return end end
+	state_
+end
+# a program ended by itself, or trapped
+func os_exit:i32 pid:i32 status:i32
+	local p:i32
+	pid pc_find =p
+	p ! if OS_GONE return end
+	p ld PC_STOPPED if p status st PC_STATUS p PC_RESUME_EXIT st PC_RESUME OS_WAIT return end
+	p status 0 0 pc_end
+	os_settle
+	OS_GONE
+end
+# writes the host's words to its stderr
+func os_say pid:i32 p:i32 n:i32
+	pid pc_find =pid
+	pid if pid p n pc_say os_settle end
+end
+
+func os_init tty:i32
+	tty_on tty i32.store
+	os_next i64.const 0x7fffffffffffffff i64.store
+	fs_init
+end
+
+data t_init "/etc/waxos/init"
+data t_waxos "waxos"
+data t_notfound ": not found\n"
+reserve boot_env 8
+func start_first:i32 args:i32 n:i32 cwd:i32
+	local i:i32 k:i32 j:i32 a:i32 e:i32 fds:i32 f:i32
+	pc_last 0 i32.store
+	tty_reset
+	n !
+	if
+		fs_root i32.load t_init 15 1 fs_look =i
+		i
+		if
+			# its words
+			i ld IN_BUF i ld IN_HAVE texts_of =args
+			for k i ld IN_HAVE do
+				args k + i32.load8_u space_
+				if n if args n + 1 - i32.load8_u if args n + 0 i32.store8 n 1 + =n end end
+				else args n + args k + i32.load8_u i32.store8 n 1 + =n end
+			end
+		end
+	end
+	n if args n cwd args_for =a end
+	a !
+	if
+		t_waxos =j
+		5 =k
+		n if args =j args text_n =k end
+		2 j k con_out
+		2 t_notfound 12 con_out
+		EV_HALT 127 0 ev_add
+		i if args heap_drop end
+		127 return
+	end
+	i if args heap_drop end
+	0 0 0 fds_for =fds
+	fds ! if 126 return end
+	0 =k
+	for k 3 do
+		k 2 <u if:i32 boot_fds k 2 << + i32.load else 0 end =f
+		f
+		if boot_fds k 2 << + 0 i32.store
+		else
+			OF_CON of_new =f
+			f ! if 126 return end
+			f k st OF_N
+			f k ! tty_on i32.load | st OF_R
+			f k 0 != st OF_W
+			f of_hold
+		end
+		fds k 2 << + i32.load -2 & of_drop
+		fds k 2 << + f 1 | i32.store
+	end
+	boot_env i32.load boot_env i32.load offset=4 copy_of =e
+	0 e boot_env i32.load offset=4 cwd 0x12 fds pc_new ! if 126 return end
+	os_settle
+	0
+end
+# Files the first process gets as fds 0 & 1, in place of the console
+reserve boot_fds 8
+func boot_drop
+	local k:i32 f:i32
+	for k 2 do
+		boot_fds k 2 << + i32.load =f
+		boot_fds k 2 << + 0 i32.store
+		f if f of_drop end
+	end
+end
+# Has the process of the next os_boot read fd 0 from a file, or write fd 1 to one, which is made or emptied first. Gives an errno
+func os_redirect:i32 fd:i32 p:i32 n:i32 cwd:i32 cwdn:i32
+	local i:i32 f:i32 e:i32 made:i32
+	os_enter
+	fs_root i32.load cwd cwdn 1 fs_look =cwd
+	cwd ! if os_err return end
+	cwd p n 1 fs_look =i
+	i !
+	if
+		os_err ENOENT != fd ! | if os_err return end
+		cwd p n S_REG 0x1a4 fs_make =i
+		i ! if os_err return end
+		1 =made
+	end
+	i ld IN_KIND S_DIR == if EISDIR return end
+	i ld IN_KIND S_REG != if EINVAL return end
+	OF_FILE of_new =f
+	f ! if os_err return end
+	i in_hold
+	f i st OF_IN
+	f fd ! st OF_R
+	f fd st OF_W
+	f of_hold
+	i ld IN_H
+	if f i fd made of_real =e
+	else fd if i i64.const 0 in_resize drop end end
+	e if f of_drop e return end
+	boot_fds fd 2 << + f i32.store
+	0
+end
+# Starts the first process, with texts that each end in 0. It can be called again once that ended. With no args it's the command in /etc/waxos/init
+func os_boot:i32 args:i32 n:i32 env:i32 envz:i32 cwd:i32 cwdn:i32
+	fs_root i32.load cwd cwdn 1 fs_look =cwd
+	cwd ! if fs_root i32.load =cwd end
+	boot_env i32.load heap_drop
+	boot_env env envz copy_of i32.store
+	boot_env envz i32.store offset=4
+	args n cwd start_first
+	boot_drop
+end
+
+# n bytes from the console. None is end of file
+func os_typed p:i32 n:i32
+	p n tty_add
+	os_settle
+end
+# there won't be more
+func os_eof
+	tty_ended 1 i32.store
+	K_TTY pc_wake
+	os_settle
+end
+func os_wrote
+	K_OUT pc_wake
+	os_settle
+end
+func os_resized rows:i32 cols:i32
+	tty_host rows i32.store
+	tty_host cols i32.store offset=4
+	tty_sized 0 i32.store
+	tty_winch
+	os_settle
+end
+# ^C, ^\ or ^Z sends signal n to the group in front. With none ^C goes to all in its session. When the first process doesn't
+# deal with it, that one isn't ended, as there'd be nothing left. If it then doesn't ask for input soon, it's in a loop, &
+# is started again
+func os_key n:i32
+	local p:i32 first_:i32 front:i32
+	1 pc_find =first_
+	first_ ! if return end
+	tty_front i32.load =front
+	front ! n SIG_INT != & if return end
+	tty_clear
+	first_ if first_ ld PC_IGN first_ ld PC_CAUGHT | 1 SIG_INT << & if 0 =first_ end end
+	pc_first i32.load =p
+	while p do
+		p ld PC_DEAD !
+		if
+			front if:i32 p ld PC_GROUP front == else p ld PC_SESSION 1 == p first_ != & end
+			if p n 0 0 0 0 pc_signal end
+		end
+		p ld PC_NEXT =p
+	end
+	front ! first_ 0 != &
+	if
+		pc_restart os_now i64.const 500000000 i64.add i64.store
+		pc_restart i64.load os_due
+	end
+	os_settle
+end
+func start_again
+	local p:i32 cwd:i32
+	1 pc_find =p
+	p if:i32 p ld PC_WAITS p ld PC_KEYS K_TTY == & else 1 end if pc_restart i64.const 0 i64.store return end
+	p ld PC_CWD =cwd
+	cwd ld IN_NLINK ! if fs_root i32.load =cwd end
+	cwd in_hold
+	p 130 0 1 pc_end
+	pc_endall
+	pc_restart i64.const 0 i64.store
+	0 0 cwd start_first drop
+	cwd in_drop
+end
+# Looks at timers. Gives when to call it next
+func os_tick:i64
+	local p:i32 t:i32 prev:i32 next_:i64 t0:i64 over:i64 id:i32 sig:i32
+	os_now =t0
+	1 =os_ticking
+	os_next i64.const 0x7fffffffffffffff i64.store
+	pc_restart i64.load i64.eqz !
+	if
+		pc_restart i64.load t0 i64.le_u if start_again else pc_restart i64.load os_due end
+	end
+	pc_first i32.load =p
+	while p do
+		p ld8 PC_UNTIL =next_
+		p ld PC_WAITS next_ i64.eqz ! &
+		if next_ t0 i64.le_u if p DO_RETRY pc_do else next_ os_due end end
+		p PC_TIMERS + =prev
+		while prev i32.load :=t do
+			t =prev
+			t ld8 TM_AT t0 i64.le_u
+			if
+				t ld TM_ID =id
+				t ld TM_SIG =sig
+				i64.const 0 =over
+				t ld8 TM_EVERY i64.eqz
+				if p id tm_stop p PC_TIMERS + =prev
+				else
+					t0 t ld8 TM_AT i64.sub t ld8 TM_EVERY i64.div_u =over
+					t t ld8 TM_AT over i64.const 1 i64.add t ld8 TM_EVERY i64.mul i64.add st8 TM_AT
+					t ld8 TM_AT os_due
+				end
+				# 0 is alarm's
+				sig
+				if
+					id if p sig p ld PC_PID WHY_TIMER id over i32.wrap_i64 pc_signal
+					else p sig 0 0 0 0 pc_signal end
+				end
+			else t ld8 TM_AT os_due end
+		end
+		p ld PC_NEXT =p
+	end
+	0 =os_ticking
+	os_settle
+	os_next i64.load
+end

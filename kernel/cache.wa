@@ -1,0 +1,299 @@
+# Keeps compiled modules in memory, & hands out the code area.
+# Nothing here has a lock, so who calls it has one. k0 has to be able to build it.
+#
+# Who includes this has room at cache_mods, cache_hash & cache_words, see below, & funcs
+#   cache_gone m    frees what M_TEXT & M_INFO point to. m can be used for another module after that
+#   cache_sync      has all cores run what they need to before code can be where other code was
+#
+# To start a program whose file has the u32 at slot, 0 at first:
+#   slot cache_file :=m     it's there: wait while its state is BUSY. If it's BAD then, drop it
+#   slot 0 0 want cache_new =m      it isn't: compile it for M_AT, put the code there, then call cache_ready or cache_failed
+# When the program ends: m cache_drop
+# For module_new cache_text looks for the same bytes, & cache_new gets a copy of those in place of a slot
+export cache_init
+export cache_file
+export cache_text
+export cache_new
+export cache_more
+export cache_ready
+export cache_failed
+export cache_use
+export cache_drop
+export cache_forget
+export cache_evict
+
+# A module
+const M_STATE 0
+const M_USERS 4	# programs & the like that need it. With none it can be freed
+const M_AT 8	# its place in the code area, & how much it has there
+const M_LEN 12
+const M_HIGHER 16	# the next one in the code area
+const M_OLD 20	# whether other code may have been there before
+const M_LIST 24	# FILES or TEXTS, or 0 when it can't be found any more
+const M_PREV 28	# in that list, which has those with no users. The last one used is first
+const M_NEXT 32
+const M_SLOT 36	# where its file points to it
+const M_TEXT 40	# its bytes. module_new's are compared with them
+const M_TLEN 44
+const M_HASH 48	# or why it's BAD, for the kernel
+const M_CHAIN 52	# the next with the same place in cache_hash, or the next free one
+const M_INFO 56	# for the kernel: what the compiler gave besides code
+const MSZ 64
+enum { BUSY READY BAD }
+
+const NMODS 1024
+# how many of module_new's are kept with no users
+const MAXTEXTS 32
+# Shared by all cores, so who includes this says where:
+#   cache_mods     NMODS * MSZ bytes
+#   cache_hash     1024
+#   cache_words    16:
+const c_free 0	# modules not in use
+# the first 3 are ends of lists
+const FILES (cache_mods)
+const TEXTS (cache_mods MSZ +)
+const AREA (cache_mods MSZ 2 * +)
+const c_end 4	# of the code area
+const c_top 8	# there was no code from here on yet
+const c_texts 12	# how many are in TEXTS
+
+# The code area goes from a to b, multiples of 16. a isn't 0
+func cache_init a:i32 b:i32
+	local m:i32
+	cache_mods 0 (NMODS MSZ *) memory.fill
+	cache_hash 0 1024 memory.fill
+	FILES FILES i32.store offset=(M_PREV)
+	FILES FILES i32.store offset=(M_NEXT)
+	TEXTS TEXTS i32.store offset=(M_PREV)
+	TEXTS TEXTS i32.store offset=(M_NEXT)
+	AREA a i32.store offset=(M_AT)
+	cache_words b i32.store offset=(c_end)
+	cache_words a i32.store offset=(c_top)
+	cache_words 0 i32.store offset=(c_texts)
+	cache_words 0 i32.store offset=(c_free)
+	(cache_mods NMODS MSZ * +) =m
+	while m MSZ - :=m AREA >u do
+		m cache_words i32.load offset=(c_free) i32.store offset=(M_CHAIN)
+		cache_words m i32.store offset=(c_free)
+	end
+end
+
+func cache_unlink m:i32
+	local p:i32 n:i32
+	m i32.load offset=(M_PREV) =p
+	m i32.load offset=(M_NEXT) =n
+	p n i32.store offset=(M_NEXT)
+	n p i32.store offset=(M_PREV)
+	m i32.load offset=(M_LIST) TEXTS == if cache_words cache_words i32.load offset=(c_texts) 1 - i32.store offset=(c_texts) end
+end
+# gives back its part of the code area
+func cache_nocode m:i32
+	local p:i32
+	m i32.load offset=(M_LEN) ! if return end
+	AREA =p
+	while p i32.load offset=(M_HIGHER) m != do p i32.load offset=(M_HIGHER) =p end
+	p m i32.load offset=(M_HIGHER) i32.store offset=(M_HIGHER)
+	m 0 i32.store offset=(M_LEN)
+end
+# so that it isn't found again
+func cache_hide m:i32
+	local p:i32 l:i32
+	m i32.load offset=(M_LIST) =l
+	l FILES == if m i32.load offset=(M_SLOT) 0 i32.store end
+	l TEXTS ==
+	if
+		m i32.load offset=(M_HASH) 24 >>u 2 << (cache_hash M_CHAIN -) + =p
+		while p i32.load offset=(M_CHAIN) m != do p i32.load offset=(M_CHAIN) =p end
+		p m i32.load offset=(M_CHAIN) i32.store offset=(M_CHAIN)
+	end
+	m 0 i32.store offset=(M_LIST)
+end
+func cache_put m:i32
+	m cache_nocode
+	m cache_gone
+	m cache_words i32.load offset=(c_free) i32.store offset=(M_CHAIN)
+	cache_words m i32.store offset=(c_free)
+end
+
+# Frees the one that wasn't used for longest: of module_new's if there are any, as those are often used once.
+# Gives 0 if all have users. Also for when other memory is short
+func cache_evict:i32
+	local m:i32
+	TEXTS i32.load offset=(M_PREV) =m
+	m TEXTS == if FILES i32.load offset=(M_PREV) =m end
+	m FILES == if 0 return end
+	m cache_unlink
+	m cache_hide
+	m cache_put
+	1
+end
+
+# Finds m n bytes in the code area, freeing others if it has to
+func cache_room:i32 m:i32 n:i32
+	local p:i32 q:i32 at:i32
+	n cache_words i32.load offset=(c_end) AREA i32.load offset=(M_AT) - >u if 0 return end
+	n n ! + 15 + -16 & =n
+	loop $again
+		AREA =p
+		while p do
+			p i32.load offset=(M_AT) p i32.load offset=(M_LEN) + =at
+			p i32.load offset=(M_HIGHER) =q
+			q if:i32 q i32.load offset=(M_AT) else cache_words i32.load offset=(c_end) end at - n >=u
+			if
+				p m i32.store offset=(M_HIGHER)
+				m q i32.store offset=(M_HIGHER)
+				m at i32.store offset=(M_AT)
+				m n i32.store offset=(M_LEN)
+				m at cache_words i32.load offset=(c_top) <u i32.store offset=(M_OLD)
+				1 return
+			end
+			q =p
+		end
+		cache_evict br_if $again
+	end
+	0
+end
+
+func cache_sum:i32 a:i32 n:i32
+	local h:i32 e:i32
+	n =h
+	a n + =e
+	while a 4 + e <=u do
+		h a i32.load ^ 0x9e3779b1 * =h
+		h h 15 >>u ^ =h
+		a 4 + =a
+	end
+	while a e <u do
+		h a i32.load8_u ^ 0x9e3779b1 * =h
+		a 1 + =a
+	end
+	h
+end
+func cache_same:i32 a:i32 b:i32 n:i32
+	local e:i32
+	a n + =e
+	while a 4 + e <=u do
+		a i32.load b i32.load != if 0 return end
+		a 4 + =a
+		b 4 + =b
+	end
+	while a e <u do
+		a i32.load8_u b i32.load8_u != if 0 return end
+		a 1 + =a
+		b 1 + =b
+	end
+	1
+end
+
+# One more user
+func cache_use m:i32
+	local n:i32
+	m i32.load offset=(M_USERS) =n
+	n ! if m cache_unlink end
+	m n 1 + i32.store offset=(M_USERS)
+end
+# One less
+func cache_drop m:i32
+	local n:i32 l:i32
+	m i32.load offset=(M_USERS) 1 - =n
+	m n i32.store offset=(M_USERS)
+	n if return end
+	m i32.load offset=(M_LIST) =l
+	l ! if m cache_put return end
+	l i32.load offset=(M_NEXT) =n
+	m l i32.store offset=(M_PREV)
+	m n i32.store offset=(M_NEXT)
+	l m i32.store offset=(M_NEXT)
+	n m i32.store offset=(M_PREV)
+	l TEXTS ==
+	if
+		cache_words cache_words i32.load offset=(c_texts) 1 + i32.store offset=(c_texts)
+		cache_words i32.load offset=(c_texts) MAXTEXTS >u if cache_evict drop end
+	end
+end
+
+# These give a module with one more user, or 0
+func cache_file:i32 slot:i32
+	local m:i32
+	slot i32.load =m
+	m if m cache_use end
+	m
+end
+func cache_text:i32 a:i32 n:i32
+	local m:i32 h:i32
+	a n cache_sum =h
+	h 24 >>u 2 << i32.load offset=(cache_hash) =m
+	while m do
+		m i32.load offset=(M_HASH) h == m i32.load offset=(M_TLEN) n == &
+		if
+			m i32.load offset=(M_TEXT) a n cache_same if m cache_use m return end
+		end
+		m i32.load offset=(M_CHAIN) =m
+	end
+	0
+end
+
+# A module that's BUSY, with one user & room for want bytes of code. It's of the file with that slot, or with slot 0 of the n bytes at a.
+# Those have to stay until cache_gone. Gives 0 when there's no room: then nothing was made, & the bytes are still the caller's
+func cache_new:i32 slot:i32 a:i32 n:i32 want:i32
+	local m:i32 h:i32
+	cache_words i32.load offset=(c_free) ! if cache_evict ! if 0 return end end
+	cache_words i32.load offset=(c_free) =m
+	cache_words m i32.load offset=(M_CHAIN) i32.store offset=(c_free)
+	m 0 MSZ memory.fill
+	m want cache_room !
+	if
+		m cache_words i32.load offset=(c_free) i32.store offset=(M_CHAIN)
+		cache_words m i32.store offset=(c_free)
+		0 return
+	end
+	m 1 i32.store offset=(M_USERS)
+	slot
+	if
+		m FILES i32.store offset=(M_LIST)
+		m slot i32.store offset=(M_SLOT)
+		slot m i32.store
+	else
+		a n cache_sum =h
+		m TEXTS i32.store offset=(M_LIST)
+		m a i32.store offset=(M_TEXT)
+		m n i32.store offset=(M_TLEN)
+		m h i32.store offset=(M_HASH)
+		h 24 >>u 2 << cache_hash + =h
+		m h i32.load i32.store offset=(M_CHAIN)
+		h m i32.store
+	end
+	m
+end
+# The code turned out to need n bytes, more than it has. Its place changes, so it has to be compiled again.
+# Gives 0 when there's no room: call cache_failed then
+func cache_more:i32 m:i32 n:i32
+	m cache_nocode
+	m n cache_room
+end
+# Its n bytes of code are in place
+func cache_ready m:i32 n:i32
+	n n ! + 15 + -16 & =n
+	m n i32.store offset=(M_LEN)
+	m i32.load offset=(M_AT) n + =n
+	n cache_words i32.load offset=(c_top) >u if cache_words n i32.store offset=(c_top) end
+	m i32.load offset=(M_OLD) if cache_sync end
+	m READY i32.store
+end
+# It can't be compiled. Its users still have to drop it, & the next to ask tries again
+func cache_failed m:i32
+	m cache_nocode
+	m cache_hide
+	m BAD i32.store
+end
+
+# The file with this slot was written to or removed. Those who run it keep the old one
+func cache_forget slot:i32
+	local m:i32
+	slot i32.load =m
+	m ! if return end
+	m i32.load offset=(M_USERS) if m cache_hide return end
+	m cache_unlink
+	m cache_hide
+	m cache_put
+end

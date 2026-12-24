@@ -1,0 +1,77 @@
+# The compiler as a program: code LIST says a hash of the code it makes of each file named in LIST, as compile.js does.
+# So when k1 runs it, the compiler has compiled itself. test.sh includes this after x86/main.wa or another's
+import func fd_write:i32 "wasi_snapshot_preview1" "fd_write" fd:i32 iov:i32 n:i32 res:i32
+import func fd_read:i32 "wasi_snapshot_preview1" "fd_read" fd:i32 iov:i32 n:i32 res:i32
+import func fd_close:i32 "wasi_snapshot_preview1" "fd_close" fd:i32
+import func path_open:i32 "wasi_snapshot_preview1" "path_open" dir:i32 dirflags:i32 path:i32 len:i32 oflags:i32 rights:i64 inherit:i64 fdflags:i32 res:i32
+import func args_get:i32 "wasi_snapshot_preview1" "args_get" av:i32 buf:i32
+export _start
+reserve iov 16
+reserve av 64
+reserve argbuf 256
+reserve t_digits 16
+const LIST 0x8000	# free up to the compiler's STK
+const MOST 0x400000	# how large a file can be
+data t_blank " "
+data t_nl "\n"
+
+func t_say s:i32 n:i32
+	iov s i32.store
+	iov n i32.store offset=4
+	1 iov 1 iov 8 + fd_write drop
+end
+func t_num v:i32
+	local e:i32
+	t_digits 16 + =e
+	loop $l
+		e 1 - =e
+		e v 10 %u '0' + i32.store8
+		v 10 /u =v
+		v br_if $l
+	end
+	e t_digits 16 + e - t_say
+end
+# reads a file of up to most bytes
+func t_read:i32 name:i32 n:i32 to:i32 most:i32
+	local fd:i32 all:i32 got:i32
+	3 0 name n 0 i64.const 2 i64.const 0 0 iov path_open if name n t_say unreachable end
+	iov i32.load =fd
+	loop $l
+		iov to all + i32.store
+		iov most all - i32.store offset=4
+		fd iov 1 iov 8 + fd_read drop
+		iov i32.load offset=8 =got
+		all got + =all
+		got br_if $l
+	end
+	fd fd_close drop
+	all most == if unreachable end
+	all
+end
+func _start
+	local p:i32 last:i32 name:i32 n:i32 h:i32 i:i32 m:i32
+	av argbuf args_get drop
+	av i32.load offset=4 =p
+	while p n + i32.load8_u do n 1 + =n end
+	p n LIST STK LIST - t_read LIST + =last
+	LIST =p
+	while p last <u do
+		p =name
+		while p i32.load8_u '\n' != do p 1 + =p end
+		name p name - t_say
+		t_blank 1 t_say
+		MOST room =m
+		name p name - m MOST t_read =n
+		n room n 0 compile =m
+		m i32.load offset=(O_CODE) =n
+		m i32.load offset=(O_CODE 4 +) =m
+		0 =h
+		0 =i
+		for i n do h 31 * m i + i32.load8_u + =h end
+		n t_num
+		t_blank 1 t_say
+		h t_num
+		t_nl 1 t_say
+		p 1 + =p
+	end
+end

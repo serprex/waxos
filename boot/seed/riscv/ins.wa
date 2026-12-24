@@ -1,0 +1,116 @@
+# The instructions for RISC-V, RV64 with M, as in QEMU's virt machine with no firmware. For seed.wa & k0.wa
+include "../asm.wa"
+
+const RAM 0x80000000
+
+enum { Z RA SP }
+enum 5 { T0 T1 T2 FP IN A0 A1 A2 A3 A4 HOLE }
+enum 18 { O BLK TAPE TEND INFO REC OUTP MEND FUNCP CODEP GLOBP TYPEP START NP }
+
+# an instruction with a result & 2 sources, or 1 & a number of 12 bits
+func ins op_:i32 d:i32 a:i32 b:i32
+	op_ d 7 << | a 15 << | b 20 << | word
+end
+func small n:i32
+	n -2048 <s n 2047 >s | if unreachable end
+end
+func addi_ d:i32 a:i32 n:i32
+	n small
+	0x13 d a n ins
+end
+# registers are 64 bits, & addresses need the high half to be 0
+func uxt_ d:i32
+	0x1013 d d 32 ins
+	0x5013 d d 32 ins
+end
+func li_ d:i32 v:i32
+	v -2048 >=s v 2048 <s & if d Z v addi_ return end
+	0x37 d 7 << | v 0x800 + 0xfffff000 & | word	# lui
+	v 0xfff & if 0x1b d d v ins end	# addiw
+	v 0 <s if d uxt_ end
+end
+func la_ d:i32 l:i32
+	local n:i32
+	l place o - =n
+	0x17 d 7 << | n 0x800 + 0xfffff000 & | word	# auipc
+	0x13 d d n ins
+end
+func load op_:i32 r:i32 a:i32 n:i32
+	n small
+	op_ r a n ins
+end
+func store op_:i32 r:i32 a:i32 n:i32
+	n small
+	op_ n 31 & 7 << | a 15 << | r 20 << | n 5 >>u 25 << | word
+end
+func branch c:i32 a:i32 b:i32 l:i32
+	local n:i32
+	l place o - =n
+	known n -4096 <s n 4095 >s | & if unreachable end
+	0x63 c 12 << | a 15 << | b 20 << |
+	n 0x1000 & 19 << | n 0x7e0 & 20 << | n 0x1e & 7 << | n 0x800 & 4 >>u | word
+end
+func jal r:i32 l:i32
+	local n:i32
+	l place o - =n
+	0x6f r 7 << | n 0x100000 & 11 << | n 0x7fe & 20 << | n 0x800 & 9 << | n 0xff000 & | word
+end
+
+macro li d v { @d @v li_ }
+macro la d l { @d @l la_ }
+macro mv d a { @d @a 0 addi_ }
+macro add d a b { 0x33 @d @a @b ins }
+macro sub d a b { 0x40000033 @d @a @b ins }
+macro and d a b { 0x7033 @d @a @b ins }
+macro or d a b { 0x6033 @d @a @b ins }
+macro xor d a b { 0x4033 @d @a @b ins }
+macro mul d a b { 0x02000033 @d @a @b ins }
+macro shl d a b { 0x103b @d @a @b ins }
+macro shr d a b { 0x503b @d @a @b ins }
+macro sar d a b { 0x4000503b @d @a @b ins }
+macro addi d a n { @d @a @n addi_ }
+macro shli d a n { 0x1013 @d @a @n ins }
+macro lw d a n { 0x6003 @d @a @n load }
+macro lh d a n { 0x5003 @d @a @n load }
+macro lb d a n { 0x4003 @d @a @n load }
+macro sw d a n { 0x2023 @d @a @n store }
+macro sb d a n { 0x23 @d @a @n store }
+macro push r { addi SP SP -4 sw @r SP 0 }
+macro pop r { lw @r SP 0 addi SP SP 4 }
+macro beq a b l { 0 @a @b @l branch }
+macro bne a b l { 1 @a @b @l branch }
+macro bltu a b l { 6 @a @b @l branch }
+macro bgeu a b l { 7 @a @b @l branch }
+macro seteq d a b { sub @d @a @b 0x3013 @d @d 1 ins }
+macro setne d a b { sub @d @a @b 0x3033 @d Z @d ins }
+macro setlt d a b { 0x2033 @d @a @b ins }
+macro setltu d a b { 0x3033 @d @a @b ins }
+macro not1 d { 0x4013 @d @d 1 ins }
+macro j l { Z @l jal }
+macro call l { RA @l jal }
+macro jr r { 0x67 Z @r 0 ins }
+macro callr r { 0x67 RA @r 0 ins }
+macro ret { jr RA }
+macro uxt d { @d uxt_ }
+macro sxt d { 0x1b @d @d 0 ins }
+# loads the number that comes next, & goes on after it
+macro lit d { 0x17 @d 7 << | word lw @d @d 12 0x0080006f word }
+macro litjump d { 0x17 @d 7 << | word lw @d @d 12 jr @d }
+macro fresh { 0x100f word }	# fence.i, after code was written
+
+macro serial r {
+	li T0 0x10000000	# the serial port's registers
+	label 9
+	lb T1 T0 5
+	0x7013 T1 T1 0x20 ins
+	beq T1 Z b9	# wait till it takes a byte
+	sb @r T0 0
+}
+macro stop {
+	li T0 0x100000	# QEMU's test device
+	li T1 0x5555
+	beq A0 Z f9
+	li T1 0x13333	# QEMU ends with one
+	label 9
+	sw T1 T0 0
+}

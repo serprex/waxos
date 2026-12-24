@@ -1,0 +1,78 @@
+# Starting the other cores of ARM64, on QEMU's virt machine. See ../cores.wa, & ../pages.wa for what's private to each
+# Memory isn't cached, see boot/seed/arm64/seed.wa. cas works on that in QEMU, but many real CPUs only have it for cached memory.
+
+const LOW (0x40000000 GUEST -)
+const ENTRIES 0x11000
+const PAGEBITS 0x701	# as the seed has them
+include "../pages.wa"
+
+const L1 0x10000	# in a core's first page: a table with 1 GiB each
+const MOST 8	# as many as this GIC can have
+
+# see ../cpu.wa for what these are
+func cas:i32 at_:i32 old:i32 new:i32
+	0
+end
+func relax
+end
+func store_sync
+end
+# enter has the CPU forget what it read ahead, each time, & code_new clears the instruction caches of all cores
+func core_sync
+end
+
+# The first GiB has devices, the next one RAM, 2 MiB at a time
+func tables_new f:i32
+	local i:i32
+	f i64.const 0x60000000000405 i64.store offset=(L1)
+	f f (ENTRIES) + phys i64.const 3 i64.or i64.store offset=(L1 8 +)
+	f i64.const 0x80000701 i64.store offset=(L1 16 +)
+	f i64.const 0xc0000701 i64.store offset=(L1 24 +)
+	for i 512 do f i LOW i 21 << + map_page end
+end
+
+# Asks the firmware, here QEMU, to do f. See ARM's PSCI
+func psci:i32 f:i32 a:i32 b:i32 c:i32
+	0
+end
+const CPU_ON 0xc4000003	# core a starts at b, with c in x0
+const CPU_STATE 0xc4000004	# of core a: 1 if it's off, & less than 0 if there's none
+reserve start_code 256
+# Starts the other cores, once all else is set up. There are as many as it finds, but no more than one for each 32 MiB
+func cores_start
+	local k:i32 f:i32 most:i32
+	(COMPILEREND) =pages_have
+	start_code on_start 256 memory.copy
+	code_new
+	heap_left 25 >>u =most
+	most MOST >u if MOST =most end
+	1 =k
+	loop $l
+		k most <u if:i32 CPU_STATE k 0 0 psci 1 == else 0 end
+		if
+			k core_new =f
+			f if:i32 store_sync CPU_ON k start_code GUEST + f (L1 GUEST +) + psci ! else 0 end
+			if k 1 + =k br $l end
+		end
+	end
+	NCORES k i32.store
+end
+# what a core does first
+func core_init
+	irq_init
+	timer_on
+	core core_at core i32.store offset=(C_ID)
+end
+# interrupts the core with this id
+func core_wake id:i32
+	store_sync
+	GICD 0x10000 id << i32.store offset=0xf00
+end
+func timer_off
+end
+# till it's interrupted by another core
+func core_halt
+	timer_off
+	halt
+	timer_on
+end

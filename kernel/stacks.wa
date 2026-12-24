@@ -1,0 +1,83 @@
+# A kernel stack for each program, & ending code from anywhere, on a real CPU. Its machine code is in each one's ops.wa. wasm/stacks.wa has the same
+# funcs for wasm, which has no way to come back to a place twice:
+#   mod_try m        does mod_compile m. Gives 0 if that ended in stop
+#   prog_try         does prog_run, & gives what that does, or die_why if it ended in prog_stop
+#   stack_low        whether too little of the stack is left to call a func of the program from in here
+#   enter at_ x      runs the code at at_, with the context at x, & gives why it was left. Interrupts are on meanwhile
+#   code_at at_ n    there's n bytes of new code
+#   thread_new p stack_    a new thread for p, which starts at prog_main once thread_go is called
+#   thread_go p      has p run till it calls thread_leave or thread_end
+# main.wa in x86/, linux/, arm64/ & riscv/ includes this after ../main.wa
+
+# What goes on when a stack is gone back to is on it: the frame, then the place
+
+# leaves this stack, noting at save where it was, for the one that was left with its stack at to
+func stack_go save:i32 to:i32
+end
+# a new thread starts here, with 1, where this gives 0. Its place goes to at_
+func stack_born:i32 at_:i32
+	0
+end
+
+# Goes back to where mark was called last, which gives 1 then. It's how the compiler ends when a module is bad
+func stop
+end
+func mark:i32
+	0
+end
+func mod_try:i32 m:i32
+	mark if 0 return end
+	m mod_compile
+	1
+end
+func code_at at_:i32 n:i32
+	code_new
+end
+
+func enter:i32 at_:i32 x:i32
+	0
+end
+
+const prog_stops (0x206120 0x1000000 -)	# where prog_stop goes: the stack, the frame & the place. RAM starts 0x1000000 before GUEST
+# stop & mark, with a place of their own, that each thread has a copy of. This ends the program from anywhere
+func prog_stop
+end
+func prog_mark:i32
+	0
+end
+func prog_try:i32
+	prog_mark if die_why return end
+	pr PR_STOPS + prog_stops 24 memory.copy
+	prog_run
+end
+
+func kstack_at:i32
+	0
+end
+func stack_low:i32
+	kstack_at GUEST - pr i32.load offset=(PR_KSTACK) - KLEFT <u
+end
+
+reserve core_rsp 8	# core 0's stack, while a program runs
+func thread_new p:i32 stack_:i32
+	local top:i32
+	# the new one starts here too
+	p PR_RSP + stack_born if prog_main unreachable end
+	p stack_ i32.store offset=(PR_KSTACK)
+	# the frame, with room for what this func's frame has under it, see k0
+	stack_ (KSTACK 64 -) + =top
+	top 3072 - top phys i64.store
+	top 3072 - p i64.load32_u offset=(PR_RSP) i64.store offset=8
+	p top 3072 - phys i64.store32 offset=(PR_RSP)
+end
+func thread_go p:i32
+	prog_stops p PR_STOPS + 24 memory.copy
+	core_rsp p i32.load offset=(PR_RSP) stack_go
+end
+func thread_leave
+	pr PR_RSP + core_rsp i32.load stack_go
+end
+# leaves it for good
+func thread_end
+	thread_leave
+end

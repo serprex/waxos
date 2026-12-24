@@ -1,0 +1,672 @@
+# Runs a program, & does what compiled code leaves for. host.wa has when each of them runs
+
+const SLOTS0 4096	# the stack's size at first, & at most
+const SLOTSMAX 0x200000
+const FRAMES0 512
+const FRAMESMAX 0x40000
+const FRSZ 12	# a frame: place, frame, instance. A place of 0 is ours, & others under TOPBIT are a number in V_HOSTS, + 1
+const HELP_ 8	# HELP in jit/x86/gc.wa & jit/risc.wa
+
+data n_start "_start"
+data w_colon ": \0"
+data w_left "left for no reason\0"
+data w_nl "\n\0"
+data w_nostart "program has no _start\0"
+data w_other "this func has another type\0"
+data w_room "no room\0"
+data w_stale "the records are old\0"
+data w_thrown "uncaught exception\0"
+data w_nosys " isn't done yet\0"
+
+global die_why:i32
+# ends the program from anywhere, see stacks.wa
+func die why:i32
+	why =die_why
+	prog_stop
+end
+
+func say s:i32
+	s s text_len term_write
+end
+func saynum n:i32
+	n 9 >u if n 10 /u saynum end
+	n 10 %u '0' + term_put
+end
+global missing:i32	# the import it called, when why is w_nosys
+reserve said_at 512	# a message: "name: why"
+global said_n:i32
+func said_add p:i32 n:i32
+	n 500 said_n - >u if 500 said_n - =n end
+	said_at said_n + p n memory.copy
+	said_n n + =said_n
+end
+func said name:i32 why:i32
+	0 =said_n
+	name name text_len said_add
+	w_colon 2 said_add
+	why w_nosys == if missing i32.load offset=4 missing i32.load offset=8 said_add end
+	why why text_len said_add
+	said_at said_n + 10 i32.store8
+	said_n 1 + =said_n
+end
+
+# The stack
+
+func slot_at:i32 slot:i32
+	pr i32.load offset=(PR_STACK) slot 3 << +
+end
+# Has room for n slots, & n frames
+func stack_to:i32 n:i32
+	local a:i32
+	n 3 << heap_new =a
+	a ! if 0 return end
+	a pr i32.load offset=(PR_STACK) pr i32.load offset=(PR_NSLOTS) 3 << memory.copy
+	pr i32.load offset=(PR_STACK) heap_drop
+	pr a i32.store offset=(PR_STACK)
+	pr n i32.store offset=(PR_NSLOTS)
+	pr a phys i64.store offset=(X_STACK)
+	pr a n 3 << + phys i64.store offset=(X_END)
+	1
+end
+func stack_room:i32 n:i32
+	local have:i32
+	pr i32.load offset=(PR_NSLOTS) =have
+	n have <=u if 1 return end
+	n SLOTSMAX >u if 0 return end
+	have 2 * =have
+	have n <u if n =have end
+	have SLOTSMAX >u if SLOTSMAX =have end
+	have stack_to
+end
+func frames_to:i32 n:i32
+	local a:i32 have:i32
+	n FRSZ * heap_new =a
+	a ! if 0 return end
+	pr i32.load offset=(PR_FRAMES)
+	if
+		pr i32.load offset=(X_FTOP) GUEST - pr i32.load offset=(PR_FRAMES) - =have
+		a pr i32.load offset=(PR_FRAMES) have memory.copy
+		pr i32.load offset=(PR_FRAMES) heap_drop
+	end
+	pr a i32.store offset=(PR_FRAMES)
+	pr n i32.store offset=(PR_NFRAMES)
+	pr a have + phys i64.store offset=(X_FTOP)
+	pr a n 1 - FRSZ * + phys i64.store offset=(X_FEND)
+	1
+end
+# has room for one more frame than compiled code needs
+func frames_room:i32
+	local n:i32
+	pr i32.load offset=(X_FTOP) FRSZ + pr i32.load offset=(X_FEND) <u if 1 return end
+	pr i32.load offset=(PR_NFRAMES) 2 * =n
+	n FRAMESMAX >u if 0 return end
+	n frames_to
+end
+# the frame that's running goes in the list, or the last one there runs again
+func push_frame
+	local f:i32
+	pr i32.load offset=(X_FTOP) GUEST - =f
+	f pr X_PLACE + FRSZ memory.copy
+	pr f FRSZ + phys i64.store offset=(X_FTOP)
+end
+func pop_frame
+	local f:i32
+	pr i32.load offset=(X_FTOP) (GUEST FRSZ +) - =f
+	pr X_PLACE + f FRSZ memory.copy
+	pr f phys i64.store offset=(X_FTOP)
+end
+func set_place place_:i32 frame:i32 n:i32
+	pr place_ i32.store offset=(X_PLACE)
+	pr frame i32.store offset=(X_FRAME)
+	pr n i32.store offset=(X_INST)
+end
+# the scope of the place that's running: func, its frame's slots, the scope around it or -1, its catches
+func scope_:i32
+	pr i32.load offset=(X_INST) inst i32.load offset=(N_INFO) O_SCOPES list_
+	pr i32.load offset=(X_PLACE) (TOPBIT 1 -) & (CODEAT 4 -) + i32.load 4 << +
+end
+# the first slot nothing uses
+func prog_top:i32
+	pr i32.load offset=(X_PLACE) ! if 0 return end
+	# a call of ours has fewer args than that
+	pr i32.load offset=(X_FRAME) pr i32.load offset=(X_INST) -1 == if:i32 64 else scope_ i32.load offset=4 end +
+end
+# the func it's in has no room for its frame or a caller's
+func grow:i32
+	prog_top stack_room if:i32 frames_room else 0 end
+end
+
+data t_heap "wasm trap: GC heap out of memory\0"
+data t_stack "wasm trap: call stack exhausted\0"
+data trapnames "wasm trap: unreachable\0" "wasm trap: integer divide by zero\0" "wasm trap: integer overflow\0" "wasm trap: invalid conversion to integer\0"
+data t_memory "wasm trap: out of bounds memory access\0"
+data t_table "wasm trap: out of bounds table access\0"
+data t_array "wasm trap: out of bounds array access\0"
+data traps2 "wasm trap: undefined element\0" "wasm trap: uninitialized element\0" "wasm trap: indirect call type mismatch\0"
+data t_null "wasm trap: null reference\0"
+data traps3 "wasm trap: null i31 reference\0"
+data t_cast "wasm trap: cast failure\0"
+func trapname:i32 k:i32
+	local s:i32
+	trapnames =s
+	while k do
+		s s text_len + 1 + =s
+		k 1 - =k
+	end
+	s
+end
+
+# Structs & arrays. Args are in slots at argsat, & what's made goes in the first. They give 0, or why it's a trap
+
+global argsat:i32
+macro arg n { argsat i32.load offset=(@n 8 *) }
+
+# copies a value of 1 << log bytes from a slot to an object, & back
+func put_field p:i32 log:i32 s:i32
+	switch log
+	case 0 p s i32.load i32.store8 return
+	case 1 p s i32.load i32.store16 return
+	case 2 p s i32.load i32.store return
+	case 3 p s i64.load i64.store return
+	end
+	p s 16 memory.copy
+end
+func get_field p:i32 log:i32 s:i32
+	switch log
+	case 0 s p i64.load8_u i64.store return
+	case 1 s p i64.load16_u i64.store return
+	case 2 s p i64.load32_u i64.store return
+	case 3 s p i64.load i64.store return
+	end
+	s p 16 memory.copy
+end
+func give r:i32
+	argsat r i64.extend_i32_u i64.store
+end
+# the fields of r from field i on are from slots at s
+func put_fields r:i32 t:i32 i:i32 s:i32
+	local f:i32 log:i32
+	r gcat =r
+	while i t i32.load <u do
+		t i32.load offset=(T_RP) i 3 << + =f
+		f i32.load16_u sizelog =log
+		r f i32.load offset=(F_AT) + log s put_field
+		s 8 log 4 == << + =s
+		i 1 + =i
+	end
+end
+func new_struct ty:i32 zero:i32
+	local t:i32 n:i32 r:i32
+	ty coretype =t
+	t i32.load offset=(T_NR) =n
+	n ty 0 gc_new =r
+	zero if r gcat 8 + 0 n 8 - memory.fill else r t 0 argsat put_fields end
+	r give
+end
+# log2 of an array's element size
+func itemlog:i32 ty:i32
+	ty coretype i32.load offset=(T_RP) i32.load16_u sizelog
+end
+# a new array of n, not cleared
+func new_array:i32 ty:i32 n:i32
+	local log:i32
+	ty itemlog =log
+	n (0x7fffffff 8 -) log >>u >u if t_heap die end
+	n log << 8 + ty n gc_new
+end
+func fill_new:i32 ty:i32 n:i32
+	local r:i32
+	ty n new_array =r
+	r gcat 8 + ty itemlog argsat n fill_items
+	r give
+	0
+end
+func fill_items p:i32 log:i32 s:i32 n:i32
+	log ! if p s i32.load n memory.fill return end
+	while n do
+		p log s put_field
+		p 1 log << + =p
+		n 1 - =n
+	end
+end
+func zero_new:i32 ty:i32 n:i32
+	local r:i32
+	ty n new_array =r
+	r gcat 8 + 0 n ty itemlog << memory.fill
+	r give
+	0
+end
+func list_new:i32 ty:i32 n:i32
+	local r:i32 log:i32 p:i32 s:i32
+	ty n new_array =r
+	ty itemlog =log
+	r gcat 8 + =p
+	argsat =s
+	while n do
+		p log s put_field
+		p 1 log << + =p
+		s 8 log 4 == << + =s
+		n 1 - =n
+	end
+	r give
+	0
+end
+# where n items of array r are from i on, or 0 with why_ set
+func items_at:i32 r:i32 i:i32 n:i32 log:i32
+	local len:i32
+	r ! if t_null =why_ 0 return end
+	r gcat i32.load offset=4 =len
+	n len >u if:i32 1 else i len n - >u end if t_array =why_ 0 return end
+	r gcat 8 + i log << +
+end
+# array.new_data & init_data, or new_elem & init_elem: segment y, whose items are 1 << log bytes
+func from_segment:i32 ty:i32 y:i32 init_:i32 elem_s:i32
+	local n:i32 at_:i32 log:i32 me_:i32 from:i32 to:i32 r:i32
+	pr i32.load offset=(X_INST) =me_
+	ty itemlog =log
+	init_ if arg 2 =at_ arg 3 =n else arg 0 =at_ arg 1 =n end
+	init_ if arg 0 arg 1 n log items_at ! if why_ return end end
+	elem_s if me_ y at_ n elem_at =from
+	else
+		n 0x7fffffff log >>u >u if t_memory return end
+		me_ y at_ n log << data_at =from
+	end
+	from ! if elem_s if:i32 t_table else t_memory end return end
+	init_ if:i32 arg 0 else ty n new_array end =r
+	r init_ if:i32 arg 1 else 0 end n log items_at =to
+	to from n log << memory.copy
+	init_ ! if r give end
+	0
+end
+
+# What help is for. Gives 0, or why it ends
+func helped:i32
+	local x:i32 y:i32 op_:i32 me_:i32 ty:i32 w:i32 why:i32 log:i32 r:i32 to:i32
+	pr i32.load offset=(X_A0) =op_
+	pr i32.load offset=(X_A1) =x
+	pr i32.load offset=(X_A1 4 +) =y
+	pr i32.load offset=(X_INST) =me_
+	pr i32.load offset=(X_FRAME) pr i32.load offset=(X_A0 4 +) + slot_at =argsat
+	op_ 0xffff & =w
+	PROFILING i32.load if w prof_count end
+	w ARRNEW >=u w NEWSTRUCT <=u &
+	if
+		me_ I_TYPES x numbered =ty
+		w NEWSTRUCT != if ty itemlog =log end
+	end
+	switch $s w
+	case MEMINIT me_ x arg 0 arg 1 arg 2 data_in ! if t_memory =why end br $s
+	case DATADROP me_ inst i32.load offset=(N_GONE) x + 1 i32.store8 br $s
+	case TABINIT me_ x y arg 0 arg 1 arg 2 elem_in ! if t_table =why end br $s
+	case ELEMDROP me_ x elem_drop br $s
+	case TABCOPY me_ I_TABLES x numbered me_ I_TABLES y numbered table_copy =why br $s
+	case TABFILL
+		me_ I_TABLES x numbered =x
+		x arg 0 arg 2 table_has ! if t_table =why br $s end
+		x arg 0 arg 2 arg 1 table_fill
+		br $s
+	case TABGROW
+		me_ I_TABLES x numbered =x
+		V_TABLES x 16 at_in i32.load offset=8 =r
+		arg 1 MAXTABLE r - >u if:i32 0 else x r arg 1 + table_to end =to
+		to if x r arg 1 arg 0 table_fill moved r give else -1 give end
+		br $s
+	case ARRNEW ty argsat log 4 == 1 + 3 << + i32.load fill_new =why br $s
+	case ARRZERO ty arg 0 zero_new =why br $s
+	case ARRFIXED ty y list_new =why br $s
+	case ARRDATA ty y 0 0 from_segment =why br $s
+	case INITDATA ty y 1 0 from_segment =why br $s
+	case ARRELEM ty y 0 1 from_segment =why br $s
+	case INITELEM ty y 1 1 from_segment =why br $s
+	case ARRFILL
+		argsat log 4 == 3 + 3 << + i32.load =r
+		arg 0 arg 1 r log items_at =to
+		to if to log argsat 16 + r fill_items else why_ =why end
+		br $s
+	case ARRCOPY
+		arg 0 ! arg 2 ! | if t_null =why br $s end
+		arg 0 arg 1 arg 4 log items_at =to
+		to if:i32 arg 2 arg 3 arg 4 log items_at else 0 end =r
+		r if to r arg 4 log << memory.copy else why_ =why end
+		br $s
+	case NEWSTRUCT ty op_ 16 >>u new_struct br $s
+	case THROW
+		me_ I_TAGS x numbered =x
+		V_TAGS x 8 at_in i32.load offset=4 =ty
+		ty coretype =to
+		to i32.load offset=(T_NR) ty 0 gc_new =r
+		r gcat x i32.store offset=8
+		r to 1 argsat put_fields
+		r unwind return
+	case THROWREF
+		arg 0 ! if t_null return end
+		arg 0 unwind return
+	default w_left return
+	end
+	why ! if pr pr i32.load offset=(X_A2) i32.store offset=(X_PLACE) end
+	why
+end
+func table_has:i32 k:i32 i:i32 n:i32
+	V_TABLES k 16 at_in i32.load offset=8 =k
+	n k <=u if:i32 i k n - <=u else 0 end
+end
+func table_copy:i32 k:i32 j:i32
+	k arg 0 arg 2 table_has ! if t_table return end
+	j arg 1 arg 2 table_has ! if t_table return end
+	V_TABLES k 16 at_in i32.load GUEST - arg 0 2 << +
+	V_TABLES j 16 at_in i32.load GUEST - arg 1 2 << + arg 2 2 << memory.copy
+	0
+end
+# goes to what catches exception r
+func unwind:i32 r:i32
+	local tag:i32 s:i32 c:i32 n:i32 to:i32 t:i32 i:i32 f:i32 log:i32 a:i32
+	r gcat i32.load offset=8 =tag
+	loop $frame
+		pr i32.load offset=(X_PLACE) ! if w_thrown return end
+		pr i32.load offset=(X_INST) -1 !=
+		if
+			scope_ =s
+			loop $scope
+				s i32.load offset=12 =c
+				c
+				if
+					c pr i32.load offset=(X_INST) inst i32.load offset=(N_M) i32.load offset=(M_AT) + CODEAT + =c
+					c i32.load =n
+					c 4 + =c
+				else 0 =n end
+				while n do
+					c i32.load =t
+					t -1 == if:i32 1 else pr i32.load offset=(X_INST) I_TAGS t numbered tag == end
+					if
+						pr i32.load offset=(X_FRAME) c i32.load offset=4 + slot_at =to
+						t -1 !=
+						if
+							r gcat =a
+							a i32.load coretype =t
+							1 =i
+							while i t i32.load <u do
+								t i32.load offset=(T_RP) i 3 << + =f
+								f i32.load16_u sizelog =log
+								a f i32.load offset=(F_AT) + log to get_field
+								to 8 log 4 == << + =to
+								i 1 + =i
+							end
+						end
+						c i32.load offset=8 if to r i64.extend_i32_u i64.store end
+						pr c i32.load offset=12 i32.store offset=(X_PLACE)
+						0 return
+					end
+					c 16 + =c
+					n 1 - =n
+				end
+				s i32.load offset=8 =n
+				n -1 !=
+				if
+					pr i32.load offset=(X_INST) inst i32.load offset=(N_INFO) O_SCOPES list_ n 4 << + =s
+					br $scope
+				end
+			end
+		end
+		pop_frame
+		br $frame
+	end
+	0
+end
+
+# Calls
+
+# whether ref r is a t
+func ref_is:i32 r:i32 t:i32
+	local h:i32 k:i32
+	r ! if t NONNULL & ! return end
+	t heapof =h
+	h ABS <u
+	if
+		h topof H_FUNC == if V_FUNCS r 1 - 12 at_in i32.load h isheap return end
+		r 1 & if 0 return end
+		r gcat i32.load h isheap return
+	end
+	oneof h { H_ANY H_FUNC H_EXTERN H_EXN } if 1 return end
+	h H_I31 == if r 1 & return end
+	r 1 & if h H_EQ == return end
+	r gcat i32.load =k
+	k HOSTTYPE == if 0 return end
+	h H_EQ == if 1 return end
+	k coretype i32.load offset=(T_KIND) h H_STRUCT == if:i32 STRUCT else ARRAY end == oneof h { H_STRUCT H_ARRAY } &
+end
+# whether the n values from slot on, of the types at a, can go where those at b are wanted
+func refs_fit:i32 a:i32 b:i32 n:i32 slot:i32
+	see_types
+	slot slot_at =slot
+	while n do
+		a i32.load16_u b i32.load16_u isa ! if slot i32.load b i32.load16_u ref_is ! if 0 return end end
+		slot a i32.load16_u width 3 << + =slot
+		a 2 + =a
+		b 2 + =b
+		n 1 - =n
+	end
+	1
+end
+# Goes to func f, with its args from slot on. Gives 0 when that's what runs now, or when it was a call of ours that's done
+func go_func:i32 f:i32 slot:i32
+	local p:i32 h:i32 a:i32 b:i32 r:i32
+	V_FUNCS f 12 at_in =p
+	p i32.load offset=4 -1 !=
+	if
+		push_frame
+		p i32.load offset=8 slot p i32.load offset=4 set_place
+		0 return
+	end
+	p i32.load offset=8 slot go_host
+end
+func go_host:i32 k:i32 slot:i32
+	local h:i32 a:i32 b:i32
+	k NOSYS <u if k slot do_sys return end
+	V_HOSTS k NOSYS - 16 at_in =h
+	h i32.load HK_MISSING == if h =missing w_nosys return end
+	h i32.load HK_OTHER == if w_other return end
+	h i32.load offset=8 coretype =b
+	h i32.load offset=12 coretype =a
+	a i32.load offset=(T_PP) b i32.load offset=(T_PP) a i32.load slot refs_fit ! if t_cast return end
+	frames_room ! if t_stack return end
+	push_frame
+	k NOSYS - 1 + slot -1 set_place
+	h i32.load offset=4 slot go_func
+end
+# a func called through one of HK_CAST is back. Gives 0, or why it ends
+func cast_back:i32
+	local h:i32 a:i32 b:i32
+	V_HOSTS pr i32.load offset=(X_PLACE) 1 - 16 at_in =h
+	h i32.load offset=8 coretype =a
+	h i32.load offset=12 coretype =b
+	a i32.load offset=(T_RP) b i32.load offset=(T_RP) a i32.load offset=(T_NR) pr i32.load offset=(X_FRAME) refs_fit ! if t_cast return end
+	pop_frame
+	0
+end
+
+# Calls a func with no params, whose frame is from slot on. Gives 0 when it returned, 1 when it exited, or why it ended
+func call_func:i32 f:i32 slot:i32
+	local place_:i32 frame:i32 n:i32 ftop:i32 why:i32
+	pr i32.load offset=(X_PLACE) =place_
+	pr i32.load offset=(X_FRAME) =frame
+	pr i32.load offset=(X_INST) =n
+	pr i32.load offset=(X_FTOP) GUEST - pr i32.load offset=(PR_FRAMES) - =ftop
+	stack_low if t_stack return end
+	slot 64 + stack_room if:i32 frames_room else 0 end ! if t_stack return end
+	0 slot -1 set_place
+	f slot go_func =why
+	pr pr i32.load offset=(PR_NEST) 1 + i32.store offset=(PR_NEST)
+	why ! if go =why end
+	pr pr i32.load offset=(PR_NEST) 1 - i32.store offset=(PR_NEST)
+	pr pr i32.load offset=(PR_FRAMES) ftop + phys i64.store offset=(X_FTOP)
+	place_ frame n set_place
+	why
+end
+# Moves all that can move, with junk left behind, & collects. For tests: main.wa's command shake has this done when a program asks for something
+func shake
+	local i:i32 a:i32 b:i32 n:i32
+	# has everything that moved a list called moved?
+	pr i32.load offset=(X_FUNCS) GUEST - V_FUNCS 0 0 at_in != pr i32.load offset=(X_TYPES) GUEST - V_CASTS 0 0 at_in != | if w_stale die end
+	pr i32.load offset=(X_GSLOTS) GUEST - V_GSLOTS 0 0 at_in != pr i32.load offset=(X_INSTS) GUEST - V_INSTS 0 0 at_in != | if w_stale die end
+	# the second one makes free cells of what the first found dead
+	gc_collect
+	gc_collect
+	gblocks if gblocks gc_grow drop end
+	pr i32.load offset=(PR_NSLOTS) stack_to pr i32.load offset=(PR_NFRAMES) frames_to & drop
+	V_FUNCS =i
+	while i V_HOSTS <=u do
+		# V_FUNCS on, with how large their items are
+		pr i + =a
+		a i32.load offset=8 vec_sizes i V_FUNCS - 12 /u + i32.load8_u * =n
+		n heap_new =b
+		b if b a i32.load n memory.copy a i32.load heap_drop a b i32.store end
+		i 12 + =i
+	end
+	0 =typesof
+	see_types
+	moved
+end
+data vec_sizes "\x0c\x08\x10\x10\x10\x10\x80\x28\x10\x0c\x08\x10"
+# runs till it's back in a place that's ours
+func go:i32
+	local why:i32 n:i32 r:i32 slot:i32
+	loop $go
+		pr i32.load offset=(X_PLACE) =n
+		n ! if 0 return end
+		n TOPBIT <u
+		if
+			cast_back =r
+			r if r return end
+			br $go
+		end
+		pr gbase phys i64.store offset=(X_HEAP)
+		time_sys
+		core_synced
+		pr i32.load offset=(X_INST) inst i32.load offset=(N_M) i32.load offset=(M_AT) CODEAT + phys i32.wrap_i64 pr phys i32.wrap_i64 enter =why
+		time_user
+		PROFILING i32.load if why 0xff & PROFOPS + 1 - prof_count end
+		# with all its time left, or a slow CPU would do little else
+		shakes if shake timer_on end
+		switch $s why 0xff &
+		case RETURN
+			pop_frame
+			br $go
+		case HOST
+			pr i32.load offset=(X_A0) pr i32.load offset=(X_A1) go_host =r
+			r if r return end
+			br $go
+		case TICK
+			thread_yield
+			pr i32.load offset=(PR_GONE) if 1 return end
+			pr ticked i64.load i64.store offset=(X_SEEN)
+			br $go
+		case STACK
+			grow br_if $go
+			t_stack return
+		case MEMORY
+			pr i32.load offset=(X_A0) =n
+			pr i32.load offset=(X_A1) =r
+			pr i32.load offset=(X_FRAME) pr i32.load offset=(X_A2) + slot_at =argsat
+			V_MEMS n 16 at_in i32.load offset=8 16 >>u =slot
+			r 0x10000 >u if:i32 0 else n slot r + mem_to end
+			if moved slot give else -1 give end
+			br $go
+		case TRAP
+			why 8 >>u trapname return
+		case HELP_
+			helped =r
+			r if r return end
+			br $go
+		end
+	end
+	w_left
+end
+
+# Starting & ending
+
+func prog_free
+	local i:i32 a:i32 k:i32
+	while i V_OBJS many_in <u do i obj_free i 1 + =i end
+	0 =i
+	while i V_TABLES many_in <u do V_TABLES i 16 at_in i32.load :=a if a GUEST - heap_drop end i 1 + =i end
+	0 =i
+	while i V_MEMS many_in <u do V_MEMS i 16 at_in i32.load :=a if a GUEST - heap_drop end i 1 + =i end
+	0 =i
+	while i V_INSTS many_in <u do
+		i inst =a
+		0 =k
+		while k a i32.load offset=(N_INFO) O_ELEMS many_ <u do i k elem_drop k 1 + =k end
+		a i32.load offset=(N_BLOCK) heap_drop
+		a i32.load offset=(N_M) mod_drop
+		i 1 + =i
+	end
+	0 =i
+	while i V_TYPES many_in <u do
+		i coretype =a
+		# a hidden one has no list of types
+		a i32.load offset=(T_PP) =k
+		k ! if a i32.load offset=(T_RP) =k end
+		k heap_drop
+		i 1 + =i
+	end
+	0 =i
+	while i V_CASTS many_in <u do V_CASTS i 16 at_in i32.load :=a if a GUEST - heap_drop end i 1 + =i end
+	V_FUNCS =i
+	while i V_OBJS <=u do pr i + i32.load heap_drop i 12 + =i end
+	gc_end
+	pr i32.load offset=(PR_STACK) heap_drop
+	pr i32.load offset=(PR_FRAMES) heap_drop
+	pr i32.load offset=(PR_ARGS) heap_drop
+	pr i32.load offset=(PR_ENV) heap_drop
+	pr i32.load offset=(PR_LIST) heap_drop
+	pr i32.load offset=(PR_MODULE) if pr i32.load offset=(PR_MODULE) mod_drop end
+	0 =typesof
+end
+
+# Has the program's module compiled if it's not yet, & runs it. Gives 0 when it returned, 1 when it exited, or why it ended
+func prog_run:i32
+	local why:i32 p:i32 m:i32
+	pr 126 i32.store offset=(PR_HOW)
+	# before all else, as others may wait for it
+	pr i32.load offset=(PR_MODULE) pr i32.load offset=(PR_MINE) mod_ready =m
+	pr m i32.store offset=(PR_MODULE)
+	pr 0 i32.store offset=(PR_MINE)
+	m ! if load_err return end
+	SLOTS0 stack_to FRAMES0 frames_to & ! if w_room die end
+	0 0 -1 set_place
+	# for the 2 types that have a use of their own
+	V_TYPES TYPESZ add_to drop
+	V_TYPES TYPESZ add_to drop
+	V_CASTS 16 add_to drop
+	V_CASTS 16 add_to 3 i32.store offset=(Y_KIND)
+	pr 1 i32.store offset=(PR_HOW)
+	m -1 -1 0 0 make_inst =why
+	pr 0 i32.store offset=(PR_MODULE)
+	m mod_drop
+	why if why return end
+	0 n_start 6 0 find_export ! if w_nostart return end
+	V_FUNCS found 12 at_in i32.load coretype =p
+	p i32.load p i32.load offset=(T_NR) | if w_nostart return end
+	found 0 call_func
+end
+# What a program's thread does, from start to end: see prog_new, which has set up its record. It doesn't go on after thread_end
+func prog_main
+	local why:i32
+	0 =typesof
+	0 =evp
+	gc_init
+	pr ticked i64.load i64.store offset=(X_SEEN)
+	prog_try =why
+	why 1 >u
+	if
+		pr i32.load offset=(PR_ARGS) why said
+		said_at said_n ask_say
+	else pr pr i32.load offset=(PR_EXIT) i32.store offset=(PR_HOW) end
+	# before others hear that it ended, so that they can have its memory
+	prog_free
+	pr pr i32.load offset=(PR_HOW) i32.store offset=(PR_MSG MS_OP +)
+	MS_EXIT ask drop
+	pr 1 i32.store offset=(PR_ENDED)
+	time_sys
+	thread_end
+end

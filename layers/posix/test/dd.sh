@@ -35,10 +35,5 @@ printf x | bad 1 '' dd of=/dev/full
 bad 1 '' sh -c 'echo a | cat >/dev/full'
 # a hole takes no room & reads as zeros. Cut then made longer, what was there is gone
 ok 0 '3145728000\n' sh -c 'dd if=/dev/null of=ds bs=1048576 seek=3000 2>/dev/null; wc -c <ds | tr -d " "'
-# a browser's files have no holes
-if [ ! -d /etc/waxos ] || [ -f /waxhost ]; then ok 0 '1\n' sh -c 'echo $(($(du -k ds | cut -f1) < 100)); rm ds'; fi
+rm -f ds
 ok 0 'ab\0\0\0\0x' sh -c 'printf abcdef >ds; printf x | dd of=ds bs=2 seek=1 2>/dev/null; dd if=/dev/null of=ds bs=1 seek=2 2>/dev/null; printf x | dd of=ds bs=1 seek=6 conv=notrunc 2>/dev/null; cat ds'
-# only waxos's /tmp is small enough to fill
-if [ -f /waxhost ]; then
-	ok 0 '1\n0\n' sh -c 'a=$(df -k / | awk "NR == 2 { print \$4 }"); dd if=/dev/zero of=ds bs=1048576 2>/dev/null; echo $?; rm ds; b=$(df -k / | awk "NR == 2 { print \$4 }"); echo $(((a - b) / 65536))'
-fi

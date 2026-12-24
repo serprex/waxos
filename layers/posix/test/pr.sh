@@ -11,7 +11,7 @@ printf 'a\nb\nc\n' | ok 0 'c\n' pr -t -l 2 +2
 printf 'x\ny\n' >f; printf '1\n' >g; ok 0 'x    1\ny\n' pr -t -m -w 10 f g
 unset DATE_NOW
 # the header's date is the file's, & now for stdin & -m
-x touch -t 200102030405 f
+touch -t 200102030405 f
 filt='sed -n 3p'
 ok 0 'Feb  3 04:05 2001  f  Page 1\n' pr f
 ok 0 'Feb  3 04:05 2001  T  Page 1\n' pr -h T f

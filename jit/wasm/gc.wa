@@ -1,0 +1,487 @@
+# What gc.wa needs, for wasm. An object is found from the heap's start each time, as it can move whenever the runtime runs
+global gc:i32 fixed = (EXN GC |) end
+
+const X_AGAIN 136	# X_A2: where to go on when it's done. The place is where to do it again
+const HELP 8	# a reason to leave, after cpu.wa's
+
+func m_help k:i32 a:i32 x:i32 y:i32
+	local from:i32 to:i32
+	here =from
+	getl CTX
+	k i64.extend_i32_u a i64.extend_i32_u i64.const 32 i64.shl i64.or cl
+	0x37 X_A0 mem
+	getl CTX
+	x i64.extend_i32_u y i64.extend_i32_u i64.const 32 i64.shl i64.or cl
+	0x37 X_A1 mem
+	getl CTX
+	0x42 db
+	skip5 =to
+	0x37 X_AGAIN mem
+	from HELP leave
+	to here at5
+end
+
+# Calls. m_pick.. puts a func's number in Core in LU
+
+func m_pick i:i32
+	i getfunc
+	setl LU
+end
+func m_pickind e:i32 k:i32 n:i32
+	e k n pickind
+end
+func m_pickref e:i32
+	e nonnull
+	e I32 value 1 ci wop 0x6b
+	setl LU
+end
+func m_callpicked a:i32
+	a callf
+end
+# calls it when it's the host's, with a jump in list for when it isn't
+func m_tailhost a:i32 list:i32
+	getl LU 12 ci wop 0x6c getl CTX ld32 X_FUNCS wop 0x6a
+	teel LT
+	ld32 4 -1 ci wop 0x47
+	0x0d db
+	list 0 site
+	getl CTX getl LT 0x35 8 mem 0x37 X_A0 mem
+	getl CTX
+	a callee getl CTX ld32 X_STACK wop 0x6b 3 ci wop 0x76 wop 0xad
+	0x37 X_A1 mem
+	HOST away
+end
+# puts n slots from a on where our own args were
+func down a:i32 n:i32
+	local i:i32
+	a ! if return end
+	while i n <u do
+		o 64 + needs
+		getl FP_
+		getl FP_ 0x29 a i + 3 << mem
+		0x37 i 3 << mem
+		i 1 + =i
+	end
+end
+func m_tail a:i32 n:i32
+	a n down
+	getl CTX getl FP_ getl LU 0 ci getl DEEP
+	F_GO 0x12 fcode
+end
+func m_tailown a:i32 n:i32 list:i32 p:i32
+	a n down
+	getl CTX getl FP_ getl INS 0 ci getl DEEP
+	list ownfunc 0x12 fcode
+end
+
+# Refs
+
+# jumps to list, from in nest blocks, or is a failed cast when it's 0, if what's on wasm's stack isn't 0
+func miss list:i32 nest:i32
+	list ! if T_CAST trapif return end
+	0x0d db
+	list nest site
+end
+# leaves the innermost block when it isn't 0
+macro matched { 0x0d db 0 db }
+macro block_ { 0x02 db 0x40 db }
+
+# traps when e is null, if it can be
+func notnull e:i32 k:i32
+	e i32.load16_u NONNULL & if return end
+	e I32 value wop 0x45
+	k trapif
+end
+func nonnull e:i32
+	e T_NULL notnull
+end
+func m_nonnull e:i32
+	e nonnull
+end
+# jumps when e isn't null or, with not, when it is
+func m_ifnull list:i32 e:i32 not:i32
+	e I32 value
+	not if wop 0x45 end
+	0x0d db
+	list 0 site
+end
+# puts the number in Core of the module's type i on wasm's stack
+func typeno i:i32
+	getl INS ld32 I_TYPES
+	0x28 i 2 << mem
+end
+# LT is a type in Core. Jumps when it's no subtype of the module's type i, or traps for reason why when list is 0
+func subtype i:i32 list:i32 nest:i32 why:i32
+	local n:i32
+	i type i32.load offset=(T_FINAL)
+	if
+		getl LT i typeno wop 0x47
+		list if list nest miss else why trapif end
+		return
+	end
+	i depth =n
+	block_
+	getl LT i typeno wop 0x46
+	matched
+	getl LT 4 ci wop 0x74 getl CTX ld32 X_TYPES wop 0x6a
+	teel LT
+	ld32 Y_COUNT n ci wop 0x49
+	list if list nest 1 + miss else why trapif end
+	getl LT ld32 0
+	0x28 n 1 - 2 << mem
+	i typeno wop 0x47
+	list if list nest 1 + miss else why trapif end
+	end__
+end
+# jumps to list, or traps when it's 0, if e isn't a t. have is what's known of its type
+func m_isa have:i32 e:i32 t:i32 list:i32
+	local h:i32 was:i32
+	have t isa if return end
+	block_
+	e I32 value
+	setl LU
+	have NONNULL & !
+	if
+		getl LU wop 0x45
+		t NONNULL & if list 1 miss else matched end
+	end
+	block $done
+	t heapof =h
+	have heapof =was
+	was h isheap if br $done end
+	oneof h { H_NONE H_NOFUNC H_NOEXTERN H_NOEXN }
+	if
+		1 ci
+		list 1 miss
+		br $done
+	end
+	h topof H_FUNC ==
+	if
+		getl LU 1 ci wop 0x6b 12 ci wop 0x6c getl CTX ld32 X_FUNCS wop 0x6a
+		ld32 0
+		setl LT
+		h list 1 T_CAST subtype
+		br $done
+	end
+	# is it an i31, when it can be?
+	h H_I31 ==
+	if
+		getl LU 1 ci wop 0x71 wop 0x45
+		list 1 miss
+		br $done
+	end
+	was H_ANY == was H_EQ == | was H_I31 == | was ABS == |
+	if
+		getl LU 1 ci wop 0x71
+		h H_EQ == if matched else list 1 miss end
+	end
+	getl CTX ld32 X_HEAP getl LU 2 ci wop 0x74 wop 0x6a
+	ld32 0
+	setl LT
+	h ABS <u
+	if
+		h list 1 T_CAST subtype
+		br $done
+	end
+	h H_EQ ==
+	if getl LT HOSTS ci wop 0x46
+	else
+		getl LT 4 ci wop 0x74 getl CTX ld32 X_TYPES wop 0x6a
+		ld32 Y_KIND
+		h H_STRUCT == if:i32 STRUCT else ARRAY end ci
+		wop 0x47
+	end
+	list 1 miss
+	end
+	end__
+end
+func m_num32 r:i32 v:i32
+	v i64.extend_i32_u cl
+	setl r
+end
+func m_i31 r:i32 e:i32
+	e I32 value 1 ci wop 0x74 1 ci wop 0x72
+	r I32 result
+end
+func m_fromi31 r:i32 e:i32 signed:i32
+	e T_NULLI31 notnull
+	e I32 value 1 ci
+	signed if:i32 0x75 else 0x76 end db
+	r I32 result
+end
+
+# Structs & arrays
+
+# puts the address of the object with ref e on wasm's stack. e was checked
+func object e:i32
+	e nonnull
+	getl CTX ld32 X_HEAP
+	e I32 value 2 ci wop 0x74 wop 0x6a
+end
+func scaled log:i32
+	log if log ci wop 0x74 end
+end
+# where item i of array e is, less 8. It was checked
+func element e:i32 i:i32 log:i32
+	e object
+	setl LT
+	i I32 value
+	getl LT ld32 4
+	wop 0x4f
+	T_ARRAY trapif
+	getl LT
+	i I32 value
+	log scaled
+	wop 0x6a
+end
+# r = the t at the address on wasm's stack + d. A small one is loaded as an i64 at once
+func getat r:i32 t:i32 signed:i32 d:i32
+	local log:i32
+	t sizelog =log
+	log 3 == if 0x29 =log
+	else log 2 == then 0x35 =log
+	else log 1 << 0x30 + signed ! + =log end
+	log d mem
+	setl r
+end
+data stores_ 0x3c 0x3d 0x3e 0x37	# by the size's log
+# makes that v. A v128 is in its own slot
+func putat v:i32 t:i32 d:i32
+	t V128 ==
+	if
+		setl LT
+		getl LT
+		getl FP_ 0x29 v slot 3 << mem
+		0x37 d mem
+		getl LT
+		getl FP_ 0x29 v slot 3 << 8 + mem
+		0x37 d 8 + mem
+		return
+	end
+	v I64 value
+	stores_ t sizelog + i32.load8_u d mem
+end
+func getwide s:i32 d:i32
+	setl LT
+	getl FP_
+	getl LT 0x29 d mem
+	0x37 s 3 << mem
+	getl FP_
+	getl LT 0x29 d 8 + mem
+	0x37 s 3 << 8 + mem
+end
+func wideready v:i32 t:i32
+	t V128 == if v v slot put end
+end
+func m_getfield r:i32 e:i32 t:i32 signed:i32 d:i32
+	e object
+	r t signed d getat
+end
+func m_getwide e:i32 s:i32 d:i32
+	e object
+	s d getwide
+end
+func m_setfield e:i32 v:i32 t:i32 d:i32
+	v t wideready
+	e object
+	v t d putat
+end
+func m_getitem r:i32 e:i32 i:i32 t:i32 signed:i32
+	e i t sizelog element
+	r t signed 8 getat
+end
+func m_getitemwide e:i32 i:i32 s:i32
+	e i 4 element
+	s 8 getwide
+end
+func m_setitem e:i32 i:i32 v:i32 t:i32
+	v t wideready
+	e i t sizelog element
+	v t 8 putat
+end
+func m_len r:i32 e:i32
+	e object
+	0x35 4 mem
+	setl r
+end
+
+# Making a struct
+
+# saves the registers with values that aren't args, or gets them back. Args are from entry `end_` on
+func others end_:i32 back_:i32
+	local k:i32 e:i32 r:i32
+	used =k
+	while k do
+		k i32.ctz =r
+		k k 1 - & =k
+		r 2 << OWN + i32.load =e
+		o 64 + needs
+		e end_ <u
+		if
+			back_
+			if
+				getl FP_
+				e i32.load16_u V128 == if 0 e slot 3 << vmem else 0x29 e slot 3 << mem end
+				setl r
+			else e e slot put end
+		end
+	end
+end
+# r = a new struct of the module's type i, with the top n values or all 0. They stay
+func m_new r:i32 i:i32 t:i32 zero:i32 n:i32
+	local a:i32 e:i32 f:i32 words:i32 c:i32 done:i32 s:i32
+	o n 128 * + 2048 + needs
+	sp n 4 << - =a
+	a slotat =s
+	t i32.load offset=(T_NR) 7 + 3 >>u =words
+	words zero if:i32 16 else MOSTWORDS end <=u
+	if
+		words cellof 2 << =c
+		a =e
+		while e sp <u do
+			e e i32.load16_u wideready
+			e 16 + =e
+		end
+		skips2 0 i32.store
+		getl CTX ld32 X_FREE
+		0x28 c mem
+		teel LU
+		wop 0x45
+		0x0d db
+		skips2 0 site
+		# the first free cell has the next one's ref where an array has its length
+		getl CTX ld32 X_HEAP getl LU 2 ci wop 0x74 wop 0x6a
+		setl LT
+		getl CTX ld32 X_FREE
+		getl LT ld32 4
+		0x36 c mem
+		getl LT
+		i typeno wop 0xad
+		0x37 0 mem
+		zero
+		if
+			1 =e
+			while e words <u do
+				getl LT i64.const 0 cl
+				0x37 e 3 << mem
+				e 1 + =e
+			end
+		else
+			a =e
+			t i32.load offset=(T_RP) =f
+			while e sp <u do
+				getl LT
+				e f i32.load16_u f i32.load offset=(F_AT) putat
+				f 8 + =f
+				e 16 + =e
+			end
+		end
+		getl LU wop 0xad
+		setl r
+		skips2 4 + =done
+		done 0 i32.store
+		done 0 m_go
+		skips2 i32.load o m_patch
+	end
+	a 0 others
+	a =e
+	while e sp <u do
+		e e slot put
+		e 16 + =e
+	end
+	memok =e
+	NEWSTRUCT zero 16 << | s i 0 m_help
+	getl FP_ 0x29 s 3 << mem
+	setl r
+	a 1 others
+	# its registers are as they were
+	e if 0 =memok needmem end
+	done if done i32.load o m_patch end
+	e =memok
+end
+
+# Small arrays. Their args are in slots from s on & no value is in a register. What isn't done here jumps by skips
+
+func slowif
+	0x0d db
+	skips 0 site
+end
+const QUICKBYTES 120	# with its head that's 16 words
+# an array of the module's type i, all 0. It goes in slot s, where its length is
+func m_newzero s:i32 i:i32 log:i32
+	s slot32
+	teel LT
+	QUICKBYTES log >>u ci wop 0x4b
+	slowif
+	getl LT log scaled 15 ci wop 0x6a 3 ci wop 0x76
+	setl LU
+	# its cells: up to 8 words there's one for each size, then for each 2nd
+	getl CTX ld32 X_FREE
+	getl LU 1 ci wop 0x6b
+	getl LU 7 ci wop 0x6a 1 ci wop 0x76
+	getl LU 8 ci wop 0x4d
+	wop 0x1b
+	2 ci wop 0x74 wop 0x6a
+	teel LV
+	ld32 0
+	teel LX
+	wop 0x45
+	slowif
+	getl CTX ld32 X_HEAP getl LX 2 ci wop 0x74 wop 0x6a
+	setl LT
+	getl LV
+	getl LT ld32 4
+	0x36 0 mem
+	getl LT i typeno 0x36 0 mem
+	getl LT s slot32 0x36 4 mem
+	0x03 db 0x40 db
+	getl LU 1 ci wop 0x6b
+	teel LU
+	if_
+	getl LT getl LU 3 ci wop 0x74 wop 0x6a i64.const 0 cl 0x37 0 mem
+	0x0c db 1 db
+	end__
+	end__
+	getl FP_ getl LX wop 0xad 0x37 s 3 << mem
+end
+# puts where the item is that slot s + 1 has the number of, in the array in slot s, in local l. There have to be as many from there on as slot n says
+func span s:i32 n:i32 log:i32 l:i32
+	s slot32
+	teel LT
+	wop 0x45
+	slowif
+	getl CTX ld32 X_HEAP getl LT 2 ci wop 0x74 wop 0x6a
+	setl LT
+	getl FP_ 0x35 s 1 + 3 << mem
+	getl FP_ 0x35 n 3 << mem
+	wop 0x7c
+	getl LT 0x35 4 mem
+	wop 0x56
+	slowif
+	getl LT s 1 + slot32 log scaled wop 0x6a 8 ci wop 0x6a
+	setl l
+end
+# array.copy. Only what's a trap is left to the runtime
+func m_copyitems s:i32 log:i32
+	s s 4 + log LV span
+	s 2 + s 4 + log LX span
+	getl LV getl LX
+	s 4 + slot32 log scaled
+	0xfc db 10 db 0 db 0 db
+end
+
+# Exceptions
+
+global lists:i32	# where the next list of catches goes: see m_start
+
+func m_catches:i32 n:i32
+	local a:i32
+	lists =a
+	a 4 + n 4 << + =lists
+	lists listsend >u if e_room fail end
+	a n i32.store
+	a
+end
+func m_catch:i32
+	here
+end

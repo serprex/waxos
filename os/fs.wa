@@ -1,0 +1,638 @@
+# Files, all in memory: inodes, dirs & paths. Filled from a ustar archive
+# Those that can fail give 0 & set os_err, or give the errno
+
+
+
+
+
+
+
+const NAMEMAX 255
+const PATHMAX 8192
+
+global os_err:i32
+func fs_fail:i32 e:i32
+	e =os_err
+	0
+end
+
+reserve fs_root 4
+reserve fs_ino 4	# the last number given
+reserve fs_count 4
+reserve fs_used 8	# bytes in files
+
+# the time, the same all through a call
+global os_time:i64
+global os_timed:i32
+func os_now:i64
+	os_timed ! if now =os_time 1 =os_timed end
+	os_time
+end
+
+# -1, 0 or 1 as text a is before, the same as or after b
+func fs_order:i32 a:i32 an:i32 b:i32 bn:i32
+	local i:i32 n:i32 x:i32 y:i32
+	an bn an bn <u select =n
+	while i n <u do
+		a i + i32.load8_u =x
+		b i + i32.load8_u =y
+		x y != if -1 1 x y <u select return end
+		i 1 + =i
+	end
+	an bn >u an bn <u -
+end
+
+# how much files leave free, so that programs, as rm, still run when files have all the rest. 0 if the host sets none
+global fs_spare:i32
+# n bytes for a file or its name
+func fs_new:i32 n:i32
+	while fs_spare if:i32 heap_left n fs_spare + <u else 0 end do n heap_more ! if 0 return end end
+	n heap_new
+end
+func in_new:i32 kind:i32 mode:i32
+	local i:i32
+	IN_SZ fs_new =i
+	i ! if ENOSPC fs_fail return end
+	fs_ino fs_ino i32.load 1 + i32.store
+	fs_count fs_count i32.load 1 + i32.store
+	i fs_ino i32.load st IN_INO
+	i kind st IN_KIND
+	i mode 0xfff & st IN_MODE
+	i 1 st IN_NLINK
+	i os_now st8 IN_ATIME
+	i os_now st8 IN_MTIME
+	i os_now st8 IN_CTIME
+	i
+end
+# frees it when nothing has it
+func in_free i:i32
+	local up:i32
+	i ld IN_H if i ld IN_OPENS ! if real_loose 1 i32.store end return end
+	loop $up
+		i ld IN_NLINK i ld IN_OPENS | if return end
+		i in_changed
+		i ld IN_KIND S_REG ==
+		if fs_used fs_used i64.load i i64.load32_u offset=(IN_HAVE) i64.sub i64.store end
+		i ld IN_KIND S_FIFO == if i ld IN_BUF ld PI_BUF heap_drop end
+		i ld IN_CAP if i ld IN_BUF heap_drop end
+		fs_count fs_count i32.load 1 - i32.store
+		i ld IN_KIND S_DIR == if:i32 i ld IN_PARENT else 0 end =up
+		i heap_drop
+		# a removed dir had its parent, for ".."
+		up ! if return end
+		up up ld IN_OPENS 1 - st IN_OPENS
+		up =i
+		br $up
+	end
+end
+func in_hold i:i32
+	i i ld IN_OPENS 1 + st IN_OPENS
+end
+func in_drop i:i32
+	i ! if return end
+	i i ld IN_OPENS 1 - st IN_OPENS
+	i in_free
+end
+# one name less
+func in_unlink i:i32
+	i ld IN_KIND S_DIR == if i ld IN_PARENT in_hold end
+	i i ld IN_NLINK 1 - st IN_NLINK
+	i os_now st8 IN_CTIME
+	i in_free
+end
+# Whatever changes a file's data calls this, so that what's compiled of it isn't used again
+func in_changed i:i32
+	i ld IN_SLOT if i IN_SLOT + file_changed end
+end
+func in_touch i:i32
+	i os_now st8 IN_MTIME
+	i os_now st8 IN_CTIME
+end
+
+# ---- dirs
+
+global de_at:i32	# where dir_find's name is or would go
+func dir_find:i32 d:i32 name:i32 n:i32
+	local lo:i32 hi:i32 mid:i32 e:i32 c:i32
+	d ld IN_SIZE =hi
+	while lo hi <u do
+		lo hi + 1 >>u =mid
+		d ld IN_BUF mid 3 << + =e
+		name n e ld DE_NAME 4 + e ld DE_NAME i32.load fs_order =c
+		c ! if mid =de_at e return end
+		c 0 <s if mid =hi else mid 1 + =lo end
+	end
+	lo =de_at
+	0
+end
+# gives 0 when there's no room
+func dir_add:i32 d:i32 name:i32 n:i32 i:i32
+	local p:i32 b:i32 cap:i32 e:i32
+	n 4 + fs_new =p
+	p ! if ENOSPC fs_fail return end
+	p n i32.store
+	p 4 + name n memory.copy
+	d ld IN_SIZE d ld IN_CAP ==
+	if
+		d ld IN_CAP 2 * 4 + =cap
+		cap DE_SZ * fs_new =b
+		b ! if p heap_drop ENOSPC fs_fail return end
+		b d ld IN_BUF d ld IN_SIZE DE_SZ * memory.copy
+		d ld IN_BUF heap_drop
+		d b st IN_BUF
+		d cap st IN_CAP
+	end
+	d name n dir_find drop
+	d ld IN_BUF de_at DE_SZ * + =e
+	e DE_SZ + e d ld IN_SIZE de_at - DE_SZ * memory.copy
+	e p st DE_NAME
+	e i st DE_IN
+	d d ld IN_SIZE 1 + st IN_SIZE
+	i ld IN_KIND S_DIR == if i d st IN_PARENT end
+	d in_touch
+	1
+end
+func dir_del d:i32 name:i32 n:i32
+	local e:i32
+	d name n dir_find =e
+	e ! if return end
+	e ld DE_NAME heap_drop
+	d d ld IN_SIZE 1 - st IN_SIZE
+	e e DE_SZ + d ld IN_SIZE de_at - DE_SZ * memory.copy
+	d in_touch
+end
+
+# ---- paths
+
+# Follows a path from dir i. Symlinks on the way are followed, & the last one too with follow or a / after it
+func fs_walk:i32 i:i32 p:i32 n:i32 follow:i32 depth:i32
+	local end_:i32 s:i32 len:i32 e:i32 next:i32
+	n ! if ENOENT fs_fail return end
+	p n + =end_
+	p i32.load8_u '/' == if fs_root i32.load =i end
+	i in_load
+	i ld IN_NLINK ! if ENOENT fs_fail return end
+	loop $part
+		while p end_ <u if:i32 p i32.load8_u '/' == else 0 end do p 1 + =p end
+		p end_ == if
+			end_ 1 - i32.load8_u '/' == i ld IN_KIND S_DIR != & if ENOTDIR fs_fail return end
+			i return
+		end
+		i ld IN_KIND S_DIR != if ENOTDIR fs_fail return end
+		p =s
+		while p end_ <u if:i32 p i32.load8_u '/' != else 0 end do p 1 + =p end
+		p s - =len
+		s i32.load8_u '.' ==
+		if
+			len 1 == br_if $part
+			len 2 == if:i32 s i32.load8_u offset=1 '.' == else 0 end
+			if
+				i in_up =i
+				i br_if $part
+				0 return
+			end
+		end
+		i ld IN_H
+		if
+			i s len real_find =next
+			next ! if 0 return end
+		else
+			i s len dir_find =e
+			e ! if ENOENT ENAMETOOLONG len NAMEMAX <=u select fs_fail return end
+			e ld DE_IN =next
+			next in_load
+		end
+		next ld IN_KIND S_LNK == follow p end_ != | &
+		if
+			depth 40 >=u if ELOOP fs_fail return end
+			i next ld IN_BUF next ld IN_SIZE 1 depth 1 + fs_walk =next
+			next ! if 0 return end
+		end
+		next =i
+		br $part
+	end
+	0
+end
+func fs_look:i32 dir:i32 p:i32 n:i32 follow:i32
+	dir ! if 0 return end
+	dir p n follow 0 fs_walk
+end
+
+# The dir a path's last name is in. The name is at last, & has last_n bytes, 0 for "/"
+global last:i32
+global last_n:i32
+func fs_parent:i32 dir:i32 p:i32 n:i32
+	local k:i32
+	dir ! if 0 return end
+	n ! if ENOENT fs_fail return end
+	while n if:i32 p n + 1 - i32.load8_u '/' == else 0 end do n 1 - =n end
+	n ! if p =last 0 =last_n fs_root i32.load return end
+	n =k
+	while k if:i32 p k + 1 - i32.load8_u '/' != else 0 end do k 1 - =k end
+	p k + =last
+	n k - =last_n
+	k if dir p k 1 0 fs_walk =dir dir ! if 0 return end end
+	# nothing can be made in a removed dir
+	dir ld IN_NLINK ! if ENOENT fs_fail return end
+	dir
+end
+# whether last is . or ..
+func last_dots:i32
+	last_n 1 == if last i32.load8_u '.' == return end
+	last_n 2 == if last i32.load16_u '..' == return end
+	0
+end
+# the dir where a new name goes. It must not be there, but for a real dir that's up to the host
+func fs_slot:i32 dir:i32 p:i32 n:i32
+	dir p n fs_parent =dir
+	dir ! if 0 return end
+	last_n ! last_dots | if EEXIST fs_fail return end
+	dir ld IN_H if dir return end
+	dir last last_n dir_find if EEXIST fs_fail return end
+	last_n NAMEMAX >u if ENAMETOOLONG fs_fail return end
+	dir
+end
+func fs_make:i32 dir:i32 p:i32 n:i32 kind:i32 mode:i32
+	local i:i32
+	dir p n fs_slot =dir
+	dir ! if 0 return end
+	dir ld IN_H
+	if
+		RL_MAKE dir real_h last last_n kind mode | 0 0 i64.const 0 host_real real_e =i
+		i if i fs_fail return end
+		dir last last_n real_find return
+	end
+	kind mode in_new =i
+	i ! if 0 return end
+	kind S_FIFO ==
+	if
+		i PI_SZ fs_new st IN_BUF
+		i ld IN_BUF ! if i 0 st IN_NLINK i heap_drop ENOSPC fs_fail return end
+		i 1 st IN_CAP
+	end
+	dir last last_n i dir_add ! if i 0 st IN_NLINK i 0 st IN_PARENT i in_free 0 return end
+	i
+end
+# the rest give an errno
+func fs_remove:i32 dir:i32 p:i32 n:i32 isdir:i32
+	local i:i32 e:i32
+	dir p n fs_parent =dir
+	dir ! if os_err return end
+	last_n ! if EBUSY return end
+	last_dots if EINVAL return end
+	dir ld IN_H if RL_REMOVE dir real_h last last_n isdir 0 0 i64.const 0 host_real real_e return end
+	dir last last_n dir_find =e
+	e ! if ENOENT return end
+	e ld DE_IN =i
+	i ld IN_H if EBUSY return end
+	i ld IN_KIND S_DIR ==
+	if
+		isdir ! if EISDIR return end
+		i ld IN_SIZE if ENOTEMPTY return end
+	else isdir if ENOTDIR return end end
+	dir last last_n dir_del
+	i in_unlink
+	0
+end
+# a new name for i
+func fs_link:i32 i:i32 dir:i32 p:i32 n:i32
+	i ! if os_err return end
+	i ld IN_KIND S_DIR == if EPERM return end
+	dir p n fs_slot =dir
+	dir ! if os_err return end
+	dir ld IN_H 0 != i ld IN_H 0 != != if EXDEV return end
+	dir ld IN_H if RL_LINK dir real_h last last_n i real_h 0 0 i64.const 0 host_real real_e return end
+	dir last last_n i dir_add ! if os_err return end
+	i i ld IN_NLINK 1 + st IN_NLINK
+	i os_now st8 IN_CTIME
+	0
+end
+func fs_rename:i32 d1:i32 p1:i32 n1:i32 d2:i32 p2:i32 n2:i32
+	local i:i32 e:i32 old:i32 up:i32
+	d1 p1 n1 fs_parent =d1
+	d1 ! if os_err return end
+	last =p1
+	last_n =n1
+	n1 ! last_dots | if EINVAL return end
+	d1 ld IN_H !
+	if
+		d1 p1 n1 dir_find =e
+		e ! if ENOENT return end
+		e ld DE_IN =i
+	end
+	d2 p2 n2 fs_parent =d2
+	d2 ! if os_err return end
+	last_n ! last_dots | if EINVAL return end
+	last_n NAMEMAX >u if ENAMETOOLONG return end
+	d1 ld IN_H d2 ld IN_H |
+	if
+		d1 ld IN_H ! d2 ld IN_H ! | if EXDEV return end
+		RL_MOVE d1 real_h p1 n1 d2 real_h last last_n i64.const 0 host_real real_e return
+	end
+	i ld IN_H if EBUSY return end
+	i ld IN_KIND S_DIR ==
+	if
+		# a dir can't go inside itself
+		d2 =up
+		loop $up
+			up i == if EINVAL return end
+			up fs_root i32.load != if up ld IN_PARENT =up br $up end
+		end
+	end
+	d2 last last_n dir_find =e
+	e
+	if
+		e ld DE_IN =old
+		old i == if 0 return end
+		old ld IN_H if EBUSY return end
+		old ld IN_KIND S_DIR ==
+		if
+			i ld IN_KIND S_DIR != if EISDIR return end
+			old ld IN_SIZE if ENOTEMPTY return end
+		else i ld IN_KIND S_DIR == if ENOTDIR return end end
+		e i st DE_IN
+		d2 in_touch
+		old in_unlink
+		i ld IN_KIND S_DIR == if i d2 st IN_PARENT end
+	else d2 last last_n i dir_add ! if os_err return end end
+	d1 p1 n1 dir_del
+	i os_now st8 IN_CTIME
+	0
+end
+
+# Where dir i is now: at path_at, with path_n bytes
+reserve path_buf PATHMAX
+global path_at:i32
+global path_n:i32
+func path_push:i32 s:i32 n:i32
+	path_n n + PATHMAX 1 - >u if ERANGE fs_fail return end
+	path_at n - =path_at
+	path_n n + =path_n
+	path_at s n memory.copy
+	1
+end
+data t_slash "/"
+func fs_path:i32 i:i32
+	local e:i32 end_:i32
+	(path_buf PATHMAX +) =path_at
+	0 =path_n
+	i in_load
+	i ld IN_NLINK ! if ENOENT fs_fail return end
+	i ld IN_H if i real_path =i i ! if 0 return end end
+	while i fs_root i32.load != do
+		# one that was removed has no name
+		i ld IN_NLINK ! if ENOENT fs_fail return end
+		i ld IN_PARENT ld IN_BUF =e
+		while e ld DE_IN i != do e DE_SZ + =e end
+		e ld DE_NAME 4 + e ld DE_NAME i32.load path_push ! if 0 return end
+		t_slash 1 path_push ! if 0 return end
+		i ld IN_PARENT =i
+	end
+	path_n ! if t_slash 1 path_push return end
+	1
+end
+
+# ---- data
+
+# A program the host hasn't taken yet is to run as it was. So its STARTs get what's there now, & i a copy when it's next changed
+func in_part:i32 i:i32
+	local j:i32 p:i32
+	S_REG i ld IN_MODE in_new =j
+	j ! if 0 return end
+	j 0 st IN_NLINK
+	j i ld IN_BUF st IN_BUF
+	j i ld IN_SIZE st IN_SIZE
+	j i ld IN_HAVE st IN_HAVE
+	j i ld IN_CAP st IN_CAP
+	i 0 st IN_CAP
+	fs_used fs_used i64.load i i64.load32_u offset=(IN_HAVE) i64.add i64.store
+	pc_first i32.load =p
+	while p do
+		p ld PC_PROG i == p ld PC_STARTS 0 != &
+		if
+			p j st PC_PROG
+			i i ld IN_OPENS 1 - st IN_OPENS
+			i i ld IN_STARTS 1 - st IN_STARTS
+			j in_hold
+			j j ld IN_STARTS 1 + st IN_STARTS
+		end
+		p ld PC_NEXT =p
+	end
+	1
+end
+# i has n bytes in memory
+func in_have i:i32 n:i32
+	fs_used fs_used i64.load n i64.extend_i32_u i64.add i i64.load32_u offset=(IN_HAVE) i64.sub i64.store
+	i n st IN_HAVE
+end
+# has room for n bytes, in a buffer of its own
+func in_room:i32 i:i32 n:i32
+	local a:i32 cap:i32
+	i ld IN_STARTS if i in_part ! if 0 return end end
+	n i ld IN_CAP <=u i ld IN_CAP 0 != & if 1 return end
+	i ld IN_CAP 2 * =cap
+	cap n cap n >u select =cap
+	cap fs_new =a
+	a ! if n =cap cap fs_new =a end
+	a ! if ENOSPC fs_fail return end
+	a i ld IN_BUF i ld IN_HAVE n i ld IN_HAVE n <u select memory.copy
+	i ld IN_CAP if i ld IN_BUF heap_drop end
+	i a st IN_BUF
+	i cap st IN_CAP
+	1
+end
+func in_resize:i32 i:i32 to:i64
+	local n:i32
+	to i64.const 0xffffffff i64.gt_u if EFBIG return end
+	to i32.wrap_i64 =n
+	n i ld IN_HAVE <u
+	if
+		i ld IN_STARTS if i in_part ! if os_err return end end
+		n !
+		if
+			i ld IN_CAP if i ld IN_BUF heap_drop end
+			i 0 st IN_BUF
+			i 0 st IN_CAP
+		else i ld IN_CAP then i ld IN_BUF n + 0 i ld IN_HAVE n - memory.fill end
+		i n in_have
+	end
+	i n st IN_SIZE
+	i in_changed
+	i in_touch
+	0
+end
+func in_write:i32 i:i32 at_:i64 p:i32 n:i32
+	local end_:i64 e:i32
+	n ! if 0 return end
+	at_ n i64.extend_i32_u i64.add =end_
+	end_ i64.const 0xffffffff i64.gt_u if EFBIG return end
+	end_ i32.wrap_i64 =e
+	i e i ld IN_HAVE e i ld IN_HAVE >u select in_room ! if os_err return end
+	i ld IN_BUF at_ i32.wrap_i64 + p n memory.copy
+	e i ld IN_HAVE >u if i e in_have end
+	e i ld IN_SIZE >u if i e st IN_SIZE end
+	i in_changed
+	i in_touch
+	0
+end
+
+# ---- what stat gives
+
+# WASI's file type. It has none for a fifo
+func in_type:i32 i:i32
+	i ld IN_KIND =i
+	i S_REG == if 4 return end
+	i S_DIR == if 3 return end
+	i S_LNK == if 7 return end
+	i S_CHR == 2 *
+end
+func in_size:i64 i:i32
+	i ld IN_H if i i64.load offset=(IN_ST 32 +) return end
+	i i64.load32_u offset=(IN_SIZE)
+end
+func in_bytes:i32 i:i32
+	i ld IN_KIND S_DIR == if 4096 return end
+	i ld IN_KIND S_REG == i ld IN_KIND S_LNK == | if:i32 i ld IN_SIZE else 0 end
+end
+# a dir has a name in its parent, "." & each subdir's ".."
+func in_links:i32 i:i32
+	local e:i32 end_:i32 n:i32
+	i ld IN_NLINK =n
+	i ld IN_KIND S_DIR != n ! | if n return end
+	2 =n
+	i ld IN_BUF =e
+	e i ld IN_SIZE DE_SZ * + =end_
+	while e end_ != do
+		n e ld DE_IN ld IN_KIND S_DIR == + =n
+		e DE_SZ + =e
+	end
+	n
+end
+
+# ---- the tar
+
+# the number in octal at p
+func tar_oct:i32 p:i32 n:i32
+	local v:i32 c:i32
+	while n do
+		p i32.load8_u =c
+		c '0' - 8 <u if v 8 * c '0' - + =v else c ' ' != v 0 != | if v return end end
+		p 1 + =p
+		n 1 - =n
+	end
+	v
+end
+# how long the text at p is, at most n
+func tar_len:i32 p:i32 n:i32
+	local k:i32
+	while k n <u if:i32 p k + i32.load8_u else 0 end do k 1 + =k end
+	k
+end
+# Makes a path's dirs, & the node at its end if it isn't there
+func fs_put:i32 p:i32 n:i32 kind:i32 mode:i32 mtime:i64
+	local k:i32 s:i32 end_:i32 i:i32 d:i32 e:i32
+	p n + =end_
+	fs_root i32.load =d
+	loop $part
+		while p end_ <u if:i32 p i32.load8_u '/' == else 0 end do p 1 + =p end
+		p end_ <u
+		if
+			p =s
+			while p end_ <u if:i32 p i32.load8_u '/' != else 0 end do p 1 + =p end
+			p s - =k
+			k 1 == if:i32 s i32.load8_u '.' == else 0 end br_if $part
+			d s k dir_find =e
+			e if e ld DE_IN =i
+			else
+				# is there more?
+				p =e
+				while e end_ <u if:i32 e i32.load8_u '/' == else 0 end do e 1 + =e end
+				d s k kind S_DIR e end_ == select 0x1ed fs_make =i
+				i ! if 0 return end
+			end
+			i =d
+			d ld IN_KIND S_DIR == p end_ == | br_if $part
+			ENOTDIR fs_fail return
+		end
+	end
+	d mode 0xfff & st IN_MODE
+	d mtime st8 IN_ATIME
+	d mtime st8 IN_MTIME
+	d mtime st8 IN_CTIME
+	d
+end
+# Adds a ustar's files. Their data stays in it until they're changed
+func fs_tar:i32 p:i32 n:i32
+	local end_:i32 size:i32 mode:i32 mtime:i64 name:i32 len:i32 k:i32 i:i32 c:i32
+	p n + =end_
+	path_buf =name
+	while p 512 + end_ <=u if:i32 p i32.load8_u else 0 end do
+		p 124 + 12 tar_oct =size
+		p 100 + 8 tar_oct =mode
+		p 136 + 12 tar_oct i64.extend_i32_u i64.const 1000000000 i64.mul =mtime
+		0 =len
+		p i32.load offset=257 'usta' ==
+		if
+			p 345 + 155 tar_len =len
+			name p 345 + len memory.copy
+			len if name len + '/' i32.store8 len 1 + =len end
+		end
+		p 100 tar_len =k
+		name len + p k memory.copy
+		len k + =len
+		p i32.load8_u offset=156 =c
+		p 512 + =p
+		p size + end_ >u if EIO return end
+		c '0' == c ! |
+		if
+			name len S_REG mode mtime fs_put =i
+			i ! if os_err return end
+			i ld IN_KIND S_REG == i ld IN_CAP ! &
+			if
+				i size in_have
+				i p st IN_BUF
+				i size st IN_SIZE
+			end
+		end
+		c '5' == if name len S_DIR mode mtime fs_put drop end
+		c '6' == if name len S_FIFO mode mtime fs_put drop end
+		c '2' ==
+		if
+			name len S_LNK 0x1ff mtime fs_put =i
+			i ! if os_err return end
+			i p 355 - st IN_BUF
+			i i ld IN_BUF 100 tar_len st IN_SIZE
+		end
+		c '1' ==
+		if
+			fs_root i32.load p 355 - p 355 - 100 tar_len 0 fs_look fs_root i32.load name len fs_link drop
+		end
+		p size 511 + -512 & + =p
+	end
+	0
+end
+data d_devs "null\0zero\0full\0random\0urandom\0tty\0\0"
+data d_devnos 3 1 5 1 7 1 8 1 8 1 0 5
+data t_dev "/dev/"
+func fs_devs
+	local s:i32 k:i32 n:i32 i:i32
+	d_devs =s
+	path_buf t_dev 5 memory.copy
+	while s i32.load8_u do
+		s 16 tar_len =n
+		path_buf 5 + s n memory.copy
+		fs_root i32.load path_buf n 5 + 1 fs_look !
+		if
+			path_buf n 5 + S_CHR 0x1b6 os_now fs_put =i
+			i if i d_devnos k 2 * + i32.load16_u st IN_BUF end
+		end
+		k 1 + =k
+		s n + 1 + =s
+	end
+end
+func fs_init
+	local i:i32
+	S_DIR 0x1ed in_new =i
+	i i st IN_PARENT
+	fs_root i i32.store
+end

@@ -3,13 +3,13 @@ mkdir ls.d ls.d/c ls.s ls.t
 : >ls.d/a
 : >ls.d/.h
 ln -s a ls.d/l
-x chmod 644 ls.d/a ls.d/b
-x chmod 755 ls.d/c
+chmod 644 ls.d/a ls.d/b
+chmod 755 ls.d/c
 printf x >ls.s/x
 printf xyz >ls.s/y
 printf xy >ls.s/z
-x touch -t 200001010000 ls.t/o
-x touch -t 201001010000 ls.t/n
+touch -t 200001010000 ls.t/o
+touch -t 201001010000 ls.t/n
 ok 0 'a\nb\nc\nl\n' ls ls.d
 ok 0 '.\n..\n.h\na\nb\nc\nl\n' ls -a ls.d
 ok 0 '.h\na\nb\nc\nl\n' ls -A ls.d

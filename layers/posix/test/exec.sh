@@ -13,11 +13,11 @@ ok 0 'x\n' sh -c 'sh -c "exec sh -c \"exec >&-; sleep 0.1; echo x >&2\"" 2>&1 | 
 # scripts, & what can't be run
 ok 0 'hi a\n' sh -c 'printf "#!/bin/sh\necho hi \$1\n" >exs; chmod +x exs; exec ./exs a'
 bad 126 '' sh -c 'printf "#!/bin/nosuch\n" >exs; chmod +x exs; exec ./exs; echo no'
-# what waxhost says of them goes to the command's own stderr
+# what the kernel says of them goes to the command's own stderr
 ok 0 '1\n' sh -c 'echo junk >exj; chmod +x exj; ./exj 2>exe; [ -s exe ]; echo $((! $?))'
 bad 127 '' sh -c 'exec nosuchcmd; echo no'
 bad 127 '' env nosuchcmd
 # one that execs itself many times
 ok 0 'end\n' sh -c 'echo "[ \$1 = 0 ] && { echo end; exit; }; exec sh exn \$((\$1 - 1))" >exn; sh exn 100'
 # commands started before it can be waited for after
-ok 0 '' sh -c 'sh -c "exit 7" & exec "$0" kid' $root/test/wasitest
+ok 0 '' sh -c 'sh -c "exit 7" & exec "$0" kid' /test/wasitest

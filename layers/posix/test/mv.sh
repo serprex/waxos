@@ -20,8 +20,8 @@ bad 2 '' mv mv.d
 # between file systems: /dev/shm is another one on Linux. waxos has only one
 shm=/dev/shm/posixmv.$$
 if [ ! -d /etc/waxos ] && mkdir $shm 2>/dev/null; then
-	mkdir -p xd/s; printf deep >xd/s/f; x ln -s f xd/s/l; x mkfifo xd/p
-	x chmod 751 xd; x touch -t 200001020304 xd/s/f
+	mkdir -p xd/s; printf deep >xd/s/f; ln -s f xd/s/l; mkfifo xd/p
+	chmod 751 xd; touch -t 200001020304 xd/s/f
 	ok 0 '' mv xd $shm/xd
 	ok 1 '' test -e xd
 	ok 0 'deep' cat $shm/xd/s/f
@@ -38,7 +38,7 @@ if [ ! -d /etc/waxos ] && mkdir $shm 2>/dev/null; then
 	mkdir xe/s; printf 1 >xe/s/f
 	bad 1 '' mv $shm/xd/s xe
 	ok 0 'deep' cat $shm/xd/s/f
-	x rm xe/s/f
+	rm xe/s/f
 	ok 0 '' mv $shm/xd/s xe
 	ok 0 'deep' cat xe/s/f
 	ok 1 '' test -e $shm/xd/s

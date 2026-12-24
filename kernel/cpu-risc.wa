@@ -1,0 +1,117 @@
+# What ARM64 & RISC-V do the same way, on QEMU's virt machines. arm64/cpu.wa & riscv/cpu.wa include this
+include "math-risc.wa"
+# These are machine code, see ops/
+func f_add:i64 a:i64 b:i64
+	i64.const 0
+end
+func f_sub:i64 a:i64 b:i64
+	i64.const 0
+end
+func f_mul:i64 a:i64 b:i64
+	i64.const 0
+end
+func f_div:i64 a:i64 b:i64
+	i64.const 0
+end
+func f_sqrt:i64 a:i64
+	i64.const 0
+end
+func f_lt:i32 a:i64 b:i64
+	0
+end
+# from an i32, & back, without what's after the point
+func f_from:i64 n:i32
+	i64.const 0
+end
+func f_to:i32 a:i64
+	0
+end
+
+# What goes with the interrupt, see on_tick in ops/. How much the timer goes on by is right after ticked
+reserve ticked 32
+func clock_set
+	clock_wall =wall0
+	cpu_ticks =ticks0
+end
+func per_10ms:i64
+	cpu_hz i64.const 100 i64.div_u
+end
+func timer_on
+	per_10ms timer_set
+end
+# waits for ns, 10 ms at most, or less
+func idle ns:i64
+	ns i64.const 10000000 i64.gt_u if i64.const 10000000 =ns end
+	ns cpu_hz i64.mul i64.const 1000000000 i64.div_u i64.const 1 i64.add timer_set
+	halt
+	timer_on
+end
+# lets an interrupt come, once there's one
+func halt
+end
+func code_new
+end
+
+# What the firmware gave: the device tree
+
+import func k0_info:i32 "k0" "info"
+func be:i32 a:i32
+	a i32.load8_u 24 << a i32.load8_u offset=1 16 << | a i32.load8_u offset=2 8 << | a i32.load8_u offset=3 |
+end
+data dt_mem "memory"
+data dt_reg "reg\0"
+# goes through it for the node named memory@.., whose reg is where memory starts & how much there is, as 2 u64
+func ram_end:i32
+	local p:i32 names:i32 k:i32 n:i32 in:i32
+	k0_info =p
+	p be 0xd00dfeed != if 0 return end
+	p 12 + be p + =names
+	p 8 + be p + =p
+	loop $l
+		p be =k
+		p 4 + =p
+		k 1 ==
+		if
+			p dt_mem 6 cache_same =in
+			while p i32.load8_u do p 1 + =p end
+			p 4 + -4 & =p
+		end
+		k 3 ==
+		if
+			p be =n
+			in if:i32 p 4 + be names + dt_reg 4 cache_same else 0 end
+			if
+				p 20 + be =n
+				# all has to be in the first 4 GiB
+				p 16 + be n 0x40000000 >u | if 0x40000000 =n end
+				p 12 + be n + GUEST - return
+			end
+			p n 11 + -4 & + =p
+		end
+		k 9 != br_if $l
+	end
+	0
+end
+
+# see cpu.wa. What's put there is sent at once
+func serial_flush
+end
+func serial_start
+	1 =term_cr
+end
+func ram_init end_:i32
+end
+
+# there are no files but ours
+func host_real:i32 op:i32 h:i32 p:i32 n:i32 q:i32 r:i32 s:i32 at_:i64
+	-52
+end
+
+# see prof.wa
+func prof_line p:i32 n:i32
+	p n term_write
+end
+func prof_module m:i32
+end
+func prof_start
+end

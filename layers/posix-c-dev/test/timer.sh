@@ -9,6 +9,8 @@ cat >t.c <<'X'
 #include <unistd.h>
 static int bad;
 #define T(e) do if (!(e)) { printf("line %d: %s\n", __LINE__, #e); bad = 1; } while (0)
+// waits for signals until e. pause could miss one that comes just after e was looked at
+#define UNTIL(e) do { sigset_t all, was; sigfillset(&all); sigprocmask(SIG_BLOCK, &all, &was); while (!(e)) sigsuspend(&was); sigprocmask(SIG_SETMASK, &was, NULL); } while (0)
 static volatile int got, many;
 static siginfo_t last;
 static void handler(int s) { got = s; }
@@ -46,7 +48,7 @@ int main(int argc, char **argv) {
 	many = 0;
 	i.it_interval = (struct timespec)MS(20);
 	timer_settime(t, 0, &i, NULL);
-	while (many < 4) pause();
+	UNTIL(many >= 4);
 	T(ms() - t0 >= 160);
 	// one signal for those that went by while it was held
 	sigset_t set;
@@ -72,14 +74,14 @@ int main(int argc, char **argv) {
 	i = (struct itimerspec){ .it_value = { now.tv_sec - 5, 0 } };
 	got = 0;
 	T(!timer_settime(u, TIMER_ABSTIME, &i, NULL));
-	while (!got) pause();
+	UNTIL(got);
 	T(got == SIGALRM);
 	now.tv_nsec += 100000000;
 	if (now.tv_nsec > 999999999) { now.tv_nsec -= 1000000000; now.tv_sec++; }
 	i.it_value = now;
 	got = 0;
 	timer_settime(u, TIMER_ABSTIME, &i, NULL);
-	while (!got) pause();
+	UNTIL(got);
 	clock_gettime(CLOCK_REALTIME, &i.it_value);
 	T(i.it_value.tv_sec > now.tv_sec || (i.it_value.tv_sec == now.tv_sec && i.it_value.tv_nsec >= now.tv_nsec));
 	T(!timer_delete(t) && timer_delete(t) == -1 && errno == EINVAL && timer_gettime(t, &o) == -1 && errno == EINVAL && timer_settime(99, 0, &i, NULL) == -1 && errno == EINVAL);

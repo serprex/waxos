@@ -1,0 +1,280 @@
+# k1's machine code for any x86-64: x86.wa has the rest for a PC, & linux.wa for Linux. See ops.wa
+# Args are on the CPU's stack, the last one on top, 8 bytes each. These take them off & leave the result there.
+# rax, rcx, rdx, rsi, rdi & r8 to r11 are free. The top half of an i32 there can be anything, so `mov eax eax` clears it before it's used as an address
+include "../../boot/seed/x86/ins.wa"
+
+data arch "x86 \0"
+include "ops.wa"
+
+const GUEST 0x1000000	# what's added to an address of ours, as in x86/main.wa & linux/main.wa
+const STOPS 0x206100	# where stop goes: rsp, rbp & the place. Then the same for prog_stop
+
+func quad v:i64
+	v i32.wrap_i64 word
+	v i64.const 32 i64.shr_u i32.wrap_i64 word
+end
+macro movq d n { w 0xb8 @d | byte i64.const @n quad }
+macro leaq d l { w 0x8d byte @d 3 << 5 | byte @l place o 4 + - word }	# a label's address
+macro incm m { 0xff byte 0 @m rm }
+macro jmpm m { 0xff byte 4 @m rm }
+macro testah n { 0xf6 ah 0 rr @n byte }
+macro pushr r { 0x41 byte 0x50 @r | byte }	# r8 to r15
+macro rdtsc { 0x0f byte 0x31 byte }
+macro pause_ { 0xf3 byte 0x90 byte }
+macro lock_ { 0xf0 byte }
+macro cmpxchg m r { 0x0f byte 0xb1 byte @r @m rm }
+macro cpuid { 0x0f byte 0xa2 byte }
+
+# The x87. Its registers are a stack: 0 is the top, 1 is under it. m is an f64 in memory
+macro fld m { 0xdd byte 0 @m rm }
+macro fstp m { 0xdd byte 3 @m rm }	# stores & pops
+macro fistp m { 0xdf byte 7 @m rm }	# the same, as an i64
+macro fmulm m { 0xdc byte 1 @m rm }
+macro fldr i { 0xd9 @i 0 rr }	# pushes a copy of i
+macro fxch { 0xd9 1 1 rr }	# swaps 0 & 1
+macro fdrop i { 0xdd @i 3 rr }	# i = 0, then pops
+macro fmul i { 0xd8 @i 1 rr }	# 0 = 0 * i
+macro fadd i { 0xd8 @i 0 rr }
+macro fsub i { 0xd8 @i 4 rr }
+macro fsubto i { 0xdc @i 5 rr }	# i = i - 0
+macro fsubp i { 0xde @i 5 rr }	# the same, then pops
+macro fmulp { 0xde 1 1 rr }	# 1 = 1 * 0, then pops
+macro faddp { 0xde 1 0 rr }
+macro fdivrp { 0xde 1 6 rr }	# 1 = 0 / 1, then pops
+macro fchs { 0xd9 byte 0xe0 byte }
+macro fld1 { 0xd9 byte 0xe8 byte }
+macro fldl2e { 0xd9 byte 0xea byte }	# log2 e
+macro fldln2 { 0xd9 byte 0xed byte }	# ln 2
+macro f2xm1 { 0xd9 byte 0xf0 byte }	# 2^x - 1, for x from -1 to 1
+macro fyl2x { 0xd9 byte 0xf1 byte }	# 1 * log2 0, & pops
+macro fptan { 0xd9 byte 0xf2 byte }	# its tan, then pushes 1
+macro fpatan { 0xd9 byte 0xf3 byte }	# atan2 of 1 & 0, & pops
+macro fprem { 0xd9 byte 0xf8 byte }	# part of 0 % 1. Bit 2 of ah after fstsw is whether there's more to do
+macro fsqrt { 0xd9 byte 0xfa byte }
+macro frndint { 0xd9 byte 0xfc byte }
+macro fscale { 0xd9 byte 0xfd byte }	# 0 * 2^1, with 1 rounded to 0
+macro fsin { 0xd9 byte 0xfe byte }
+macro fcos { 0xd9 byte 0xff byte }
+macro fstsw { 0xdf byte 0xe0 byte }	# its flags to ax
+
+macro stops n {
+	w ld esp { AT (STOPS @n +) }
+	w ld ebp { AT (STOPS @n + 8 +) }
+	movi eax 1
+	jmpm { AT (STOPS @n + 16 +) }
+}
+macro marks n {
+	w st { AT (STOPS @n +) } esp
+	w st { AT (STOPS @n + 8 +) } ebp
+	leaq eax f1
+	w st { AT (STOPS @n + 16 +) } eax
+	xor eax eax
+	label 1
+	push eax
+}
+
+# With x & n on the x87's stack, n on top: x = x - n * [rsp]
+macro lessm {
+	fld { esp 0 }
+	fmul 1
+	fsubp 2
+}
+# x = x - n * part, where part is an f64's bits. It goes through [rsp]
+macro less part {
+	movq eax @part
+	w st { esp 0 } eax
+	lessm
+}
+# With x on top: ecx = how many times pi/2 is in x, & x is what's left. pi/2 is in 4 parts, as 1 f64 isn't exact enough.
+# Leaves [rsp] free, for the result
+macro reduce {
+	movq eax 0x3fe45f306dc9c883	# 2/pi
+	push eax
+	fldr 0
+	fmulm { esp 0 }
+	frndint
+	less 0x3ff921fb54400000
+	less 0x3dd0b4611a600000
+	less 0x3ba3198a2e000000
+	less 0x397b839a252049c1
+	fistp { esp 0 }
+	pop ecx
+}
+# with n under x: 2^x * 2^n, where x is from -1 to 1. n goes
+macro exp2 {
+	f2xm1
+	fld1
+	faddp
+	fscale
+	fdrop 1
+}
+
+name stop
+name mark
+name prog_stop
+name prog_mark
+name kstack_at
+name stack_go
+name stack_born
+name cpu_ticks
+name core_sync
+name cas
+name relax
+name f_sincos
+name f_tan
+name f_atan2
+name f_asin
+name f_acos
+name f_log
+name f_exp
+name f_pow
+name f_fmod
+
+# what `seed` in the others starts with
+func common
+	fn stop stops 0 endfn
+	fn mark marks 0 endfn
+	fn prog_stop stops 32 endfn
+	fn prog_mark marks 32 endfn
+	fn kstack_at mov eax esp push eax endfn
+
+	# leaves the place & rbp on this stack, & takes them off the other. eax isn't 0 then, for stack_born
+	fn stack_go
+	pop ecx pop eax
+	mov ecx ecx mov eax eax
+	leaq edx f1
+	push edx push ebp
+	st { eax GUEST } esp
+	mov esp ecx
+	pop ebp pop edx
+	jmpr edx
+	label 1
+	endfn
+	fn stack_born
+	pop eax mov eax eax
+	leaq edx f1
+	st { eax GUEST } edx
+	xor eax eax
+	label 1
+	push eax
+	endfn
+
+	fn cpu_ticks
+	rdtsc
+	w shl edx 32
+	w or eax edx
+	push eax
+	endfn
+	# cpuid serializes, & changes rbx
+	fn core_sync push ebx cpuid pop ebx endfn
+	fn cas
+	pop edx pop eax pop ecx mov ecx ecx
+	lock_ cmpxchg { ecx GUEST } edx
+	push eax
+	endfn
+	fn relax pause_ endfn
+
+	# with one = 1 it's cos, which is sin a quarter further
+	fn f_sincos
+	pop edx
+	fld { esp 0 }
+	reduce
+	add ecx edx
+	testb ecx 1
+	jne f1
+	fsin
+	jmp f2
+	label 1
+	fcos
+	label 2
+	testb ecx 2
+	je f3
+	fchs
+	label 3
+	fstp { esp 0 }
+	endfn
+	# tan, or -1 / tan in every other quarter
+	fn f_tan
+	fld { esp 0 }
+	reduce
+	fptan
+	testb ecx 1
+	je f1
+	fchs
+	fdivrp
+	jmp f2
+	label 1
+	fdrop 0
+	label 2
+	fstp { esp 0 }
+	endfn
+	fn f_atan2
+	fld { esp 8 }
+	fld { esp 0 }
+	fpatan
+	pop eax
+	fstp { esp 0 }
+	endfn
+	# atan2(x, sqrt((1 - x) * (1 + x))), & acos has those the other way round
+	fn f_asin
+	fld { esp 0 }
+	fld1 fsub 1
+	fld1 fadd 2
+	fmulp fsqrt
+	fpatan
+	fstp { esp 0 }
+	endfn
+	fn f_acos
+	fld { esp 0 }
+	fld1 fsub 1
+	fld1 fadd 2
+	fmulp fsqrt
+	fxch
+	fpatan
+	fstp { esp 0 }
+	endfn
+	fn f_log
+	fldln2
+	fld { esp 0 }
+	fyl2x
+	fstp { esp 0 }
+	endfn
+	# 2^n * e^(x - n ln 2), with ln 2 in 2 parts
+	fn f_exp
+	fld { esp 0 }
+	fldl2e fmul 1 frndint
+	movq eax 0x3fe62e42fee00000
+	push eax
+	lessm
+	less 0x3dea39ef35793c76
+	pop eax
+	fxch
+	fldl2e fmulp
+	exp2
+	fstp { esp 0 }
+	endfn
+	# 2^(y * log2 x)
+	fn f_pow
+	fld { esp 0 }
+	fld { esp 8 }
+	fyl2x
+	fldr 0 frndint
+	fsubto 1
+	fxch
+	exp2
+	pop eax
+	fstp { esp 0 }
+	endfn
+	fn f_fmod
+	fld { esp 0 }
+	fld { esp 8 }
+	label 1
+	fprem
+	fstsw
+	testah 4
+	jne b1
+	fdrop 1
+	pop eax
+	fstp { esp 0 }
+	endfn
+end

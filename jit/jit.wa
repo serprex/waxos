@@ -1,14 +1,12 @@
 # Compiles wasm to machine code. This part is the same for each kind of CPU. The funcs that start with m_ are what isn't:
-# those are in x86.wa, or in risc.wa with arm.wa or riscv.wa.
+# those are in x86/cpu.wa, or in risc.wa with arm64/cpu.wa or riscv/cpu.wa. main.wa next to those has all of one compiler.
 # `room n` gives where to put a module of n bytes, then `compile m n base` checks it & makes its code.
 # base is where in the code area the code will be. What it gives is the address of OUT, see there.
-# A bad module ends in `unreachable`, with bad = 1 & err the address of why. bad = 2 is for what isn't done yet:
-# threads, 64 bit addresses, more than one memory, & for ARM & RISC-V what's in nogc.wa.
+# A bad module ends in `stop`, with bad = 1 & err the address of why. bad = 2 is for what isn't done yet:
+# threads, 64 bit addresses, more than one memory.
 #
 # One pass: a func is checked & its code written as it's read. k0 has to be able to build this, so it has no GC types or floats.
 
-dataspan 0x1000 0x8000
-memory ram 64
 export ram "memory"
 export room
 export apart
@@ -20,9 +18,9 @@ export extra
 
 # Reasons to leave
 enum 1 { RETURN HOST TICK STACK MEMORY TRAP }
-# Traps, in the order of interp's
+# Traps
 enum { T_UNREACHABLE T_ZERO T_OVERFLOW T_CONVERT T_MEMORY T_TABLE T_ARRAY T_UNDEFINED T_UNINIT T_SIGNATURE T_NULL T_NULLI31 T_CAST NTRAPS }
-# What m_help asks the runtime to do. Those up to INITELEM are Misc's in interp
+# What m_help asks the runtime to do.
 enum { MEMINIT DATADROP MEMCOPY MEMFILL TABINIT ELEMDROP TABCOPY TABSIZE TABFILL ARRNEW ARRZERO ARRFIXED ARRDATA ARRELEM ARRFILL ARRCOPY INITDATA INITELEM
 	NEWSTRUCT THROW THROWREF TABGROW }
 
@@ -109,6 +107,7 @@ const O_SCOPES 80	# func, its frame's slots, the scope around it or -1, its catc
 const O_START 88	# whether there's one, & its func
 const O_NIMP 96	# how many of the funcs, tables, memories & globals are imported
 const O_TAGS 112	# type
+const O_TINITS 120	# tables with an init: which, & where that is
 
 global bad:i32
 global err:i32
@@ -132,7 +131,7 @@ global used:i32	# a bit for each register with a value
 global lazy:i32	# how many values are LOC
 global memok:i32	# whether memory's address & length are in their registers
 global me:i32	# which scope this is: a func, not counting imported ones, or a try
-global extra:i32	# whether it has what nogc.wa's CPUs don't do
+global extra:i32	# whether it has any of what gc.wa does
 global nset:i32	# how many are in SETS
 global nwant:i32	# & in WANTS
 global tmax:i32	# types that can be named: all, or in their section those up to the end of this group
@@ -194,13 +193,13 @@ func fail why:i32
 	1 =bad
 	why =err
 	pc =at
-	unreachable
+	stop
 end
 func todo
 	2 =bad
 	e_todo =err
 	pc =at
-	unreachable
+	stop
 end
 macro check why { if @why fail end }
 # What's not done for all CPUs. A CPU's gc says which of these it does
@@ -213,15 +212,6 @@ end
 
 # Memory
 
-func needs end_:i32
-	local n:i32
-	end_ memory.size 16 << - =n
-	n 0 >s
-	if
-		# more than asked, so it's not often
-		n 0x10ffff + 16 >>u memory.grow -1 == check e_room
-	end
-end
 # n bytes, all 0
 func take:i32 n:i32
 	local a:i32
@@ -1700,15 +1690,17 @@ func tabtype:i32
 	c
 end
 func table_
-	local t:i32
+	local t:i32 i:i32
 	peek 0x40 ==
 	if
 		GC gated
 		pc 1 + =pc
 		byte check e_malformed
 		tabtype =t
+		O_TINITS 8 add =i
+		i O_TABLES count 1 - i32.store
 		# it can't be named in its own init, but that has no ops for tables
-		t init drop
+		i t init i32.store offset=4
 	else tabtype defaults ! check e_type end
 end
 func tagtype
@@ -2111,6 +2103,7 @@ func section id:i32
 		br $s
 	case 4
 		O_TABLES n 16 more
+		O_TINITS n 8 more
 		while n do table_ n 1 - =n end
 		br $s
 	case 5

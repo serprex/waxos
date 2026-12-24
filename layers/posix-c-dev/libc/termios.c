@@ -8,7 +8,7 @@
 
 #define FD(h, fd) int h = __fd(fd); if (h < 0) { errno = EBADF; return -1; }
 
-// as ttyget in host/src/wasi.rs has it
+// what waxos.ttyget gives, see op_ttyget in os/os.wa
 typedef struct { int lines, echo, sigs, rows, cols, tostop; cc_t cc[NCCS + 1]; } Modes;
 
 int tcgetattr(int fd, struct termios *t) {

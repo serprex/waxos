@@ -1,0 +1,55 @@
+# What's RISC-V's & QEMU's virt machine's, with no firmware. See ../cpu.wa
+include "../cpu-risc.wa"
+
+const CLINT (0x02000000 GUEST -)
+func cpu_ticks:i64
+	CLINT i64.load offset=0xbff8
+end
+func clock_init
+	i64.const 10000000 =cpu_hz
+	clock_set
+end
+const UP4G 0x100000000	# so that what is far below our memory fits in an i32
+const RTC (0x101000 GUEST - UP4G +)
+# ns since 1970. Reading the low half keeps the high one
+func clock_wall:i64
+	RTC i64.load32_u RTC i64.load32_u offset=4 i64.const 32 i64.shl i64.or
+end
+
+# The timer
+
+func timer_set n:i64
+	CLINT cpu_ticks n i64.add i64.store offset=0x4000
+end
+reserve trap_code 256
+func vectors at_:i32 state_:i32
+end
+func timer_init
+	trap_code on_tick 256 memory.copy
+	code_new
+	ticked per_10ms i64.store offset=8
+	timer_on
+	trap_code ticked vectors
+end
+
+# with QEMU's test device
+func quit v:i32
+	(0x100000 GUEST - UP4G +) v if:i32 v 16 << 0x3333 | else 0x5555 end i32.store
+	loop $l br $l end
+end
+
+# The serial port, a 16550
+
+const UART (0x10000000 GUEST -)
+func serial_put c:i32
+	while UART i32.load8_u offset=5 0x20 & ! do end
+	UART c i32.store8
+end
+func serial_have:i32
+	UART i32.load8_u offset=5 1 &
+end
+func serial_get:i32
+	UART i32.load8_u
+end
+
+include "ops.wa"

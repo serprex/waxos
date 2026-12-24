@@ -1,0 +1,67 @@
+# k1's machine code for Linux on x86-64. See x86-64.wa for the rest
+include "x86-64.wa"
+
+data s_name "linux.wa\n\0"
+const SIGS 0x206200	# where a signal goes that ends k1: the stack, the place, & then what Linux gave: which it is & the registers
+macro syscall { 0x0f byte 0x05 byte }
+name enter
+name sys
+name sys8
+name on_count
+name on_sig
+name on_back
+
+func seed
+	1 =plain
+	s_head text_ s_name text_
+	common
+	# compiled code has its context in rdi, & rsp a multiple of 16
+	fn enter
+	pop edi pop eax
+	mov edi edi mov eax eax
+	push ebp
+	w mov ebp esp
+	w andi esp -16
+	callr eax
+	leave_
+	push eax
+	endfn
+	# its number is in rax, the args in rdi rsi rdx r10 r8 r9
+	fn sys
+	0x41 byte 0x59 byte 0x41 byte 0x58 byte 0x41 byte 0x5a byte	# pop r9, r8, r10
+	pop edx pop esi pop edi pop eax
+	0x45 byte 0x89 byte 0xc9 byte 0x45 byte 0x89 byte 0xc0 byte 0x45 byte 0x89 byte 0xd2 byte	# mov r9d r9d & so on
+	mov edx edx mov esi esi mov edi edi mov eax eax
+	syscall
+	push eax
+	endfn
+
+	# the same for up to 4 args, the 2nd & 4th with all their 64 bits
+	fn sys8
+	0x41 byte 0x5a byte	# pop r10
+	pop edx pop esi pop edi pop eax
+	mov edx edx mov edi edi mov eax eax
+	syscall
+	push eax
+	endfn
+
+	# What signals run. This adds 1 to a counter, whose address signal_counts puts in the inc, from byte 4 on
+	s_on_count dbegin
+	w incm { AT 0 }
+	ret
+	enddata
+	# goes to signalled with a stack of its own
+	s_on_sig dbegin
+	st { AT (SIGS 16 +) } edi
+	st { AT (SIGS 20 +) } edx
+	ld esp { AT (SIGS) }
+	mov ebp esp
+	movi eax 1
+	jmpm { AT (SIGS 8 +) }
+	enddata
+	# where they return to: rt_sigreturn
+	s_on_back dbegin
+	movi eax 15
+	syscall
+	enddata
+end

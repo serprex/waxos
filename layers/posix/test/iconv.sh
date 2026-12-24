@@ -15,9 +15,9 @@ bad 1 '' iconv -f nosuch u
 bad 2 '' iconv -x
 ok 0 'ASCII\nUTF-8\n' iconv -l
 # characters across the ends of reads, with ASCII that's long enough to be done 16 at a time
-x awk 'BEGIN { for (i = 0; i < 20000; i++) printf "%s", i % 100 ? "x\303\251\342\202\254\360\237\230\200" : "some plain text, which goes on\n" }' >long
-x iconv long >out1
+awk 'BEGIN { for (i = 0; i < 20000; i++) printf "%s", i % 100 ? "x\303\251\342\202\254\360\237\230\200" : "some plain text, which goes on\n" }' >long
+iconv long >out1
 ok 0 '' cmp long out1
-x iconv -t ASCII long >out1
-x awk 'BEGIN { for (i = 0; i < 20000; i++) printf "%s", i % 100 ? "x???" : "some plain text, which goes on\n" }' >long
+iconv -t ASCII long >out1
+awk 'BEGIN { for (i = 0; i < 20000; i++) printf "%s", i % 100 ? "x???" : "some plain text, which goes on\n" }' >long
 ok 0 '' cmp long out1

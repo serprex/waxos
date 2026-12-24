@@ -1,0 +1,177 @@
+# What a seed's source is assembled with: each CPU's ins.wa includes this, & has macros for its instructions.
+# Such a program reads hex.hex, to put hex.wasm in the seed, & writes the seed as hex.
+#
+# Its func `seed` writes the code, & runs until no label moves. A label is a number:
+#   enum 16 { here there }  names for them, up to 255
+#   label here              here is this place. label 1 to 9 can be used many times, & f1 is the next label 1, b1 the last one
+#   there at                its address, on the stack. `there place` is how far into the seed it is
+#   ADDRESS base            where the seed is loaded, first in `seed`
+# Or it can write k0's part for a CPU, see k0-text.wa
+# hex.sh puts `N line` before what's on line N, so that it can give the hex its comments
+
+import func fd_read:i32 "wasi_snapshot_preview1" "fd_read" fd:i32 iov:i32 n:i32 res:i32
+import func fd_write:i32 "wasi_snapshot_preview1" "fd_write" fd:i32 iov:i32 n:i32 res:i32
+import func args_sizes_get:i32 "wasi_snapshot_preview1" "args_sizes_get" n:i32 size:i32
+memory ram 4
+export ram "memory"
+export _start
+dataspan 0x400 0x10000
+const IMAGE 0x10000
+const TEXT 0x20000	# the hex
+const TEXTEND 0x40000
+
+reserve places 1024	# of labels with names
+reserve many 1024	# the places of each label 1 to 9, up to 256 of them
+reserve many2 9216
+reserve seen 40	# how many there have been of each
+reserve far 1024	# which jumps don't fit in a byte
+reserve modl 1024	# hex.wasm
+global modn:i32
+global o:i32	# the place in the seed
+global org:i32
+global jumps:i32	# how many so far
+global moved:i32	# whether a label has
+global known:i32	# whether labels have places yet, from the pass before
+global out:i32	# where the text goes on
+global show:i32	# whether to write text
+global lined:i32	# whether there are lines
+global plain:i32	# whether hex is to be as others write it, with no blanks, for k0
+
+enum 1001 { f1 f2 f3 f4 f5 f6 f7 f8 f9 }
+enum 2001 { b1 b2 b3 b4 b5 b6 b7 b8 b9 }
+
+func put c:i32
+	out TEXTEND >=u if unreachable end
+	out c i32.store8
+	out 1 + =out
+end
+func digit n:i32
+	# hex.hex has its own digits
+	n n 9 >u plain & if:i32 87 else '0' end + put
+end
+func byte v:i32
+	o 0x10000 >=u if unreachable end
+	o v i32.store8 offset=(IMAGE)
+	o 1 + =o
+	show if
+		lined plain | ! o 15 & 1 == & if '\n' put end
+		v 4 >>u 15 & digit v 15 & digit
+		plain ! if ' ' put end
+	end
+end
+func half v:i32
+	v byte v 8 >>u byte
+end
+func word v:i32
+	v half v 16 >>u half
+end
+func line n:i32
+	local d:i32
+	show ! if return end
+	1 =lined
+	'\n' put '@' put
+	10000 =d
+	while d do
+		n d /u 10 %u '0' + put
+		d 10 /u =d
+	end
+	' ' put
+end
+
+func numbered:i32 n:i32 i:i32
+	i 256 >=u if unreachable end
+	n 10 << i 2 << + (many 1024 -) +
+end
+func place:i32 l:i32
+	l 2000 >u if
+		l 2000 - =l
+		l l 2 << i32.load offset=(seen) 1 - numbered i32.load return
+	end
+	l 1000 >u if
+		l 1000 - =l
+		l l 2 << i32.load offset=(seen) numbered i32.load return
+	end
+	l 2 << i32.load offset=(places)
+end
+func at:i32 l:i32
+	l place org +
+end
+func setlabel l:i32
+	local k:i32
+	l 10 <u if
+		l 2 << seen + =k
+		l k i32.load numbered =l
+		k k i32.load 1 + i32.store
+	else
+		l 256 >=u if unreachable end
+		l 2 << places + =l
+	end
+	l i32.load o != if l o i32.store 1 =moved end
+end
+macro label l { @l setlabel }
+func base a:i32
+	a =org
+end
+func align n:i32
+	while o n %u do 0 byte end
+end
+# writes hex.wasm
+func module
+	local i:i32
+	for i modn do i i32.load8_u offset=(modl) byte end
+end
+
+# reads hex as hex does
+func readmod
+	local c:i32 v:i32 half_:i32
+	0 256 i32.store
+	4 1 i32.store
+	loop $l
+		0 0 1 8 fd_read drop
+		8 i32.load if
+			256 i32.load8_u '0' - =c
+			c 16 <u if
+				v 4 << c | =v
+				half_ ! =half_
+				half_ ! if
+					modn 1024 >=u if unreachable end
+					modn v i32.store8 offset=(modl)
+					modn 1 + =modn
+				end
+			end
+			br $l
+		end
+	end
+end
+func write fd:i32 p:i32 n:i32
+	while n do
+		0 p i32.store
+		4 n i32.store
+		fd 0 1 8 fd_write if unreachable end
+		p 8 i32.load + =p
+		n 8 i32.load - =n
+	end
+end
+data quit at=0x80 "\x66\xba\xf4\x00\x31\xc0\xee\xf4"	# mov dx 0xf4, xor eax eax, out dx al, hlt
+func pass
+	0 =o 0 =jumps 0 =moved
+	seen 0 40 memory.fill
+	seed
+end
+func _start
+	readmod
+	TEXT =out
+	loop $l pass 1 =known moved br_if $l end
+	1 =show
+	pass
+	'\n' put
+	# When this is run from the tape in QEMU, hex.hex is its args too.
+	# What it writes to stdout would be run then, so the hex goes to the serial port & QEMU is told to stop
+	0 4 args_sizes_get drop
+	0 i32.load 1 >s if
+		2 TEXT out TEXT - write
+		1 0x80 8 write
+	else
+		1 TEXT out TEXT - write
+	end
+end

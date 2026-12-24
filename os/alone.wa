@@ -1,0 +1,247 @@
+# os as a module, for JS. Only the thread that has the processes calls it, see js/kernel.js. Programs run in workers, which send that one their calls
+import func time_ms:f64 "host" "now"	# ms since 1970
+import func random "host" "random" p:i32 n:i32
+# Worker w's call ended with state_, one of OS_. r is its result, & used how many bytes were put in a buffer it gave
+import func answer "host" "answer" w:i32 state_:i32 r:i32 used:i32
+import func signaled "host" "signaled" w:i32 on:i32	# whether there's a signal for its program to take
+# the computer's own files, which only node has, see js/real.js
+import func host_real:i32 "host" "real" op:i32 h:i32 p:i32 n:i32 q:i32 r:i32 s:i32 at_:i64
+memory ram 16
+export ram "memory"
+dataspan 1024 0x10000
+const HEAPAT 0x10000
+include "../kernel/heap.wa"
+reserve heap_list 8
+# only one thread has this memory
+func heap_lock end
+func heap_unlock end
+include "os.wa"
+
+# PC_HOST of a process is its worker's number, from 1 on
+# events of our own
+const EV_OUT EV_HOST	# b has bytes for the console's a: how many, how many there's room for, & the bytes
+const EV_KILL 8	# worker a is to be stopped, as its program ended
+const EV_FORGET 9	# the module kept for number a is out of date
+
+# how much the console can have waiting before programs wait too
+const CONMOST 0x40000
+reserve con_wait 4	# bytes in EV_OUT
+reserve con_busy 4	# bytes the host has yet to show
+reserve con_held 4	# someone waits for room
+
+global time_:i64
+func now:i64
+	time_
+end
+# Each call starts with this. The time is to the microsecond, & never the same twice, so of two files it's clear which is newer
+func enter
+	local t:i64
+	time_ms 1000.0 f64.mul f64.nearest i64.trunc_f64_s i64.const 1000 i64.mul =t
+	t time_ i64.le_s if time_ i64.const 1 i64.add =t end
+	t =time_
+	os_enter
+end
+
+func heap_more:i32 n:i32
+	local at_:i32 pages:i32 want:i32
+	memory.size =pages
+	# more than it needs, so this isn't done often
+	n 0x20000 + 16 >>u =want
+	pages 2 >>u want >u if pages 2 >>u =want end
+	want memory.grow =at_
+	at_ -1 == if n 0x20000 + 16 >>u memory.grow =at_ end
+	at_ -1 == if 0 return end
+	at_ 16 << memory.size at_ - 16 << i32.store
+	at_ 16 << 16 + heap_drop
+	1
+end
+
+func file_changed slot:i32
+	EV_FORGET slot i32.load 0 ev_add
+	slot 0 i32.store
+end
+func con_out fd:i32 p:i32 n:i32
+	local e:i32 b:i32 cap:i32
+	con_wait con_wait i32.load n + i32.store
+	ev_first i32.load if ev_last i32.load =e end
+	e if:i32 e ld EV_KIND EV_OUT == e ld EV_A fd == & else 0 end
+	if
+		e ld EV_B =b
+		b i32.load n + b i32.load offset=4 <=u
+		if
+			b 8 + b i32.load + p n memory.copy
+			b b i32.load n + i32.store
+			return
+		end
+	end
+	4080 n n 4080 <u select =cap
+	cap 8 + heap_new =b
+	b ! if return end
+	b n i32.store
+	b cap i32.store offset=4
+	b 8 + p n memory.copy
+	EV_OUT fd b ev_add
+end
+func con_full:i32
+	con_wait i32.load con_busy i32.load + CONMOST >u if con_held 1 i32.store 1 return end
+	0
+end
+
+func host_woke p:i32 r:i32
+	p ld PC_HOST OS_DONE r p ld PC_USED answer
+end
+func host_sig p:i32 on:i32
+	p ld PC_HOST if p ld PC_HOST on signaled end
+end
+func host_end p:i32 asleep:i32
+	p ld PC_HOST =p
+	p ! if return end
+	asleep if p OS_GONE 0 0 answer else EV_KILL p 0 ev_add end
+end
+func host_stop p:i32 on:i32
+end
+
+export init
+func init tty:i32
+	heap_list 0 i32.store
+	heap_list 0 i32.store offset=4
+	HEAPAT memory.size 16 << HEAPAT - i32.store
+	HEAPAT 16 + heap_drop
+	enter
+	tty os_init
+end
+export new
+func new:i32 n:i32
+	n heap_new
+end
+export drop_ "drop"
+func drop_ p:i32
+	p heap_drop
+end
+export tar
+func tar:i32 p:i32 n:i32
+	enter
+	p n fs_tar
+	fs_devs
+end
+# has the computer's own dir p n at our path at_ an. Gives an errno
+export real
+func real:i32 p:i32 n:i32 at_:i32 an:i32
+	enter
+	p n at_ an os_real
+end
+export boot
+func boot:i32 args:i32 n:i32 env:i32 envz:i32 cwd:i32 cwdn:i32
+	enter
+	args n env envz cwd cwdn os_boot
+end
+export name
+func name:i32
+	os_names
+end
+# Does the call of worker w's process, whose CPU time so far is user & sys, in ns. Its args are at a. The answer may come before this returns
+export call
+func call w:i32 pid:i32 op:i32 a:i32 user:f64 sys:f64
+	local state_:i32
+	enter
+	pid user sys spent
+	pid op a os_call =state_
+	state_ OS_WAIT == if return end
+	state_ if w state_ 0 0 answer return end
+	w OS_DONE os_r pid pc_find ld PC_USED answer
+end
+func spent pid:i32 user:f64 sys:f64
+	pid pc_find =pid
+	pid ! if return end
+	pid user i64.trunc_f64_s st8 PC_USER
+	pid sys i64.trunc_f64_s st8 PC_SYS
+end
+# its program ended. The answer is OS_GONE, but not before it goes on, if it was stopped
+export exit_ "exit"
+func exit_ w:i32 pid:i32 status:i32 user:f64 sys:f64
+	enter
+	pid user sys spent
+	pid status os_exit OS_WAIT == if return end
+	w if w OS_GONE 0 0 answer end
+end
+export say
+func say pid:i32 p:i32 n:i32
+	enter
+	pid p n os_say
+end
+# the next event's kind. event_a & event_b are the rest of it
+export event
+func event:i32
+	os_event
+end
+export event_a
+func event_a:i32 ev_a end
+export event_b
+func event_b:i32 ev_b end
+# what the host needs of process p, which event_a gave: its pid, file, length, slot, args, env & worker
+export program
+func program p:i32 out_:i32
+	local i:i32
+	p ld PC_PROG =i
+	out_ p ld PC_PID i32.store
+	out_ i ld IN_BUF i32.store offset=4
+	out_ i ld IN_HAVE i32.store offset=8
+	out_ i IN_SLOT + i32.store offset=12
+	out_ p ld PC_ARGS i32.store offset=16
+	out_ p ld PC_ARGZ i32.store offset=20
+	out_ p ld PC_ENV i32.store offset=24
+	out_ p ld PC_ENVZ i32.store offset=28
+	out_ p ld PC_HOST i32.store offset=32
+end
+# worker w has process pid from now on, if it's still there
+export bind
+func bind:i32 pid:i32 w:i32
+	pid pc_find =pid
+	pid ! if 0 return end
+	pid w st PC_HOST
+	pid pid ld PC_PEND pid ld PC_CAUGHT & 0 != host_sig
+	1
+end
+# the host took n bytes of EV_OUT, & has busy to show
+export shown
+func shown n:i32 busy:i32
+	enter
+	con_wait con_wait i32.load n - i32.store
+	con_busy busy i32.store
+	con_held i32.load con_wait i32.load busy + CONMOST <=u & if con_held 0 i32.store os_wrote end
+end
+export typed
+func typed p:i32 n:i32
+	enter
+	p n os_typed
+end
+export eof
+func eof
+	enter
+	os_eof
+end
+export key
+func key n:i32
+	enter
+	n os_key
+end
+export resized
+func resized rows:i32 cols:i32
+	enter
+	rows cols os_resized
+end
+# gives in how many ms to call it again
+export tick
+func tick:f64
+	enter
+	os_tick time_ i64.sub f64.convert_i64_s 1000000.0 f64.div
+end
+# where the terminal's modes are, & its characters
+export modes
+func modes:i32
+	tty_modes
+end
+export chars
+func chars:i32
+	tty_chars
+end

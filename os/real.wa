@@ -1,0 +1,324 @@
+# The computer's own files, for a host that can reach them. os_real puts a real dir in one of ours, & what's under it is real too.
+# A real file has an inode here while something has it, or till the next call. Its data isn't kept: each call asks the host.
+# So Linux's programs see changes at once, & what may be done is up to Linux. Paths, symlinks, fds, locks & fifos are still ours:
+# a symlink can't lead out of the dir that was given, & locks & fifos in it are only for programs in here
+
+reserve real_first 4
+reserve real_loose 4	# there may be some that nothing has
+reserve real_st 80
+const REALSZ 0x4000
+reserve real_buf (REALSZ)
+
+# a call that needs little
+func real_do:i32 op:i32 h:i32 p:i32 n:i32
+	op h p n 0 0 0 i64.const 0 host_real
+end
+# what the host gave as an errno, or 0 when it went well
+func real_e:i32 r:i32
+	0 r - 0 r 0 <s select
+end
+func real_h:i32 i:i32
+	i ld IN_H 1 -
+end
+
+# puts what the host says of i in it
+func in_put i:i32
+	local kind:i32
+	i IN_ST + real_st 80 memory.copy
+	real_st i32.load offset=16 =kind
+	i kind 0xfff & st IN_MODE
+	kind 0xf000 & =kind
+	i kind st IN_KIND
+	i real_st i32.load offset=20 st IN_NLINK
+	kind S_CHR == if i real_st i32.load offset=72 st IN_BUF end
+end
+# has what a real inode says be true now
+func in_load i:i32
+	i ! if return end
+	i ld IN_H ! if return end
+	RL_STAT i real_h real_st 0 real_do 0 <s if return end
+	i in_put
+end
+# The inode for what the host gave, a handle or an error
+func real_in:i32 h:i32
+	local i:i32 e:i32
+	h 0 <s if h real_e fs_fail return end
+	RL_STAT h real_st 0 real_do real_e =e
+	e if RL_DROP h 0 0 real_do drop e fs_fail return end
+	real_first i32.load =i
+	while i do
+		i i64.load offset=(IN_ST) real_st i64.load i64.eq i i64.load offset=(IN_ST 8 +) real_st i64.load offset=8 i64.eq &
+		if
+			RL_DROP h 0 0 real_do drop
+			i in_put
+			i return
+		end
+		i ld IN_NEXT =i
+	end
+	IN_REALSZ heap_new =i
+	i ! if RL_DROP h 0 0 real_do drop ENOMEM fs_fail return end
+	i h 1 + st IN_H
+	i in_put
+	i real_first i32.load st IN_NEXT
+	real_first i i32.store
+	real_loose 1 i32.store
+	i ld IN_KIND S_LNK ==
+	if
+		RL_READLINK h real_buf PATHMAX real_do =e
+		e 0 <s if e real_e fs_fail return end
+		i real_buf e copy_of st IN_BUF
+		i ld IN_BUF ! if ENOMEM fs_fail return end
+		i e st IN_SIZE
+	end
+	i
+end
+func real_find:i32 d:i32 name:i32 n:i32
+	RL_LOOK d real_h name n real_do real_in
+end
+data t_up ".."
+# what's above dir i
+func in_up:i32 i:i32
+	i ld IN_H 0 != i ld IN_PARENT ! & if i t_up 2 real_find return end
+	i ld IN_PARENT
+end
+# forgets those that nothing has
+func real_sweep
+	local prev:i32 i:i32
+	real_loose i32.load ! if return end
+	real_loose 0 i32.store
+	real_first =prev
+	while prev i32.load :=i do
+		i ld IN_OPENS if i IN_NEXT + =prev
+		else
+			prev i ld IN_NEXT i32.store
+			RL_DROP i real_h 0 0 real_do drop
+			i ld IN_KIND S_FIFO == i ld IN_BUF 0 != & if i ld IN_BUF ld PI_BUF heap_drop end
+			i ld IN_KIND S_CHR != if i ld IN_BUF heap_drop end
+			i heap_drop
+		end
+	end
+end
+
+# Has real dir p seen at a whole path of ours, where there's nothing yet, or an empty dir. Gives an errno
+func os_real:i32 p:i32 n:i32 at_:i32 an:i32
+	local i:i32 d:i32 up:i32 e:i32
+	os_enter
+	at_ i32.load8_u '/' != if EINVAL return end
+	RL_ROOT 0 p n real_do real_in =i
+	i ! if os_err return end
+	i ld IN_KIND S_DIR != if ENOTDIR return end
+	i ld IN_PARENT if EBUSY return end
+	fs_root i32.load at_ an 1 fs_look =d
+	d ! if at_ an S_DIR 0x1ed os_now fs_put =d end
+	d ! if os_err return end
+	d ld IN_KIND S_DIR != if ENOTDIR return end
+	d ld IN_H 0 != d fs_root i32.load == | if EBUSY return end
+	d ld IN_SIZE if ENOTEMPTY return end
+	d ld IN_PARENT =up
+	up ld IN_BUF =e
+	while e ld DE_IN d != do e DE_SZ + =e end
+	e i st DE_IN
+	i in_hold
+	i up st IN_PARENT
+	d in_unlink
+	0
+end
+# Puts what's in dir i's path after that of the dir that was given at path_at, & gives the latter
+func real_path:i32 i:i32
+	local r:i32 k:i32 n:i32 best:i32 len:i32 all:i32
+	RL_PATH i real_h real_buf PATHMAX real_do =all
+	all 0 <s if all real_e fs_fail return end
+	real_first i32.load =r
+	while r do
+		r ld IN_PARENT
+		if
+			(PATHMAX real_buf +) =k
+			RL_PATH r real_h k PATHMAX real_do =n
+			# "/" is before all
+			n 1 == if 0 =n end
+			n 0 >=s n all <=u & if:i32 real_buf n k n fs_order ! else 0 end
+			if:i32 n all == if:i32 1 else real_buf n + i32.load8_u '/' == end else 0 end
+			best ! n len >u | & if r =best n =len end
+		end
+		r ld IN_NEXT =r
+	end
+	best ! if ENOENT fs_fail return end
+	all 1 != if real_buf len + all len - path_push ! if 0 return end end
+	best
+end
+
+# A program in a real file, or a script. It's to run as it is now, so this gives a copy, which goes when nothing has it. Ours are given back
+func in_text:i32 i:i32
+	local j:i32 h:i32 n:i32 at_:i32 r:i32
+	i ! if 0 return end
+	i ld IN_H ! if i return end
+	i i64.load offset=(IN_ST 32 +) i64.const 0x40000000 i64.gt_u if ENOMEM fs_fail return end
+	i i32.load offset=(IN_ST 32 +) =n
+	RL_OPEN i real_h 0 0 1 0 0 i64.const 0 host_real =h
+	h 0 <s if h real_e fs_fail return end
+	S_REG i ld IN_MODE in_new =j
+	j if:i32 j 0 st IN_NLINK j n 1 + in_room else 0 end
+	if
+		1 =r
+		while at_ n <u r 0 >s & do
+			RL_READ h j ld IN_BUF at_ + n at_ - 0 0 0 at_ i64.extend_i32_u host_real =r
+			r 0 >s if at_ r + =at_ end
+		end
+		j at_ in_have
+		j at_ st IN_SIZE
+		r 0 <s if r real_e =os_err j in_free 0 =j end
+	else j if j in_free 0 =j ENOMEM =os_err end end
+	RL_DROP h 0 0 real_do drop
+	j
+end
+
+# ---- open files
+
+# Opens f's file, which is i. made: this call made it, & then its mode doesn't matter
+func of_real:i32 f:i32 i:i32 cut:i32 made:i32
+	local h:i32 how:i32 mode:i32
+	i ld IN_KIND S_FIFO ==
+	if
+		i ld IN_BUF ! if i PI_SZ heap_new st IN_BUF end
+		i ld IN_BUF if:i32 0 else ENOMEM end return
+	end
+	i ld IN_KIND S_CHR == if i ld IN_BUF dev_ours if:i32 0 else ENXIO end return end
+	i ld IN_KIND S_REG != if ENXIO return end
+	f ld OF_R f ld OF_W 2 * | cut 4 * | =how
+	RL_OPEN i real_h 0 0 how 0 0 i64.const 0 host_real =h
+	h (0 EACCES -) == made &
+	if
+		i ld IN_MODE =mode
+		RL_MODE i real_h 0 0 mode 0x180 | 0 0 i64.const 0 host_real drop
+		RL_OPEN i real_h 0 0 how 0 0 i64.const 0 host_real =h
+		RL_MODE i real_h 0 0 mode 0 0 i64.const 0 host_real drop
+	end
+	h 0 <s if h real_e return end
+	f h 1 + st OF_H
+	0
+end
+# reads or writes n bytes. Gives how many, or an errno as a negative number
+func of_move:i32 f:i32 op:i32 p:i32 n:i32 at_:i64
+	op f ld OF_H 1 - p n 0 0 0 at_ host_real
+end
+# writes a list to f, at its end with OF_APPEND, or where at_ or it is
+func real_write:i32 f:i32 iov:i32 n:i32 at_:i64 seeks:i32 res:i32
+	local p:i32 len:i32 sum:i32 r:i32 end_:i32
+	f ld OF_APPEND seeks ! & =end_
+	seeks ! if f ld8 OF_POS =at_ end
+	while n do
+		iov i32.load =p
+		iov i32.load offset=4 =len
+		while len do
+			f RL_WRITE p len end_ if:i64 i64.const -1 else at_ end of_move =r
+			r 0 <=s
+			if
+				sum ! if r if:i32 r real_e else EIO end return end
+				0 =len
+				1 =n
+			else
+				p r + =p
+				len r - =len
+				sum r + =sum
+				at_ r i64.extend_i32_u i64.add =at_
+			end
+		end
+		iov 8 + =iov
+		n 1 - =n
+	end
+	end_ if f ld OF_IN in_load f ld OF_IN in_size =at_ end
+	seeks ! if f at_ st8 OF_POS end
+	res sum i32.store
+	0
+end
+# All of a dir's entries, as fd_readdir has them, at list_buf, & where each is at list_at, sorted by name as in our own dirs. The host has
+# them in any order, & builds shouldn't depend on it. Gives how many, or an errno as a negative number
+global list_buf:i32
+global list_at:i32
+global list_n:i32
+reserve list_of 16	# which dir's they are. They're kept till it's read to its end, or another is read
+func real_list:i32 d:i32
+	local cap:i32 used:i32 r:i32 e:i32 end_:i32 n:i32 a:i32 i:i32 k:i32 gap:i32 next_:i64
+	list_drop
+	1 =r
+	while r do
+		cap used - REALSZ <u
+		if
+			cap 2 * REALSZ + =cap
+			cap heap_new =a
+			a ! if (0 ENOMEM -) return end
+			a list_buf used memory.copy
+			list_buf heap_drop
+			a =list_buf
+		end
+		RL_LIST d real_h list_buf used + cap used - 0 0 0 next_ host_real =r
+		r 0 <s if r return end
+		list_buf used + =a
+		used r + =used
+		list_buf used + =end_
+		while a end_ != do
+			a =e
+			n 1 + =n
+			e i64.load =next_
+			e i32.load offset=16 24 + e + =a
+		end
+	end
+	n 4 * heap_new =list_at
+	list_at ! if (0 ENOMEM -) return end
+	list_buf =e
+	for i n do
+		list_at i 2 << + e i32.store
+		e i32.load offset=16 24 + e + =e
+	end
+	n =gap
+	while gap 1 >>u :=gap do
+		gap =i
+		while i n <u do
+			list_at i 2 << + i32.load =e
+			i =k
+			while k gap >=u if:i32 list_at k gap - 2 << + i32.load :=a 24 + a i32.load offset=16 e 24 + e i32.load offset=16 fs_order 0 >s else 0 end do
+				list_at k 2 << + a i32.store
+				k gap - =k
+			end
+			list_at k 2 << + e i32.store
+			i 1 + =i
+		end
+	end
+	n
+end
+func list_drop
+	list_buf heap_drop
+	list_at heap_drop
+	0 =list_buf
+	0 =list_at
+	0 =list_n
+end
+# as op_readdir
+func real_readdir:i32 d:i32 buf:i32 len:i32 at_:i64 res:i32
+	local e:i32 n:i32 k:i32 used:i32 r:i32
+	d IN_ST + =e
+	list_n =r
+	at_ i64.eqz r ! | list_of i64.load e i64.load i64.ne | list_of i64.load offset=8 e i64.load offset=8 i64.ne |
+	if
+		d real_list =r
+		r =list_n
+		list_of e 16 memory.copy
+	end
+	r 0 >=s
+	if
+		while at_ r i64.extend_i32_u i64.lt_u used len <u & do
+			list_at at_ i32.wrap_i64 2 << + i32.load =e
+			at_ i64.const 1 i64.add =at_
+			e at_ i64.store
+			e i32.load offset=16 24 + =n
+			len used - =k
+			n k n k <u select =n
+			buf used + e n memory.copy
+			used n + =used
+		end
+		res used i32.store
+		used =os_used
+	end
+	at_ r i64.extend_i32_s i64.ge_s if list_drop end
+	r real_e
+end
