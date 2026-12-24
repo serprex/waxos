@@ -38,8 +38,9 @@ static int wait1(struct pollfd *p, nfds_t n, long long ns) {
 			if (e[j].err == EBADF) { no[e[j].data] |= e[j].type; continue; }
 			if (!f->revents) got++;
 			// what's left can still be read when the other end is gone
-			if (e[j].type == 1) f->revents |= (f->events & IN) | (e[j].gone & 1 ? POLLHUP : 0);
-			else f->revents |= e[j].gone & 1 ? POLLERR : f->events & OUT;
+			int bad = e[j].gone & 2 ? POLLERR : 0;
+			if (e[j].type == 1) f->revents |= (f->events & IN) | (e[j].gone & 1 ? POLLHUP : 0) | bad;
+			else f->revents |= e[j].gone & 1 ? POLLERR : (f->events & OUT) | bad;
 		}
 	}
 	free(s);
@@ -84,8 +85,9 @@ static int select1(int n, fd_set *r, fd_set *w, fd_set *x, long long ns) {
 		// nothing here has exceptions
 		if (x) FD_ZERO(x);
 		for (int i = 0; i < k; i++) {
-			if (p[i].revents & (POLLIN | POLLHUP)) { FD_SET(p[i].fd, r); got++; }
-			if (p[i].revents & (POLLOUT | POLLERR)) { FD_SET(p[i].fd, w); got++; }
+			// with an error neither way waits
+			if (p[i].events & POLLIN && p[i].revents & (POLLIN | POLLHUP | POLLERR)) { FD_SET(p[i].fd, r); got++; }
+			if (p[i].events & POLLOUT && p[i].revents & (POLLOUT | POLLERR)) { FD_SET(p[i].fd, w); got++; }
 		}
 	}
 	free(p);

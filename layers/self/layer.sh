@@ -1,6 +1,5 @@
 # builds the layers inside waxos: cd /src/waxos && sh build.sh LAYER ..
 needs=posix
-init='sh -i'
 build() {
 	s=$root/src/waxos
 	mkdir -p "$s/lua" "$s/luwa" "$root/test"

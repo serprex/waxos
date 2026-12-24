@@ -1,4 +1,5 @@
-# The terminal's input, its modes, & who may use it. The host does the line editing
+# The terminal's input, its modes, & who may use it.
+# Lines are edited here, see tty_key, unless the host's terminal does that by itself, as the page: that one gives whole lines
 
 reserve tty_on 4	# whether the console is one
 reserve tty_modes 12	# lines, echo & signals
@@ -53,6 +54,89 @@ end
 func tty_clear
 	while tty_in i32.load do tty_next end
 end
+
+# ---- keys: lines, echo, & those that erase & signal
+
+const AHEAD 4096	# how much can be typed before it's read
+reserve tty_line (AHEAD)
+global tty_len:i32	# how much of a line there is
+reserve tty_buf 8
+data t_erase1 "\x08 \x08"
+data t_erase2 "\x08\x08  \x08\x08"
+# where keys are in tty_chars
+enum { T_EOF T_EOL T_ERASE T_INTR T_KILL T_MIN T_QUIT T_START T_STOP T_SUSP }
+
+# whether the host may give another key now
+func tty_room:i32
+	tty_have i32.load AHEAD <u
+end
+# whether c is shown as ^ & a letter
+func caret:i32 c:i32
+	c 0x7f == c ' ' <u c 9 != & c 10 != & |
+end
+func tty_echo c:i32
+	tty_modes i32.load offset=4 ! if return end
+	c caret if tty_buf '^' i32.store8 tty_buf c 0x40 ^ i32.store8 offset=1 1 tty_buf 2 con_out return end
+	tty_buf c i32.store8
+	1 tty_buf 1 con_out
+end
+# takes back the last byte of the line. Gives 0 when there's none
+func tty_erase:i32
+	tty_len ! if 0 return end
+	tty_len 1 - =tty_len
+	tty_modes i32.load offset=4
+	if tty_line tty_len + i32.load8_u caret if 1 t_erase2 6 con_out else 1 t_erase1 3 con_out end end
+	1
+end
+func tty_is:i32 k:i32 c:i32
+	tty_chars k + i32.load8_u c == c 0 != &
+end
+# hands over the line. With nothing in it, it's end of file
+func tty_done
+	tty_line tty_len tty_add
+	0 =tty_len
+end
+# after a change of modes: without lines, what's typed so far can be read without its end
+func tty_unline
+	tty_modes i32.load ! tty_len 0 != & if tty_done end
+end
+func tty_key c:i32
+	local sig:i32
+	c 13 == if 10 =c end
+	tty_modes i32.load offset=8
+	if
+		T_INTR c tty_is if 2 =sig end
+		T_QUIT c tty_is if 3 =sig end
+		T_SUSP c tty_is if 20 =sig end
+		sig if c tty_echo 0 =tty_len sig os_key return end
+	end
+	tty_modes i32.load !
+	if
+		c tty_echo
+		tty_buf c i32.store8
+		tty_buf 1 tty_add
+	else c 10 == T_EOL c tty_is |
+	then
+		c tty_echo
+		tty_line tty_len + c i32.store8
+		tty_len 1 + =tty_len
+		tty_done
+	else T_EOF c tty_is
+	then tty_done
+	else T_ERASE c tty_is c 8 == T_ERASE 0x7f tty_is & |
+	then tty_erase drop
+	else T_KILL c tty_is
+	then while tty_erase do end
+	else T_START c tty_is T_STOP c tty_is | ! tty_len (AHEAD 1 -) <u &
+	then
+		tty_line tty_len + c i32.store8
+		tty_len 1 + =tty_len
+		c tty_echo
+	end
+end
+
+# ---- reading
+
 # takes up to n bytes of the first input
 func tty_take:i32 p:i32 n:i32
 	local a:i32 k:i32

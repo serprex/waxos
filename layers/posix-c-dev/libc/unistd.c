@@ -6,7 +6,9 @@
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
+#include <signal.h>
 #include <spawn.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <sys/times.h>
@@ -162,11 +164,21 @@ int open(const char *p, int fl, ...) { MODE(fl); return openfrom(AT_FDCWD, p, fl
 int openat(int dir, const char *p, int fl, ...) { MODE(fl); return openfrom(dir, p, fl, m); }
 int creat(const char *p, mode_t m) { return open(p, O_WRONLY | O_CREAT | O_TRUNC, m); }
 
+void __piped(int h) {
+	int v[2];
+	// datagrams have none
+	if (!__wax_sockget(h, SOL_SOCKET << 16 | SO_TYPE, v) && v[0] == SOCK_DGRAM) return;
+	__wax_kill(__wax_getpid(), SIGPIPE);
+	// if it is caught, its handler runs now
+	if (__came) __came(0, 0);
+}
 int __rw(int fd, const Iovec *v, int n, int *got, int out) {
 	int h = __fd(fd), e;
 	if (h < 0 || mode[fd] == O_SEARCH) return EBADF;
-	if (out) WAIT(e, 1, __wasi_fd_write(h, v, n, got));
-	else WAIT(e, 1, __wasi_fd_read(h, v, n, got));
+	if (out) {
+		WAIT(e, 1, __wasi_fd_write(h, v, n, got));
+		if (e == EPIPE) __piped(h);
+	} else WAIT(e, 1, __wasi_fd_read(h, v, n, got));
 	return e;
 }
 ssize_t read(int fd, void *b, size_t n) {
@@ -361,7 +373,7 @@ pid_t getpgrp(void) { return __wax_group(0); }
 pid_t getpgid(pid_t p) { int g[3]; return __ret(p < 0 ? EINVAL : __wax_pgrp(p, g)) ? -1 : g[0]; }
 pid_t getsid(pid_t p) { int g[3]; return __ret(p < 0 ? EINVAL : __wax_pgrp(p, g)) ? -1 : g[1]; }
 int setpgid(pid_t p, pid_t g) {
-	return __ret(p < 0 || g < 0 ? EINVAL : __wax_setpgid(p, g ? g : getpid()));
+	return __ret(p < 0 || g < 0 ? EINVAL : __wax_setpgid(p, g ? g : p ? p : getpid()));
 }
 pid_t setsid(void) { return __ret(__wax_setsid()) ? -1 : getpid(); }
 uid_t getuid(void) { return 0; }

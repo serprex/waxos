@@ -10,6 +10,7 @@
 //   quit(status)         k1 ended
 //   memory               how many MiB k1 has, if it isn't to have all of its own
 //   real(u8, op, ..)     the computer's own files, see js/real.js. If it has them
+//   net(u8, op, ..)      its network, see js/net.js. Also only if it has that. wait has to end when something happens there
 
 const GUESTFD = 3;
 const [EBADF, ENOENT, ENOSYS, EROFS] = [8, 44, 52, 69];
@@ -198,6 +199,13 @@ async function program(wasm, text, tar, host) {
     ),
     clock: () => performance.now(),
     wall: () => performance.timeOrigin + performance.now(),
+    random(p, n) {
+      // 64K is the most it gives at once
+      for (let k = 0; k < n; k += 65536)
+        crypto.getRandomValues(
+          u8().subarray(p + k, p + Math.min(n, k + 65536)),
+        );
+    },
     wait: new WebAssembly.Suspending((ms) => host.wait(ms)),
     write: (fd, p, n) => host.write(fd, u8().slice(p, p + n)),
     read(p, n) {
@@ -218,6 +226,7 @@ async function program(wasm, text, tar, host) {
       return (rows << 16) | columns;
     },
     real: (...a) => host.real?.(u8(), ...a) ?? -ENOSYS,
+    net: (...a) => host.net?.(u8(), ...a) ?? -ENOSYS,
     quit(status) {
       host.quit(status);
       throw new Exit("it quit");

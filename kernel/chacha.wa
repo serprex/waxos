@@ -1,0 +1,60 @@
+# Random bytes for a CPU with no source of its own: RFC 8439's ChaCha20, from a key the firmware gave.
+# The key is at SHARED, as each core has to get other bytes. Whoever uses it puts the next one there first, so what
+# was given before can't be found from what's in memory later
+reserve chacha_in 64
+reserve chacha_out 64
+
+func quarter a:i32 b:i32 c:i32 d:i32
+	a a i32.load b i32.load + i32.store
+	d d i32.load a i32.load ^ 16 i32.rotl i32.store
+	c c i32.load d i32.load + i32.store
+	b b i32.load c i32.load ^ 12 i32.rotl i32.store
+	a a i32.load b i32.load + i32.store
+	d d i32.load a i32.load ^ 8 i32.rotl i32.store
+	c c i32.load d i32.load + i32.store
+	b b i32.load c i32.load ^ 7 i32.rotl i32.store
+end
+# makes block k of the key in chacha_in
+func chacha k:i32
+	local o:i32 i:i32
+	chacha_out =o
+	chacha_in 'expa' i32.store
+	chacha_in 'nd 3' i32.store offset=4
+	chacha_in '2-by' i32.store offset=8
+	chacha_in 'te k' i32.store offset=12
+	chacha_in k i32.store offset=48
+	o chacha_in 64 memory.copy
+	for i 10 do
+		o o 16 + o 32 + o 48 + quarter
+		o 4 + o 20 + o 36 + o 52 + quarter
+		o 8 + o 24 + o 40 + o 56 + quarter
+		o 12 + o 28 + o 44 + o 60 + quarter
+		o o 20 + o 40 + o 60 + quarter
+		o 4 + o 24 + o 44 + o 48 + quarter
+		o 8 + o 28 + o 32 + o 52 + quarter
+		o 12 + o 16 + o 36 + o 56 + quarter
+	end
+	0 =i
+	for i 16 do o i 2 << + o i 2 << + i32.load chacha_in i 2 << + i32.load + i32.store end
+end
+# puts n random bytes at p, or gives 0 if there never was a key
+func random:i32 p:i32 n:i32
+	local k:i32 len:i32
+	(RANDLOCK) lock_
+	(RANDKEY) i32.load offset=32 ! if (RANDLOCK) unlock_ 0 return end
+	chacha_in 16 + (RANDKEY) 32 memory.copy
+	0 chacha
+	(RANDKEY) chacha_out 32 memory.copy
+	(RANDLOCK) unlock_
+	while n do
+		k 1 + =k
+		k chacha
+		64 n n 64 >u select =len
+		p chacha_out len memory.copy
+		p len + =p
+		n len - =n
+	end
+	chacha_in 0 64 memory.fill
+	chacha_out 0 64 memory.fill
+	1
+end

@@ -1,0 +1,151 @@
+# Linux's sockets, for os/net.wa, whose layout.wa says what each op does. Only core 0 does this. A handle is a fd. None of them wait: core 0 is
+# told by epoll when something changed, once for each time, & sleeps till then: see wait_
+
+const S_SOCKET 41
+const S_CONNECT 42
+const S_SENDTO 44
+const S_RECVFROM 45
+const S_SHUTDOWN 48
+const S_BIND 49
+const S_LISTEN 50
+const S_GETSOCKNAME 51
+const S_GETPEERNAME 52
+const S_SETSOCKOPT 54
+const S_GETSOCKOPT 55
+const S_EPOLL_WAIT 232
+const S_EPOLL_CTL 233
+const S_ACCEPT4 288
+const S_EPOLL_CREATE 291
+const SOCK_FLAGS 0x80800	# not to wait, & to be closed by exec
+
+# has epoll tell of h. Gives h, or an error
+func net_add:i32 h:i32
+	local e:i32
+	h 0 <s if h return end
+	net_ep -1 ==
+	if
+		fds_most
+		S_EPOLL_CREATE 0x80000 0 0 0 0 0 sys =e
+		e 0 <s if S_CLOSE h 0 0 0 0 0 sys drop e return end
+		e =net_ep
+	end
+	# to read, to write, that the other end is closed, & only when that changes
+	sysbuf 0x80002005 i32.store
+	sysbuf h i32.store offset=4
+	sysbuf 0 i32.store offset=8
+	S_EPOLL_CTL net_ep 1 h sysbuf GUEST + 0 0 sys =e
+	e if S_CLOSE h 0 0 0 0 0 sys drop e return end
+	h
+end
+func net_option:i32 h:i32 opt:i32 v:i32 w:i32
+	sysbuf v i32.store
+	# With a time, closing it would wait that long. Linux sends what's left without that too
+	opt OPT_LINGER ==
+	if
+		sysbuf v w ! & i32.store
+		sysbuf 0 i32.store offset=4
+	end
+	S_SETSOCKOPT h opt 16 >>u opt 0xffff & sysbuf GUEST + 8 4 opt OPT_LINGER == select 0 sys
+end
+func net_state:i32 h:i32 p:i32
+	local r:i32
+	sysbuf h i32.store
+	sysbuf 0x2005 i32.store offset=4
+	S_POLL sysbuf GUEST + 1 0 0 0 0 sys drop
+	sysbuf i32.load16_u offset=6 =r
+	r 1 & if S_IOCTL h 0x541b p GUEST + 0 0 0 sys drop end
+	r 1 & r 4 & 1 >>u | r 0x10 & 2 >>u | r 8 & |
+end
+data t_conf "/etc/resolv.conf\0"
+data t_conf2 "/run/systemd/resolve/resolv.conf\0"
+data t_stub "127.0.0.53"
+func net_file:i32 name:i32 p:i32 n:i32
+	local f:i32 r:i32
+	S_OPEN name GUEST + 0x80000 0 0 0 0 sys =f
+	f 0 <s if f return end
+	S_READ f p GUEST + n 0 0 0 sys =r
+	S_CLOSE f 0 0 0 0 0 sys drop
+	r
+end
+data t_server "nameserver"
+const CONFSZ 4096
+reserve conf_buf (CONFSZ)
+# the first word after nameserver in each line. Gives how many bytes that is
+func net_servers:i32 name:i32 p:i32 n:i32
+	local at_:i32 end_:i32 e:i32 k:i32 was:i32
+	name conf_buf CONFSZ net_file =k
+	k 0 <s if k return end
+	conf_buf =at_
+	at_ k + =end_
+	0 =k
+	while at_ end_ <u do
+		at_ =e
+		while e end_ <u if:i32 e i32.load8_u 10 != else 0 end do e 1 + =e end
+		e at_ - 10 >u if:i32 at_ t_server 10 cache_same at_ i32.load8_u offset=10 ' ' <=u & else 0 end
+		if
+			at_ 10 + =at_
+			while at_ e <u if:i32 at_ i32.load8_u ' ' <=u else 0 end do at_ 1 + =at_ end
+			k =was
+			while at_ e <u if:i32 at_ i32.load8_u ' ' >u k n <u & else 0 end do
+				p k + at_ i32.load8_u i32.store8
+				k 1 + =k
+				at_ 1 + =at_
+			end
+			# only whole ones
+			k was != k n <u & if p k + 10 i32.store8 k 1 + =k else was =k end
+		end
+		e 1 + =at_
+	end
+	k
+end
+# Nothing in here can reach systemd's own server, on 127.0.0.53. The other file has those it asks
+func net_names:i32 p:i32 n:i32
+	local r:i32
+	t_conf p n net_servers =r
+	r 10 >s if:i32 p t_stub 10 cache_same else 0 end if t_conf2 p n net_servers return end
+	r
+end
+
+func net_sys:i32 op:i32 h:i32 p:i32 n:i32 q:i32 r:i32
+	local to:i32
+	p GUEST + =to
+	switch op
+	case NT_SOCK S_SOCKET n q SOCK_FLAGS | 0 0 0 0 sys net_add return
+	case NT_CLOSE S_CLOSE h 0 0 0 0 0 sys return
+	case NT_SET h n q r net_option return
+	case NT_BIND S_BIND h to n 0 0 0 sys return
+	case NT_CONNECT
+		n if S_CONNECT h to n 0 0 0 sys return end
+		sysbuf 0 16 memory.fill
+		S_CONNECT h sysbuf GUEST + 16 0 0 0 sys return
+	case NT_LISTEN S_LISTEN h n 0 0 0 0 sys return
+	case NT_ACCEPT
+		p 128 i32.store
+		S_ACCEPT4 h to 4 + to SOCK_FLAGS 0 0 sys net_add return
+	case NT_NAME
+		p 128 i32.store
+		S_GETPEERNAME S_GETSOCKNAME q select h to 4 + to 0 0 0 sys return
+	# with no SIGPIPE
+	case NT_SEND S_SENDTO h to n 0x4040 q if:i32 q GUEST + else 0 end r sys return
+	case NT_RECV
+		r if r 128 i32.store end
+		S_RECVFROM h to n 0x40 q 1 << | r if:i32 r (GUEST 4 +) + else 0 end r if:i32 r GUEST + else 0 end sys return
+	case NT_SHUT S_SHUTDOWN h 1 0 0 0 0 sys return
+	case NT_READY h p net_state return
+	case NT_ERR
+		sysbuf 4 i32.store offset=4
+		S_GETSOCKOPT h 1 4 sysbuf GUEST + sysbuf (GUEST 4 +) + 0 sys drop
+		0 sysbuf i32.load - return
+	case NT_NEXT
+		net_ep -1 == if EAGAIN_ return end
+		S_EPOLL_WAIT net_ep sysbuf GUEST + 1 0 0 0 sys 0 <=s if EAGAIN_ return end
+		sysbuf i32.load offset=4 return
+	case NT_NAMES p n net_names return
+	end
+	-38
+end
+func host_net:i32 op:i32 h:i32 p:i32 n:i32 q:i32 r:i32
+	op h p n q r net_sys =n
+	n 0 <s if 0 0 n - errno_of - return end
+	n
+end

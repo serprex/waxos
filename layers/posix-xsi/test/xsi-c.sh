@@ -16,6 +16,7 @@ cat >x.c <<'X'
 #include <unistd.h>
 #include <sys/ipc.h>
 #include <sys/resource.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/uio.h>
 #include <sys/wait.h>
@@ -181,6 +182,8 @@ static void files(void) {
 	T(!pipe(p) && writev(p[1], (struct iovec[]){ { "ab", 2 }, { "", 0 }, { "cde", 3 } }, 3) == 5);
 	T(readv(p[0], (struct iovec[]){ { x, 2 }, { y, 3 } }, 2) == 5 && !strcmp(x, "ab") && !strcmp(y, "cde"));
 	T(writev(p[1], NULL, 0) == -1 && errno == EINVAL && writev(99, (struct iovec[]){ { "", 0 } }, 1) == -1 && errno == EBADF);
+	// a datagram stays whole
+	T(!socketpair(AF_UNIX, SOCK_DGRAM, 0, p) && writev(p[0], (struct iovec[]){ { "ab", 2 }, { "", 0 }, { "cde", 3 } }, 3) == 5 && read(p[1], y, 4) == 4 && !memcmp(y, "abcd", 4));
 	struct stat st;
 	sync();
 	T(!mknod("fifo", S_IFIFO | 0600, 0) && !stat("fifo", &st) && S_ISFIFO(st.st_mode) && mknod("reg", S_IFCHR, 0) == -1);

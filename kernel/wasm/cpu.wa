@@ -25,6 +25,7 @@ func f_to:i32 a:i64
 	a f64.reinterpret_i64 i32.trunc_sat_f64_s
 end
 
+import func seed_random "k0" "random" p:i32 n:i32
 # ms, since it started & since 1970
 import func seed_clock:f64 "k0" "clock"
 import func seed_wall:f64 "k0" "wall"
@@ -43,6 +44,15 @@ import func seed_modes "k0" "modes" modes:i32 chars:i32
 import func seed_size:i32 "k0" "size"
 # see os/real.wa
 import func host_real:i32 "k0" "real" op:i32 h:i32 p:i32 n:i32 q:i32 r:i32 s:i32 at_:i64
+# see net.wa
+import func seed_net:i32 "k0" "net" op:i32 h:i32 p:i32 n:i32 q:i32 r:i32
+
+func random_init
+end
+func random:i32 p:i32 n:i32
+	p n seed_random
+	1
+end
 
 # Nothing can add to ticked while a program runs, so that's done here, each time the clock is read. What compiled code counts down is after it
 reserve ticked 16
@@ -69,6 +79,10 @@ func wait_ ms:f64
 	modes_tell
 	ms seed_wait
 	cpu_ticks =waited
+end
+# lets the engine do what else it has to, if it couldn't for a while. Without this a program that's always busy would keep it from that
+func breathe
+	cpu_ticks waited i64.sub i64.const 10000000 i64.gt_u if 0.0 wait_ end
 end
 # until ns are over, 1 s at most, or less
 func idle ns:i64
@@ -115,7 +129,7 @@ func serial_put c:i32
 	out_buf out_n + c i32.store8
 	out_n 1 + =out_n
 end
-# With a terminal its keys come as they are, as term.wa does what the terminal would. Else what comes goes to os as it is
+# With a terminal its keys come as they are, as os/tty.wa does what the terminal would. Else what comes goes to os as it is
 func serial_start
 	seed_tty =in_tty
 	tty_on in_tty 0 != i32.store
@@ -133,8 +147,7 @@ func serial_have:i32
 	end
 	in_at in_n <u if 1 return end
 	in_ended if 0 return end
-	# with a program that's always busy nothing else would let keys in
-	cpu_ticks waited i64.sub i64.const 10000000 i64.gt_u if 0.0 wait_ end
+	breathe
 	loop $more
 		in_buf (INSZ) seed_read =n
 		n ! if 0 return end
@@ -147,7 +160,6 @@ func serial_have:i32
 	n 0 <s
 	if
 		1 =in_ended
-		term_n if term_done end
 		os_eof
 		0 return
 	end

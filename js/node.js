@@ -14,6 +14,7 @@ import { Worker, isMainThread, parentPort } from "node:worker_threads";
 if (isMainThread) {
   const { Kernel } = await import("./kernel.js");
   const { real } = await import("./real.js");
+  const { net } = await import("./net.js");
   const argv = process.argv.slice(2);
   const reals = [];
   while (argv[0] === "-r" && argv.length > 1) reals.push(argv.splice(0, 2)[1]);
@@ -43,10 +44,12 @@ if (isMainThread) {
           : `0x${c.toString(16)}`;
   let was = null;
   let set = "";
+  const outside = net(() => k.net());
   const k = new Kernel(
     {
       tty: process.stdin.isTTY && process.stdout.isTTY,
       real: real(),
+      net: outside.call,
       worker(onmessage, onerror) {
         const w = new Worker(new URL(import.meta.url));
         w.on("message", onmessage);
@@ -115,7 +118,7 @@ if (isMainThread) {
         process.stdout.isTTY
           ? [process.stdout.rows, process.stdout.columns]
           : [0, 0],
-      exit: (status) => process.exit(status),
+      exit: (status) => outside.flush().then(() => process.exit(status)),
     },
     os,
   );

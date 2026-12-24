@@ -40,6 +40,7 @@ export class Kernel {
   //                               see tty_chars in os/tty.wa
   //   size()                      the terminal's rows & columns, if it can tell
   //   real(u8, op, ...)           the computer's own files, if it has them, see real.js
+  //   net(u8, op, ...)            its network, see net.js. Call net() when something may have happened there
   // module is os/alone.wa's
   constructor(host, module) {
     this.host = host;
@@ -57,6 +58,7 @@ export class Kernel {
         answer: (n, ...a) => this.answer(this.workers.get(n), ...a),
         signaled: (n, on) => Atomics.store(this.workers.get(n).ctl, SIG, on),
         real: (...a) => this.host.real?.(this.u8, ...a) ?? -ENOSYS,
+        net: (...a) => this.host.net?.(this.u8, ...a) ?? -ENOSYS,
       },
     }).exports;
     this.os.init(+!!host.tty);
@@ -118,7 +120,6 @@ export class Kernel {
       "TERM=" + term,
       "TMPDIR=/tmp",
       "LC_ALL=C",
-      "MAIL=/var/mail/root",
     ]);
     const dir = bytes(cwd);
     const size = this.host.size?.();
@@ -146,6 +147,11 @@ export class Kernel {
   // n of the bytes os gave were taken, & more of the console's may have been shown
   wrote(n = 0) {
     this.os.shown(n, this.host.busy?.() ?? 0);
+    this.events();
+  }
+
+  net() {
+    this.os.net();
     this.events();
   }
 

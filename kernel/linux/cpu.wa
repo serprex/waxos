@@ -24,6 +24,7 @@ const S_AFFINITY 204
 const S_CLOCK 228
 const S_EXIT 231
 const S_PPOLL 271
+const S_GETRANDOM 318
 const EINTR_ -4
 const EAGAIN_ -11
 
@@ -38,6 +39,18 @@ func ram_init end_:i32
 end
 func ram_end:i32
 	0
+end
+
+func random_init
+end
+func random:i32 p:i32 n:i32
+	local r:i32
+	while n do
+		S_GETRANDOM p GUEST + n 0 0 0 0 sys =r
+		r 0 <s r EINTR_ != & if 0 return end
+		r 0 >s if p r + =p n r - =n end
+	end
+	1
 end
 
 # The clock
@@ -152,7 +165,7 @@ end
 func timer_on
 	10000 timer_set
 end
-# Waits for ns, or till there's a signal, mail or a key. With ns -1 it's for as long as it takes.
+# Waits for ns, or till there's a signal, mail, a key or something from outside. With ns -1 it's for as long as it takes.
 # Signals are held back from when it looks for mail till it sleeps, or one that comes between would do nothing
 func wait_ ns:i64
 	local keys:i32
@@ -161,11 +174,14 @@ func wait_ ns:i64
 	S_SIGMASK 0 sigact GUEST + 0 8 0 0 sys drop
 	core core_at i32.load resized i32.load | !
 	if
-		term_on in_ended ! & in_at in_n == & tty_have i32.load AHEAD <u & =keys
+		term_on in_ended ! & in_at in_n == & tty_room & =keys
 		timespec ns i64.const 1000000000 i64.div_u i64.store
 		timespec ns i64.const 1000000000 i64.rem_u i64.store offset=8
 		sigwas i64.const 0 i64.store
-		S_PPOLL polled GUEST + keys ns i64.const -1 i64.eq if:i32 0 else timespec GUEST + end sigwas GUEST + 8 0 sys drop
+		# a fd of -1 isn't looked at
+		polled keys 1 - i32.store
+		polled net_ep i32.store offset=8
+		S_PPOLL polled GUEST + 2 ns i64.const -1 i64.eq if:i32 0 else timespec GUEST + end sigwas GUEST + 8 0 sys drop
 	end
 	S_SIGMASK 1 sigact GUEST + 0 8 0 0 sys drop
 	timer_on
@@ -198,7 +214,8 @@ global in_ended:i32
 global in_tty:i32	# stdin is a terminal, & tio is how it was
 reserve tio 64
 reserve tio_raw 64
-data polled "\0\0\0\0\x01\0\0\0"	# a struct pollfd: stdin, to read
+data polled "\0\0\0\0\x01\0\0\0\0\0\0\0\x01\0\0\0"	# two of struct pollfd, to read: stdin, & net_ep
+global net_ep:i32 = -1 end	# epoll's fd, see net.wa. Only core 0 has one
 
 func serial_flush
 	local p:i32 r:i32
@@ -229,7 +246,7 @@ func window_size
 	sigact 0 i32.store
 	S_IOCTL 0 0x5413 sigact GUEST + 0 0 0 sys drop
 end
-# With a terminal its keys come as they are, as term.wa does what Linux would. Else what comes goes to os as it is
+# With a terminal its keys come as they are, as os/tty.wa does what Linux would. Else what comes goes to os as it is
 func serial_start
 	tty_on 0 i32.store
 	in_tty !
@@ -259,13 +276,13 @@ func serial_have:i32
 	end
 	in_at in_n <u if 1 return end
 	in_ended if 0 return end
+	polled 0 i32.store
 	S_POLL polled GUEST + 1 0 0 0 0 sys 0 <=s if 0 return end
 	S_READ 0 in_buf GUEST + 0x4000 0 0 0 sys =n
 	n EINTR_ == n EAGAIN_ == | if 0 return end
 	n 0 <=s
 	if
 		1 =in_ended
-		term_n if term_done end
 		os_eof
 		0 return
 	end

@@ -7,6 +7,7 @@
 # Status: the utility's, 124 the time was up, 125 our own error, 126 can't run it, 127 not found, 137 KILL was sent
 include "../lib/io.wa"
 include "../../base/signal.wa"
+include "../lib/tree.wa"
 
 import func spawn:i32 "waxos" "spawn" argv:i32 len:i32 env:i32 envlen:i32 fds:i32 n:i32 res:i32
 import func wait:i32 "waxos" "wait" pid:i32 nohang:i32 res:i32
@@ -63,8 +64,13 @@ func duration:i64 p:i32
 	v unit i64.mul
 end
 
+# sends sig to pid, & with only 0 to all it started too
+func tell pid:i32 sig:i32 only:i32
+	only if pid sig sendsig drop else pid sig killtree end
+end
+
 func main
-	local c:i32 only:i32 keep:i32 sig:i32 kill:i64 most:i64 until:i64 last:i32 e:i32 pid:i32 to:i32 st:i32 s:i32
+	local c:i32 only:i32 keep:i32 sig:i32 kill:i64 most:i64 until:i64 last:i32 e:i32 pid:i32 st:i32 s:i32
 	init
 	SIGTERM =sig
 	loop $o
@@ -94,7 +100,6 @@ func main
 		optind arg e fail 126 proc_exit
 	end
 	NUMBUF i32.load =pid
-	only if:i32 pid else 0 pid - end =to
 	most i64.eqz ! if 1 now most i64.add =until end
 	# waits for pid to end, & until that time if it's set
 	SUBS 3 i32.store8 offset=8
@@ -105,7 +110,7 @@ func main
 		SUBS until i64.store offset=72
 		SUBS EVS until i64.eqz if:i32 1 else 2 end (EVS 64 +) poll =e
 		e EINTR == if
-			while sigtake :=s do to s sendsig drop end
+			while sigtake :=s do pid s only tell end
 			br $l
 		end
 		pid 1 NUMBUF wait drop
@@ -113,13 +118,13 @@ func main
 			until i64.eqz br_if $l
 			1 now until i64.lt_u br_if $l
 			st if
-				to SIGKILL sendsig drop
+				pid SIGKILL only tell
 				137 =st
 				i64.const 0 =until
 			else
-				to sig sendsig drop
+				pid sig only tell
 				# a stopped one has to go on to get it
-				to SIGCONT sendsig drop
+				pid SIGCONT only tell
 				124 =st
 				kill i64.eqz if:i64 i64.const 0 else 1 now kill i64.add end =until
 			end

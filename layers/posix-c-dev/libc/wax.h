@@ -11,6 +11,7 @@
 typedef struct { const void *p; unsigned n; } Iovec;
 // What poll_oneoff waits for & what it gives, see op_poll in os/os.wa. Types: 0 a clock, 1 to read, 2 to write
 typedef struct { long long data; int type, pad, id, pad2; long long time, prec; int abs, pad3; } Sub;
+// gone: 1 the other end is gone, 2 a socket has an error
 typedef struct { long long data; short err; char type; long long n; short gone; } Event;
 
 WASI(args_sizes_get)(int *, int *);
@@ -82,6 +83,19 @@ WAX(lock)(int, int, void *);
 WAX(umask)(int);
 WAX(statvfs)(const char *, int, unsigned long long *);
 WAX(mkfifo)(const char *, int, int);
+WAX(sock)(int, int, int, int *);
+WAX(sockpair)(int, int, int, int *);
+WAX(bind)(int, const void *, int);
+WAX(connect)(int, const void *, int);
+WAX(listen)(int, int);
+WAX(accept)(int, int, int *, void *);
+WAX(send)(int, const Iovec *, int, int, const void *, int, int *);
+WAX(recv)(int, const Iovec *, int, int, void *, int *);
+WAX(shutdown)(int, int);
+WAX(sockname)(int, int, int *, void *);
+WAX(sockget)(int, int, int *);
+WAX(sockset)(int, int, int, int);
+WAX(nameservers)(char *, int, int *);
 
 extern void (*__flushall)(void);   // stdio's, once it's used
 extern void (*__atexits)(void);
@@ -103,6 +117,7 @@ void __forked(void);               // in signal.c
 extern int __over[];               // how often each went by unseen, as of its last signal
 long long __now(int clock);
 int __rw(int fd, const Iovec *v, int n, int *got, int out); // read & write. Gives an errno
+void __piped(int h);               // SIGPIPE, after a write to h gave EPIPE
 extern int __dirat[];              // where posix_getdents is, by the host's number for a dir
 int __isdir(int host);
 // A stream that isn't on an fd. Each of these gets x. read & write give how many bytes, or -1 with errno set

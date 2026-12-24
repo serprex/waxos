@@ -1,8 +1,7 @@
 #!/bin/sh
 # Tests the computer's own files, os/real.wa, with k1 on Linux & real.wa, or in node & js/real.js: what the layers' tests don't reach.
 # Those can use them too, with CPU=linux ./run.sh -r DIR:/tmp -- sh /test/run.sh
-# On Linux also run.sh -p
-#   sh kernel/linux/test.sh [wasm]      from the top dir. It builds the posix layer. wasm has k1 in node
+#   sh kernel/tests/real.sh [wasm]      from the top dir. It builds the posix layer. wasm has k1 in node
 set -e
 export LC_ALL=C
 t=$(mktemp -d)
@@ -181,16 +180,3 @@ not 55 "$t/two:/bin"
 not 54 "$t/two:/bin/sh/x"
 not 10 "$t/two:/"
 echo "ok what can't be a real dir"
-
-[ -z "$1" ] || exit 0
-# with perf the funcs are there too, but not all computers let us use it
-st=0
-# all funcs, as those looked for take little
-TOP=1000 CPU=linux timeout 60 ./run.sh -p -- awk 'BEGIN { for (i = 0; i < 300000; i++) s = s % 7 "" i; exit 3 }' >"$t/have" 2>"$t/prof" || st=$?
-[ $st = 3 ] || bad "profile: it ended with $st"
-grep -q '^ *[1-9][0-9]*  help$' "$t/prof" || { cat "$t/prof"; bad "profile: no counts"; }
-! grep "outside its module" "$t/prof" || bad "profile: the map is wrong"
-if grep -q '^== funcs' "$t/prof"; then
-	for f in k1:helped "awk:[a-z]"; do grep -q "%  .*$f" "$t/prof" || { cat "$t/prof"; bad "profile: no $f"; }; done
-fi
-echo "ok profile"

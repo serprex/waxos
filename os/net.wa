@@ -1,0 +1,325 @@
+# Sockets to what's outside, for a host that can reach it. Such a socket has one of the host's too, at SO_H, & the host has its bytes & its state.
+# 127.x & ::1 are always in here, see sock.wa. One bound to 0.0.0.0 or :: is both: it hears those in here, & by the host those outside.
+# Here an EAGAIN from the host means that it can't tell yet: then the call waits, & is done again. See NT_ in layout.wa
+
+reserve net_n 4	# how many of the host's we have
+reserve net_at (NAMESZ)
+reserve net_bytes 4
+global net_end:i32
+
+func net_do:i32 s:i32 op:i32 p:i32 n:i32 q:i32 r:i32
+	op s ld SO_H 1 - p n q r host_net
+end
+# s has the host's h from now on
+func net_has s:i32 h:i32
+	s h 1 + st SO_H
+	net_n net_n i32.load 1 + i32.store
+end
+func net_drop s:i32
+	s ld SO_H ! if return end
+	s NT_CLOSE 0 0 0 0 net_do drop
+	s 0 st SO_H
+	s 0 st SO_HB
+	net_n net_n i32.load 1 - i32.store
+end
+# the host has option opt too. v & w are as in op_sockset
+func net_set s:i32 opt:i32 v:i32 w:i32
+	s ld SO_H if s NT_SET 0 opt v w net_do drop end
+end
+func net_opt s:i32 opt:i32
+	s opt opt_fits if s opt s opt so_on 0 net_set end
+end
+# has the host make one for s, if it hasn't yet. Gives an errno
+func net_new:i32 s:i32
+	local h:i32
+	s ld SO_H if 0 return end
+	NT_SOCK 0 0 s ld SO_FAMILY s ld SO_TYPE 0 host_net =h
+	h 0 <s if h real_e return end
+	s h net_has
+	s OPT_REUSE net_opt
+	s OPT_ALIVE net_opt
+	s OPT_NODELAY net_opt
+	s OPT_BROADCAST net_opt
+	s OPT_V6ONLY net_opt
+	s ld SO_LINGERS if s OPT_LINGER 1 s ld SO_LINGER net_set end
+	0
+end
+# whether e says that there's no network for this kind of address
+func net_none:i32 e:i32
+	e ENOSYS == e EAFNOSUPPORT == | e EADDRNOTAVAIL == |
+end
+# What a call on s gives for errno e of the funcs here
+func net_waits:i32 s:i32 e:i32
+	e EAGAIN != if e return end
+	s pc_key
+	i64.const 0 pc_wait
+end
+# binds the host's to ad_
+func net_put:i32 s:i32
+	net_at s ld SO_FAMILY ad_put
+	s NT_BIND (net_at 4 +) net_at i32.load 0 0 net_do real_e
+end
+# has the host's name for s, or for the other end
+func net_name s:i32 its:i32
+	net_at 0 NAMESZ memory.fill
+	s NT_NAME net_at 0 its 0 net_do 0 <s if return end
+	s SO_IT SO_ME its select + net_at NAMESZ memory.copy
+end
+# Binds s to ad_ outside, with a port the host picks if that's 0. It has to be free in here too. Gives an errno
+func net_bind:i32 s:i32
+	local e:i32 k:i32
+	ad_port if s s ld SO_TYPE ad_find if EADDRINUSE return end end
+	loop $l
+		s net_new =e
+		e ! if s net_put =e end
+		e EAGAIN == if e return end
+		e if s net_drop e return end
+		s 0 net_name
+		ad_port !
+		if
+			s (SO_ME 4 +) + s ld SO_FAMILY ad_get
+			s s ld SO_TYPE ad_find
+			if
+				s net_drop
+				s name_none
+				0 =ad_port
+				k 1 + =k
+				k 100 <u br_if $l
+				EADDRINUSE return
+			end
+		end
+	end
+	s 1 st SO_BOUND
+	s 1 st SO_HB
+	0
+end
+# Has the host have one for s, that's bound as s is. Gives an errno, & leaves ad_ as it is
+func net_ours:i32 s:i32
+	local hi:i64 lo:i64 port:i32 scope:i32 e:i32
+	s ld SO_HB if 0 return end
+	ad_hi =hi
+	ad_lo =lo
+	ad_port =port
+	ad_scope =scope
+	s ld SO_BOUND
+	if
+		s (SO_ME 4 +) + s ld SO_FAMILY ad_get
+		# one that never asked for a port can have another one outside
+		s ld SO_OURS if s ad_any 0 =ad_port end
+		ad_hi ad_lo is_loop if EINVAL =e
+		else
+			s net_new =e
+			e ! if s net_put =e end
+		end
+	else s ld SO_TYPE SOCK_STREAM ==
+	# the host picks where it's from as it connects
+	then s net_new =e
+	else
+		s ad_any
+		0 =ad_port
+		s net_bind =e
+		e ! if s OURS_PORT st SO_OURS end
+	end
+	hi =ad_hi
+	lo =ad_lo
+	port =ad_port
+	scope =ad_scope
+	e EAGAIN == if e return end
+	e
+	if
+		s net_drop
+		ENETUNREACH e e net_none select return
+	end
+	s 1 st SO_HB
+	0
+end
+
+# s is connected to someone outside
+func net_joined s:i32
+	local any_:i32
+	s (SO_ME 4 +) + s ld SO_FAMILY ad_get
+	ad_hi ad_lo is_any =any_
+	s 0 net_name
+	s 1 net_name
+	s SS_JOINED st SO_STATE
+	s 1 st SO_FAR
+	any_ s ld SO_TYPE SOCK_DGRAM == & if s s ld SO_OURS OURS_ADDR | st SO_OURS end
+end
+# Connects s to ad_. Gives an errno: EINPROGRESS when a stream has to wait for it
+func net_connect:i32 s:i32
+	local e:i32
+	s net_ours =e
+	e if e return end
+	net_at s ld SO_FAMILY ad_put
+	s NT_CONNECT (net_at 4 +) net_at i32.load 0 0 net_do real_e =e
+	e ! if s net_joined 0 return end
+	e EAGAIN == if e return end
+	e EINPROGRESS == if s SS_WAITS st SO_STATE e return end
+	s ld SO_TYPE SOCK_STREAM == if s net_drop end
+	e
+end
+# a datagram socket isn't connected to someone outside any more
+func net_apart s:i32
+	s ld SO_FAR ! if return end
+	s 0 st SO_FAR
+	s ld SO_OURS OURS_PORT & if s net_drop else s NT_CONNECT 0 0 0 0 net_do drop end
+end
+# puts one that connected from outside in l's queue, if there is one. Gives an errno
+func net_accept:i32 l:i32
+	local h:i32 s:i32
+	l ld SO_H ! if 0 return end
+	loop $l
+		net_at 0 NAMESZ memory.fill
+		l NT_ACCEPT net_at 0 0 0 net_do =h
+		h 0 <s
+		if
+			h real_e =h
+			# it's gone already
+			h ECONNABORTED == br_if $l
+			h EAGAIN == if 0 return end
+			h return
+		end
+	end
+	l ld SO_FAMILY SOCK_STREAM so_new =s
+	s ! if NT_CLOSE h 0 0 0 0 host_net drop os_err return end
+	s h net_has
+	s 1 st SO_HB
+	s 1 st SO_FAR
+	s SS_JOINED st SO_STATE
+	s l ld SO_OPTS st SO_OPTS
+	s SO_IT + net_at NAMESZ memory.copy
+	s 0 net_name
+	l s so_enqueue
+	0
+end
+
+# What can be done with s now, as NT_READY has it. net_bytes is how many bytes it can read
+func net_ready:i32 s:i32
+	net_bytes 0 i32.store
+	s NT_READY net_bytes 0 0 0 net_do
+end
+# Reads from s till there are all bytes of a list. sum are there already. Gives how many it has then, & net_end if there won't be more
+func net_take:i32 s:i32 iov:i32 all:i32 sum:i32 peek:i32
+	local k:i32
+	0 =net_end
+	loop $l
+		sum all >=u if sum return end
+		iov sum iov_at
+		s NT_RECV iov_p iov_len peek 0 net_do =k
+		k 0 >s
+		if
+			sum k + =sum
+			peek ! br_if $l
+			sum return
+		end
+		k real_e EAGAIN !=
+		if
+			1 =net_end
+			s k real_e st SO_ERR
+		end
+	end
+	sum
+end
+# As pipe_write, for s
+func net_write:i32 s:i32 iov:i32 n:i32 nb:i32 res:i32
+	local sum:i32 all:i32 k:i32
+	iov n iov_total =all
+	os_me ld8 PC_ST i32.wrap_i64 =sum
+	loop $l
+		sum all >=u if res sum i32.store 0 return end
+		iov sum iov_at
+		s NT_SEND iov_p iov_len 0 0 net_do =k
+		k 0 >s if sum k + =sum br $l end
+		k real_e =k
+		k EAGAIN == if sum nb s res write_waits return end
+		sum ! if k return end
+		# the next call says so
+		s k st SO_ERR
+		res sum i32.store
+	end
+	0
+end
+# Sends len bytes of a list to ad_, or with to 0 to who s is connected to
+func net_dgram:i32 s:i32 iov:i32 n:i32 len:i32 nb:i32 to:i32 res:i32
+	local e:i32 m:i32 p:i32
+	s net_ours =e
+	e if s e net_waits return end
+	n 1 == if iov i32.load =p
+	else
+		len heap_get =m
+		m ! if ENOMEM return end
+		m iov len iov_copy
+		m =p
+	end
+	net_at s ld SO_FAMILY ad_put
+	s NT_SEND p len to if:i32 (net_at 4 +) else 0 end net_at i32.load net_do real_e =e
+	m heap_drop
+	e EAGAIN ==
+	if
+		nb if e return end
+		s pc_key
+		os_me ld8 PC_DUE pc_wait return
+	end
+	e if e return end
+	res len i32.store
+	0
+end
+# has the next datagram from outside be the first in s's queue, if that's empty
+func net_pull s:i32
+	local b:i32 m:i32 n:i32
+	s ld SO_H ! s ld SO_MSGS 0 != | s ld SO_STATE SS_JOINED == s ld SO_FAR ! & | if return end
+	s net_ready =b
+	b 8 & if s NT_ERR 0 0 0 0 net_do real_e =n n if s n st SO_ERR return end end
+	b 1 & ! if return end
+	net_bytes i32.load =n
+	MG_DATA n + heap_get =m
+	m ! if return end
+	m 0 MG_DATA memory.fill
+	s NT_RECV m MG_DATA + n 0 m MG_FROM + net_do =b
+	b 0 <s
+	if
+		m heap_drop
+		b real_e EAGAIN != if s b real_e st SO_ERR end
+		return
+	end
+	m b st MG_LEN
+	s m dg_add
+end
+
+# The host calls this when something may have happened outside
+func os_net
+	local h:i32 s:i32 e:i32
+	net_n i32.load ! if return end
+	loop $l
+		NT_NEXT 0 0 0 0 0 host_net =h
+		h 0 >=s
+		if
+			so_first i32.load =s
+			while s if:i32 s ld SO_H h 1 + != else 0 end do s ld SO_NEXT =s end
+			s
+			if
+				s ld SO_STATE SS_WAITS == if:i32 s net_ready 14 & else 0 end
+				if
+					s NT_ERR 0 0 0 0 net_do real_e =e
+					e
+					if
+						s net_drop
+						s SS_NEW st SO_STATE
+						s e st SO_ERR
+					else s net_joined end
+				end
+				s pc_wake
+			end
+			br $l
+		end
+	end
+	os_settle
+end
+
+# puts the addresses of the computer's name servers at p, as text with one a line
+func op_names:i32 p:i32 n:i32
+	NT_NAMES 0 p n 0 0 host_net =n
+	n 0 <s if n real_e return end
+	n =os_used
+	0
+end

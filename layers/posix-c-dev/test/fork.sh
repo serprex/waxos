@@ -4,6 +4,7 @@ cat >t.c <<'X'
 #include <fcntl.h>
 #include <setjmp.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -161,6 +162,26 @@ int main(void) {
 		_exit(p < 0);
 	}
 	T(!ended(p) && !close(fd[1]) && read(fd[0], b, 4) == 4 && !memcmp(b, "late", 4));
+
+	// kill 0 is for the caller's group. A parent can move a child till that calls exec
+	CHILD(p) {
+		pid_t in, out, k;
+		T(!setpgid(0, 0));
+		CHILD(in) { pause(); _exit(0); }
+		CHILD(out) { pause(); _exit(0); }
+		T(!setpgid(out, 0) && getpgid(out) == out && getpgid(in) == getpid());
+		signal(SIGTERM, SIG_IGN);
+		CHILD(k) { T(!kill(0, SIGTERM)); DONE; }
+		T(!ended(k));
+		T(waitpid(in, &st, 0) == in && WIFSIGNALED(st) && WTERMSIG(st) == SIGTERM);
+		T(!waitpid(out, &st, WNOHANG) && !kill(-out, SIGTERM) && waitpid(out, &st, 0) == out && WIFSIGNALED(st));
+		char *argv[] = { "sleep", "9", NULL }, *env[] = { NULL };
+		T(!posix_spawnp(&k, "sleep", NULL, NULL, argv, env));
+		T(setpgid(k, k) == -1 && errno == EACCES);
+		T(!kill(k, SIGKILL) && waitpid(k, &st, 0) == k);
+		DONE;
+	}
+	T(!ended(p));
 
 	// text that stdio still holds is written by both
 	puts(bad ? "bad" : "all right");

@@ -13,7 +13,7 @@ node bench/suite.js                    # run the tests of onetrue-awk, gawk & Go
 node bench/bench.js                    # time bench/*.awk & what setup.js got, in wawk & gawk
 ```
 
-`@include "file"` on a line of its own reads that file too, as in gawk, once each. But the path is from the dir of the file that has
+`@include "file"` on a line of its own reads that file too, once each. But the path is from the dir of the file that has
 the line, not from `AWKPATH`. On the command line it's from the current dir.
 
 Strings are bytes: `length` counts those, & `.` in a regex is one byte.

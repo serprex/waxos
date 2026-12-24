@@ -1,6 +1,5 @@
 # c17, yacc, lex & ctags, with libc
 needs=posix-sw-dev
-init='sh -i'
 # c17 is built with no C compiler: c.awk makes a first one, which makes the real one. That has to give itself again
 build() {
 	d=$PWD/layers/posix-c-dev

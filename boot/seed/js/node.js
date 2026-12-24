@@ -1,6 +1,7 @@
 #!/usr/bin/env -S node --no-warnings
 //   boot/seed/js/node.js TAPE       MEMORY=N has k1 use N MiB, not the 1024 it could
 import fs from "node:fs";
+import { net } from "../../../js/net.js";
 import { real } from "../../../js/real.js";
 import { seed } from "./seed.js";
 
@@ -16,6 +17,7 @@ let ended = false;
 let reading = false;
 let wake = () => {};
 const heard = () => wake();
+const outside = net(heard);
 const listen = () => {
   if (!reading) {
     reading = true;
@@ -55,7 +57,7 @@ const host = {
   },
   wait: (ms) =>
     new Promise((go) => {
-      if (ms <= 0) return setImmediate(go);
+      if (ms <= 0 || outside.some()) return setImmediate(go);
       const t = setTimeout(() => wake(), ms);
       wake = () => {
         wake = () => {};
@@ -69,9 +71,10 @@ const host = {
     return true;
   },
   size: () => [stdout.rows ?? 0, stdout.columns ?? 0],
-  quit: (status) => process.exit(status),
+  quit: (status) => outside.flush().then(() => process.exit(status)),
   memory: process.env.MEMORY,
   real: real(),
+  net: outside.call,
 };
 try {
   await seed(fs.readFileSync(file), host);

@@ -51,7 +51,7 @@ end
 # Has me's call wait for its keys, or until a time that's not 0. It's done again then
 func pc_wait:i32 until:i64
 	# a signal that came since its last call
-	os_me ld PC_PEND os_me ld PC_CAUGHT & os_me ld PC_KEYS K_OUT != &
+	os_me ld PC_PEND os_me ld PC_CAUGHT & 0 != os_me ld PC_KEYS K_OUT != &
 	if
 		os_me pc_cancel
 		os_me pc_unwait
@@ -281,11 +281,18 @@ func pc_kill p:i32 sig:i32
 end
 # Does what the signals that came to p do. Caught ones wait for sigtake, & end the call it waits in
 func pc_act p:i32
-	local keep_:i32 b:i32
+	local keep_:i32 b:i32 term_:i32
 	p ld PC_DEAD if return end
 	p ld PC_PEND 1 SIG_KILL << & if p SIG_KILL pc_kill return end
 	p ld PC_CAUGHT p ld PC_HELD | =keep_
 	p ld PC_PEND SIGS_STOP & keep_ -1 ^ & =b
+	# only STOP stops one in a group that nobody would have go on
+	b 1 SIG_STOP << -1 ^ & =term_
+	term_ if:i32 p ld PC_GROUP pc_orphaned else 0 end
+	if
+		p p ld PC_PEND term_ -1 ^ & st PC_PEND
+		b term_ ^ =b
+	end
 	b
 	if
 		p b i32.ctz st PC_STOPSIG

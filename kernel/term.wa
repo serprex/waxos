@@ -1,17 +1,8 @@
-# The console, which is the serial port, or stdin & stdout on Linux. With someone at it, it's a terminal: what's typed goes to os a line at a time, with echo,
-# keys that erase & keys that signal. A program can turn each of those off, & choose other keys: see tty_modes & tty_chars in os/tty.wa
+# The console, which is the serial port, or stdin & stdout on Linux. With someone at it, it's a terminal: each key goes to os, see tty_key in os/tty.wa
 
-const AHEAD 4096	# how much can be typed before it's read
 global term_on:i32
 global term_cr:i32	# whether lines are to end with \r\n
 global term_fd:i32 = 1 end	# where that goes, 1 or 2, if it matters
-global term_n:i32	# how much of a line there is
-reserve term_line (AHEAD)
-reserve term_buf 8
-data t_erase1 "\x08 \x08"
-data t_erase2 "\x08\x08  \x08\x08"
-# where keys are in tty_chars
-enum { T_EOF T_EOL T_ERASE T_INTR T_KILL T_MIN T_QUIT T_START T_STOP T_SUSP }
 
 func term_put c:i32
 	c serial_put
@@ -25,72 +16,8 @@ func term_write p:i32 n:i32
 	end
 	serial_flush
 end
-# whether c is shown as ^ & a letter
-func caret:i32 c:i32
-	c 0x7f == c ' ' <u c 9 != & c 10 != & |
-end
-func term_echo c:i32
-	tty_modes i32.load offset=4 ! if return end
-	c caret if term_buf ('^') i32.store8 term_buf c 0x40 ^ i32.store8 offset=1 term_buf 2 term_write return end
-	term_buf c i32.store8
-	term_buf 1 term_write
-end
-# takes back the last byte of the line. Gives 0 when there's none
-func term_erase:i32
-	term_n ! if 0 return end
-	term_n 1 - =term_n
-	tty_modes i32.load offset=4
-	if term_line term_n + i32.load8_u caret if t_erase2 6 term_write else t_erase1 3 term_write end end
-	1
-end
-func term_is:i32 k:i32 c:i32
-	tty_chars k + i32.load8_u c == c 0 != &
-end
-# hands over the line. With nothing in it, it's end of file
-func term_done
-	term_line term_n os_typed
-	0 =term_n
-end
-# another mode: the line so far can be read without its end
-func term_modes
-	tty_modes i32.load ! term_n 0 != & if term_done end
-end
-func term_key c:i32
-	local sig:i32
-	c 13 == if 10 =c end
-	tty_modes i32.load offset=8
-	if
-		T_INTR c term_is if 2 =sig end
-		T_QUIT c term_is if 3 =sig end
-		T_SUSP c term_is if 20 =sig end
-		sig if c term_echo 0 =term_n sig os_key return end
-	end
-	tty_modes i32.load !
-	if
-		c term_echo
-		term_buf c i32.store8
-		term_buf 1 os_typed
-	else c 10 == T_EOL c term_is |
-	then
-		c term_echo
-		term_line term_n + c i32.store8
-		term_n 1 + =term_n
-		term_done
-	else T_EOF c term_is
-	then term_done
-	else T_ERASE c term_is c 8 == T_ERASE 0x7f term_is & |
-	then term_erase drop
-	else T_KILL c term_is
-	then while term_erase do end
-	else T_START c term_is T_STOP c term_is | ! term_n (AHEAD 1 -) <u &
-	then
-		term_line term_n + c i32.store8
-		term_n 1 + =term_n
-		c term_echo
-	end
-end
 # takes in what was typed
 func term_poll
 	term_on ! if return end
-	while tty_have i32.load AHEAD <u if:i32 serial_have else 0 end do serial_get term_key end
+	while tty_room if:i32 serial_have else 0 end do serial_get os_keyed end
 end

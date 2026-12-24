@@ -3,44 +3,9 @@
 // What moves in here has its path changed. What another program moves is gone, till it's looked up again
 import fs from "node:fs";
 import { spawnSync } from "node:child_process";
-import { text } from "./os.js";
+import { ERRNO, text } from "./os.js";
 
 const [DIR, REG, LNK, FIFO] = [0x4000, 0x8000, 0xa000, 0x1000];
-// WASI's numbers for errors
-const ERRNO = {
-  E2BIG: 1,
-  EACCES: 2,
-  EAGAIN: 6,
-  EBADF: 8,
-  EBUSY: 10,
-  EEXIST: 20,
-  EFBIG: 22,
-  EINTR: 27,
-  EINVAL: 28,
-  EIO: 29,
-  EISDIR: 31,
-  ELOOP: 32,
-  EMFILE: 33,
-  EMLINK: 34,
-  ENAMETOOLONG: 37,
-  ENFILE: 41,
-  ENODEV: 43,
-  ENOENT: 44,
-  ENOMEM: 48,
-  ENOSPC: 51,
-  ENOSYS: 52,
-  ENOTDIR: 54,
-  ENOTEMPTY: 55,
-  ENOTSUP: 58,
-  ENXIO: 60,
-  EOVERFLOW: 61,
-  EPERM: 63,
-  EPIPE: 64,
-  EROFS: 69,
-  ESPIPE: 70,
-  ETXTBSY: 74,
-  EXDEV: 75,
-};
 // a file's type as WASI has it, by the top 4 bits of its mode
 const TYPE = { 1: 0, 2: 2, 4: 3, 6: 1, 8: 4, 10: 7 };
 const BIG = { bigint: true };

@@ -8,7 +8,7 @@
 # bad STATUS OUT CMD..: the same, but stderr must have something on it.
 # With filt set, stdout goes through that command (run by the sh doing the tests) first,
 # for output that differs between systems, like sizes & dates.
-# The expected text is from the spec, not from what GNU or BSD tools do.
+# The expected text is from the spec.
 dir=$(cd "$(dirname "$0")" && pwd)
 # run.sh -1 TMP NAME runs one test, in dirs of its own
 one=

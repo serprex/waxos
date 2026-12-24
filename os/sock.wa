@@ -1,0 +1,1058 @@
+# Sockets between programs in here: AF_UNIX, & TCP & UDP on 127.0.0.1 & ::1. There are no packets: a stream is two pipes, one each way,
+# & a datagram goes right into the queue of who gets it. For all other addresses see net.wa.
+# connect makes both ends, & puts the other one in the queue of who listens. So it's done before accept is called
+
+const AF_UNSPEC 0
+const AF_UNIX 1
+const AF_INET 2
+const AF_INET6 10
+const SOCK_STREAM 1
+const SOCK_DGRAM 2
+const SOCK_NB 0x800	# O_NONBLOCK, with the type
+const IPPROTO_TCP 6
+const IPPROTO_UDP 17
+const BACKLOG 128	# the most a queue can have
+const PORT0 49152	# from here on for those who don't ask
+const DGROOM 0x20000	# once a queue has this much it takes no more messages
+# flags of send & recv
+const MSG_OOB 1
+const MSG_PEEK 2
+const MSG_TRUNC 0x20
+const MSG_DONTWAIT 0x40
+const MSG_WAITALL 0x100
+# options are the level << 16 | which. SO_OPTS has a bit for each that's on or off
+const OPT_REUSE 0x10002
+const OPT_TYPE 0x10003
+const OPT_ERROR 0x10004
+const OPT_BROADCAST 0x10006
+const OPT_SNDBUF 0x10007
+const OPT_RCVBUF 0x10008
+const OPT_ALIVE 0x10009
+const OPT_LINGER 0x1000d
+const OPT_RCVLOW 0x10012
+const OPT_SNDLOW 0x10013
+const OPT_RCVTIME 0x10014
+const OPT_SNDTIME 0x10015
+const OPT_LISTENS 0x1001e
+const OPT_PROTO 0x10026
+const OPT_FAMILY 0x10027
+const OPT_NODELAY 0x60001
+const OPT_V6ONLY 0x29001a
+
+reserve so_first 4
+reserve port_last 4	# the last we picked
+
+func so_new:i32 family:i32 type_:i32
+	local s:i32
+	SO_SZ heap_new =s
+	s ! if ENOMEM fs_fail return end
+	s family st SO_FAMILY
+	s type_ st SO_TYPE
+	s so_first i32.load st SO_NEXT
+	so_first s i32.store
+	s name_none
+	s
+end
+# has it no name but its family
+func name_none s:i32
+	local inet:i32
+	s ld SO_FAMILY =inet
+	s inet i32.store16 offset=(SO_ME 4 +)
+	s inet i32.store16 offset=(SO_IT 4 +)
+	s inet AF_UNIX == if:i32 2 else inet AF_INET == if:i32 16 else 28 end end st SO_ME
+	s 2 st SO_IT
+end
+# joins two that are new: what one writes the other reads
+func so_join:i32 a:i32 b:i32
+	local p:i32 q:i32
+	PI_SZ heap_new =p
+	PI_SZ heap_new =q
+	p ! q ! | if p heap_drop q heap_drop ENOMEM fs_fail return end
+	p 1 st PI_R p 1 st PI_W p 2 st PI_HELD
+	q 1 st PI_R q 1 st PI_W q 2 st PI_HELD
+	a p st SO_WP b p st SO_RP
+	b q st SO_WP a q st SO_RP
+	a SS_JOINED st SO_STATE
+	b SS_JOINED st SO_STATE
+	1
+end
+# s has pipe q no more
+func so_let q:i32
+	q q ld PI_HELD 1 - st PI_HELD
+	q ld PI_HELD if return end
+	q ld PI_BUF heap_drop
+	q heap_drop
+end
+# lets go of its end of the pipes: how is SHUT_IN | SHUT_WRITE
+func so_shut s:i32 how:i32
+	local q:i32
+	how s ld SO_SHUT -1 ^ & =how
+	s s ld SO_SHUT how | st SO_SHUT
+	s ld SO_H
+	if
+		how SHUT_WRITE & if s NT_SHUT 0 0 0 0 net_do drop end
+		s pc_wake
+		return
+	end
+	how SHUT_IN & if s ld SO_RP =q q 0 st PI_R q pc_wake end
+	how SHUT_WRITE & if s ld SO_WP =q q 0 st PI_W q pc_wake end
+end
+# nothing has it open
+func so_close s:i32
+	local o:i32 next_:i32
+	so_first i32.load s == if so_first s ld SO_NEXT i32.store
+	else
+		so_first i32.load =o
+		while o ld SO_NEXT s != do o ld SO_NEXT =o end
+		o s ld SO_NEXT st SO_NEXT
+	end
+	s ld SO_RP
+	if
+		s SHUT_IN SHUT_WRITE | so_shut
+		s ld SO_RP so_let
+		s ld SO_WP so_let
+	end
+	s net_drop
+	# those nobody took, & those who still wait to be in the queue
+	s ld SO_Q =o
+	while o do
+		o ld SO_QNEXT =next_
+		o so_close
+		next_ =o
+	end
+	while s ld SO_MSGS do s dg_drop end
+	so_first i32.load =o
+	while o do
+		o ld SO_TO s ==
+		if
+			o 0 st SO_TO
+			# datagrams find out when they send
+			o ld SO_TYPE SOCK_STREAM ==
+			if
+				o SS_NEW st SO_STATE
+				o ECONNREFUSED st SO_ERR
+				o pc_wake
+			end
+		end
+		o ld SO_NEXT =o
+	end
+	# who waits for room in it
+	s pc_wake
+	s ld SO_IN in_drop
+	s heap_drop
+end
+# an open file for it, as the lowest fd, or -1. If that can't be done s goes too
+func so_open:i32 s:i32 nb:i32
+	local f:i32
+	OF_SOCK of_new =f
+	f ! if s so_close -1 return end
+	f s st OF_SO
+	f 1 st OF_R
+	f 1 st OF_W
+	f nb 0 != st OF_NB
+	os_me f fd_add
+end
+func so_get:i32 fd:i32
+	os_me fd fd_get =fd
+	fd ! if 0 return end
+	fd ld OF_SO ! if ENOTSOCK fs_fail return end
+	fd
+end
+
+# ---- internet addresses. All are seen as IPv6's, where 1.2.3.4 is ::ffff:1.2.3.4
+
+global ad_hi:i64
+global ad_lo:i64
+global ad_port:i32
+global ad_scope:i32	# which network a fe80:: address is on
+# what's at p, as a sockaddr of that family
+func ad_get p:i32 family:i32
+	p i32.load8_u offset=2 8 << p i32.load8_u offset=3 | =ad_port
+	0 =ad_scope
+	family AF_INET ==
+	if
+		i64.const 0 =ad_hi
+		p i64.load32_u offset=4 i64.const 32 i64.shl i64.const 0xffff0000 i64.or =ad_lo
+	else
+		p i64.load offset=8 =ad_hi
+		p i64.load offset=16 =ad_lo
+		p i32.load offset=24 =ad_scope
+	end
+end
+# the same for one a program gave. Gives an errno
+func ad_given:i32 p:i32 n:i32 family:i32
+	n 2 <u if EINVAL return end
+	p i32.load16_u family != if EAFNOSUPPORT return end
+	n 16 28 family AF_INET == select <u if EINVAL return end
+	p family ad_get
+	0
+end
+# puts it in SO_ME or SO_IT, which at_ is
+func ad_put at_:i32 family:i32
+	at_ 0 NAMESZ memory.fill
+	at_ family i32.store16 offset=4
+	at_ ad_port 8 >>u i32.store8 offset=6
+	at_ ad_port i32.store8 offset=7
+	family AF_INET ==
+	if
+		at_ 16 i32.store
+		at_ ad_lo i64.const 32 i64.shr_u i64.store32 offset=8
+	else
+		at_ 28 i32.store
+		at_ ad_hi i64.store offset=12
+		at_ ad_lo i64.store offset=20
+		at_ ad_scope i32.store offset=28
+	end
+end
+func is4:i32 hi:i64 lo:i64
+	hi i64.eqz lo i32.wrap_i64 0xffff0000 == &
+end
+# whether it's 0.0.0.0 or ::
+func is_any:i32 hi:i64 lo:i64
+	hi i64.eqz lo i64.eqz lo i64.const 0xffff0000 i64.eq | &
+end
+# whether it's this computer's: 127.x or ::1
+func is_loop:i32 hi:i64 lo:i64
+	hi lo is4 if lo i64.const 32 i64.shr_u i32.wrap_i64 0xff & 127 == return end
+	hi i64.eqz lo i64.const 0x100000000000000 i64.eq &
+end
+# whether one bound to a gets what's sent to b
+func ad_covers:i32 ah:i64 al:i64 only:i32 bh:i64 bl:i64
+	ah bh i64.eq al bl i64.eq & if 1 return end
+	ah al is_any ! if 0 return end
+	ah al is4 if bh bl is4 return end
+	bh bl is4 only & !
+end
+# The best socket for ad_: one that listens there, itself before one for all addresses. Or with me, another that's in the way
+# when me is bound to it
+func ad_find:i32 me:i32 type_:i32
+	local s:i32 hit:i32 hi:i64 lo:i64 port:i32 scope:i32 same:i32
+	ad_hi =hi
+	ad_lo =lo
+	ad_port =port
+	ad_scope =scope
+	so_first i32.load =s
+	while s do
+		s ld SO_TYPE type_ == s ld SO_FAMILY AF_UNIX != &
+		if:i32
+			me if:i32 s ld SO_BOUND s me != &
+			else type_ SOCK_STREAM == if:i32 s ld SO_STATE SS_LISTENS ==
+			else s ld SO_BOUND if:i32 s dg_wants else 0 end end end
+		else 0 end
+		if
+			s (SO_ME 4 +) + s ld SO_FAMILY ad_get
+			ad_port port ==
+			if
+				ad_hi hi i64.eq ad_lo lo i64.eq & =same
+				ad_hi ad_lo s OPT_V6ONLY so_on hi lo ad_covers
+				me if:i32 hi lo me OPT_V6ONLY so_on ad_hi ad_lo ad_covers else 0 end |
+				if hit ! same | if s =hit end end
+			end
+		end
+		s ld SO_NEXT =s
+	end
+	hi =ad_hi
+	lo =ad_lo
+	port =ad_port
+	scope =ad_scope
+	hit
+end
+# binds s to ad_ in here, with a port of ours if that's 0
+func ad_bind:i32 s:i32
+	local k:i32
+	ad_port
+	if s s ld SO_TYPE ad_find if EADDRINUSE return end
+	else
+		port_last i32.load =ad_port
+		loop $l
+			k (0x10000 PORT0 -) == if EADDRINUSE return end
+			k 1 + =k
+			ad_port 1 + =ad_port
+			ad_port PORT0 <u ad_port 0xffff >u | if PORT0 =ad_port end
+			s s ld SO_TYPE ad_find br_if $l
+		end
+		port_last ad_port i32.store
+	end
+	s SO_ME + s ld SO_FAMILY ad_put
+	s 1 st SO_BOUND
+	0
+end
+# binds s to ad_ in here, outside, or both
+func so_bind:i32 s:i32
+	local e:i32 any_:i32
+	ad_hi ad_lo is_loop if s ad_bind return end
+	ad_hi ad_lo is_any =any_
+	s net_bind =e
+	e net_none if any_ if s ad_bind return end EADDRNOTAVAIL return end
+	s e net_waits
+end
+
+# Makes ad_ one that s can reach, or gives an errno. 0.0.0.0 is us too. If it's not is_loop then, it's outside
+func ad_reach:i32 s:i32
+	ad_hi ad_lo is4 s OPT_V6ONLY so_on & if ENETUNREACH return end
+	ad_hi ad_lo is_any if ad_hi ad_lo is4 if:i64 i64.const 0x100007fffff0000 else i64.const 0x100000000000000 end =ad_lo end
+	0
+end
+# our own address, for who is at ad_
+func ad_home
+	ad_hi ad_lo is4 if i64.const 0x100007fffff0000 =ad_lo end
+end
+# Gives s a port & an address of its own if it has none, to talk to ad_
+func ad_ours:i32 s:i32
+	local hi:i64 lo:i64 e:i32
+	ad_home
+	s ld SO_BOUND !
+	if
+		0 =ad_port
+		s ad_bind =e
+		e ! if s (OURS_PORT OURS_ADDR |) st SO_OURS end
+		e return
+	end
+	ad_hi =hi
+	ad_lo =lo
+	s (SO_ME 4 +) + s ld SO_FAMILY ad_get
+	ad_hi ad_lo is_any
+	if
+		hi =ad_hi
+		lo =ad_lo
+		s SO_ME + s ld SO_FAMILY ad_put
+		s s ld SO_OURS OURS_ADDR | st SO_OURS
+	end
+	0
+end
+
+# ---- options
+
+# the bit of one that's on or off, or 0
+func opt_bit:i32 opt:i32
+	opt OPT_REUSE == if 1 return end
+	opt OPT_ALIVE == if 2 return end
+	opt OPT_NODELAY == if 4 return end
+	opt OPT_V6ONLY == if 8 return end
+	opt OPT_BROADCAST == if 16 return end
+	0
+end
+func so_on:i32 s:i32 opt:i32
+	s ld SO_OPTS opt opt_bit & 0 !=
+end
+# whether s can have it
+func opt_fits:i32 s:i32 opt:i32
+	opt OPT_V6ONLY == if s ld SO_FAMILY AF_INET6 == return end
+	opt OPT_NODELAY == if s ld SO_FAMILY AF_UNIX != s ld SO_TYPE SOCK_STREAM == & return end
+	1
+end
+func op_sockget:i32 f:i32 opt:i32 res:i32
+	local s:i32 v:i32 b:i32 t:i64
+	f ! if os_err return end
+	f ld OF_SO =s
+	s opt opt_fits ! if ENOPROTOOPT return end
+	opt opt_bit =b
+	b if s ld SO_OPTS b & 0 != =v
+	else opt OPT_TYPE == then s ld SO_TYPE =v
+	else opt OPT_ERROR ==
+	then
+		s ld SO_ERR =v
+		s 0 st SO_ERR
+		v ! s ld SO_H 0 != & if s NT_ERR 0 0 0 0 net_do real_e =v end
+	else opt OPT_FAMILY == then s ld SO_FAMILY =v
+	else opt OPT_PROTO == then s ld SO_FAMILY AF_UNIX != if IPPROTO_TCP IPPROTO_UDP s ld SO_TYPE SOCK_STREAM == select =v end
+	else opt OPT_LISTENS == then s ld SO_STATE SS_LISTENS == =v
+	else opt OPT_SNDBUF == then PIPEROOM =v
+	else opt OPT_RCVBUF == then PIPEROOM DGROOM s ld SO_TYPE SOCK_STREAM == select =v
+	else opt OPT_SNDLOW == opt OPT_RCVLOW == | then 1 =v
+	else opt OPT_LINGER ==
+	then
+		s ld SO_LINGERS =v
+		res s ld SO_LINGER i32.store offset=4
+	else opt OPT_SNDTIME == opt OPT_RCVTIME == |
+	then
+		opt OPT_SNDTIME == if:i64 s ld8 SO_STIME else s ld8 SO_RTIME end =t
+		t i64.const 1000000000 i64.div_u i32.wrap_i64 =v
+		res t i64.const 1000000000 i64.rem_u i64.const 1000 i64.div_u i64.store32 offset=4
+	else ENOPROTOOPT return end
+	res v i32.store
+	0
+end
+func op_sockset:i32 f:i32 opt:i32 v:i32 w:i32
+	local s:i32 b:i32 t:i64
+	f ! if os_err return end
+	f ld OF_SO =s
+	s opt opt_fits ! if ENOPROTOOPT return end
+	opt opt_bit =b
+	b
+	if
+		opt OPT_V6ONLY == s ld SO_BOUND & if EINVAL return end
+		s s ld SO_OPTS b -1 ^ & v if:i32 b else 0 end | st SO_OPTS
+		s opt v 0 != 0 net_set
+		0 return
+	end
+	# in here nothing we send can still be on its way, so there's nothing to wait for when it's closed
+	opt OPT_LINGER ==
+	if
+		s v 0 != st SO_LINGERS
+		s w st SO_LINGER
+		s opt v 0 != w net_set
+		0 return
+	end
+	opt OPT_SNDTIME == opt OPT_RCVTIME == | ! if ENOPROTOOPT return end
+	v 0 <s w 1000000 >=u | if EDOM return end
+	v i64.extend_i32_u i64.const 1000000000 i64.mul w i64.extend_i32_u i64.const 1000 i64.mul i64.add =t
+	opt OPT_SNDTIME == if s t st8 SO_STIME else s t st8 SO_RTIME end
+	0
+end
+
+# ---- the calls
+
+# whether there are sockets of that kind, or an errno
+func so_kind:i32 family:i32 type_:i32 proto:i32
+	type_ SOCK_NB -1 ^ & =type_
+	type_ SOCK_STREAM != type_ SOCK_DGRAM != & if EPROTOTYPE return end
+	proto ! if 0 return end
+	family AF_UNIX == proto IPPROTO_TCP IPPROTO_UDP type_ SOCK_STREAM == select != | if EPROTONOSUPPORT return end
+	0
+end
+func op_sock:i32 family:i32 type_:i32 proto:i32 res:i32
+	local s:i32
+	family AF_UNIX == family AF_INET == | family AF_INET6 == | ! if EAFNOSUPPORT return end
+	family type_ proto so_kind =s
+	s if s return end
+	family type_ SOCK_NB -1 ^ & so_new =s
+	s ! if os_err return end
+	s type_ SOCK_NB & so_open =s
+	s -1 == if os_err return end
+	res s i32.store
+	0
+end
+func op_sockpair:i32 family:i32 type_:i32 proto:i32 res:i32
+	local a:i32 b:i32 fd:i32 kind:i32
+	family AF_INET == family AF_INET6 == | if EOPNOTSUPP return end
+	family AF_UNIX != if EAFNOSUPPORT return end
+	family type_ proto so_kind =a
+	a if a return end
+	type_ SOCK_NB -1 ^ & =kind
+	family kind so_new =a
+	a ! if os_err return end
+	family kind so_new =b
+	b !
+	if:i32 0
+	else kind SOCK_STREAM == if:i32 a b so_join
+	else
+		a b st SO_TO
+		b a st SO_TO
+		a SS_JOINED st SO_STATE
+		b SS_JOINED st SO_STATE
+		1
+	end end
+	! if a so_close b if b so_close end ENOMEM return end
+	a type_ SOCK_NB & so_open =fd
+	fd -1 == if b so_close os_err return end
+	b type_ SOCK_NB & so_open =b
+	b -1 == if os_me fd fd_shut os_err return end
+	res fd i32.store
+	res b i32.store offset=4
+	0
+end
+
+# The path in a sockaddr_un is at p + 2, up to a 0 or the end. Gives how long it is, or -1 with an errno
+func un_path:i32 p:i32 n:i32
+	local k:i32
+	n 2 <u n UNSZ >u | if EINVAL =os_err -1 return end
+	p i32.load16_u AF_UNIX != if EAFNOSUPPORT =os_err -1 return end
+	while k 2 + n <u if:i32 p k + i32.load8_u offset=2 else 0 end do k 1 + =k end
+	k ! if ENOENT =os_err -1 return end
+	k
+end
+# the socket bound to the path in a sockaddr_un, or 0 with an errno. A stream has to listen
+func un_find:i32 p:i32 n:i32 type_:i32
+	local s:i32 i:i32
+	p n un_path =n
+	n -1 == if 0 return end
+	os_me ld PC_CWD p 2 + n 1 fs_look =i
+	i ! if 0 return end
+	so_first i32.load =s
+	while s if:i32 s ld SO_IN i != else 0 end do s ld SO_NEXT =s end
+	s ! if ECONNREFUSED fs_fail return end
+	s ld SO_TYPE type_ != if EPROTOTYPE fs_fail return end
+	type_ SOCK_STREAM == s ld SO_STATE SS_LISTENS != & if ECONNREFUSED fs_fail return end
+	s
+end
+func op_bind:i32 f:i32 p:i32 n:i32
+	local s:i32 k:i32 i:i32
+	f ! if os_err return end
+	f ld OF_SO =s
+	s ld SO_FAMILY AF_UNIX ==
+	if
+		p n un_path =k
+		k -1 == if os_err return end
+		s ld SO_BOUND s ld SO_STATE | if EINVAL return end
+		os_me ld PC_CWD p 2 + k S_SOCK 0x1ff os_me ld PC_UMASK -1 ^ & fs_make =i
+		i ! if EADDRINUSE os_err os_err EEXIST == select return end
+		i in_hold
+		s i st SO_IN
+		s 1 st SO_BOUND
+		s k 3 + st SO_ME
+		s (SO_ME 6 +) + p 2 + k memory.copy
+		0 return
+	end
+	p n s ld SO_FAMILY ad_given =k
+	k if k return end
+	s ld SO_BOUND s ld SO_STATE | if EINVAL return end
+	ad_hi ad_lo is4 s OPT_V6ONLY so_on & if EINVAL return end
+	s so_bind
+end
+func op_listen:i32 f:i32 most:i32
+	local s:i32 e:i32
+	f ! if os_err return end
+	f ld OF_SO =s
+	s ld SO_TYPE SOCK_STREAM != if EOPNOTSUPP return end
+	s ld SO_STATE SS_NEW != s ld SO_STATE SS_LISTENS != & if EINVAL return end
+	s ld SO_BOUND !
+	if
+		s ld SO_FAMILY AF_UNIX == if EDESTADDRREQ return end
+		s (SO_ME 4 +) + s ld SO_FAMILY ad_get
+		s so_bind =e
+		s ld SO_BOUND ! if e return end
+	end
+	most 1 <s if 1 =most end
+	most BACKLOG >s if BACKLOG =most end
+	s ld SO_H if s NT_LISTEN 0 most 0 0 net_do real_e =e e if e return end end
+	s most st SO_QMOST
+	s SS_LISTENS st SO_STATE
+	s so_queue
+	0
+end
+
+# s is the last in l's queue
+func so_enqueue l:i32 s:i32
+	local e:i32
+	l SO_Q + =e
+	while e i32.load do e i32.load SO_QNEXT + =e end
+	e s i32.store
+	l l ld SO_QN 1 + st SO_QN
+end
+# joins c to l, which listens: makes the other end & puts it in l's queue
+func so_meet:i32 c:i32 l:i32
+	local s:i32
+	l ld SO_FAMILY SOCK_STREAM so_new =s
+	s ! if 0 return end
+	c s so_join ! if s so_close 0 return end
+	c 0 st SO_TO
+	l ld SO_FAMILY AF_UNIX ==
+	if
+		s SO_ME + l SO_ME + NAMESZ memory.copy
+		s SO_IT + c SO_ME + NAMESZ memory.copy
+	else
+		c (SO_IT 4 +) + c ld SO_FAMILY ad_get
+		s SO_ME + s ld SO_FAMILY ad_put
+		c (SO_ME 4 +) + c ld SO_FAMILY ad_get
+		s SO_IT + s ld SO_FAMILY ad_put
+	end
+	s l ld SO_OPTS st SO_OPTS
+	l s so_enqueue
+	c pc_wake
+	l pc_wake
+	1
+end
+# lets in those who wait for room in l's queue, who came first before others
+func so_queue l:i32
+	local c:i32 hit:i32
+	loop $l
+		l ld SO_QN l ld SO_QMOST >=u if return end
+		0 =hit
+		so_first i32.load =c
+		while c do
+			c ld SO_TO l == if c =hit end
+			c ld SO_NEXT =c
+		end
+		hit ! if return end
+		hit l so_meet br_if $l
+	end
+end
+# s gets connected later. A signal ends the wait, but not that
+func so_joins:i32 s:i32
+	os_me 1 st PC_ST2
+	s pc_key
+	i64.const 0 pc_wait
+end
+func op_connect:i32 f:i32 p:i32 n:i32
+	local s:i32 e:i32 l:i32 unix:i32 later:i32
+	f ! if os_err return end
+	f ld OF_SO =s
+	s ld SO_TYPE SOCK_DGRAM == if s p n dg_connect return end
+	s ld SO_FAMILY AF_UNIX == =unix
+	s ld SO_ERR =e
+	e if s 0 st SO_ERR e return end
+	s ld SO_STATE SS_JOINED == if EISCONN 0 os_me ld PC_ST2 ! select return end
+	s ld SO_STATE SS_LISTENS == if EOPNOTSUPP return end
+	s ld SO_STATE SS_NEW ==
+	if
+		unix
+		if
+			p n SOCK_STREAM un_find =l
+			l ! if os_err return end
+			s SO_IT + l SO_ME + NAMESZ memory.copy
+		else
+			f ld OF_NB =later
+			p n s ld SO_FAMILY ad_given =e
+			e if e return end
+			s ad_reach =e
+			e if e return end
+			ad_port ! if ENETUNREACH return end
+			s SO_IT + s ld SO_FAMILY ad_put
+			ad_hi ad_lo is_loop !
+			if
+				s net_connect =e
+				e EINPROGRESS == later ! & if s so_joins return end
+				s e net_waits return
+			end
+			0 SOCK_STREAM ad_find =l
+			s ad_ours =e
+			e if e return end
+			l ! if later if s ECONNREFUSED st SO_ERR EINPROGRESS return end ECONNREFUSED return end
+		end
+		l ld SO_QN l ld SO_QMOST <u
+		if
+			s net_drop
+			s l so_meet ! if os_err return end
+			EINPROGRESS 0 later select return
+		end
+		unix f ld OF_NB & if EAGAIN return end
+		s l st SO_TO
+		s SS_WAITS st SO_STATE
+		later if EINPROGRESS return end
+	end
+	f ld OF_NB if EALREADY return end
+	s so_joins
+end
+func op_accept:i32 f:i32 flags_:i32 res:i32 addr:i32
+	local l:i32 s:i32 fd:i32
+	f ! if os_err return end
+	flags_ SOCK_NB -1 ^ & if EINVAL return end
+	f ld OF_SO =l
+	l ld SO_TYPE SOCK_STREAM != if EOPNOTSUPP return end
+	l ld SO_STATE SS_LISTENS != if EINVAL return end
+	l ld SO_Q ! if l net_accept =s end
+	s if s return end
+	l ld SO_Q =s
+	s !
+	if
+		f ld OF_NB if EAGAIN return end
+		l l ld8 SO_RTIME so_late if EAGAIN return end
+		l pc_key
+		os_me ld8 PC_DUE pc_wait return
+	end
+	# a place for it first, so that it stays in the queue when there's none
+	OF_SOCK of_new =f
+	os_me f fd_add =fd
+	fd -1 == if os_err return end
+	f s st OF_SO
+	f 1 st OF_R
+	f 1 st OF_W
+	f flags_ 0 != st OF_NB
+	l s ld SO_QNEXT st SO_Q
+	s 0 st SO_QNEXT
+	l l ld SO_QN 1 - st SO_QN
+	l so_queue
+	res fd i32.store
+	res s ld SO_IT i32.store offset=4
+	addr s (SO_IT 4 +) + 128 memory.copy
+	0
+end
+func op_shutdown:i32 f:i32 how:i32
+	local s:i32
+	f ! if os_err return end
+	how 2 >u if EINVAL return end
+	f ld OF_SO =s
+	s ld SO_STATE SS_JOINED != if ENOTCONN return end
+	s ld SO_TYPE SOCK_DGRAM ==
+	if
+		s s ld SO_SHUT how 1 + | st SO_SHUT
+		s pc_wake
+		0 return
+	end
+	how 1 !=
+	if
+		s s ld SO_SHUT SHUT_READ | st SO_SHUT
+		# TCP doesn't tell the other end
+		s ld SO_FAMILY AF_UNIX == if s SHUT_IN so_shut else s ld SO_RP pc_wake end
+	end
+	how if s SHUT_WRITE so_shut end
+	0
+end
+# our name, or the other end's
+func op_sockname:i32 f:i32 its:i32 res:i32 addr:i32
+	local s:i32
+	f ! if os_err return end
+	f ld OF_SO =s
+	its s ld SO_STATE SS_JOINED != & if ENOTCONN return end
+	s SO_IT SO_ME its select + =s
+	res s i32.load i32.store
+	addr s 4 + 128 memory.copy
+	0
+end
+
+# ---- datagrams. A socket has a queue of messages, each with who it's from
+
+# who sends one
+global src_hi:i64
+global src_lo:i64
+global src_port:i32
+# whether s takes what comes from src_. When it's connected that's only from there
+func dg_wants:i32 s:i32
+	s ld SO_STATE SS_JOINED != if 1 return end
+	s (SO_IT 4 +) + s ld SO_FAMILY ad_get
+	ad_hi src_hi i64.eq ad_lo src_lo i64.eq & ad_port src_port == &
+end
+# the first message goes
+func dg_drop s:i32
+	local m:i32
+	s ld SO_MSGS =m
+	s m ld MG_NEXT st SO_MSGS
+	s s ld SO_HELD m ld MG_LEN MG_DATA + - st SO_HELD
+	m heap_drop
+end
+# No room is left. How long the next one is doesn't matter, so that poll can tell
+func dg_full:i32 s:i32
+	s ld SO_HELD DGROOM >=u
+end
+# m is r's last message
+func dg_add r:i32 m:i32
+	r ld SO_MSGS if r ld SO_LAST m st MG_NEXT else r m st SO_MSGS end
+	r m st SO_LAST
+	r r ld SO_HELD m ld MG_LEN + MG_DATA + st SO_HELD
+	r pc_wake
+end
+# puts all n bytes of a list at to
+func iov_copy to:i32 iov:i32 n:i32
+	local k:i32
+	while k n <u do
+		iov k iov_at
+		to k + iov_p iov_len memory.copy
+		k iov_len + =k
+	end
+end
+# the n bytes of a list become r's last message, from nobody yet. Gives it, or 0
+func dg_put:i32 r:i32 iov:i32 n:i32
+	local m:i32
+	MG_DATA n + heap_new =m
+	m ! if ENOMEM fs_fail return end
+	m n st MG_LEN
+	m MG_DATA + iov n iov_copy
+	r m dg_add
+	m
+end
+# 0.0.0.0 or ::, as s has it
+func ad_any s:i32
+	i64.const 0 =ad_hi
+	i64.const 0xffff0000 i64.const 0 s ld SO_FAMILY AF_INET == select =ad_lo
+end
+# what s sends to ad_ comes from src_. Gives s a port if it has none, or an errno
+func dg_from:i32 s:i32
+	local hi:i64 lo:i64 port:i32 e:i32
+	ad_hi =hi
+	ad_lo =lo
+	ad_port =port
+	s ld SO_BOUND !
+	if
+		s ad_any
+		0 =ad_port
+		s ad_bind =e
+		e if e return end
+		s OURS_PORT st SO_OURS
+	end
+	s (SO_ME 4 +) + s ld SO_FAMILY ad_get
+	ad_hi =src_hi
+	ad_lo =src_lo
+	ad_port =src_port
+	hi =ad_hi
+	lo =ad_lo
+	port =ad_port
+	src_hi src_lo is_any
+	if
+		ad_home
+		ad_hi =src_hi
+		ad_lo =src_lo
+		lo =ad_lo
+	end
+	ENETUNREACH 0 src_hi src_lo is4 ad_hi ad_lo is4 != select
+end
+# n is -1 when no address is given. nb: not to wait
+func dg_send:i32 s:i32 iov:i32 len:i32 nb:i32 p:i32 n:i32 res:i32
+	local r:i32 m:i32 e:i32 many:i32
+	len =many
+	iov len iov_total =len
+	s ld SO_SHUT SHUT_WRITE & if EPIPE return end
+	s ld SO_ERR =e
+	e if s 0 st SO_ERR e return end
+	n -1 == s ld SO_STATE SS_JOINED != & if EDESTADDRREQ return end
+	s ld SO_FAMILY AF_UNIX ==
+	if
+		n -1 ==
+		if
+			s ld SO_TO =r
+			# it's closed
+			r ! if s SS_NEW st SO_STATE ECONNREFUSED return end
+		else
+			p n SOCK_DGRAM un_find =r
+			r ! if os_err return end
+		end
+		len PIPEROOM >u if EMSGSIZE return end
+		r ld SO_TO 0 != r ld SO_TO s != & if EPERM return end
+		r ld SO_SHUT SHUT_READ & if EPIPE return end
+		r dg_full
+		if
+			nb if EAGAIN return end
+			r pc_key
+			os_me ld8 PC_DUE pc_wait return
+		end
+		r iov len dg_put =m
+		m ! if os_err return end
+		s ld SO_BOUND if m MG_FROM + s SO_ME + NAMESZ memory.copy end
+	else
+		n -1 == if s (SO_IT 4 +) + s ld SO_FAMILY ad_get
+		else
+			p n s ld SO_FAMILY ad_given =e
+			e if e return end
+			s ad_reach =e
+			e if e return end
+			ad_port ! if EINVAL return end
+		end
+		# what fits in a packet
+		len 65507 65527 ad_hi ad_lo is4 select >u if EMSGSIZE return end
+		ad_hi ad_lo is_loop ! if s iov many len nb n -1 != res net_dgram return end
+		s dg_from =e
+		e if e return end
+		0 SOCK_DGRAM ad_find =r
+		r
+		if
+			# with no room it's lost
+			r dg_full !
+			if
+				r iov len dg_put =m
+				m ! if os_err return end
+				src_hi =ad_hi
+				src_lo =ad_lo
+				src_port =ad_port
+				m MG_FROM + r ld SO_FAMILY ad_put
+			end
+		else n -1 ==
+		then
+			# nobody's there. The next call says so
+			s ECONNREFUSED st SO_ERR
+			s pc_wake
+		end
+	end
+	res len i32.store
+	0
+end
+# addr is 0 when only how many bytes is asked for
+func dg_recv:i32 s:i32 iov:i32 n:i32 flags_:i32 nb:i32 res:i32 addr:i32
+	local m:i32 all:i32 k:i32 len:i32
+	s net_pull
+	s ld SO_ERR =k
+	k if s 0 st SO_ERR k return end
+	s ld SO_MSGS =m
+	m !
+	if
+		s ld SO_SHUT SHUT_READ & if res 0 i32.store 0 return end
+		nb if:i32 1 else s s ld8 SO_RTIME so_late end if EAGAIN return end
+		s pc_key
+		os_me ld8 PC_DUE pc_wait return
+	end
+	iov n iov_total =all
+	all m ld MG_LEN >u if m ld MG_LEN =all end
+	while k all <u do
+		iov k iov_at
+		iov_len =len
+		len all k - >u if all k - =len end
+		iov_p m MG_DATA + k + len memory.copy
+		k len + =k
+	end
+	res all i32.store
+	addr
+	if
+		res MSG_TRUNC 0 all m ld MG_LEN <u select i32.store offset=4
+		res m ld MG_FROM i32.store offset=8
+		addr m (MG_FROM 4 +) + 128 memory.copy
+	end
+	flags_ MSG_PEEK & ! if s dg_drop s pc_wake end
+	0
+end
+# connect only says who it's for, & can be done again. With AF_UNSPEC it's for nobody
+func dg_connect:i32 s:i32 p:i32 n:i32
+	local r:i32 e:i32
+	n 2 <u if EINVAL return end
+	p i32.load16_u AF_UNSPEC ==
+	if
+		s 0 st SO_TO
+		s SS_NEW st SO_STATE
+		s net_apart
+		s dg_unhome
+		s ld SO_OURS if s 0 st SO_OURS s 0 st SO_BOUND s 0 i32.store16 offset=(SO_ME 6 +) end
+		0 return
+	end
+	s ld SO_FAMILY AF_UNIX ==
+	if
+		p n SOCK_DGRAM un_find =r
+		r ! if os_err return end
+		r ld SO_TO 0 != r ld SO_TO s != & if EPERM return end
+		s r st SO_TO
+		s SO_IT + r SO_ME + NAMESZ memory.copy
+	else
+		p n s ld SO_FAMILY ad_given =e
+		e if e return end
+		s ad_reach =e
+		e if e return end
+		s SO_IT + s ld SO_FAMILY ad_put
+		s net_apart
+		s dg_unhome
+		s (SO_IT 4 +) + s ld SO_FAMILY ad_get
+		ad_hi ad_lo is_loop if:i32 s ad_ours else s net_connect end =e
+		e if s SS_NEW st SO_STATE s e net_waits return end
+	end
+	s SS_JOINED st SO_STATE
+	0
+end
+# takes back the address that connect gave s
+func dg_unhome s:i32
+	s ld SO_OURS OURS_ADDR & ! if return end
+	s (SO_ME 4 +) + s ld SO_FAMILY ad_get
+	s ad_any
+	s SO_ME + s ld SO_FAMILY ad_put
+	s s ld SO_OURS OURS_PORT & st SO_OURS
+end
+func dg_ready:i32 s:i32 write_:i32
+	local r:i32
+	write_
+	if
+		s ld SO_TO =r
+		r ! if s ld SO_FAR if:i32 s net_ready 10 & ! else 0 end if s pc_key 0 return end 1 return end
+		r dg_full ! if 1 return end
+		r pc_key
+		0 return
+	end
+	s ld SO_SHUT SHUT_READ SHUT_WRITE | == =ready_gone
+	s net_pull
+	s ld SO_ERR if 2 =ready_gone 1 return end
+	s ld SO_MSGS =r
+	r if r ld MG_LEN =ready_n 1 return end
+	s ld SO_SHUT SHUT_READ & if 1 return end
+	s pc_key
+	0
+end
+
+# ---- moving bytes
+
+# Whether me's call has waited for as long as it may, or 0 for always. It waits till PC_DUE
+func so_late:i32 s:i32 most:i64
+	most i64.eqz if 0 return end
+	os_me ld8 PC_DUE i64.eqz if os_me os_now most i64.add st8 PC_DUE end
+	os_me ld8 PC_DUE os_now i64.le_u
+end
+# an errno if s can't move any now
+func so_moves:i32 s:i32
+	local e:i32
+	s ld SO_ERR =e
+	e if s 0 st SO_ERR e return end
+	s ld SO_STATE SS_JOINED != if ENOTCONN return end
+	0
+end
+func op_recv:i32 f:i32 iov:i32 n:i32 flags_:i32 res:i32 addr:i32
+	local s:i32 q:i32 e:i32 all:i32 sum:i32 nb:i32 head:i32 size:i32 len:i32 end_:i32
+	f ! if os_err return end
+	f ld OF_SO =s
+	flags_ MSG_OOB & if EOPNOTSUPP return end
+	f ld OF_NB flags_ MSG_DONTWAIT & | =nb
+	s ld SO_TYPE SOCK_DGRAM == if s iov n flags_ nb res addr dg_recv return end
+	s so_moves =e
+	e if e return end
+	s ld SO_RP =q
+	iov n iov_total =all
+	# PC_ST is how much MSG_WAITALL has so far
+	os_me ld8 PC_ST i32.wrap_i64 =sum
+	s ld SO_H
+	if
+		s iov all sum flags_ MSG_PEEK & 0 != net_take =sum
+		sum ! s ld SO_ERR 0 != & if s so_moves return end
+		net_end =end_
+		s =q
+	else
+		q ld PI_HEAD =head
+		q ld PI_SIZE =size
+		while sum all <u q ld PI_SIZE 0 != & do
+			iov sum iov_at
+			q iov_p iov_len pipe_take =len
+			sum len + =sum
+		end
+		flags_ MSG_PEEK & if q head st PI_HEAD q size st PI_SIZE end
+		q ld PI_W ! =end_
+	end
+	sum all == sum 0 != flags_ MSG_WAITALL & ! flags_ MSG_PEEK & 0 != | & |
+	end_ | s ld SO_SHUT SHUT_READ & |
+	if res sum i32.store 0 return end
+	nb if:i32 1 else s s ld8 SO_RTIME so_late end
+	if sum if res sum i32.store 0 return end EAGAIN return end
+	# a signal would end the wait, & what it took would be lost
+	sum 0 != os_me ld PC_PEND os_me ld PC_CAUGHT & 0 != & if res sum i32.store 0 return end
+	os_me sum i64.extend_i32_u st8 PC_ST
+	q pc_key
+	os_me ld8 PC_DUE pc_wait
+end
+# p is an address of len bytes, or len is -1. Only datagrams look at it
+func op_send:i32 f:i32 iov:i32 n:i32 flags_:i32 p:i32 len:i32 res:i32
+	local s:i32 e:i32 nb:i32
+	f ! if os_err return end
+	f ld OF_SO =s
+	flags_ MSG_OOB & if EOPNOTSUPP return end
+	f ld OF_NB flags_ MSG_DONTWAIT & | if:i32 1 else s s ld8 SO_STIME so_late end =nb
+	s ld SO_TYPE SOCK_DGRAM == if s iov n nb p len res dg_send return end
+	s so_moves =e
+	e if e return end
+	s ld SO_SHUT SHUT_WRITE & if EPIPE return end
+	s ld SO_H if s iov n nb res net_write return end
+	s ld SO_WP iov n nb 1 res pipe_write
+end
+# for op_ready. There ready_gone is 1 when no bytes can go either way any more, & 2 with an error
+func so_ready:i32 s:i32 write_:i32
+	local q:i32 state_:i32
+	s ld SO_STATE =state_
+	s ld SO_ERR if 2 =ready_gone 1 return end
+	s ld SO_TYPE SOCK_DGRAM == if s write_ dg_ready return end
+	state_ SS_NEW == if write_ ! =ready_gone 1 return end
+	state_ SS_JOINED !=
+	if
+		state_ SS_LISTENS == write_ ! &
+		if
+			s ld SO_Q ! if s net_accept drop end
+			s ld SO_Q if 1 return end
+		end
+		s pc_key
+		0 return
+	end
+	s ld SO_H
+	if
+		s net_ready =q
+		q 8 & if 2 =ready_gone 1 return end
+		write_ if q 6 & s ld SO_SHUT SHUT_WRITE & | if 1 return end
+		else
+			net_bytes i32.load =ready_n
+			q 4 & 0 != =ready_gone
+			q 5 & s ld SO_SHUT SHUT_READ & | if 1 return end
+		end
+		s pc_key
+		0 return
+	end
+	write_
+	if
+		s ld SO_WP =q
+		q pipe_room =ready_n
+		ready_n q ld PI_R ! | s ld SO_SHUT SHUT_WRITE & | if 1 return end
+	else
+		s ld SO_RP =q
+		q ld PI_SIZE =ready_n
+		q ld PI_W ! s ld SO_WP ld PI_R ! s ld SO_SHUT SHUT_WRITE & | 0 != & =ready_gone
+		ready_n q ld PI_W ! | s ld SO_SHUT SHUT_READ & | if 1 return end
+	end
+	q pc_key
+	0
+end

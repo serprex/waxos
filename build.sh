@@ -10,7 +10,7 @@
 #   needs='a b'    layers that go in the root first; a later layer can replace their files
 #   tools='a b'    layers it's built with. They're built first, in roots of their own, & don't go in this one
 #   wa='src dest'  .wa files to build, one a line: the source from the top dir, & where it goes in the root
-#   init='cmd'     what waxos runs when it's given no command, kept in /etc/waxos/init
+#   init='cmd'     what waxos runs when it's given no command, kept in /etc/waxos/init. Without one it's that of the last layer before it that has one
 #   build() { }    makes any other files. Runs last, from the top dir, with these set, all full paths:
 #                  $root the root being made, $out the dir it's in, $roots/LAYER/root another layer's, $host waxrun, which runs a tool
 # Of each layer, in the root:

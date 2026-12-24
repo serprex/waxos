@@ -47,10 +47,12 @@ global my_gid:i32
 
 # Linux's errnos from 0 on, as WASI has them
 data errnos "\x00\x3f\x2c\x47\x1b\x1d\x3c\x01\x2d\x08\x0c\x06\x30\x02\x15\x1d\x0a\x14\x4b\x2b\x36\x1f\x1c\x29\x21\x3b\x4a\x16\x33\x46\x45\x22\x40\x12\x44\x10\x25\x2e\x34\x37\x20"
+# from 88, ENOTSOCK, on
+data net_errnos "\x39\x11\x23\x43\x32\x42\x42\x3a\x05\x05\x03\x04\x26\x28\x27\x0d\x0f\x2a\x1e\x35\x40\x1d\x49\x0e\x17\x17\x07\x1a"
 func errno_of:i32 e:i32
 	e 40 <=u if errnos e + i32.load8_u return end
+	e 88 - 27 <=u if net_errnos e 88 - + i32.load8_u return end
 	e 75 == if 61 return end
-	e 95 == if ENOTSUP return end
 	e 122 == if 19 return end
 	EIO
 end
@@ -153,7 +155,7 @@ func real_make:i32 h:i32 mode:i32
 	mode 0xf000 & =kind
 	kind S_DIR == if S_MKDIRAT h name1 GUEST + mode 0xfff & 0 0 0 sys return end
 	kind S_LNK == if S_SYMLINKAT name2 GUEST + h name1 GUEST + 0 0 0 sys return end
-	kind S_FIFO == if S_MKNODAT h name1 GUEST + mode 0 0 0 sys return end
+	kind S_FIFO == kind S_SOCK == | if S_MKNODAT h name1 GUEST + mode 0 0 0 sys return end
 	kind S_REG != if -1 return end
 	# only if it isn't there
 	S_OPENAT h name1 GUEST + 0xc1 mode 0xfff & 0 0 sys =r
@@ -166,15 +168,19 @@ func time_to p:i32 t:i64 given:i32 now_:i32
 	given ! if p i64.const 0x3ffffffe i64.store offset=8 end
 	now_ if p i64.const 0x3fffffff i64.store offset=8 end
 end
+# lets us have as many fds as we may
+func fds_most
+	S_PRLIMIT 0 7 0 sysbuf GUEST + 0 0 sys drop
+	sysbuf sysbuf i64.load offset=8 i64.store
+	S_PRLIMIT 0 7 sysbuf GUEST + 0 0 0 sys drop
+end
 # before the first one
 func real_init
 	S_UMASK 0 0 0 0 0 0 sys drop
 	S_GETEUID 0 0 0 0 0 0 sys =my_uid
 	S_GETEGID 0 0 0 0 0 0 sys =my_gid
-	# each open file takes 2 fds, so we want as many as we may have
-	S_PRLIMIT 0 7 0 sysbuf GUEST + 0 0 sys drop
-	sysbuf sysbuf i64.load offset=8 i64.store
-	S_PRLIMIT 0 7 sysbuf GUEST + 0 0 0 sys drop
+	# each open file takes 2
+	fds_most
 end
 
 func real_sys:i32 op:i32 h:i32 p:i32 n:i32 q:i32 r:i32 s:i32 at_:i64

@@ -1,6 +1,5 @@
 # X/Open System Interfaces: cal, compress, link, nl & the like, echo as XSI wants it, & C functions added to libc
 needs='posix-upe posix-c-dev'
-init='sh -i'
 build() {
 	d=$PWD/layers/posix-xsi
 	t=$out/xsi

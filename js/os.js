@@ -19,6 +19,58 @@ export const WAIT = 1;
 export const GONE = 2;
 export const EXEC = 3;
 
+// WASI's numbers for errors
+export const ERRNO = {
+  E2BIG: 1,
+  EACCES: 2,
+  EADDRINUSE: 3,
+  EADDRNOTAVAIL: 4,
+  EAFNOSUPPORT: 5,
+  EAGAIN: 6,
+  EBADF: 8,
+  EBUSY: 10,
+  ECONNABORTED: 13,
+  ECONNREFUSED: 14,
+  ECONNRESET: 15,
+  EDESTADDRREQ: 17,
+  EEXIST: 20,
+  EFBIG: 22,
+  EHOSTUNREACH: 23,
+  EINPROGRESS: 26,
+  EINTR: 27,
+  EINVAL: 28,
+  EIO: 29,
+  EISCONN: 30,
+  EISDIR: 31,
+  ELOOP: 32,
+  EMFILE: 33,
+  EMLINK: 34,
+  EMSGSIZE: 35,
+  ENAMETOOLONG: 37,
+  ENETDOWN: 38,
+  ENETUNREACH: 40,
+  ENFILE: 41,
+  ENOBUFS: 42,
+  ENODEV: 43,
+  ENOENT: 44,
+  ENOMEM: 48,
+  ENOSPC: 51,
+  ENOSYS: 52,
+  ENOTCONN: 53,
+  ENOTDIR: 54,
+  ENOTEMPTY: 55,
+  ENOTSUP: 58,
+  ENXIO: 60,
+  EOVERFLOW: 61,
+  EPERM: 63,
+  EPIPE: 64,
+  EROFS: 69,
+  ESPIPE: 70,
+  ETIMEDOUT: 73,
+  ETXTBSY: 74,
+  EXDEV: 75,
+};
+
 // Fills b with random bytes. 64K is the most getRandomValues gives at once
 export function random(b) {
   for (let k = 0; k < b.length; k += 65536)

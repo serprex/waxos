@@ -1,9 +1,18 @@
-// Internet addresses as text. There are no sockets yet
+// Internet addresses, mostly as text
 #include "wax.h"
 #include <arpa/inet.h>
 #include <endian.h>
+#include <net/if.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+
+const struct in6_addr in6addr_any = IN6ADDR_ANY_INIT, in6addr_loopback = IN6ADDR_LOOPBACK_INIT;
+int __in6(const uint8_t *p, int n) {
+	int k = 0;
+	while (n--) k += p[n] != 0;
+	return k;
+}
 
 uint32_t htonl(uint32_t v) { return __swap32(v); }
 uint32_t ntohl(uint32_t v) { return __swap32(v); }
@@ -92,3 +101,41 @@ int inet_pton(int af, const char *restrict s, void *restrict out) {
 	memcpy(out, b, 16);
 	return 1;
 }
+
+char *inet_ntoa(struct in_addr a) {
+	static char b[INET_ADDRSTRLEN];
+	return (char *)inet_ntop(AF_INET, &a, b, sizeof b);
+}
+// The older form: 1 to 4 numbers, as C writes them. The last one is for all the bytes that are left
+in_addr_t inet_addr(const char *s) {
+	unsigned v = 0;
+	for (int left = 32; ; s++) {
+		char *e;
+		if (*s < '0' || *s > '9') return -1;
+		unsigned long long n = strtoull(s, &e, 0);
+		s = e;
+		if (*s == '.' && left > 8 && n < 256) { left -= 8; v |= (unsigned)n << left; continue; }
+		// blanks can follow
+		if ((*s && !strchr(" \t\n\v\f\r", *s)) || n >> left) return -1;
+		return htonl(v | (unsigned)n);
+	}
+}
+
+// ---- interfaces: only the one inside
+
+unsigned if_nametoindex(const char *s) {
+	if (!strcmp(s, "lo")) return 1;
+	errno = ENODEV;
+	return 0;
+}
+char *if_indextoname(unsigned i, char *s) {
+	if (i == 1) return strcpy(s, "lo");
+	errno = ENXIO;
+	return NULL;
+}
+struct if_nameindex *if_nameindex(void) {
+	struct if_nameindex *v = calloc(2, sizeof *v);
+	if (v) v[0] = (struct if_nameindex){ 1, "lo" };
+	return v;
+}
+void if_freenameindex(struct if_nameindex *v) { free(v); }

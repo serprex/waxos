@@ -1,0 +1,1197 @@
+# Tests os by itself, see test.sh: this is a host whose programs do nothing but what's written here. Stops at the first check that
+# fails, after saying which. Then writes machine code that ends QEMU with 0
+import func fd_write:i32 "wasi_snapshot_preview1" "fd_write" fd:i32 iov:i32 n:i32 res:i32
+dataspan 0x1000 0x20000
+memory ram 256
+export ram "memory"
+export _start
+include "../../kernel/heap.wa"
+reserve heap_list 8
+# only one thread has this memory
+func heap_lock end
+func heap_unlock end
+include "../os.wa"
+data quit "\x66\xba\xf4\x00\x31\xc0\xee\xf4"	# mov dx 0xf4, xor eax eax, out dx al, hlt
+data t_ok "ok\n"
+reserve line 16
+reserve args 128
+reserve res 256
+reserve buf 0x2000
+reserve tape 0x1000	# a ustar
+reserve mines 0x8000	# args, by pid
+reserve iovs 0x800
+
+global clock_:i64
+func now:i64
+	clock_ i64.const 1 i64.add =clock_
+	clock_
+end
+func random:i32 p:i32 n:i32
+	p 7 n memory.fill
+	1
+end
+func heap_more:i32 n:i32 0 end
+global changes:i32
+func file_changed slot:i32
+	slot 0 i32.store
+	changes 1 + =changes
+end
+global shown_:i32
+global full:i32
+func con_out fd:i32 p:i32 n:i32 shown_ n + =shown_ end
+func con_full:i32 full end
+# the last of each that was told
+global woke:i32
+global woke_r:i32
+global signaled:i32
+global ended:i32
+global forked:i32
+func host_woke p:i32 r:i32 p ld PC_PID =woke r =woke_r end
+func host_sig p:i32 on:i32 on =signaled end
+func host_end p:i32 asleep:i32 p ld PC_PID =ended end
+func host_stop p:i32 on:i32 end
+func host_fork p:i32 p ld PC_PID =forked end
+func host_real:i32 op:i32 h:i32 p:i32 n:i32 q:i32 r:i32 s:i32 at_:i64 -52 end
+# A network, when net_on is 1. It has handles 5 on, a peer that's 10.0.0.9 port 9, & what's asked is answered from these
+global net_on:i32
+global net_open:i32	# how many handles aren't closed
+global net_told:i32	# what NT_NEXT gives, once
+global net_bits:i32	# NT_READY
+global net_err:i32	# NT_ERR
+global net_later:i32	# binding takes a while
+global net_got:i32	# bytes there are to read
+global net_room:i32	# & to write
+global net_come:i32	# how many wait to be accepted
+global net_op:i32	# the last that changed something
+func host_net:i32 op:i32 h:i32 p:i32 n:i32 q:i32 r:i32
+	net_on ! if -52 return end
+	op NT_NEXT ==
+	if
+		net_told =h
+		-1 =net_told
+		h 0 <s if (0 EAGAIN -) return end
+		h return
+	end
+	op NT_READY == if p net_got i32.store net_bits return end
+	op NT_ERR == if 0 net_err - 0 =net_err return end
+	op =net_op
+	op NT_SOCK == if net_open 1 + =net_open 4 net_open + return end
+	op NT_CLOSE == if net_open 1 - =net_open 0 return end
+	op NT_BIND == net_later 0 != & if (0 EAGAIN -) return end
+	op NT_CONNECT == if (0 EINPROGRESS -) 0 h 5 == select return end
+	op NT_NAME == op NT_ACCEPT == |
+	if
+		op NT_ACCEPT == if net_come ! if (0 EAGAIN -) return end net_come 1 - =net_come end
+		p 16 i32.store
+		p AF_INET i32.store16 offset=4
+		p 0x900 i32.store16 offset=6
+		# its own is 0.0.0.0
+		p 0 0x900000a op NT_NAME == q ! & select i32.store offset=8
+		op NT_ACCEPT == if net_open 1 + =net_open 4 net_open + return end
+		0 return
+	end
+	op NT_RECV ==
+	if
+		net_got ! if (0 EAGAIN -) return end
+		n net_got n net_got <u select =n
+		p 'x' n memory.fill
+		net_got n - =net_got
+		n return
+	end
+	op NT_SEND ==
+	if
+		net_room ! if (0 EAGAIN -) return end
+		n net_room n net_room <u select =n
+		net_room n - =net_room
+		n return
+	end
+	0
+end
+
+func check n:i32 good:i32
+	local i:i32
+	good if return end
+	8 =i
+	while i do
+		i 1 - =i
+		i line + n 10 %u '0' + i32.store8
+		n 10 /u =n
+	end
+	line 10 i32.store8 offset=8
+	0 line i32.store
+	4 9 i32.store
+	2 0 1 8 fd_write drop
+	unreachable
+end
+
+# args are put in slots, one after another. a & s start them: a number, or a text that ends in 0 with its length
+global nargs:i32
+func a n:i32
+	args nargs 3 << + n i64.extend_i32_s i64.store
+	nargs 1 + =nargs
+end
+func s p:i32
+	p a p text_n a
+end
+# where a text's end counts
+func z p:i32
+	p a p text_n 1 + a
+end
+global state:i32
+# has pid do the call with the args given. Its result, or -1 & what became of it is in state
+func does:i32 pid:i32 op:i32
+	local mine:i32
+	# each pid has a place for its args, as they have to stay
+	mines pid 255 & 7 << + =mine
+	mine args 128 memory.copy
+	0 =nargs
+	os_enter
+	pid op mine os_call =state
+	state if:i32 -1 else os_r end
+end
+
+data p_prog "prog"
+data p_bin "/bin/prog\0"
+data p_d "d\0"
+data p_ds "d/\0"
+data p_f "d/f\0"
+data p_g "/d/g\0"
+data p_l "l\0"
+data p_lf "l/f\0"
+data p_up "../d/./f\0"
+data p_loop "loop\0"
+data p_dot "d/d2\0"
+data p_in "d/d2/x\0"
+data p_fifo "fifo\0"
+data p_top "/\0"
+data hello "hello, world"
+
+func octal p:i32 v:i32 n:i32
+	while n do
+		n 1 - =n
+		p n + v 7 & '0' + i32.store8
+		v 3 >>u =v
+	end
+end
+# opens it, 1 to create | 8 to truncate, with rights 2 to read | 64 to write
+func open:i32 pid:i32 p:i32 of:i32 rights:i32 flags_:i32
+	3 a 0 a p s of a rights a 0 a flags_ a res a
+	pid OP_OPEN does if -1 return end
+	res i32.load
+end
+# the list with p & n. It has to stay too
+func iov:i32 pid:i32 p:i32 n:i32
+	pid 255 & 3 << iovs + =pid
+	pid p i32.store
+	pid n i32.store offset=4
+	pid
+end
+# how many bytes went, or an errno below 0
+func rw:i32 pid:i32 op:i32 fd:i32 p:i32 n:i32
+	local r:i32
+	fd a pid p n iov a 1 a res a
+	pid op does =r
+	r if:i32 0 r - else res i32.load end
+end
+func close:i32 pid:i32 fd:i32
+	fd a
+	pid OP_CLOSE does
+end
+func events
+	while os_event do end
+end
+
+func test_paths
+	local fd:i32
+	3 a p_d s
+	10 1 OP_MKDIR does ! check
+	3 a p_d s
+	11 1 OP_MKDIR does EEXIST == check
+	12 1 p_f 1 64 0 open 5 == check
+	13 1 OP_WRITE 5 hello 12 rw 12 == check
+	14 1 5 close ! check
+	p_d s 3 a p_l s
+	15 1 OP_SYMLINK does ! check
+	1 p_lf 0 2 0 open =fd
+	16 1 OP_READ fd buf 100 rw 12 == check
+	17 buf i32.load 'hell' == check
+	18 1 OP_READ fd buf 100 rw ! check
+	1 fd close drop
+	1 p_up 0 2 0 open =fd
+	19 fd -1 != check
+	1 fd close drop
+	# itself, & a / after what's no dir
+	p_loop s 3 a p_loop s
+	1 OP_SYMLINK does drop
+	20 1 p_loop 0 2 0 open -1 == os_r ELOOP == & check
+	3 a p_ds s
+	21 1 OP_UNLINK does EISDIR == check
+	3 a p_ds s
+	22 1 OP_RMDIR does ENOTEMPTY == check
+	# d can't go in itself
+	3 a p_dot s 1 OP_MKDIR does drop
+	3 a p_d s 3 a p_in s
+	23 1 OP_RENAME does EINVAL == check
+	3 a p_f s 3 a p_g s
+	24 1 OP_RENAME does ! check
+	3 a p_f s
+	25 1 OP_UNLINK does ENOENT == check
+	# the dir we're in goes, with the one it's in
+	p_dot s
+	26 1 OP_CHDIR does ! check
+	buf a 100 a res a
+	27 1 OP_GETCWD does ! check
+	28 res i32.load 5 == buf i32.load offset=1 'd/d2' == & check
+	3 a p_dot s
+	1 OP_RMDIR does drop
+	3 a p_top s
+	29 1 OP_CHDIR does drop 1 check
+end
+func test_removed
+	# from / again
+	p_top s
+	30 1 OP_CHDIR does ! check
+	p_dot s 1 OP_CHDIR does drop
+	4 a p_dot s
+	31 1 OP_RMDIR does ! check
+	buf a 100 a res a
+	32 1 OP_GETCWD does ENOENT == check
+	3 a p_f s
+	33 1 OP_MKDIR does ENOENT == check
+	p_top s
+	34 1 OP_CHDIR does ! check
+end
+# more than it has is zeros, & doesn't take memory
+func test_sparse
+	local fd:i32 left:i32
+	1 p_f 1 66 0 open =fd
+	heap_left =left
+	fd a 0 a
+	args i64.const 3000000000 i64.store offset=8
+	40 1 OP_TRUNCATE does ! check
+	41 heap_left left == check
+	42 1 OP_WRITE fd hello 5 rw 5 == check
+	buf 1 100 memory.fill
+	43 1 OP_READ fd buf 100 rw 100 == buf i32.load ! & check
+	fd a 0 a 2 a res 8 + a
+	44 1 OP_SEEK does ! res i64.load offset=8 i64.const 3000000000 i64.eq & check
+	# what's cut off doesn't come back
+	fd a 2 a
+	45 1 OP_TRUNCATE does ! check
+	fd a 8 a
+	46 1 OP_TRUNCATE does ! check
+	fd a 0 a 0 a res 8 + a
+	1 OP_SEEK does drop
+	47 1 OP_READ fd buf 100 rw 8 == buf i32.load 'he' == & check
+	1 fd close drop
+	3 a p_f s
+	48 1 OP_UNLINK does ! check
+end
+
+# pid 1 starts another
+func spawn:i32
+	p_bin z 0 a -1 a 0 a 0 a res a
+	1 OP_SPAWN does if -1 return end
+	res i32.load
+end
+# files leave fs_spare free, & what isn't a file can have it
+func test_spare
+	local fd:i32 p:i32
+	1 p_f 1 65 0 open =fd
+	heap_left 0x1000 - =fs_spare
+	97 1 OP_WRITE fd buf 0x2000 rw (0 ENOSPC -) == check
+	0x2000 heap_new =p
+	98 p 0 != check
+	p heap_drop
+	0 =fs_spare
+	99 1 OP_WRITE fd buf 0x2000 rw 0x2000 == check
+	1 fd close drop
+	3 a p_f s
+	1 OP_UNLINK does drop
+end
+func test_pipes
+	local r:i32 w:i32 kid:i32 k:i32
+	res a
+	60 1 OP_PIPE does ! check
+	res i32.load =r
+	res i32.load offset=4 =w
+	# a child with the read end as its 0
+	buf 0 i32.store
+	buf r i32.store offset=4
+	p_bin z 0 a -1 a buf a 1 a res a
+	61 1 OP_SPAWN does ! check
+	res i32.load =kid
+	62 kid 1 >u check
+	# it waits until there's something
+	0 =woke
+	63 kid OP_READ 0 buf 100 rw 1 == state OS_WAIT == & check
+	64 1 OP_WRITE w hello 5 rw 5 == check
+	65 woke kid == woke_r ! & check
+	66 buf i32.load 'hell' == check
+	# a full pipe has its writer wait
+	for k 16 do 67 1 OP_WRITE w buf 4096 rw 4096 == check end
+	0 =woke
+	68 1 OP_WRITE w buf 4096 rw drop state OS_WAIT == check
+	69 kid OP_READ 0 buf 4096 rw 4096 == woke 1 == & check
+	# when it ends nobody reads, so writing fails. Its parent hears of it
+	1 r close drop
+	os_enter
+	70 kid 3 os_exit OS_GONE == check
+	71 1 OP_WRITE w buf 1 rw 0 EPIPE - == check
+	-1 a 0 a res a
+	72 1 OP_WAIT does ! check
+	73 res i32.load kid == res i32.load offset=4 3 == & check
+	-1 a 0 a res a
+	74 1 OP_WAIT does ECHILD == check
+	1 w close drop
+	events
+end
+
+func test_signals
+	local kid:i32
+	spawn =kid
+	# one that isn't caught ends it
+	kid a 15 a
+	80 1 OP_KILL does ! check
+	81 ended kid == check
+	kid a 4 a res a
+	82 1 OP_WAIT does ! res i32.load offset=4 143 == & res i32.load offset=8 15 == & check
+	# one that is ends a wait
+	10 a 2 a
+	83 1 OP_SIGNAL does ! check
+	spawn =kid
+	0 =woke
+	-1 a 0 a res a
+	1 OP_WAIT does drop
+	84 state OS_WAIT == check
+	1 a 10 a
+	85 kid OP_KILL does ! check
+	86 woke 1 == woke_r EINTR == & signaled 1 == & check
+	87 1 OP_SIGTAKE does 10 == signaled ! & check
+	# one that came before the call has it end too, or it would wait with that
+	1 a 10 a
+	107 kid OP_KILL does ! signaled 1 == & check
+	-1 a 0 a res a
+	108 1 OP_WAIT does EINTR == check
+	109 1 OP_SIGTAKE does 10 == check
+	# stopped, its answers wait
+	kid a 19 a
+	88 1 OP_KILL does ! check
+	89 kid OP_GETPPID does -1 == state OS_WAIT == & check
+	0 =woke
+	kid a 18 a
+	90 1 OP_KILL does ! check
+	91 woke kid == woke_r 1 == & check
+	# it kills itself
+	kid a 9 a
+	92 kid OP_KILL does drop state OS_GONE == check
+	-1 a 0 a res a
+	1 OP_WAIT does drop
+	# stopped as it asks for a script whose interpreter isn't there: once it goes on it ends, & the host hears that
+	p_bad 1 + 7 S_REG 0x1ed clock_ fs_put i64.const 0 bad 7 in_write drop
+	spawn =kid
+	events
+	kid a 19 a
+	1 OP_KILL does drop
+	p_bad z 0 a -1 a 0 a 0 a
+	93 kid OP_EXEC does -1 == state OS_WAIT == & check
+	0 =ended
+	kid a 18 a
+	1 OP_KILL does drop
+	94 ended kid == check
+	-1 a 0 a res a
+	95 1 OP_WAIT does ! res i32.load offset=4 126 == & check
+	3 a p_bad s
+	96 1 OP_UNLINK does ! check
+	events
+end
+
+# ^C when all in front have ended goes to who put them there, also once that one has waited for them
+func test_key
+	local kid:i32
+	2 a 2 a
+	1 OP_SIGNAL does drop
+	# in front, in a group of its own
+	-2 a
+	1 OP_GROUP does drop
+	spawn =kid
+	-3 a
+	1 OP_GROUP does drop
+	160 tty_front i32.load kid == check
+	kid a 9 a
+	1 OP_KILL does drop
+	os_enter
+	2 os_key
+	161 1 OP_SIGTAKE does 2 == check
+	kid a 0 a res a
+	162 1 OP_WAIT does ! check
+	os_enter
+	2 os_key
+	163 1 OP_SIGTAKE does 2 == check
+	# not when it's not caught
+	2 a 0 a
+	1 OP_SIGNAL does drop
+	os_enter
+	2 os_key
+	164 1 OP_SIGTAKE does ! check
+	0 a
+	1 OP_FRONT does drop
+	events
+end
+
+func test_timers
+	local next:i64
+	14 a 2 a
+	1 OP_SIGNAL does drop
+	0 a 14 a 0 a 0 a res a
+	args clock_ i64.const 1000000 i64.add i64.store offset=16
+	100 1 OP_TIMER does ! check
+	os_enter
+	101 os_tick clock_ i64.gt_u check
+	0 =woke
+	# till then it sleeps, in a poll with no end of its own
+	buf 0 48 memory.fill
+	buf i64.const 5000000 i64.store offset=24
+	buf a (buf 48 +) a 1 a res a
+	1 OP_POLL does drop
+	102 state OS_WAIT == check
+	clock_ i64.const 1000000 i64.add =clock_
+	os_enter
+	os_tick =next
+	103 woke 1 == woke_r EINTR == & check
+	104 1 OP_SIGTAKE does 14 == check
+	buf a (buf 48 +) a 1 a res a
+	1 OP_POLL does drop
+	0 =woke
+	clock_ i64.const 6000000 i64.add =clock_
+	os_enter
+	os_tick drop
+	105 woke 1 == woke_r ! & res i32.load 1 == & check
+	events
+end
+
+func lock:i32 pid:i32 fd:i32 how:i32 what:i32 from:i32 n:i32
+	(res 16 +) 0 24 memory.fill
+	(res 16 +) what i32.store
+	(res 16 +) from i32.store offset=8
+	(res 16 +) n i32.store offset=16
+	fd a how a (res 16 +) a
+	pid OP_LOCK does
+end
+func test_locks
+	local fd:i32 kid:i32
+	1 p_f 1 66 0 open =fd
+	buf 0 i32.store
+	buf fd i32.store offset=4
+	p_bin z 0 a -1 a buf a 1 a res a
+	1 OP_SPAWN does drop
+	res i32.load =kid
+	110 1 fd 1 1 0 100 lock ! check
+	# a hole in the middle
+	111 1 fd 1 2 40 10 lock ! check
+	112 kid 0 1 1 40 10 lock ! check
+	113 kid 0 1 1 39 1 lock EAGAIN == check
+	114 kid 0 0 1 60 1 lock ! check
+	115 (res 16 +) i32.load offset=4 1 == (res 16 +) i32.load offset=8 50 == & (res 16 +) i32.load offset=16 50 == & check
+	# each waits for the other
+	kid 0 2 1 0 10 lock drop
+	116 state OS_WAIT == check
+	117 1 fd 2 1 40 1 lock EDEADLK == check
+	0 =woke
+	118 1 fd 1 2 0 0 lock ! check
+	119 woke kid == woke_r ! & check
+	os_enter
+	kid 0 os_exit drop
+	-1 a 0 a res a
+	1 OP_WAIT does drop
+	1 fd close drop
+	3 a p_f s
+	1 OP_UNLINK does drop
+	events
+end
+
+# the same fds, dir & signals, but none of its own yet. The host gave 77 for it
+func test_fork
+	local p:i32 up:i32 kid:i32 k:i32 r:i32
+	res a
+	1 OP_PIPE does drop
+	res i32.load =r
+	77 a res 32 + a
+	120 1 OP_FORK does ! check
+	res i32.load offset=32 =kid
+	121 forked kid == kid 1 != & check
+	os_enter
+	1 pc_find =up
+	kid pc_find =p
+	122 p ld PC_HOST 77 == p ld PC_PARENT up == & check
+	123 p ld PC_NFDS up ld PC_NFDS == check
+	for k p ld PC_NFDS do 124 p ld PC_FDS k 2 << + i32.load up ld PC_FDS k 2 << + i32.load == check end
+	0 p st PC_HOST
+	kid 0 os_exit drop
+	-1 a 0 a res a
+	125 1 OP_WAIT does ! res i32.load kid == & check
+	1 r close drop
+	1 r 1 + close drop
+	events
+end
+# kill 0 is for the caller's group & no other. A parent can move a child till that calls exec
+func test_group
+	local a_:i32 b_:i32
+	10 a 2 a
+	1 OP_SIGNAL does drop
+	fork_kid =a_
+	fork_kid =b_
+	a_ a a_ a
+	400 1 OP_SETPGID does ! check
+	os_enter
+	401 a_ pc_find ld PC_GROUP a_ == b_ pc_find ld PC_GROUP 1 pc_find ld PC_GROUP == & check
+	0 a 10 a
+	402 b_ OP_KILL does ! check
+	403 1 OP_SIGTAKE does 10 == b_ OP_SIGTAKE does 10 == & a_ OP_SIGTAKE does ! & check
+	0 a 10 a
+	404 a_ OP_KILL does ! check
+	405 1 OP_SIGTAKE does ! b_ OP_SIGTAKE does ! & a_ OP_SIGTAKE does 10 == & check
+	0 a_ - a 10 a
+	406 1 OP_KILL does ! 1 OP_SIGTAKE does ! & a_ OP_SIGTAKE does 10 == & check
+	# b_ leads none
+	0 b_ - a 10 a
+	407 1 OP_KILL does ESRCH == check
+	# group 1 is an orphan, so TSTP does nothing there, but it stops a_
+	b_ a 20 a
+	408 1 OP_KILL does ! b_ pc_find ld PC_STOPPED ! & check
+	a_ a 20 a
+	409 1 OP_KILL does ! a_ pc_find ld PC_STOPPED & check
+	a_ a 18 a
+	1 OP_KILL does drop
+	p_bin z 0 a -1 a 0 a 0 a
+	410 b_ OP_EXEC does -1 == state OS_EXEC == & check
+	b_ a b_ a
+	411 1 OP_SETPGID does EACCES == check
+	999 a 999 a
+	412 1 OP_SETPGID does ESRCH == check
+	os_enter
+	a_ 0 os_exit drop
+	b_ 0 os_exit drop
+	-1 a 0 a res a
+	1 OP_WAIT does drop
+	-1 a 0 a res a
+	1 OP_WAIT does drop
+	events
+end
+# a program is run as it was, also when its file changes before the host looks
+func test_start
+	local kid:i32 e:i32 fd:i32 p:i32
+	spawn =kid
+	1 p_bin 8 64 0 open =fd
+	130 fd -1 != check
+	1 OP_WRITE fd hello 5 rw drop
+	1 fd close drop
+	loop $l
+		os_event =e
+		e EV_START != e 0 != & br_if $l
+	end
+	131 e EV_START == check
+	ev_a ld PC_PROG =p
+	132 p ld IN_SIZE 9 == p ld IN_BUF i32.load 'prog' == & check
+	os_enter
+	kid 0 os_exit drop
+	-1 a 0 a res a
+	1 OP_WAIT does drop
+	events
+	# as it was again
+	1 p_bin 8 64 0 open =fd
+	1 OP_WRITE fd p_nine 9 rw drop
+	1 fd close drop
+end
+data p_nine "prog file"
+data p_bad "/bin/bad\0"
+data bad "#!nope\n"
+data p_init " prog\t -i  \n\n"
+
+func test_tty
+	0 =woke
+	140 1 OP_READ 0 buf 100 rw 1 == state OS_WAIT == & check
+	os_enter
+	hello 5 os_typed
+	141 woke 1 == woke_r ! & buf i32.load 'hell' == & check
+	1 =full
+	1 OP_WRITE 1 hello 5 rw drop
+	142 state OS_WAIT == check
+	0 =full
+	0 =woke
+	0 =shown_
+	os_enter
+	os_wrote
+	143 woke 1 == shown_ 5 == & check
+	events
+end
+
+func type_ p:i32 n:i32
+	while n do
+		os_enter
+		p i32.load8_u os_keyed
+		p 1 + =p
+		n 1 - =n
+	end
+end
+data typed_ "ab\x7fc\r"
+data typed_kill "xy\x15z\n"
+data typed_eof "pq\x04\x04"
+# lines are edited, echo & signal as the modes say
+func test_keys
+	0 =shown_
+	typed_ 3 type_
+	# a, b, & 3 to take b back
+	420 shown_ 5 == tty_have i32.load ! & check
+	typed_ 3 + 2 type_
+	421 1 OP_READ 0 buf 100 rw 3 == buf i32.load 0xffffff & 'ac\n' == & check
+	typed_kill 5 type_
+	422 1 OP_READ 0 buf 100 rw 2 == buf i32.load16_u 'z\n' == & check
+	# the first eof hands over what there is, & the second is the end
+	typed_eof 4 type_
+	423 1 OP_READ 0 buf 100 rw 2 == check
+	424 1 OP_READ 0 buf 100 rw ! check
+	# without lines what's typed so far can be read, & then each key by itself. Without echo it isn't shown
+	typed_ 1 type_
+	0 a res a
+	425 1 OP_TTYGET does ! check
+	0 =shown_
+	res i64.const 0 i64.store
+	0 a res a
+	426 1 OP_TTYSET does ! check
+	427 1 OP_READ 0 buf 100 rw 1 == check
+	typed_ 2 + 1 type_
+	428 1 OP_READ 0 buf 100 rw 1 == buf i32.load8_u 0x7f == & shown_ ! & check
+	res i64.const 0x100000001 i64.store
+	0 a res a
+	1 OP_TTYSET does drop
+	events
+end
+
+# sockets. An address is at sun or sin, & what comes out goes to res + 16
+data p_sock "sock\0"
+reserve sun 128
+reserve sin 32
+reserve from 128
+reserve sent 4
+# pid makes one. Gives its fd, or an errno below 0
+func sock:i32 pid:i32 family:i32 type_:i32
+	local r:i32
+	family a type_ a 0 a res a
+	pid OP_SOCK does =r
+	r if:i32 0 r - else res i32.load end
+end
+# bind & connect, by path, or to 127.0.0.1 with v4 in the low bytes first
+func at_un:i32 pid:i32 op:i32 fd:i32 p:i32 n:i32
+	sun 0 128 memory.fill
+	sun 1 i32.store16
+	sun 2 + p n memory.copy
+	fd a sun a n 3 + a
+	pid op does
+end
+func at_in:i32 pid:i32 op:i32 fd:i32 v4:i32 port:i32
+	sin 0 32 memory.fill
+	sin AF_INET i32.store16
+	sin port 8 >>u i32.store8 offset=2
+	sin port i32.store8 offset=3
+	sin v4 i32.store offset=4
+	fd a sin a 16 a
+	pid op does
+end
+func listen:i32 pid:i32 fd:i32 n:i32
+	fd a n a
+	pid OP_LISTEN does
+end
+func accept:i32 pid:i32 fd:i32 flags_:i32
+	local r:i32
+	fd a flags_ a res a res 16 + a
+	pid OP_ACCEPT does =r
+	r if:i32 0 r - else res i32.load end
+end
+func opt:i32 pid:i32 fd:i32 which:i32
+	fd a which a res a
+	pid OP_SOCKGET does if -1 return end
+	res i32.load
+end
+func setopt:i32 pid:i32 fd:i32 which:i32 v:i32 w:i32
+	fd a which a v a w a
+	pid OP_SOCKSET does
+end
+# as rw, with flags
+func send:i32 pid:i32 fd:i32 p:i32 n:i32 flags_:i32
+	local r:i32
+	fd a pid p n iov a 1 a flags_ a 0 a -1 a sent a
+	pid OP_SEND does =r
+	r if:i32 0 r - else sent i32.load end
+end
+func recv:i32 pid:i32 fd:i32 p:i32 n:i32 flags_:i32
+	local r:i32
+	fd a pid p n iov a 1 a flags_ a from a res a
+	pid OP_RECV does =r
+	r if:i32 0 r - else res i32.load end
+end
+func shut:i32 pid:i32 fd:i32 how:i32
+	fd a how a
+	pid OP_SHUTDOWN does
+end
+# what poll says of fd now: -1 when it isn't ready, or what's in ready_gone
+func ready:i32 pid:i32 fd:i32 write_:i32
+	buf 0 96 memory.fill
+	buf write_ 1 + i32.store8 offset=8
+	buf fd i32.store offset=16
+	# & a time that's past
+	buf a (buf 128 +) a 2 a res a
+	pid OP_POLL does drop
+	(buf 128 +) i32.load8_u offset=10 ! if -1 return end
+	(buf 128 +) i32.load16_u offset=24
+end
+func test_pair
+	local x:i32 y:i32 k:i32 d:i32
+	AF_UNIX a 1 a 0 a res a
+	170 1 OP_SOCKPAIR does ! check
+	res i32.load =x
+	res i32.load offset=4 =y
+	171 1 x 0 ready -1 == 1 x 1 ready ! & check
+	172 1 x hello 5 0 send 5 == 1 OP_WRITE x hello 5 rw 5 == & check
+	173 1 y 0 ready ! check
+	# looking leaves it there
+	174 1 y buf 100 2 recv 10 == 1 y buf 3 0 recv 3 == & 1 OP_READ y buf 100 rw 7 == & buf i32.load 'lohe' == & check
+	175 1 y buf 100 0x40 recv (0 EAGAIN -) == 1 y buf 100 1 recv (0 EOPNOTSUPP -) == & check
+	# all of it, in two parts from a child
+	fork_kid =d
+	0 =woke
+	1 y buf 8 0x100 recv drop
+	176 state OS_WAIT == check
+	177 d x hello 5 0 send 5 == woke ! & check
+	178 d x hello 5 0 send 5 == woke 1 == & buf i32.load offset=4 'ohel' == & check
+	# with a signal there already it gives the part it took
+	1 a 10 a
+	232 d OP_KILL does ! 1 y buf 8 0x100 recv 2 == & check
+	233 1 OP_SIGTAKE does 10 == check
+	os_enter
+	d 0 os_exit drop
+	-1 a 0 a res a 1 OP_WAIT does drop
+	1 y buf 100 0 recv drop
+	# a full one has its writer wait, & takes what there's room for
+	for k 16 do 179 1 x buf 4096 0x40 send 4096 == check end
+	180 1 x buf 1 0x40 send (0 EAGAIN -) == 1 x 1 ready -1 == & check
+	1 y buf 100 0 recv drop
+	181 1 x buf 4096 0x40 send 100 == check
+	# one way closed: what's there can still be read, then it's the end. The other way goes on
+	182 1 x 1 shut ! 1 x buf 1 0 send (0 EPIPE -) == & check
+	while 1 y buf 0x2000 0 recv 0 >s do end
+	183 1 OP_READ y buf 100 rw ! 1 y 0 ready ! & check
+	184 1 y hello 5 0 send 5 == 1 x buf 100 0 recv 5 == & check
+	185 1 x 0 shut ! 1 y hello 5 0 send (0 EPIPE -) == & check
+	186 1 y 0 ready 1 == check
+	1 x close drop
+	187 1 y buf 100 0 recv ! 1 y hello 5 0 send (0 EPIPE -) == & check
+	1 y close drop
+	188 1 OP_READ y buf 1 rw (0 EBADF -) == 1 0 0 shut ENOTSOCK == & check
+end
+func test_unix
+	local l:i32 c:i32 o:i32 d:i32
+	190 1 AF_UNIX 3 sock (0 EPROTOTYPE -) == 1 99 1 sock (0 EAFNOSUPPORT -) == & check
+	1 AF_UNIX 1 sock =l
+	1 AF_UNIX 1 sock =c
+	191 1 l 5 listen EDESTADDRREQ == 1 l 0 accept (0 EINVAL -) == & check
+	192 1 OP_CONNECT c p_sock 4 at_un ENOENT == check
+	193 1 OP_BIND l p_sock 4 at_un ! check
+	194 1 OP_BIND l p_sock 4 at_un EINVAL == 1 OP_BIND c p_sock 4 at_un EADDRINUSE == & check
+	195 1 OP_CONNECT c p_sock 4 at_un ECONNREFUSED == 1 p_sock 0 2 0 open -1 == & os_r EOPNOTSUPP == & check
+	196 1 l 1 listen ! 1 l OPT_LISTENS opt 1 == & 1 c OPT_LISTENS opt ! & check
+	fork_kid =d
+	0 =woke
+	1 l 0 accept drop
+	197 state OS_WAIT == check
+	# the one that waits gets it, & its answer is in res. Another pid's args don't get in its way
+	198 d OP_CONNECT c p_sock 4 at_un ! woke 1 == & res i32.load =o o l != & check
+	# no name but its family
+	199 res i32.load offset=4 2 == res i32.load offset=16 AF_UNIX == & check
+	200 1 OP_CONNECT c p_sock 4 at_un EISCONN == 1 OP_CONNECT l p_sock 4 at_un EOPNOTSUPP == & check
+	c a 1 a res a res 16 + a
+	201 1 OP_SOCKNAME does ! res i32.load 7 == & res i32.load offset=18 'sock' == & check
+	202 1 o hello 5 0 send 5 == 1 c buf 100 0 recv 5 == & check
+	os_enter
+	d 0 os_exit drop
+	-1 a 0 a res a 1 OP_WAIT does drop
+	1 c close drop
+	203 1 o buf 1 0 recv ! check
+	1 o close drop
+	# the file stays when it's closed, & nobody's there
+	1 l close drop
+	1 AF_UNIX 1 sock =c
+	204 1 OP_CONNECT c p_sock 4 at_un ECONNREFUSED == check
+	1 c close drop
+	3 a p_sock s
+	205 1 OP_UNLINK does ! check
+end
+# a child with all of 1's fds
+func fork_kid:i32
+	77 a res 32 + a
+	1 OP_FORK does drop
+	res i32.load offset=32
+	res i32.load offset=32 pc_find 0 st PC_HOST
+end
+const HOME4 0x100007f
+func test_tcp
+	local l:i32 c:i32 s:i32 k:i32 d:i32 e:i32
+	1 AF_INET 1 sock =l
+	210 1 OP_BIND l 0x08080808 80 at_in EADDRNOTAVAIL == 1 OP_BIND l HOME4 80 at_in ! & check
+	1 AF_INET 0x801 sock =c
+	211 1 OP_BIND c 0 80 at_in EADDRINUSE == 1 OP_CONNECT c 0x08080808 80 at_in ENETUNREACH == & check
+	# nobody listens: it says so later
+	212 1 OP_CONNECT c HOME4 80 at_in EINPROGRESS == 1 c 1 ready 2 == & check
+	213 1 c OPT_ERROR opt ECONNREFUSED == 1 c OPT_ERROR opt ! & check
+	214 1 l 1 listen ! 1 l 0 ready -1 == & 1 l 1 ready -1 == & check
+	215 1 OP_CONNECT c HOME4 80 at_in EINPROGRESS == 1 c 1 ready ! & 1 c OPT_ERROR opt ! & 1 l 0 ready ! & check
+	# the queue is full. This one gets in when there's room
+	1 AF_INET 0x801 sock =d
+	216 1 OP_CONNECT d HOME4 80 at_in EINPROGRESS == 1 d 1 ready -1 == & 1 OP_CONNECT d HOME4 80 at_in EALREADY == & check
+	1 l 0x800 accept =s
+	217 s 0 >s res i32.load offset=4 16 == & res i32.load offset=20 HOME4 == & check
+	218 1 d 1 ready ! check
+	219 1 s buf 1 0 recv (0 EAGAIN -) == check
+	# the port it came from is the one it has
+	c a 0 a res a res 16 + a
+	1 OP_SOCKNAME does drop
+	res i32.load16_u offset=18 =k
+	s a 1 a res a res 16 + a
+	220 1 OP_SOCKNAME does ! res i32.load16_u offset=18 k == & k 0 != & check
+	# TCP doesn't tell the other end that nobody reads
+	221 1 c 0 shut ! 1 s hello 5 0 send 5 == & 1 c buf 9 0 recv 5 == & 1 c buf 9 0 recv ! & check
+	1 c close drop
+	222 1 s buf 1 0 recv ! 1 s hello 5 0 send (0 EPIPE -) == & 1 s 0 ready 1 == & check
+	1 s close drop
+	# who listens goes, with one nobody took & one that waits
+	1 AF_INET 0x801 sock =e
+	223 1 OP_CONNECT e HOME4 80 at_in EINPROGRESS == 1 e 1 ready -1 == & check
+	1 l close drop
+	224 1 d buf 1 0 recv ! 1 e 1 ready 2 == & 1 e buf 1 0 recv (0 ECONNREFUSED -) == & check
+	1 d close drop
+	1 e close drop
+	# IPv6 takes IPv4 too, unless it's told not to
+	1 AF_INET6 1 sock =l
+	sun 0 28 memory.fill
+	sun AF_INET6 i32.store16
+	sun 90 i32.store8 offset=3
+	l a sun a 28 a
+	225 1 OP_BIND does ! 1 l 5 listen ! & 1 l OPT_V6ONLY 1 0 setopt EINVAL == & check
+	1 AF_INET 1 sock =c
+	226 1 OP_CONNECT c 0 90 at_in ! check
+	1 l 0 accept =s
+	227 res i32.load offset=4 28 == res i32.load offset=32 0xffff0000 == & res i32.load offset=36 HOME4 == & check
+	228 1 c OPT_FAMILY opt AF_INET == 1 s OPT_FAMILY opt AF_INET6 == & 1 c OPT_NODELAY 1 0 setopt ! & 1 c OPT_NODELAY opt 1 == & 1 c 0x10063 opt -1 == & check
+	# a time to wait at most
+	229 1 s OPT_RCVTIME 0 1000 setopt ! check
+	0 =woke
+	1 s buf 1 0 recv drop
+	230 state OS_WAIT == check
+	clock_ i64.const 2000000 i64.add =clock_
+	os_enter
+	os_tick drop
+	231 woke 1 == woke_r EAGAIN == & check
+	1 l close drop
+	1 c close drop
+	1 s close drop
+	events
+end
+
+# as send, to the address of n bytes at p
+func send_to:i32 pid:i32 fd:i32 b:i32 len:i32 flags_:i32 p:i32 n:i32
+	local r:i32
+	fd a pid b len iov a 1 a flags_ a p a n a sent a
+	pid OP_SEND does =r
+	r if:i32 0 r - else sent i32.load end
+end
+# puts 127.0.0.1 or so & a port at sin
+func to4 v4:i32 port:i32
+	sin 0 32 memory.fill
+	sin AF_INET i32.store16
+	sin port 8 >>u i32.store8 offset=2
+	sin port i32.store8 offset=3
+	sin v4 i32.store offset=4
+end
+# pid's fd has this port now
+func port:i32 pid:i32 fd:i32
+	fd a 0 a res a from a
+	pid OP_SOCKNAME does if -1 return end
+	from i32.load8_u offset=2 8 << from i32.load8_u offset=3 |
+end
+func test_dgram
+	local x:i32 y:i32 d:i32 k:i32
+	AF_UNIX a 0x802 a 0 a res a
+	1 OP_SOCKPAIR does drop
+	res i32.load =x
+	res i32.load offset=4 =y
+	240 1 y 0 ready -1 == 1 x 1 ready ! & 1 x OPT_TYPE opt 2 == & check
+	# each stays whole, an empty one too
+	241 1 x hello 5 0 send 5 == 1 x hello 0 0 send ! & 1 OP_WRITE x hello 7 rw 7 == & check
+	242 1 y buf 100 2 recv 5 == 1 y buf 100 0 recv 5 == & res i32.load offset=4 ! & res i32.load offset=8 ! & check
+	243 1 y 0 ready ! 1 y buf 100 0 recv ! & check
+	# what doesn't fit is gone
+	244 1 y buf 3 0 recv 3 == res i32.load offset=4 0x20 == & 1 y buf 100 0 recv (0 EAGAIN -) == & check
+	245 1 x buf 0x10001 0 send (0 EMSGSIZE -) == check
+	# it's full, till one is taken
+	loop $l 1 x buf 4096 0 send 4096 == br_if $l end
+	246 1 x buf 1 0 send (0 EAGAIN -) == 1 x 1 ready -1 == & 1 y 1 ready ! & check
+	fork_kid =d
+	x a 0 a
+	d OP_SETFLAGS does drop
+	0 =woke
+	d x hello 5 0 send drop
+	247 state OS_WAIT == check
+	248 1 y buf 0x2000 0 recv 4096 == woke d == & check
+	os_enter
+	d 0 os_exit drop
+	-1 a 0 a res a 1 OP_WAIT does drop
+	249 1 x 1 shut ! 1 x buf 1 0 send (0 EPIPE -) == & 1 x 5 listen EOPNOTSUPP == & 1 x 0 accept (0 EOPNOTSUPP -) == & check
+	# with one end closed the other keeps what came, & waits for more
+	1 x close drop
+	0 =k
+	loop $l 1 y buf 0x2000 0 recv 0 >s if k 1 + =k br $l end end
+	250 k 30 >s 1 y buf 1 0 recv (0 EAGAIN -) == & check
+	251 1 y buf 1 0 send (0 ECONNREFUSED -) == 1 y buf 1 0 send (0 EDESTADDRREQ -) == & check
+	1 y close drop
+
+	# by path
+	1 AF_UNIX 2 sock =x
+	1 AF_UNIX 2 sock =y
+	252 1 OP_BIND x p_sock 4 at_un ! 1 y buf 1 0 send (0 EDESTADDRREQ -) == & check
+	1 AF_UNIX 1 sock =d
+	253 1 OP_CONNECT d p_sock 4 at_un EPROTOTYPE == check
+	1 d close drop
+	254 1 y hello 5 0 sun 7 send_to 5 == 1 x buf 9 0 recv 5 == & res i32.load offset=8 ! & check
+	255 1 OP_CONNECT y p_sock 4 at_un ! 1 y hello 5 0 send 5 == & check
+	1 x close drop
+	256 1 y hello 5 0 send (0 ECONNREFUSED -) == 1 y hello 5 0 sun 7 send_to (0 ECONNREFUSED -) == & check
+	257 1 OP_CONNECT y p_sock 4 at_un ECONNREFUSED == check
+	1 y close drop
+	3 a p_sock s
+	1 OP_UNLINK does drop
+end
+func test_udp
+	local x:i32 y:i32 t:i32 k:i32 i:i32
+	1 AF_INET 0x802 sock =x
+	1 AF_INET 0x802 sock =y
+	260 1 OP_BIND x HOME4 90 at_in ! 1 OP_BIND y 0 90 at_in EADDRINUSE == & check
+	# TCP has ports of its own
+	1 AF_INET 1 sock =t
+	261 1 OP_BIND t HOME4 90 at_in ! 1 t OPT_PROTO opt 6 == & 1 x OPT_PROTO opt 17 == & check
+	1 t close drop
+	# who sends gets a port, & who takes it is told
+	HOME4 90 to4
+	262 1 y port ! 1 y hello 5 0 sin 16 send_to 5 == & 1 y port =k k 49151 >u & check
+	263 1 x buf 9 0 recv 5 == res i32.load offset=8 16 == & from i32.load offset=4 HOME4 == & 1 y port k == & check
+	0x08080808 90 to4
+	264 1 y hello 5 0 sin 16 send_to (0 ENETUNREACH -) == 1 y hello 5 0 send (0 EDESTADDRREQ -) == & check
+	HOME4 90 to4
+	265 1 y buf 65508 0 sin 16 send_to (0 EMSGSIZE -) == 1 y buf 65507 0 sin 16 send_to 65507 == & 1 x buf 1 0 recv 1 == & check
+	# with no room they're lost, & nobody is told
+	for i 100 do 266 1 y buf 4096 0 sin 16 send_to 4096 == check end
+	0 =i
+	loop $l 1 x buf 0x2000 0 recv 0 >s if i 1 + =i br $l end end
+	267 i 30 >s i 100 <s & check
+	# connected, it hears only the other end, & that nobody is there
+	268 1 OP_CONNECT x HOME4 91 at_in ! 1 y hello 5 0 sin 16 send_to 5 == & 1 x 0 ready -1 == & check
+	269 1 x hello 5 0 send 5 == 1 x 0 ready 2 == & 1 x hello 5 0 send (0 ECONNREFUSED -) == & check
+	270 1 OP_CONNECT x HOME4 k at_in ! 1 OP_CONNECT y HOME4 90 at_in ! & 1 y hello 5 0 send 5 == & 1 x buf 9 0 recv 5 == & check
+	# & no more
+	sun 0 16 memory.fill
+	y a sun a 16 a
+	271 1 OP_CONNECT does ! 1 y hello 5 0 send (0 EDESTADDRREQ -) == & 1 y port ! & check
+	x a sun a 16 a
+	272 1 OP_CONNECT does ! 1 x port 90 == & check
+	1 x close drop
+	# IPv6 hears IPv4 too
+	1 AF_INET6 0x802 sock =x
+	sun AF_INET6 i32.store16
+	sun 90 i32.store8 offset=3
+	x a sun a 28 a
+	HOME4 90 to4
+	273 1 OP_BIND does ! 1 y hello 5 0 sin 16 send_to 5 == & 1 x buf 9 0 recv 5 == & check
+	274 res i32.load offset=8 28 == from i32.load offset=16 0xffff0000 == & from i32.load offset=20 HOME4 == & check
+	# & can answer
+	sun from 28 memory.copy
+	275 1 x hello 3 0 sun 28 send_to 3 == 1 y buf 9 0 recv 3 == & from i32.load8_u offset=3 90 == & check
+	1 x close drop
+	1 y close drop
+	events
+end
+
+const PEER 0x900000a
+func test_net
+	local s:i32 l:i32 c:i32
+	1 =net_on
+	-1 =net_told
+	# loopback has nothing to do with it
+	1 AF_INET 1 sock =s
+	280 1 OP_BIND s HOME4 95 at_in ! net_open ! & 1 OP_CONNECT s PEER 9 at_in EINVAL == & net_open ! & check
+	1 s close drop
+	# a stream, which is connected later
+	1 AF_INET 0x801 sock =s
+	281 1 OP_CONNECT s PEER 9 at_in EINPROGRESS == net_open 1 == & 1 s 1 ready -1 == & 1 OP_CONNECT s PEER 9 at_in EALREADY == & check
+	5 =net_told
+	2 =net_bits
+	os_enter
+	os_net
+	282 1 s 1 ready ! 1 s OPT_ERROR opt ! & 1 OP_CONNECT s PEER 9 at_in EISCONN == & 1 s port 9 == & check
+	283 1 s buf 9 0 recv (0 EAGAIN -) == 1 s buf 9 0 send (0 EAGAIN -) == & check
+	# as much as there is, or as there's room for
+	20 =net_got
+	5 =net_room
+	284 1 s buf 100 0 recv 20 == 1 s hello 9 0 send 5 == & check
+	# the rest comes while it waits
+	s a 0 a
+	1 OP_SETFLAGS does drop
+	3 =net_got
+	0 =woke
+	1 s buf 8 0x100 recv drop
+	285 state OS_WAIT == net_got ! & check
+	9 =net_got
+	5 =net_told
+	os_enter
+	os_net
+	286 woke 1 == woke_r ! & net_got 4 == & res i32.load 8 == & check
+	# an error is told once
+	15 =net_err
+	8 =net_bits
+	287 1 s 0 ready 2 == 1 s OPT_ERROR opt 15 == & 1 s OPT_ERROR opt ! & check
+	288 1 s 1 shut ! net_op NT_SHUT == & 1 s hello 5 0 send (0 EPIPE -) == & check
+	1 s close drop
+	289 net_open ! check
+	# one that fails
+	1 AF_INET 1 sock =s
+	0 =woke
+	0 =net_bits
+	1 OP_CONNECT s PEER 9 at_in drop
+	290 state OS_WAIT == check
+	8 =net_bits
+	ECONNREFUSED =net_err
+	5 =net_told
+	os_enter
+	os_net
+	291 woke 1 == woke_r ECONNREFUSED == & net_open ! & check
+	1 s close drop
+	0 =net_bits
+	# one for all addresses hears both. The host needs a while to bind it
+	1 AF_INET 0x801 sock =l
+	1 =net_later
+	0 =woke
+	1 OP_BIND l 0 0 at_in drop
+	292 state OS_WAIT == check
+	0 =net_later
+	5 =net_told
+	os_enter
+	os_net
+	293 woke 1 == woke_r ! & 1 l port 9 == & 1 l 5 listen ! & net_op NT_LISTEN == & check
+	1 AF_INET 1 sock =s
+	294 1 l 0 ready -1 == 1 OP_CONNECT s HOME4 9 at_in ! & net_open 1 == & 1 l 0 ready ! & check
+	1 =net_come
+	1 l 0 accept =c
+	295 c 0 >s 1 l 0 ready ! & net_open 2 == & check
+	1 c close drop
+	1 l 0 accept =c
+	296 c 0 >s res i32.load offset=20 PEER == & 1 l 0 accept (0 EAGAIN -) == & check
+	# with one nobody took
+	1 =net_come
+	297 1 l 0 ready ! net_open 3 == & check
+	1 l close drop
+	298 net_open 1 == check
+	1 c close drop
+	1 s close drop
+	# datagrams, from one that never asked for a port
+	1 AF_INET 0x802 sock =s
+	PEER 9 to4
+	299 1 s hello 5 0 sin 16 send_to (0 EAGAIN -) == 1 s port 9 == & net_open 1 == & check
+	9 =net_room
+	300 1 s hello 5 0 sin 16 send_to 5 == 1 s 0 ready -1 == & check
+	4 =net_got
+	1 =net_bits
+	301 1 s 0 ready ! check
+	0 =net_bits
+	302 1 s buf 100 2 recv 4 == 1 s buf 2 0 recv 2 == & res i32.load offset=4 MSG_TRUNC == & 1 s buf 9 0 recv (0 EAGAIN -) == & check
+	# connected to someone in here it doesn't hear the others
+	303 1 OP_CONNECT s HOME4 91 at_in ! check
+	4 =net_got
+	1 =net_bits
+	304 1 s 0 ready -1 == check
+	0 =net_got
+	0 =net_bits
+	1 s close drop
+	305 net_open ! check
+	0 =net_room
+	0 =net_on
+	events
+end
+
+func all
+	test_paths
+	test_removed
+	test_sparse
+	test_spare
+	test_pipes
+	test_signals
+	test_key
+	test_timers
+	test_locks
+	test_fork
+	test_group
+	test_pair
+	test_unix
+	test_tcp
+	test_dgram
+	test_udp
+	test_net
+	test_start
+	test_tty
+	test_keys
+	3 a p_g s
+	1 OP_UNLINK does drop
+	3 a p_l s
+	1 OP_UNLINK does drop
+	3 a p_loop s
+	1 OP_UNLINK does drop
+	3 a p_d s
+	150 1 OP_RMDIR does ! check
+	14 a 0 a 1 OP_SIGNAL does drop
+	10 a 0 a 1 OP_SIGNAL does drop
+	events
+end
+
+func _start
+	local left:i32
+	0x20000 memory.size 16 << heap_init
+	i64.const 1000 =clock_
+	os_enter
+	1 os_init
+	# a tar with one program
+	tape p_bin 1 + 8 memory.copy
+	tape 100 + 0x1ed 7 octal
+	tape 124 + 9 11 octal
+	tape 136 + 5 11 octal
+	tape '0' i32.store8 offset=156
+	tape 257 + 'usta' i32.store
+	tape 512 + p_nine 9 memory.copy
+	1 tape 0x800 fs_tar ! check
+	fs_devs
+	# its words are split, whatever is between them
+	t_init 1 + 14 S_REG 0x1a4 clock_ fs_put i64.const 0 p_init 13 in_write drop
+	2 0 0 p_top 1 p_top 1 os_boot ! check
+	3 1 pc_find ld PC_ARGZ 8 == 1 pc_find ld PC_ARGS 5 + i32.load16_u '-i' == & check
+	events
+	all
+	# the first times leave blocks where there is room. From then on another leaves all as it was, so nothing leaks
+	events
+	all
+	events
+	heap_left =left
+	all
+	160 heap_left left == check
+	0 t_ok i32.store
+	4 3 i32.store
+	2 0 1 8 fd_write drop
+	0 quit i32.store
+	4 8 i32.store
+	1 0 1 8 fd_write drop
+end

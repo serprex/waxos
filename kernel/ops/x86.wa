@@ -11,6 +11,8 @@ macro lidtm m { 0x0f byte 0x01 byte 3 @m rm }
 macro movss r { 0x8e @r 2 rr }
 macro movseg s r { 0x8e @r @s rr }
 macro fninit { 0xdb byte 0xe3 byte }
+macro rdrand r { w 0x0f byte 0xc7 @r 6 rr }
+macro setc { 0x0f byte 0x92 eax 0 rr }	# al = whether it gave any
 # in 16 bit mode, on 32 bits
 macro mov32 r n { 0x66 byte 0xb8 @r | byte @n word }
 macro or32 n { 0x66 byte 0x0d byte @n word }	# eax
@@ -23,6 +25,8 @@ name port_in
 name lidt
 name halt
 name quit
+name has_rand
+name rand8
 name on_tick
 name on_other
 name on_fault
@@ -57,6 +61,25 @@ func seed
 	# an interrupt can't come between sti & hlt
 	fn halt irq_on hlt irq_off endfn
 	fn quit pop eax movdx 0xf4 outal hlt endfn
+	# cpuid 1 has a bit for rdrand
+	fn has_rand
+	push ebx
+	movi eax 1
+	cpuid
+	pop ebx
+	shr ecx 30
+	andi ecx 1
+	push ecx
+	endfn
+	# puts 8 random bytes there. Gives 0 when there are none just now
+	fn rand8
+	pop edx mov edx edx
+	rdrand eax
+	w st { edx GUEST } eax
+	setc
+	movzr eax eax
+	push eax
+	endfn
 	# adds 1 to ticked. timer_init puts its address in the inc, from byte 5 on
 	s_on_tick dbegin
 	push eax

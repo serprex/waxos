@@ -1,6 +1,5 @@
 # the XSI Development Utilities: SCCS, cflow & cxref
 needs=posix-xsi
-init='sh -i'
 build() {
 	d=$PWD/layers/posix-xsi-dev
 	mkdir -p "$root/test"
