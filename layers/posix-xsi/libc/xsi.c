@@ -1,5 +1,6 @@
 // The small ones: calls to the system, mostly
 #include "../../posix-c-dev/libc/wax.h"
+#include "../../posix-c-dev/libc/dir.h"
 #include <fcntl.h>
 #include <limits.h>
 #include <signal.h>
@@ -33,6 +34,10 @@ void swab(const void *restrict from, void *restrict to, ssize_t n) {
 	char *b = to;
 	for (; n > 1; n -= 2, a += 2, b += 2) { b[0] = a[1]; b[1] = a[0]; }
 }
+
+// a place is an entry's number
+long telldir(DIR *d) { return d->next; }
+void seekdir(DIR *d, long at) { rewinddir(d); d->next = at; }
 
 key_t ftok(const char *p, int id) {
 	struct stat s;

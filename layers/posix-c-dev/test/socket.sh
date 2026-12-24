@@ -204,6 +204,9 @@ static void tcp(void) {
 	FAILS(socket(AF_INET, SOCK_STREAM, IPPROTO_UDP), EPROTONOSUPPORT);
 	int l = socket(AF_INET, SOCK_STREAM, 0), c, k;
 	T(!set(l, SOL_SOCKET, SO_REUSEADDR, 1) && opt(l, SOL_SOCKET, SO_REUSEADDR) == 1 && !set(l, IPPROTO_TCP, TCP_NODELAY, 1) && opt(l, IPPROTO_TCP, TCP_NODELAY) == 1);
+	T(!set(l, SOL_SOCKET, SO_SNDBUF, 9999) && opt(l, SOL_SOCKET, SO_SNDBUF) > 0 && !set(l, SOL_SOCKET, SO_RCVBUF, 9999) && opt(l, SOL_SOCKET, SO_RCVBUF) > 0);
+	// Linux only lets root
+	T(!opt(l, SOL_SOCKET, SO_DEBUG) && (set(l, SOL_SOCKET, SO_DEBUG, 1) ? errno == EACCES : opt(l, SOL_SOCKET, SO_DEBUG) == 1));
 	T(opt(l, SOL_SOCKET, SO_TYPE) == SOCK_STREAM && opt(l, SOL_SOCKET, SO_DOMAIN) == AF_INET && opt(l, SOL_SOCKET, SO_PROTOCOL) == IPPROTO_TCP && !opt(l, SOL_SOCKET, SO_ACCEPTCONN));
 	FAILS(set(l, SOL_SOCKET, 999, 1), ENOPROTOOPT);
 	FAILS(getpeername(l, (struct sockaddr *)&b, &n), ENOTCONN);

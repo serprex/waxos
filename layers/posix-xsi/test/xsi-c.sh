@@ -1,5 +1,6 @@
 # the C functions. Numbers are from the spec's formulas & tables of Bessel functions
 cat >x.c <<'X'
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <fmtmsg.h>
@@ -175,6 +176,18 @@ static void files(void) {
 	T(nftw("none", file, 9, 0) == -1 && errno == ENOENT);
 	close(creat("d/stop", 0644));
 	T(nftw("d", file, 9, FTW_PHYS) == 7);
+	DIR *o = opendir("d/s");
+	long at[6];
+	char names[6][9];
+	struct dirent *e;
+	int k = 0;
+	for (; k < 6 && (at[k] = telldir(o), e = readdir(o)); k++) strcpy(names[k], e->d_name);
+	T(k == 5);
+	while (k--) {
+		seekdir(o, at[k]);
+		T(telldir(o) == at[k] && (e = readdir(o)) && !strcmp(e->d_name, names[k]));
+	}
+	closedir(o);
 	T(ftok("d", 1) != -1 && ftok("d", 1) != ftok("d", 2) && ftok("d", 1) != ftok("d/s", 1) && ftok("none", 1) == -1);
 
 	int p[2];

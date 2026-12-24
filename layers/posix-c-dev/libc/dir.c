@@ -1,13 +1,11 @@
 // Dirs. A place in one counts . & .., which the host leaves out
 #include "wax.h"
-#include <dirent.h>
+#include "dir.h"
 #include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
-
-struct __dir { int fd; long long next; int at, len; struct dirent e; char b[8192]; };
 
 DIR *fdopendir(int fd) {
 	int h = __fd(fd);
