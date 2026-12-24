@@ -1,7 +1,9 @@
 # Shared by the posix tools: buffered output, buffered readers, options, numbers & errors.
 # Start main with init, end it with done.
 # Memory past wasi.wa's: texts & reserves from 1024 to 4096, OBUF the output buffer,
-# HEAP & up for alloc, which grows memory as needed
+# HEAP & up for the args & then alloc, which grows memory as needed
+memory memory 5
+export memory
 include "../../base/wasi.wa"
 
 import func fd_seek:i32 "wasi_snapshot_preview1" "fd_seek" fd:i32 off:i64 whence:i32 res:i32
@@ -16,9 +18,9 @@ import func environ_get:i32 "wasi_snapshot_preview1" "environ_get" p:i32 buf:i32
 dataspan 1024 4096
 # scratch for numbers
 reserve NUMBUF 128
-const OBUF 131072
+const OBUF (BUF BUFLEN +)
 const OBUFLEN 65536
-const HEAP 196608
+const HEAP (OBUF OBUFLEN +)
 # a reader: fd, pos, len, then RBUFLEN bytes of data
 const RBUFLEN 65520
 const RSIZE 65536
@@ -51,18 +53,17 @@ global numend:i32
 
 func init
 	local p:i32
-	getargs
-	HEAP =heap
+	HEAP getargs =heap
+	heap ! if 2 m_oom puts 2 newline 1 proc_exit end
 	1 =ofd
 	1 =optind
-	ARGV i32.load =tool
-	ARGV i32.load =p
+	argv i32.load =tool
+	tool =p
 	while p i32.load8_u do
 		p i32.load8_u '/' == p 1 + i32.load8_u 0 != & if p 1 + =tool end
 		inc p
 	end
 	# after the name is known, as die says it
-	4 memory.grow -1 == if m_oom 0 1 die end
 end
 
 # n bytes from the heap, zeroed

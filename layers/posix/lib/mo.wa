@@ -1,0 +1,267 @@
+# Messages objects, for gettext, ngettext & libc's gettext: .mo files as msgfmt & others write them, little endian ones.
+# A file is: 0x950412de, 0, how many messages, where the list of ids is, & of texts. In a list is how long each is, & where. Ids are sorted.
+# One with plurals has its forms one after another, each ending in 0. The text for "" says what they're written in, & how to pick a plural.
+# Fixed addresses & other files aren't used here, as libc has its own
+include "iconv.wa"
+
+const MO_MAGIC 0x950412de
+data mo_charset "charset=\0"
+data mo_nplurals "nplurals=\0"
+data mo_plural "plural=\0"
+data mo_other "n!=1;\0"
+
+# whether the n texts in the list at off are all in the file, of size bytes at p, & end in 0
+func mo_list:i32 p:i32 size:i32 off:i32 n:i32
+	local i:i32 a:i32 len:i32 at_:i32
+	off size >u if 0 return end
+	n size off - 3 >>u >u if 0 return end
+	for i n do
+		p off + i 3 << + =a
+		a i32.load =len
+		a i32.load offset=4 =at_
+		at_ size >=u if 0 return end
+		len size at_ - >=u if 0 return end
+		p at_ + len + i32.load8_u if 0 return end
+	end
+	1
+end
+# whether it's one we can use. mo_get wants one that is
+func mo_ok:i32 p:i32 size:i32
+	local n:i32
+	size 20 <u if 0 return end
+	p i32.load MO_MAGIC != p i32.load offset=4 0xffff0000 & | if 0 return end
+	p i32.load offset=8 =n
+	n 0 <s if 0 return end
+	p size p i32.load offset=12 n mo_list p size p i32.load offset=16 n mo_list &
+end
+
+global mo_len:i32	# how long the text mo_find gave is
+func mo_find:i32 p:i32 id:i32
+	local low:i32 high:i32 mid:i32 c:i32
+	p i32.load offset=8 =high
+	while low high <u do
+		low high + 1 >>u =mid
+		id p p i32.load offset=12 + mid 3 << + i32.load offset=4 p + strcmp =c
+		c !
+		if
+			p p i32.load offset=16 + mid 3 << + =mid
+			mid i32.load =mo_len
+			mid i32.load offset=4 p + return
+		end
+		c 0 <s if mid =high else mid 1 + =low end
+	end
+	0
+end
+
+# what comes after name in text s, or 0. It isn't the end of a longer word
+func mo_after:i32 s:i32 name:i32
+	local n:i32 p:i32 was:i32
+	name strlen =n
+	s =p
+	while p i32.load8_u do
+		was 'a' - 26 >=u if:i32 0 =was while was n <u if:i32 p was + i32.load8_u name was + i32.load8_u == else 0 end do inc was end was n == else 0 end
+		if p n + return end
+		p i32.load8_u =was
+		inc p
+	end
+	0
+end
+
+# plural=: a C expression of n, worked out in unsigned longs
+global mo_p:i32
+global mo_n:i32
+global mo_bad:i32
+global mo_deep:i32
+func mo_peek:i32
+	while mo_p i32.load8_u ' ' == mo_p i32.load8_u 9 == | do inc mo_p end
+	mo_p i32.load8_u
+end
+func mo_took:i32 c:i32
+	mo_peek c == if inc mo_p 1 return end
+	0
+end
+func mo_unary:i32
+	local v:i32 c:i32
+	'!' mo_took if mo_unary ! return end
+	'-' mo_took if 0 mo_unary - return end
+	'+' mo_took if mo_unary return end
+	'~' mo_took if mo_unary -1 ^ return end
+	'(' mo_took
+	if
+		inc mo_deep
+		mo_deep 100 >u if 1 =mo_bad 0 return end
+		mo_cond =v
+		mo_deep 1 - =mo_deep
+		')' mo_took ! if 1 =mo_bad end
+		v return
+	end
+	'n' mo_took if mo_n return end
+	mo_peek '0' - 9 >u if 1 =mo_bad 0 return end
+	while mo_p i32.load8_u '0' - :=c 10 <u do
+		v 10 * c + =v
+		inc mo_p
+	end
+	v
+end
+# The operator that's next, as how tightly it binds, 16 times, + which one. 0 for none
+func mo_op:i32
+	local c:i32 d:i32
+	mo_peek =c
+	c ! if 0 return end
+	mo_p i32.load8_u offset=1 =d
+	c '*' == if 0x70 return end
+	c '/' == if 0x71 return end
+	c '%' == if 0x72 return end
+	c '+' == if 0x60 return end
+	c '-' == if 0x61 return end
+	c '<' == if d '=' == if:i32 0x51 else 0x50 end return end
+	c '>' == if d '=' == if:i32 0x53 else 0x52 end return end
+	c '=' == d '=' == & if 0x41 return end
+	c '!' == d '=' == & if 0x43 return end
+	c '&' == d '&' == & if 0x31 return end
+	c '|' == d '|' == & if 0x21 return end
+	0
+end
+# those that bind at least as tightly as least
+func mo_binary:i32 least:i32
+	local a:i32 b:i32 op:i32
+	mo_unary =a
+	loop $l
+		mo_op =op
+		op ! op least <u | mo_bad | if a return end
+		# two chars for <= >= == != && ||
+		mo_p 1 + op 0x60 <u op 1 & & + =mo_p
+		op 4 >>u 1 + 4 << mo_binary =b
+		# what isn't used may be a division by 0, as in n && 7 / n
+		op 0x71 == op 0x72 == | b ! & if 0 =a br $l end
+		switch $s op
+		case 0x70 a b * =a br $s
+		case 0x71 a b /u =a br $s
+		case 0x72 a b %u =a br $s
+		case 0x60 a b + =a br $s
+		case 0x61 a b - =a br $s
+		case 0x50 a b <u =a br $s
+		case 0x51 a b <=u =a br $s
+		case 0x52 a b >u =a br $s
+		case 0x53 a b >=u =a br $s
+		case 0x41 a b == =a br $s
+		case 0x43 a b != =a br $s
+		case 0x31 a 0 != b 0 != & =a br $s
+		case 0x21 a b | 0 != =a br $s
+		end
+		br $l
+	end
+	0
+end
+func mo_cond:i32
+	local c:i32 a:i32 b:i32
+	0x20 mo_binary =c
+	'?' mo_took ! if c return end
+	inc mo_deep
+	mo_deep 100 >u if 1 =mo_bad 0 return end
+	mo_cond =a
+	':' mo_took ! if 1 =mo_bad end
+	mo_cond =b
+	mo_deep 1 - =mo_deep
+	a b c select
+end
+# which form is for n, as head says, or -1. Without a head it's as in English
+func mo_form:i32 head:i32 n:i32
+	local count:i32 k:i32
+	head if head mo_nplurals mo_after =count head mo_plural mo_after =k end
+	count ! k ! | if n 1 != return end
+	k =mo_p
+	n =mo_n
+	0 =mo_bad
+	0 =mo_deep
+	mo_cond =k
+	mo_peek =n
+	mo_bad n ';' == n 10 == | n ! | ! | if -1 return end
+	# how many there are is at count
+	0 =n
+	while count i32.load8_u '0' - 10 <u do n 10 * count i32.load8_u '0' - + =n inc count end
+	k n >=u if -1 return end
+	k
+end
+
+# The text for id in the file at p, for a reader that takes codeset out_, or 0. If plural is set it's the form for n
+func mo_get:i32 p:i32 id:i32 plural:i32 n:i32 out_:i32
+	local head:i32 s:i32 e:i32 set_:i32 len:i32 k:i32
+	id mo_none_ streq if 0 return end
+	p mo_none_ mo_find =head
+	p id mo_find =s
+	s ! if 0 return end
+	mo_len =len
+	plural
+	if
+		head n mo_form =k
+		k 0 <s if 0 return end
+		s len + =e
+		while k do
+			s s strlen + 1 + =s
+			s e >u if 0 return end
+			k 1 - =k
+		end
+	end
+	head if head mo_charset mo_after =k end
+	k ! if s return end
+	k =e
+	while e i32.load8_u ' ' >u e i32.load8_u ';' != & do inc e end
+	k e iconvset =set_
+	out_ out_ out_ strlen + iconvset =k
+	set_ 0 <s k 0 <s | if 0 return end
+	# all we have are ASCII & UTF-8, so nothing has to be changed, or it can't be
+	set_ k & if s return end
+	s =e
+	while e i32.load8_u do e i32.load8_s 0 <s if 0 return end inc e end
+	s
+end
+data mo_none_ "\0"
+
+# Where to look. The path of the file for domain, below dir, for the kth of these: each name in langs, a list with : between, then
+# locale, each as is & without its .codeset, then without its @modifier, then without its _territory too. cat is a category's name.
+# Gives 0 when there are no more. out has to have room for all of them & 8 bytes more
+func mo_path:i32 out:i32 k:i32 dir:i32 langs:i32 locale:i32 cat:i32 domain:i32
+	local p:i32 e:i32 c:i32 cut:i32 skip_:i32
+	langs =p
+	k 2 >>u =c
+	k 3 & =cut
+	loop $l
+		p locale != p i32.load8_u ! & if locale =p end
+		p =e
+		while e i32.load8_u 0 != e i32.load8_u ':' != p locale == | & do inc e end
+		c if
+			p locale == if 0 return end
+			c 1 - =c
+			e e i32.load8_u ':' == + =p
+			br $l
+		end
+	end
+	out dir mo_add =out
+	while out 1 - i32.load8_u '/' == dir i32.load8_u offset=1 0 != & do out 1 - =out end
+	out '/' i32.store8
+	inc out
+	# the parts come in the order _ . @
+	while p e <u do
+		p i32.load8_u =c
+		c '_' == if cut 3 == =skip_ end
+		c '.' == if cut 0 != =skip_ end
+		c '@' == if cut 1 >u =skip_ end
+		# no way out of dir
+		c '/' == if '?' =c end
+		skip_ ! if out c i32.store8 inc out end
+		inc p
+	end
+	out '/' i32.store8
+	out 1 + cat mo_add =out
+	out '/' i32.store8
+	out 1 + domain mo_add =out
+	out '.mo\0' i32.store align=1
+	1
+end
+func mo_add:i32 out:i32 s:i32
+	local n:i32
+	s strlen =n
+	out s n memory.copy
+	out n +
+end

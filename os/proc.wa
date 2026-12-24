@@ -316,10 +316,9 @@ end
 # ---- starting one
 
 # The program file for a command name: its whole path is in cm_path, & has cm_n bytes
-reserve cm_path (PATHMAX 8 +)
+reserve cm_path PATHMAX
 global cm_n:i32
 data t_bin "/bin/"
-data t_wasm ".wasm"
 func pc_command:i32 name:i32 n:i32 cwd:i32
 	local k:i32 i:i32 slash_:i32
 	0 =cm_n
@@ -336,11 +335,8 @@ func pc_command:i32 name:i32 n:i32 cwd:i32
 	cm_n n + PATHMAX >=u if ENOENT fs_fail return end
 	cm_path cm_n + name n memory.copy
 	cm_n n + =cm_n
-	loop $again
-		fs_root i32.load cm_path cm_n 1 fs_look =i
-		i if:i32 i ld IN_KIND S_REG == else 0 end if i return end
-		slash_ 2 != if 2 =slash_ cm_path cm_n + t_wasm 5 memory.copy cm_n 5 + =cm_n br $again end
-	end
+	fs_root i32.load cm_path cm_n 1 fs_look =i
+	i if:i32 i ld IN_KIND S_REG == else 0 end if i return end
 	ENOENT fs_fail
 end
 
@@ -561,6 +557,17 @@ func pc_add p:i32
 	while q i32.load do q i32.load =q end
 	q p i32.store
 end
+# p has up's nice value & limits, or those of the first process
+func pc_inherit p:i32 up:i32
+	up if p PC_NICE + up PC_NICE + (PC_SZ PC_NICE -) memory.copy return end
+	p PC_LIMITS + 0xff (NLIMITS 16 *) memory.fill
+	p i64.const FDMAX i64.store offset=(PC_LIMITS LM_FILES 16 * +)
+	p i64.const FDMAX i64.store offset=(PC_LIMITS LM_FILES 16 * + 8 +)
+end
+# what p's limit k is now
+func pc_limit:i64 p:i32 k:i32
+	p k 4 << + i64.load offset=(PC_LIMITS)
+end
 # Starts one with args_p & args_n, fds & env, which it has from then on. It's up's child
 func pc_new:i32 up:i32 env:i32 envz:i32 cwd:i32 umask:i32 fds:i32
 	local p:i32 k:i32 kids:i32
@@ -578,6 +585,7 @@ func pc_new:i32 up:i32 env:i32 envz:i32 cwd:i32 umask:i32 fds:i32
 	p fds st PC_FDS
 	p fds_n st PC_NFDS
 	-3 =kids
+	p up pc_inherit
 	up
 	if
 		up ld PC_KIDGROUP =kids

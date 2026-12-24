@@ -1,7 +1,7 @@
 # WASI preview1 calls & helpers shared by the tools in this dir.
 # Build a tool with: wa ls.wa ls.wasm
 # Memory: 0 an iovec, 8 a call's result, 16 scratch for numbers,
-# 4096 argv, 8192 the args' text, 65536 a 64K buffer
+# 4096 a 64K buffer. What comes after that is the tool's, which declares the memory, with at least 2 pages
 
 import func fd_write:i32 "wasi_snapshot_preview1" "fd_write" fd:i32 iov:i32 n:i32 res:i32
 import func fd_read:i32 "wasi_snapshot_preview1" "fd_read" fd:i32 iov:i32 n:i32 res:i32
@@ -12,12 +12,7 @@ import func args_sizes_get:i32 "wasi_snapshot_preview1" "args_sizes_get" argc:i3
 import func args_get:i32 "wasi_snapshot_preview1" "args_get" argv:i32 buf:i32
 import func proc_exit "wasi_snapshot_preview1" "proc_exit" code:i32
 
-memory memory 2
-export memory
-
-const ARGV 4096
-const ARGS 8192
-const BUF 65536
+const BUF 4096
 const BUFLEN 65536
 
 data d_nl "\n"
@@ -31,6 +26,7 @@ data eacces "permission denied\0"
 data eother "error \0"
 
 global argc:i32
+global argv:i32
 
 include "cwd.wa"
 
@@ -72,15 +68,22 @@ func putnum fd:i32 n:i32
 	fd p 32 p - write drop
 end
 
-# reads the args: argc, & arg i's text
-func getargs
+# reads the args to p, which is 4-aligned: argv, then their text. Gives the end of that, 8-aligned, or 0 when there's no memory for it
+func getargs:i32 p:i32
+	local e:i32 n:i32
 	0 4 args_sizes_get drop
 	0 i32.load =argc
-	ARGV ARGS args_get drop
+	p =argv
+	p argc 2 << + =p
+	p 4 i32.load + 7 + -8 & =e
+	e 65535 + 16 >>u memory.size - =n
+	n 0 >s if n memory.grow -1 == if 0 return end end
+	argv p args_get drop
+	e
 end
 
 func arg:i32 i:i32
-	i 4 * i32.load offset=(ARGV)
+	argv i 2 << + i32.load
 end
 
 # opens the path at p, a dir when oflags is 2. Gives the fd, or -1 with the errno at 8

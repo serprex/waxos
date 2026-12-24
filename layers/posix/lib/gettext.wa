@@ -1,0 +1,114 @@
+# What gettext & ngettext share. Each has a data spec with its options
+include "io.wa"
+include "mo.wa"
+
+data m_domain "TEXTDOMAIN=\0"
+data m_dir "TEXTDOMAINDIR=\0"
+data m_defdir "/usr/share/locale\0"
+data m_language "LANGUAGE=\0"
+data m_all "LC_ALL=\0"
+data m_messages "LC_MESSAGES=\0"
+data m_category "LC_MESSAGES\0"
+data m_ctype "LC_CTYPE=\0"
+data m_lang "LANG=\0"
+data m_c "C\0"
+data m_utf8 "C.UTF-8\0"
+data m_setascii "ASCII\0"
+data m_setutf8 "UTF-8\0"
+
+global domain:i32
+global escapes:i32
+global cut_:i32	# there was a \c
+
+# the locale for a category: C, or C.UTF-8. There are no others
+func locale:i32 cat:i32
+	local p:i32
+	m_all getenv =p
+	p if:i32 p i32.load8_u else 0 end ! if cat getenv =p end
+	p if:i32 p i32.load8_u else 0 end ! if m_lang getenv =p end
+	p if p m_utf8 streq if m_utf8 return end end
+	m_c
+end
+# env var name, or 0 if it's empty
+func nonempty:i32 name:i32
+	name getenv =name
+	name if name i32.load8_u ! if 0 =name end end
+	name
+end
+
+# does C's escapes in s, in place
+func unescape s:i32
+	local o:i32 c:i32 v:i32 n:i32
+	s =o
+	loop $l
+		s i32.load8_u =c
+		inc s
+		c '\\' != if o c i32.store8 inc o c br_if $l return end
+		s i32.load8_u =c
+		c ! if o '\\' i32.store8 inc o br $l end
+		inc s
+		c 'c' == if o 0 i32.store8 1 =cut_ return end
+		c '0' - 8 <u
+		if
+			c '0' - =v
+			1 =n
+			while n 3 <u s i32.load8_u '0' - 8 <u & do v 8 * s i32.load8_u '0' - + =v inc s inc n end
+			v =c
+		else c 'x' == if:i32 s i32.load8_u hexdigit 0 >=s else 0 end
+		then
+			0 =v
+			while s i32.load8_u hexdigit :=n 0 >=s do v 16 * n + =v inc s end
+			v =c
+		else
+			c 'a' == if 7 =c
+			else c 'b' == then 8 =c
+			else c 'f' == then 12 =c
+			else c 'n' == then 10 =c
+			else c 'r' == then 13 =c
+			else c 't' == then 9 =c
+			else c 'v' == then 11 =c
+			else c '\\' == c '"' == | c '\'' == | c '?' == | ! then o '\\' i32.store8 inc o end
+		end
+		o c i32.store8
+		inc o
+		br $l
+	end
+end
+func hexdigit:i32 c:i32
+	c '0' - 10 <u if c '0' - return end
+	c 32 | 'a' - =c
+	c 6 <u if:i32 c 10 + else -1 end
+end
+
+# the file with our domain's messages, once it was looked for, or 0
+global object_:i32
+func find_object
+	local dir:i32 langs:i32 loc:i32 path:i32 k:i32 n:i32 fd:i32
+	m_messages locale =loc
+	loc m_c streq if return end
+	m_dir nonempty =dir
+	dir ! if m_defdir =dir end
+	m_language nonempty =langs
+	langs ! if m_none =langs end
+	dir strlen langs strlen + domain strlen + 64 + alloc =path
+	while path k dir langs loc m_category domain mo_path do
+		inc k
+		path 0 open =fd
+		fd -1 !=
+		if
+			fd slurp =n
+			fd closein
+			n 0 >s if:i32 slurped n mo_ok else 0 end if slurped =object_ return end
+		end
+	end
+end
+# writes the text for id, or for a plural the form for n
+func show id:i32 plural:i32 n:i32
+	local s:i32
+	object_
+	if
+		object_ id plural 0 != n m_ctype locale m_utf8 streq if:i32 m_setutf8 else m_setascii end mo_get =s
+	end
+	s ! if plural 0 != n 1 != & if:i32 plural else id end =s end
+	s outs
+end

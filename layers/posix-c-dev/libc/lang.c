@@ -1,7 +1,6 @@
-// What programs ask of a locale. C & C.UTF-8 differ only in their text's bytes, & messages are never translated
+// What programs ask of a locale. C & C.UTF-8 differ only in their text's bytes
 #include "wax.h"
 #include <langinfo.h>
-#include <libintl.h>
 #include <locale.h>
 #include <math.h>
 #include <monetary.h>
@@ -19,55 +18,6 @@ static const char *const info[] = {
 char *nl_langinfo(nl_item i) {
 	if (i == CODESET && __mbmax > 1) return "UTF-8";
 	return (char *)(i >= 0 && i < (int)(sizeof info / sizeof *info) ? info[i] : "");
-}
-
-// waxos has no gencat to make a catalog, so there are none to open
-nl_catd catopen(const char *n, int fl) { (void)n; (void)fl; errno = ENOENT; return (nl_catd)-1; }
-char *catgets(nl_catd d, int set, int msg, const char *s) { (void)d; (void)set; (void)msg; return (char *)s; }
-int catclose(nl_catd d) { (void)d; errno = EBADF; return -1; }
-
-char *gettext(const char *s) { return (char *)s; }
-char *dgettext(const char *d, const char *s) { (void)d; return (char *)s; }
-char *dcgettext(const char *d, const char *s, int c) { (void)d; (void)c; return (char *)s; }
-char *ngettext(const char *a, const char *b, unsigned long n) { return (char *)(n == 1 ? a : b); }
-char *dngettext(const char *d, const char *a, const char *b, unsigned long n) { (void)d; return ngettext(a, b, n); }
-char *dcngettext(const char *d, const char *a, const char *b, unsigned long n, int c) { (void)d; (void)c; return ngettext(a, b, n); }
-
-// Sets *p to a copy of s, & gives it
-static char *keep(char **p, const char *s) {
-	char *t = strdup(s);
-	if (!t) return NULL;
-	free(*p);
-	return *p = t;
-}
-char *textdomain(const char *d) {
-	static char *now;
-	if (d) return keep(&now, *d ? d : "messages");
-	return now ? now : "messages";
-}
-// What was bound to each domain, so it can be asked for
-struct bound { struct bound *next; char *dir, *set, *name; };
-static struct bound *find(const char *d, int make) {
-	static struct bound *all;
-	struct bound *b = all;
-	if (!d || !*d) return NULL;
-	while (b && strcmp(b->name, d)) b = b->next;
-	if (b || !make) return b;
-	b = calloc(1, sizeof *b);
-	if (!b) return NULL;
-	if (!keep(&b->name, d)) { free(b); return NULL; }
-	b->next = all;
-	return all = b;
-}
-char *bindtextdomain(const char *d, const char *dir) {
-	struct bound *b = find(d, dir != NULL);
-	if (dir) return b ? keep(&b->dir, dir) : NULL;
-	return b && b->dir ? b->dir : d && *d ? "/usr/share/locale" : NULL;
-}
-char *bind_textdomain_codeset(const char *d, const char *set) {
-	struct bound *b = find(d, set != NULL);
-	if (set) return b ? keep(&b->set, set) : NULL;
-	return b ? b->set : NULL;
 }
 
 static int num(const char **f) {

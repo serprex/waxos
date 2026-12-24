@@ -1,0 +1,93 @@
+#!/bin/sh
+# at [-m] [-f file] [-q queue] timespec .., or -t [[CC]YY]MMDDhhmm[.SS]: has sh run the commands in file, or stdin, at that time, from this dir,
+# with this environment & umask. Says which job it is on stderr
+# at -l [-q queue] [job ..]: lists the jobs. at -r job ..: takes them away
+#   -m   mails you when it's done. What it writes is mailed to you either way
+#   -q   a letter. at's own is a, & b is for batch, whose jobs run with a higher nice value
+# A timespec is like 5pm, 17:30 tomorrow, noon jan 31, 0800 utc monday, now + 2 hours or 9am next week. They're in the time zone of $TZ.
+# Jobs are in /var/spool/at, which is gone when waxos stops. lib/atrun.sh runs them. Anyone can use it, as there's only root
+usage() {
+	echo 'usage: at [-m] [-f file] [-q queue] timespec .. | -t time, at -l [-q queue] [job ..], at -r job ..' >&2
+	exit 2
+}
+fail() { echo "at: $1" >&2; exit 1; }
+how= mail= file= queue= time= st=0
+while getopts f:lmq:rt: o; do
+	case $o in
+	f) file=$OPTARG ;;
+	l | r) [ -z "$how" ] || usage; how=$o ;;
+	m) mail=1 ;;
+	q) queue=$OPTARG ;;
+	t) time=$OPTARG ;;
+	*) usage ;;
+	esac
+done
+shift $((OPTIND - 1))
+case $queue in '' | [a-zA-Z]) ;; *) fail "a queue is one letter, not $queue" ;; esac
+lib=${WAXLIB:-${WAXBIN:+$WAXBIN/../lib}}
+lib=${lib:-/lib}
+dir=${WAXBIN:+$WAXBIN/..}/var/spool/at
+
+# whether $1 is a job's name & it's there
+isjob() {
+	case $1 in *[!a-zA-Z0-9.]*) false ;; [a-zA-Z].*.*) [ -f "$dir/$1" ] ;; *) false ;; esac
+}
+when() {
+	t=${1#*.}
+	awk -v show="${t%.*}" -f "$lib/attime.awk"
+}
+if [ -n "$how" ]; then
+	[ -z "$file$time$mail" ] || usage
+	if [ $how = r ]; then
+		[ $# -gt 0 ] && [ -z "$queue" ] || usage
+		for j do isjob "$j" && rm "$dir/$j" || { echo "at: there's no job $j" >&2; st=1; }; done
+		exit $st
+	fi
+	if [ $# = 0 ]; then
+		# by time
+		for j in $(cd "$dir" 2>/dev/null && ls | grep "^${queue:-[a-zA-Z]}\." | sort -t . -k 2,2n -k 3,3n); do
+			# it may have started since
+			printf '%s\t%s\n' "$j" "$(when "$j")"
+		done
+		exit
+	fi
+	[ -z "$queue" ] || usage
+	for j do
+		if isjob "$j"; then printf '%s\t%s\n' "$j" "$(when "$j")"
+		else echo "at: there's no job $j" >&2; st=1; fi
+	done
+	exit $st
+fi
+
+if [ -n "$time" ]; then [ $# = 0 ] || usage; t=$(awk -v arg="$time" -f "$lib/attime.awk") || exit 1
+else [ $# -gt 0 ] || usage; t=$(awk -v spec="$*" -f "$lib/attime.awk") || exit 1; fi
+queue=${queue:-a}
+mkdir -p "$dir/new" || exit 1
+# it's made in new/, so it's whole once it can be seen
+tmp=$dir/new/$$
+trap 'rm -f "$tmp"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' HUP TERM
+{
+	[ -z "$mail" ] || echo '# at -m'
+	echo "umask $(umask)"
+	export -p
+	printf "cd '%s' || exit 1\n" "$(pwd | sed "s/'/'\\\\''/g")"
+	if [ -n "$file" ]; then cat -- "$file"; else cat; fi || exit 1
+} >"$tmp" || exit 1
+# ln fails when the name is taken
+n=1
+until ln "$tmp" "$dir/$queue.$t.$n" 2>/dev/null; do
+	[ -e "$dir/$queue.$t.$n" ] || fail "can't write in $dir"
+	n=$((n + 1))
+done
+id=$queue.$t.$n
+rm -f "$tmp"
+echo "job $id at $(when "$id")" >&2
+# the one that runs them hears of it, or there's none, & this starts it
+pid=$(readlink "$dir/lock" 2>/dev/null)
+if [ -z "$pid" ] || ! kill -USR1 "$pid" 2>/dev/null; then
+	[ -z "$pid" ] || rm -f "$dir/lock"
+	"$lib/session" sh "$lib/atrun.sh" "$dir" </dev/null >/dev/null 2>&1 &
+fi
+exit 0

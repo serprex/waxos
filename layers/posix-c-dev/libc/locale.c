@@ -1,8 +1,7 @@
-// Locales. C & C.UTF-8 differ only in LC_CTYPE, so it's the only one kept. The others are always C
+// Locales. C & C.UTF-8 differ only in LC_CTYPE, & in that messages are only translated in C.UTF-8
 #include "wax.h"
 #include <ctype.h>
 #include <langinfo.h>
-#include <libintl.h>
 #include <locale.h>
 #include <stdlib.h>
 #include <string.h>
@@ -11,29 +10,50 @@
 #include <wchar.h>
 #include <wctype.h>
 
-static struct __locale c = { 1 }, utf8 = { 4 };
-static int global = 1;       // __mbmax of what setlocale set. uselocale's can hide it
+static struct __locale made[LC_ALL_MASK + 1]; // each there can be, by its bits
+static int global;           // the bits of what setlocale set. uselocale's can hide it
 static locale_t mine = LC_GLOBAL_LOCALE;
 
-static int maxof(locale_t l) { return l == LC_GLOBAL_LOCALE ? global : l->mbmax; }
+static int bits(locale_t l) { return l == LC_GLOBAL_LOCALE ? global : l->utf8; }
+static int maxof(locale_t l) { return bits(l) & LC_CTYPE_MASK ? 4 : 1; }
+int __isutf8(int c, locale_t l) { return bits(l ? l : mine) >> c & 1; }
+static locale_t get(int b) { made[b].utf8 = b; return &made[b]; }
 
-// How long l's characters can be, or 0 if there's no such locale. "" is what the environment has for category c
-static int mbmax(int c, const char *l) {
+// 1 if l is C.UTF-8, 0 for C, or -1 if there's no such locale. "" is what the environment has for category c
+static int isutf8(int c, const char *l) {
 	static const char vars[][12] = { "LC_ALL", "LC_COLLATE", "LC_CTYPE", "LC_MESSAGES", "LC_MONETARY", "LC_NUMERIC", "LC_TIME", "LANG" };
 	if (!*l && (!(l = getenv(vars[0])) || !*l) && (!(l = getenv(vars[c])) || !*l) && (!(l = getenv(vars[7])) || !*l)) l = "C";
-	return !strcmp(l, "C") || !strcmp(l, "POSIX") ? 1 : !strcmp(l, "C.UTF-8") ? 4 : 0;
+	return !strcmp(l, "C") || !strcmp(l, "POSIX") ? 0 : !strcmp(l, "C.UTF-8") ? 1 : -1;
+}
+// b with the categories in mask set to l, or -1
+static int with(int b, int mask, const char *l) {
+	for (int i = 1; i <= LC_TIME; i++) if (mask >> i & 1) {
+		int u = isutf8(i, l);
+		if (u < 0) return -1;
+		b = (b & ~(1 << i)) | u << i;
+	}
+	return b;
 }
 char *setlocale(int c, const char *l) {
 	if (c < 0 || c > LC_TIME) return NULL;
+	// When categories differ LC_ALL is C/ & a 0 or 1 for each, which can be given back
+	static char mixed[] = "C/000000";
 	if (l) {
-		// all or none are set
-		for (int i = c ? c : 1; i <= (c ? c : LC_TIME); i++) if (!mbmax(i, l)) return NULL;
-		if (!c || c == LC_CTYPE) {
-			global = mbmax(LC_CTYPE, l);
-			__mbmax = maxof(mine);
-		}
+		int b = 0;
+		if (!c && !strncmp(l, "C/", 2) && strlen(l) == sizeof mixed - 1) {
+			for (int i = 1; i <= LC_TIME; i++) {
+				if (l[i + 1] != '0' && l[i + 1] != '1') return NULL;
+				b |= (l[i + 1] - '0') << i;
+			}
+		} else b = with(global, c ? 1 << c : LC_ALL_MASK, l);
+		if (b < 0) return NULL;
+		global = b;
+		__mbmax = maxof(mine);
 	}
-	return (!c || c == LC_CTYPE) && global > 1 ? "C.UTF-8" : "C";
+	if (c) return global >> c & 1 ? "C.UTF-8" : "C";
+	if (!global || global == LC_ALL_MASK) return global ? "C.UTF-8" : "C";
+	for (int i = 1; i <= LC_TIME; i++) mixed[i + 1] = '0' + (global >> i & 1);
+	return mixed;
 }
 struct lconv *localeconv(void) {
 	static struct lconv l = {
@@ -42,13 +62,14 @@ struct lconv *localeconv(void) {
 	return &l;
 }
 
-// There are only two to have, so nothing is made or freed
+// There are few to have, so none are freed
 locale_t newlocale(int m, const char *l, locale_t base) {
 	if (!l || m & ~LC_ALL_MASK) { errno = EINVAL; return (locale_t)0; }
-	for (int i = 1; i <= LC_TIME; i++) if (m >> i & 1 && !mbmax(i, l)) { errno = ENOENT; return (locale_t)0; }
-	return m & LC_CTYPE_MASK ? mbmax(LC_CTYPE, l) > 1 ? &utf8 : &c : base ? base : &c;
+	int b = with(base ? bits(base) : 0, m, l);
+	if (b < 0) { errno = ENOENT; return (locale_t)0; }
+	return get(b);
 }
-locale_t duplocale(locale_t l) { return maxof(l) > 1 ? &utf8 : &c; }
+locale_t duplocale(locale_t l) { return get(bits(l)); }
 void freelocale(locale_t l) { (void)l; }
 locale_t uselocale(locale_t l) {
 	locale_t was = mine;
@@ -60,7 +81,7 @@ locale_t uselocale(locale_t l) {
 }
 const char *getlocalename_l(int c, locale_t l) {
 	if (c <= 0 || c > LC_TIME) return NULL;
-	return c == LC_CTYPE && maxof(l) > 1 ? "C.UTF-8" : "C";
+	return bits(l) >> c & 1 ? "C.UTF-8" : "C";
 }
 
 char *nl_langinfo_l(nl_item i, locale_t l) { return i == CODESET ? maxof(l) > 1 ? "UTF-8" : "ASCII" : nl_langinfo(i); }
@@ -90,9 +111,3 @@ int wcscasecmp_l(const wchar_t *a, const wchar_t *b, locale_t l) { (void)l; retu
 int wcsncasecmp_l(const wchar_t *a, const wchar_t *b, size_t n, locale_t l) { (void)l; return wcsncasecmp(a, b, n); }
 size_t strftime_l(char *restrict s, size_t n, const char *restrict f, const struct tm *restrict t, locale_t l) { (void)l; return strftime(s, n, f, t); }
 
-char *gettext_l(const char *s, locale_t l) { (void)l; return gettext(s); }
-char *dgettext_l(const char *d, const char *s, locale_t l) { (void)l; return dgettext(d, s); }
-char *dcgettext_l(const char *d, const char *s, int c, locale_t l) { (void)l; return dcgettext(d, s, c); }
-char *ngettext_l(const char *a, const char *b, unsigned long n, locale_t l) { (void)l; return ngettext(a, b, n); }
-char *dngettext_l(const char *d, const char *a, const char *b, unsigned long n, locale_t l) { (void)l; return dngettext(d, a, b, n); }
-char *dcngettext_l(const char *d, const char *a, const char *b, unsigned long n, int c, locale_t l) { (void)l; return dcngettext(d, a, b, n, c); }

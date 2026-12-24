@@ -13,7 +13,6 @@
 # - a trap's action runs once the command that's running ends, or at once in wait & read. An interactive shell
 #   drops the line on INT (^C), & doesn't mind QUIT & TERM. Commands run with & ignore INT & QUIT
 # - $LINENO is the line of the command in the script, or in the function from where its definition starts
-# - ulimit only says unlimited
 # - more builtins, line editing & job control (set -m) come from other layers, as plugins. A file /lib/sh/NAME has the name of
 #   one in /lib/sh that has builtin NAME. It's loaded when that's first used, or at the start by an interactive shell
 # How it works: commands are run straight from their text, there's no tree. To find where one ends before it runs
@@ -21,6 +20,9 @@
 # It does not use fork: what must run apart from this shell runs in a new wash -c, whose text starts with our
 # variables, functions, aliases & options. These are ( .. ), $(..), a & list & a builtin, function or
 # compound command in a pipeline. Commands start with the waxos import spawn, see os/os.wa
+const PAGES 138
+memory memory PAGES
+export memory
 include "../../base/wasi.wa"
 include "../../base/fnmatch.wa"
 include "../../base/signal.wa"
@@ -36,6 +38,8 @@ import func getpid:i32 "waxos" "getpid"
 import func getppid:i32 "waxos" "getppid"
 import func xstat:i32 "waxos" "stat" p:i32 n:i32 follow:i32 res:i32
 import func umask:i32 "waxos" "umask" mask:i32
+# gets or sets limit k, one of LM_ in os/layout.wa: two i64s, the soft & the hard one, where -1 is none
+import func limit:i32 "waxos" "limit" k:i32 set:i32 p:i32
 import func group:i32 "waxos" "group" how:i32
 import func front "waxos" "front" g:i32
 import func title "waxos" "title" p:i32 n:i32
@@ -74,60 +78,59 @@ const MAXAL 16
 # numbers end here
 const NUMEND 9600
 # a command's words, pointers
-const AV 917504
+const AV 868352
 const MAXAV 65000
-const INBUF BUF
-const TOKS 131072
+const INBUF 16384
+const TOKS 81920
 const MAXTOK 65000
-const WORDS 1179648
-const WEND 1834988
-const ARGB 1835008
-const ARGEND 2490367
-const VARS 2490368
-const VLIM 3145720
-const JOBS 3145728
+const WORDS 1130496
+const WEND 1785836
+const ARGB 1785856
+const ARGEND 2441215
+const VARS 2441216
+const VLIM 3096568
+const JOBS 3096576
 const JOBSZ 512
 const MAXJOBS 64
 # parts of a job, see newjob
 enum { JS_RUN JS_DONE JS_STOP }
 const JPIDS 28
 const JTEXT 188
-const ALIASES 3211264
-const ALEND 3276790
-const TRAPS 3276800
+const ALIASES 3162112
+const ALEND 3227638
+const TRAPS 3227648
 const TRAPSZ 512
 # read's line, & whether each byte was escaped
-const RBUF 3342336
+const RBUF 3293184
 const RBLEN 131071
-const ENVB 3604480
-const ENVEND 3866616
-const GPATH 3866624
-const GPEND 3870656
-const PAT 3870720
-const PATEND 3932096
-const DIRBUF 3932160
+const ENVB 3555328
+const ENVEND 3817464
+const GPATH 3817472
+const GPEND 3821504
+const PAT 3821568
+const PATEND 3882944
+const DIRBUF 3883008
 const DIRLEN 32768
-const GPTRS 3997696
+const GPTRS 3948544
 const MAXGL 16000
-const PSTK 4063232
-const PSEND 4718584
-const SRC 4718592
-const SRCEND 5767156
-const FUNCS 5767168
-const FEND 6291450
-const STK 6291456
-const STKEND 8388600
-const CBUF 8388608
-const CEND 10485752
+const PSTK 4014080
+const PSEND 4669432
+const SRC 4669440
+const SRCEND 5718004
+const FUNCS 5718016
+const FEND 6242298
+const STK 6242304
+const STKEND 8339448
 # the byte of a word at p was quoted when p + QOFF has 1
-const QOFF 9306112
-# names of the plugins' builtins, the names of those loaded & a path. The plugins themselves go past PAGES
-const PNAMES 11141120
-const PNEND 11145216
-const PFILES 11145216
-const PFEND 11149312
-const PPATH 11149312
-const PAGES 171
+const QOFF 7208960
+# names of the plugins' builtins, the names of those loaded & a path
+const PNAMES 8994816
+const PNEND 8998912
+const PFILES 8998912
+const PFEND 9003008
+const PPATH 9003008
+# the args at first, then cbuf. That can go past PAGES, as the plugins do
+const ARGAT 9007104
 const ENOENT 44
 
 data M_WASH "wash: \0"
@@ -169,7 +172,6 @@ data M_CWANTS "-c wants a command\0"
 data M_WANTS "wants \0"
 data M_SYNTAX "syntax error\0"
 data M_ROOM "out of room\0"
-data M_NOMEM "out of memory\0"
 data M_PAREN "unclosed $(\0"
 data M_DASHC "-c\0"
 data M_UNEXP "unexpected \0"
@@ -202,7 +204,7 @@ data M_RDONLYW "readonly \0"
 data M_TRAPW "trap -- \0"
 data M_SETM "set -o \0"
 data M_SETP "set +o \0"
-data M_UNLIM "unlimited\n\0"
+data M_UNLIM "unlimited\0"
 data M_ILLOPT "illegal option -- \0"
 data M_NEEDARG "option requires an argument -- \0"
 data M_ON "\ton\n\0"
@@ -236,7 +238,11 @@ data M_NL "\n\0"
 data M_EQQ "='\0"
 data M_QUOT "'\0"
 data M_QESC "'\\''\0"
-data M_FSIZE "file size (blocks)  \0"
+# ulimit's options, in the order of LM_, & what -a says of each
+data ULS "cdfnsv\0"
+data ULTEXTS "core file size (512 bytes)\0data size (KiB)\0file size (512 bytes)\0open files\0stack size (KiB)\0memory size (KiB)\0"
+data M_ULHIGH "that can't be the limit\0"
+data M_NOOPT "unknown option\0"
 data M_ZERO "0\0"
 data M_DD "--\0"
 data M_READW "read\0"
@@ -817,7 +823,8 @@ func setvar:i32 p:i32 n:i32 v:i32
 		q 1 + q 1 + strlen + 1 + =e
 		# v can be in the variables, which move
 		v q >=u v e <u & if
-			CEND len - 1 - =e
+			len 1 + cgrow ! if M_ROOM say 1 return end
+			cbuf =e
 			e v len memory.copy
 			e len + 0 i32.store8
 			e =v
@@ -931,10 +938,31 @@ func i32pop:i32
 	sp i32.load align=1
 end
 
-# A wash -c's args, built at CBUF
+# A wash -c's args, built at cbuf. Commands' output is read there too
+global cbuf:i32
+global cend:i32
+
+# makes cbuf have room for n bytes. It moves, with cp, when something else is at the end of memory. Gives 0 when there's no memory
+func cgrow:i32 n:i32
+	local at_:i32 was:i32
+	cend cbuf - =was
+	n was <=u if 1 return end
+	memory.size 16 << =at_
+	at_ cend == if n was - =n end
+	n 65535 + 16 >>u memory.grow -1 == if 0 return end
+	at_ cend != if
+		at_ cbuf was memory.copy
+		cp cbuf - at_ + =cp
+		at_ =cbuf
+	end
+	memory.size 16 << =cend
+	1
+end
 
 func cput c:i32
-	cp CEND <u if cp c i32.store8 end
+	# if it can't, cp goes past cend, which buildc sees
+	cp cend == if cp cbuf - 1 + cgrow drop end
+	cp cend <u if cp c i32.store8 end
 	inc cp
 end
 
@@ -979,7 +1007,7 @@ end
 func buildc:i32 p:i32 n:i32 words:i32
 	local v:i32 k:i32 i:i32 m:i32
 	opts =m
-	CBUF =cp
+	cbuf =cp
 	M_WASHN cputs 0 cput
 	M_BIGP cputs shpid numtext cputs 0 cput
 	M_BIGB cputs lastbg numtext cputs 0 cput
@@ -1040,8 +1068,8 @@ func buildc:i32 p:i32 n:i32 words:i32
 	0 =i
 	for i nparams do v cputs 0 cput v v strlen + 1 + =v end
 	m =opts
-	cp CEND >u if M_ROOM say CEND =cp end
-	cp CBUF -
+	cp cend >u if M_ROOM say cend =cp end
+	cp cbuf -
 end
 
 # For $(jobs), jobs | cat & the like: tells the new wash of our jobs, one an arg, numbers with : between & then the text
@@ -1181,9 +1209,9 @@ func infront
 	end
 end
 
-# starts the args in CBUF, len bytes, with the fds at FDS. Gives the pid, or 0 with sst
+# starts the args in cbuf, len bytes, with the fds at FDS. Gives the pid, or 0 with sst
 func startc:i32 len:i32
-	CBUF len ENVB 0 mkenv launch if 126 =sst 0 return end
+	cbuf len ENVB 0 mkenv launch if 126 =sst 0 return end
 	RES i32.load
 end
 
@@ -2075,7 +2103,7 @@ end
 
 # reads a redirect at pos, whose < or > is there. fd is the number before it, or -1
 func redir fd:i32
-	local c:i32 k:i32 x0:i32 p0:i32 d0:i32 n0:i32
+	local c:i32 k:i32 x0:i32 p0:i32 d0:i32 n0:i32 s:i32
 	pos i32.load8_u =c
 	inc pos
 	pos srcend <u if:i32 pos i32.load8_u else 0 end =k
@@ -2103,11 +2131,14 @@ func redir fd:i32
 	X_ONE =xm
 	0 =prefix
 	0 =decl
+	pos =s
 	lexw drop
 	x0 =xm
 	p0 =prefix
 	d0 =decl
 	bad if return end
+	# one that came to nothing, as an unset $name, is still a word. In a loop's body it may only be set later
+	ntok n0 == pos s >u & if 1 =inw endw end
 	ntok n0 <=s if M_REDIR wrong return end
 	dec ntok
 	fd 9 >s if M_FD wrong return end
@@ -2705,7 +2736,7 @@ end
 
 # runs the n bytes of commands at p in a wash -c, & puts what it writes in the word, less the newlines at its end
 func runout p:i32 n:i32 qu:i32
-	local f0:i32 r:i32 e:i32 q:i32 pid:i32
+	local f0:i32 r:i32 e:i32 q:i32 pid:i32 lost:i32
 	fgcmd =f0
 	0 =fgcmd
 	p n 0 buildc =e
@@ -2717,14 +2748,18 @@ func runout p:i32 n:i32 qu:i32
 	f0 =fgcmd
 	FDS i32.load offset=12 fd_close drop
 	pid ! if r fd_close drop sst =cst sst =status return end
-	CBUF =q
+	# q is how much there is
+	0 =q
 	block $eof
 		loop $rd
-			# once CBUF is full, the rest is read & dropped
-			q CEND <u if
-				0 q i32.store
-				4 CEND q - i32.store
+			# what's more than the stack has room for is read & dropped
+			q (STKEND STK -) <u if q 4096 + cgrow drop end
+			cend cbuf - q - =e
+			e if
+				0 cbuf q + i32.store
+				4 e i32.store
 			else
+				1 =lost
 				0 DIRBUF i32.store
 				4 DIRLEN i32.store
 			end
@@ -2733,17 +2768,19 @@ func runout p:i32 n:i32 qu:i32
 			e br_if $eof
 			8 i32.load =e
 			e ! br_if $eof
-			q CEND <u if q e + =q end
+			lost ! if q e + =q end
 			br $rd
 		end
 	end
 	r fd_close drop
 	pid waitpid =cst
-	while q CBUF >u if:i32 q 1 - i32.load8_u '\n' == else 0 end do dec q end
-	q CBUF >u if
-		# it can be more than the words have room for, but not the stack
-		CBUF q CBUF - spushn =e
-		e if e q CBUF - qu putval e =sp end
+	while q if:i32 cbuf q + 1 - i32.load8_u '\n' == else 0 end do dec q end
+	# it can be more than the words have room for, but not the stack
+	lost sp q + 1 + STKEND >u | if M_ROOM wrong return end
+	q if
+		cbuf q spushn =e
+		e q qu putval
+		e =sp
 	end
 end
 
@@ -5421,14 +5458,81 @@ func dotimes:i32
 	0
 end
 
+# how many bytes, or fds, limit k is given in
+func ulunit:i64 k:i32
+	# those in LM_ order: core & file size, then open files
+	k 0 == k 2 == | if i64.const 512 return end
+	k 3 == if i64.const 1 return end
+	i64.const 1024
+end
+# writes limit k. Gives 0 when it could
+func ulshow k:i32 hard:i32
+	local v:i64
+	k 0 RES limit drop
+	RES hard 3 << + i64.load =v
+	v i64.const -1 i64.eq if out M_UNLIM puts else out v k ulunit i64.div_u numtext64 puts end
+	out newline
+end
+# ulimit [-H|-S] [-a | -c|-d|-f|-n|-s|-v [limit]]
 func doulimit:i32
-	local i:i32
+	local i:i32 a:i32 c:i32 k:i32 which:i32 all:i32 v:i64 t:i32
 	1 =i
-	for i nargs 1 + do
-		i ba M_DASHA streq if out M_FSIZE puts end
-		i ba i32.load8_u '-' != if 0 return end
+	2 =k
+	block $end
+		loop $l
+			i nargs >s br_if $end
+			i ba =a
+			a i32.load8_u '-' != a i32.load8_u offset=1 ! | br_if $end
+			inc i
+			a M_DD streq br_if $end
+			loop $c
+				inc a
+				a i32.load8_u =c
+				c ! br_if $l
+				c 'H' == if which 2 | =which br $c end
+				c 'S' == if which 1 | =which br $c end
+				c 'a' == if 1 =all br $c end
+				ULS c indexof :=t
+				0 <s if i 1 - ba M_NOOPT badarg return end
+				t =k
+				br $c
+			end
+		end
 	end
-	out M_UNLIM puts
+	i nargs >s if
+		all ! if k which 2 == ulshow 0 return end
+		ULTEXTS =a
+		0 =k
+		for k 6 do
+			out a puts
+			out ' ' wputb
+			out '-' wputb
+			out ULS k + i32.load8_u wputb
+			out ' ' wputb
+			k which 2 == ulshow
+			a a strlen + 1 + =a
+		end
+		0 return
+	end
+	i nargs != all | if nargs ba M_BADNUM badarg return end
+	i ba =a
+	a M_UNLIM streq if i64.const -1 =v
+	else
+		a i32.load8_u ! if a M_BADNUM badarg return end
+		while a i32.load8_u :=c do
+			c '0' - 9 >u if i ba M_BADNUM badarg return end
+			# more than there can be is no less than the most a number can say
+			v i64.const 0x100000000000 i64.gt_u if i64.const 0x100000000000 =v end
+			v i64.const 10 i64.mul c '0' - i64.extend_i32_u i64.add =v
+			inc a
+		end
+		v k ulunit i64.mul =v
+	end
+	k 0 RES limit drop
+	# without -H or -S it's both
+	which 2 != if RES v i64.store end
+	which 1 != if RES v i64.store offset=8 end
+	k 1 RES limit if i ba M_ULHIGH badarg drop 1 return end
 	0
 end
 
@@ -5701,14 +5805,7 @@ func getenv
 end
 
 func main
-	local i:i32 a:i32 c:i32 n:i32 cflag:i32 sflag:i32 argc:i32 argt:i32 text:i32 p:i32 on:i32 sub:i32
-	(PAGES 2 -) memory.grow -1 == if
-		# not say: our fds aren't set up yet
-		2 M_WASH puts
-		2 M_NOMEM puts
-		2 newline
-		2 proc_exit
-	end
+	local i:i32 a:i32 c:i32 n:i32 cflag:i32 sflag:i32 argt:i32 text:i32 p:i32 on:i32 sub:i32
 	SFD 0 i32.store
 	SFD 1 i32.store offset=4
 	SFD 2 i32.store offset=8
@@ -5725,11 +5822,10 @@ func main
 	ALIASES =alend
 	STK =sp
 	PSTK =pstop
-	# the args go in CBUF, to be copied from there
-	0 4 args_sizes_get drop
-	0 i32.load =argc
-	argc 4 * 16384 >u 4 i32.load (CEND CBUF - 16384 -) >u | if M_BIGARGS say 2 proc_exit end
-	CBUF (CBUF 16384 +) args_get drop
+	# to be copied from there
+	ARGAT getargs ! if M_BIGARGS say 2 proc_exit end
+	ARGAT =cbuf
+	memory.size 16 << =cend
 	getenv
 	getpid =shpid
 	1 =lnum
@@ -5737,7 +5833,7 @@ func main
 	block $opts
 		loop $l
 			i argc >=s br_if $opts
-			i 4 * i32.load offset=(CBUF) =a
+			i arg =a
 			a i32.load8_u =c
 			# from our buildc: jobs, & the pids for $$ & $!
 			a i32.load16_u '-J' == if
@@ -5762,7 +5858,7 @@ func main
 				else c 'i' == then on =inter
 				else c 'o' == then
 					i argc >=s if M_BADOPT say 2 proc_exit end
-					i 4 * i32.load offset=(CBUF) on optname ! if M_BADOPT say 2 proc_exit end
+					i arg on optname ! if M_BADOPT say 2 proc_exit end
 					inc i
 				else
 					OLS c indexof :=n
@@ -5777,24 +5873,26 @@ func main
 	# $0 & the args, kept below the first frame
 	cflag if
 		i argc >=s if M_CWANTS say 2 proc_exit end
-		i 4 * i32.load offset=(CBUF) =text
+		i arg =text
 		inc i
-		i argc <s if:i32 i 4 * i32.load offset=(CBUF) inc i else CBUF i32.load end =zero
+		i argc <s if:i32 i arg inc i else 0 arg end =zero
 	else
 		sflag ! i argc <s & if
-			i 4 * i32.load offset=(CBUF) =zero
+			i arg =zero
 			zero 0 open =infd
 			infd -1 == if zero 8 i32.load sayerr 127 proc_exit end
 			inc i
-		else CBUF i32.load =zero end
+		else 0 arg =zero end
 		infd ! 0 isatty & 2 isatty & if 1 =inter end
 	end
+	zero strlen (PSEND PSTK -) >=u if M_BIGARGS say 2 proc_exit end
 	pstop zero zero strlen 1 + memory.copy
 	pstop =zero
 	pstop zero strlen + 1 + =pstop
 	newframe =fp
+	fp ! if M_ROOM say 2 proc_exit end
 	while i argc <s do
-		fp i 4 * i32.load offset=(CBUF) addarg drop
+		fp i arg addarg ! if 2 proc_exit end
 		inc i
 	end
 	cflag if

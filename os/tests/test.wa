@@ -51,6 +51,8 @@ func host_sig p:i32 on:i32 on =signaled end
 func host_end p:i32 asleep:i32 p ld PC_PID =ended end
 func host_stop p:i32 on:i32 end
 func host_fork p:i32 p ld PC_PID =forked end
+global limited:i32
+func host_limit p:i32 p ld PC_PID =limited end
 func host_real:i32 op:i32 h:i32 p:i32 n:i32 q:i32 r:i32 s:i32 at_:i64 -52 end
 # A network, when net_on is 1. It has handles 5 on, a peer that's 10.0.0.9 port 9, & what's asked is answered from these
 global net_on:i32
@@ -308,6 +310,97 @@ func test_spare
 	1 fd close drop
 	3 a p_f s
 	1 OP_UNLINK does drop
+end
+# args for OP_LIMIT: sets me's limit k to these
+func limit k:i32 now_:i32 most:i32
+	k a 1 a res a
+	res now_ i64.extend_i32_s i64.store
+	res most i64.extend_i32_s i64.store offset=8
+end
+func test_limits
+	local kid:i32 fd:i32 fd2:i32
+	LM_FSIZE a 0 a res a
+	500 1 OP_LIMIT does ! res i64.load i64.const -1 i64.eq & check
+	LM_FILES a 0 a res a
+	501 1 OP_LIMIT does ! res i64.load i64.const FDMAX i64.eq & check
+	LM_FSIZE 9 8 limit
+	502 1 OP_LIMIT does EINVAL == check
+	NLIMITS 1 1 limit
+	503 1 OP_LIMIT does EINVAL == check
+	LM_FILES 9 (FDMAX 1 +) limit
+	504 1 OP_LIMIT does EPERM == check
+	# a child has them, & what it sets is its own
+	LM_FSIZE 8 100 limit
+	505 1 OP_LIMIT does ! limited 1 == & check
+	spawn =kid
+	LM_FSIZE a 0 a res a
+	506 kid OP_LIMIT does ! res i32.load 8 == & res i32.load offset=8 100 == & check
+	LM_FSIZE 6 6 limit
+	507 kid OP_LIMIT does ! check
+	25 a 2 a
+	kid OP_SIGNAL does drop
+	kid p_f 1 65 0 open =fd
+	508 kid OP_WRITE fd hello 12 rw 6 == check
+	509 kid OP_WRITE fd hello 1 rw (0 EFBIG -) == check
+	510 kid OP_SIGTAKE does 25 == check
+	fd a 7 a
+	511 kid OP_TRUNCATE does EFBIG == check
+	512 kid OP_SIGTAKE does 25 == check
+	fd a 5 a
+	513 kid OP_TRUNCATE does ! check
+	# the first of a list can fit & the rest not
+	res hello i32.store
+	res 2 i32.store offset=4
+	res hello i32.store offset=8
+	res 9 i32.store offset=12
+	res 1 i32.store offset=16
+	fd a 0 a 0 a res 32 + a
+	kid OP_SEEK does drop
+	fd a res a 2 a res 32 + a
+	514 kid OP_WRITE does ! res i32.load offset=32 6 == & check
+	kid fd close drop
+	3 a p_f s
+	kid OP_UNLINK does drop
+	kid p_bin 0 2 0 open =fd
+	LM_FILES fd 1 + fd 1 + limit
+	kid OP_LIMIT does drop
+	515 kid p_bin 0 2 0 open -1 == os_r EMFILE == & check
+	LM_FILES fd 2 + fd 2 + limit
+	516 kid OP_LIMIT does ! check
+	kid p_bin 0 2 0 open =fd2
+	517 fd2 fd 1 + == check
+	os_enter
+	kid 0 os_exit drop
+	-1 a 0 a res a
+	1 OP_WAIT does drop
+	LM_FSIZE -1 -1 limit
+	518 1 OP_LIMIT does ! check
+	events
+end
+func nice:i32 pid:i32 which:i32 who:i32 how:i32 v:i32
+	which a who a how a v a res a
+	pid OP_NICE does if 99 return end
+	res i32.load
+end
+func test_nice
+	local kid:i32
+	520 1 0 0 0 0 nice ! check
+	521 1 0 0 2 5 nice 5 == limited 1 == & check
+	spawn =kid
+	522 1 0 kid 0 0 nice 5 == check
+	523 1 0 kid 2 100 nice 19 == limited kid == & check
+	# the least of the group's
+	524 1 1 0 0 0 nice 5 == check
+	525 1 2 0 2 -100 nice -20 == 1 0 kid 0 0 nice -20 == & check
+	526 1 0 999 0 0 nice 99 == os_r ESRCH == & check
+	527 1 2 7 0 0 nice 99 == os_r ESRCH == & check
+	528 1 3 0 0 0 nice 99 == os_r EINVAL == & check
+	529 1 1 0 1 0 nice ! check
+	os_enter
+	kid 0 os_exit drop
+	-1 a 0 a res a
+	1 OP_WAIT does drop
+	events
 end
 func test_pipes
 	local r:i32 w:i32 kid:i32 k:i32
@@ -1130,6 +1223,8 @@ func all
 	test_removed
 	test_sparse
 	test_spare
+	test_limits
+	test_nice
 	test_pipes
 	test_signals
 	test_key

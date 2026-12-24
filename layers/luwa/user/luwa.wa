@@ -4,6 +4,8 @@
 # waxos.export_func, & copy bytes between its jitmem & our memory with waxos.mem_read & mem_write.
 # Files are buffered here like C's stdio. Hot functions are compiled by luwa into a module in jitmem,
 # which we make with waxos.module_new & instantiate, linking its rt.* to luwa & the rest to us
+memory memory 18
+export memory
 include "../../base/wasi.wa"
 
 import func environ_sizes_get:i32 "wasi_snapshot_preview1" "environ_sizes_get" n:i32 size:i32
@@ -64,10 +66,10 @@ const BUFSIZ 8192
 # Lua's numbers in files are at most this long, like liolib.c's L_MAXLENNUM
 const MAXLENNUM 200
 # each file's slot, 32 bytes: fd, flags, vbuf, read pos, read len, write len, pid of a popen's command
-const FILES 131072
-const RBUF 135168
-const WBUF 659456
-const HEAP 1183744
+const FILES (BUF BUFLEN +)
+const RBUF (FILES 4096 +)
+const WBUF (RBUF 524288 +)
+const HEAP (WBUF 524288 +)
 const FL_USED 1
 const FL_R 2
 const FL_W 4
@@ -176,7 +178,8 @@ data L_REPL "\nwhile true do\n\tio.write(\'> \') io.stdout:flush()\n\tlocal l = 
 data L_SCRIPT "local f, e = loadfile(arg[0])\nif not f then io.stderr:write(\'luwa: \', tostring(e), \'\\n\') os.exit(1) end\nlocal r = table.pack(xpcall(f, debug.traceback, table.unpack(arg, 1, #arg)))\nif not r[1] then io.stderr:write(\'luwa: \', tostring(r[2]), \'\\n\') os.exit(1) end\nio.stdout:flush()\n\0"
 
 global rt:i32
-global top:i32 = HEAP end
+global heapat:i32
+global top:i32
 # the last op's error, a WASI errno, 0 for none
 global err:i32
 # how the last command run by close or execute ended
@@ -233,7 +236,7 @@ func k_vi:i32 0 end
 func k_ai:i32 a:anyref 0 end
 func k_af a:anyref b:funcref end
 
-### the heap: what an op reads or makes goes from HEAP, & is dropped when the next op starts
+### the heap: what an op reads or makes goes from heapat, past the args, & is dropped when the next op starts
 
 func room n:i32
 	local need:i32
@@ -843,7 +846,7 @@ end
 # _luwa.host(op, a, b): the io & os libraries' calls. A failed one gives false, & errmsg & errno say why
 func host:eqref op:eqref a:eqref b:eqref
 	local opp:i32 opn:i32 ak:i32 ai:i64 ap:i32 an:i32 bk:i32 bi:i64 bp:i32 bn:i32 r:i32 f:i32 out:i32 c:i32 i64v:i64
-	HEAP =top
+	heapat =top
 	op strget =opn =opp
 	a argof =an =ap =ai =ak
 	b argof =bn =bp =bi =bk
@@ -982,7 +985,7 @@ export host "host"
 
 func echoobj v:eqref
 	local t:i32 p:i32 n:i32
-	HEAP =top
+	heapat =top
 	top =p
 	v ref.is_null if:i32 3 else v xtypeof call_ref fe_i end =t
 	t 4 == if
@@ -1057,7 +1060,7 @@ func flushjit
 	queue =q
 	0 =nq
 	ref.null none =queue
-	HEAP =top
+	heapat =top
 	n alloc =oks
 	n xjitbegin call_ref fi_i =begin
 	for i n do
@@ -1106,14 +1109,14 @@ end
 # loads the Lua at src, ending in 0, with env's load & runs it
 func luaeval src:i32
 	local load:eqref f:eqref n:i32 p:i32 t:i32
-	HEAP =top
+	heapat =top
 	env S_LOAD cstr xtblget call_ref fee_e =load
 	load ref.is_null if M_NOLOAD die end
 	load src cstr 1 rawexec =f
 	# on a syntax error load gives nil & a message, the message is on top
 	f ref.is_null if:i32 3 else f xtypeof call_ref fe_i end =t
 	t 4 == if
-		HEAP =top
+		heapat =top
 		f strget =n =p
 		flushall
 		2 M_LUWA puts 2 p n write drop 2 newline
@@ -1125,8 +1128,9 @@ end
 
 func main
 	local a:i32 v:i32 h:i32 i:i32 argt:eqref
-	getargs
-	(HEAP 65536 +) 16 >>u memory.size - memory.grow -1 == if
+	HEAP getargs =heapat
+	heapat =top
+	heapat if:i32 heapat 65536 + 16 >>u memory.size - memory.grow else -1 end -1 == if
 		2 M_LUWA puts 2 M_NOMEM puts 2 newline
 		1 proc_exit
 	end
@@ -1185,7 +1189,7 @@ func main
 		L_REPL luaeval
 	else
 		# like lua, arg[0] is the script & the rest are also its ...
-		HEAP =top
+		heapat =top
 		xnewtbl call_ref fv_e =argt
 		1 =i
 		for i argc do

@@ -13,6 +13,7 @@ include "../lib/io.wa"
 include "../lib/strftime.wa"
 
 import func proc:i32 "waxos" "proc" pid:i32 buf:i32 len:i32 res:i32
+import func getnice:i32 "waxos" "nice" which:i32 who:i32 how:i32 v:i32 res:i32
 
 data spec "aAdeflwo:p:t:u:U:G:g:n:\0"
 data names "ruser\0user\0rgroup\0group\0pid\0ppid\0pgid\0pcpu\0vsz\0nice\0etime\0time\0tty\0comm\0args\0uid\0stime\0flags\0state\0pri\0addr\0sz\0wchan\0\0"
@@ -39,8 +40,8 @@ const MAXCOL 64
 reserve COLS (MAXCOL 12 *)
 global ncol:i32
 # proc's result
-const INFO 65536
-const INFOLEN 65536
+const INFO BUF
+const INFOLEN BUFLEN
 reserve TM 36
 # where a cell's text is made
 reserve CELL 64
@@ -165,7 +166,15 @@ func cell:i32 k:i32
 	up i64.const 1 i64.lt_s if i64.const 1 =up end
 	k C_GROUP <=s if m_root return end
 	k C_TTY == if m_console return end
-	k C_UID == k C_NICE == | if i64.const 0 1 digits cellp return end
+	k C_UID == if i64.const 0 1 digits cellp return end
+	k C_NICE == if
+		# it can be gone by now
+		0 INFO i32.load 0 0 NUMBUF getnice if nothing return end
+		NUMBUF i32.load =n
+		n 0 <s if:i32 0 n - else n end i64.extend_i32_u 1 digits
+		n 0 <s if '-' before end
+		cellp return
+	end
 	k C_PID == k C_PGID == | if INFO i64.load32_u 1 digits cellp return end
 	k C_PPID == if INFO i64.load32_u offset=4 1 digits cellp return end
 	k C_VSZ == if INFO i64.load offset=32 i64.const 1024 i64.div_u 1 digits cellp return end

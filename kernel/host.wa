@@ -58,6 +58,20 @@ func ready_add p:i32 first_:i32
 	runs_last p i32.store offset=(PR_NEXT)
 	p =runs_last
 end
+# Whether p is to let others go first. For each step its nice value is above the least of those that can go on, it waits for one more turn.
+# So with 0 & 19 it's 1 turn in 20, & none waits for ever
+func ready_skip:i32 p:i32
+	local q:i32 n:i32
+	p i32.load offset=(PR_NICE) =n
+	runs =q
+	while q do
+		q i32.load offset=(PR_NICE) n <s if q i32.load offset=(PR_NICE) =n end
+		q i32.load offset=(PR_NEXT) =q
+	end
+	p i32.load offset=(PR_NICE) n - p i32.load offset=(PR_SKIPS) <=s if p 0 i32.store offset=(PR_SKIPS) 0 return end
+	p p i32.load offset=(PR_SKIPS) 1 + i32.store offset=(PR_SKIPS)
+	1
+end
 # what's to run now, or 0. One that's stopped stays out till it's told to go on, unless others wait for what it compiles
 func ready_take:i32
 	local p:i32
@@ -71,6 +85,8 @@ func ready_take:i32
 			p 1 i32.store offset=(PR_PARKED)
 			br $l
 		end
+		NICED i32.load runs 0 != & p i32.load offset=(PR_MINE) ! &
+		if p ready_skip if p 0 ready_add br $l end end
 	end
 	p
 end
@@ -86,9 +102,9 @@ func thread_run p:i32
 	0 =pr
 	p i32.load offset=(PR_ENDED)
 	if
+		core core_at C_PROGS + 0 p i32.load offset=(PR_WEIGHT) - add_at drop
 		p i32.load offset=(PR_KSTACK) heap_drop
 		p heap_drop
-		core core_at C_PROGS + -1 add_at drop
 		# core 0 waits for that at the end
 		NPROGS -1 add_at !
 		if 0 core_at i32.load offset=(C_STATE) HALTS == if 0 core_at i32.load offset=(C_ID) core_wake end end
@@ -136,7 +152,7 @@ func ask:i32 kind:i32
 	pr i64.const 0 i64.store offset=(PR_SYS)
 	m OS_WAIT i32.store offset=(MS_STATE)
 	core core_at C_ASLEEP + =kind
-	kind kind i32.load 1 + i32.store
+	kind kind i32.load pr i32.load offset=(PR_WEIGHT) + i32.store
 	0 m 1 mail_add
 	thread_sleep
 	m i32.load offset=(MS_STATE) =kind
@@ -212,17 +228,30 @@ func host_stop p:i32 on:i32
 	p ! if return end
 	on if p TO_STOP TO_CONT tell else p TO_CONT TO_STOP tell end
 end
+# Its core may look at these at the same time, but each is one word. What the program has already it keeps
+func host_limit p:i32
+	local q:i32 most:i64
+	p ld PC_HOST =q
+	q ! if return end
+	p ld PC_NICE if NICED 1 i32.store end
+	q p ld PC_NICE i32.store offset=(PR_NICE)
+	p LM_AS pc_limit =most
+	p LM_DATA pc_limit most i64.lt_u if p LM_DATA pc_limit =most end
+	q most i64.const 0xffffffff i64.gt_u if:i32 -1 else most i32.wrap_i64 end i32.store offset=(PR_MEMMOST)
+	p LM_STACK pc_limit =most
+	q most i64.const 0xffffffff i64.gt_u if:i32 -1 else most i32.wrap_i64 3 >>u end i32.store offset=(PR_SLOTMOST)
+end
 func host_unpark p:i32
 	p i32.load offset=(PR_PARKED) if p 0 i32.store offset=(PR_PARKED) p 0 ready_add end
 end
 
-# The core a new program is for: the one with the fewest that don't wait. Core 0 has os to do, so it only gets one when all others have some
+# The core a new program is for: the one whose programs that don't wait weigh least. Core 0 has os to do, which counts as a program with nice value 0
 func core_free:i32
 	local k:i32 a:i32 n:i32 best:i32 least:i32
 	0x7fffffff =least
 	for k NCORES i32.load do
 		k core_at =a
-		a i32.load offset=(C_PROGS) a i32.load offset=(C_ASLEEP) - k ! + =n
+		a i32.load offset=(C_PROGS) a i32.load offset=(C_ASLEEP) - k ! 20 * + =n
 		n least <s n least == best ! & | if n =least k =best end
 	end
 	best
@@ -251,13 +280,15 @@ end
 
 # Core 0
 
-# has a core run q from now on
-func prog_give q:i32
+# has a core run process p's q from now on
+func prog_give p:i32 q:i32
 	local i:i32
+	p host_limit
+	q 20 q i32.load offset=(PR_NICE) - i32.store offset=(PR_WEIGHT)
 	NPROGS 1 add_at drop
 	core_free =i
 	q i i32.store offset=(PR_CORE)
-	i core_at C_PROGS + 1 add_at drop
+	i core_at C_PROGS + q i32.load offset=(PR_WEIGHT) add_at drop
 	q thread_new
 	q TO_NEW 0 tell
 end
@@ -266,7 +297,7 @@ func host_fork p:i32
 	local q:i32
 	p ld PC_HOST =q
 	q p ld PC_PID i32.store offset=(PR_PID)
-	q prog_give
+	p q prog_give
 end
 # runs process p's program. It gets a copy of the args & environment, as os may drop its own while the program still runs
 func prog_new p:i32
@@ -313,7 +344,7 @@ func prog_new p:i32
 	q p ld PC_ENVZ i32.store offset=(PR_ENVZ)
 	q p ld PC_PEND p ld PC_CAUGHT & 0 != i32.store offset=(PR_SIG)
 	p q st PC_HOST
-	q prog_give
+	p q prog_give
 end
 func events
 	local k:i32

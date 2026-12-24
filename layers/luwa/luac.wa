@@ -2,6 +2,8 @@
 # Compiles Lua files with luwa's compiler, comp.wasm, & writes a Lua chunk that returns each file's main function as
 # { p = params, v = isvararg, l = locals, b = bytecode, k = consts }, consts as { kind, value }:
 # 's' string, 'i' int & 'f' float as 8 packed bytes, 'F' a function
+memory memory 2
+export memory
 include "../base/wasi.wa"
 
 import func module_new:i32 "waxos" "module_new" p:i32 n:i32
@@ -21,7 +23,7 @@ type fcomp func:eqref eqref eqref eqref i32 eqref eqref eqref
 
 # texts
 dataspan 256 4096
-const HEAP 131072
+const HEAP (BUF BUFLEN +)
 
 data M_LUAC "luac\0"
 data M_USAGE "usage: luac comp.wasm file.lua ..\n\0"
@@ -57,7 +59,8 @@ data T_F "{\'f\',\0"
 data T_FN "{\'F\',\0"
 data T_END "}}\0"
 
-global top:i32 = HEAP end
+global start:i32
+global top:i32
 global comp:i32
 
 global xcompile:?fcomp
@@ -91,7 +94,7 @@ func ex:funcref name:i32 like:funcref
 end
 macro getx g name like t { @name ref.func @like ex ref.cast ?@t =@g }
 
-### what's written is kept from HEAP to top, till it's all done
+### what's written is kept from start, past the args, to top, till it's all done
 
 func room n:i32
 	local need:i32
@@ -235,7 +238,9 @@ end
 
 func main
 	local i:i32 j:i32 n:i32 s:eqref fn:eqref
-	getargs
+	HEAP getargs =start
+	start ! if unreachable end
+	start =top
 	argc 3 <s if 2 M_USAGE puts 2 proc_exit end
 	1 arg loadcomp
 	T_RETURN append
@@ -252,6 +257,6 @@ func main
 		fn putfn
 	end
 	'}' put1
-	1 HEAP top HEAP - write proc_exit
+	1 start top start - write proc_exit
 end
 export main "_start"

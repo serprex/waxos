@@ -166,6 +166,12 @@ ok 0 'x\na\n' sh -c 'echo a >shk; exec <shk; echo x | cat; cat'
 ok 0 'b\na\n' sh -c 'echo a >shk; echo b >shl; exec 3<shk; { exec 3<shl; cat <&3; } 3<shl; cat <&3'
 ok 0 'in\n' sh -c 'echo in >shr; read x <shr; echo $x'
 bad 1 '' sh -c 'cat <nosuchfile'
+# a name that's only set once the loop runs, one that comes to nothing, & none
+ok 0 '1\n2\n' sh -c 'for i in 1 2; do echo $i >$i; done; cat 1 2'
+ok 0 'a\n' sh -c 'f() { echo a >$1; }; f shr; if :; then x=shr; cat <$x; fi'
+bad 1 '' sh -c 'echo a >$nosuch'
+bad 1 '' sh -c 'echo a >&$nosuch'
+bad 2 '' sh -c 'echo a >; echo b'
 # compound commands & lists
 ok 0 'b\nc\n1a\n1b\n' sh <<'E'
 if false; then echo a; elif true; then echo b; else echo c; fi

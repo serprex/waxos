@@ -127,8 +127,9 @@ typedef struct {
 	void (*close)(void *x);
 } Io;
 struct __file *__stream(const Io *io, void *x, int can); // can: 1 read, 2 write
-// A locale_t. Its LC_CTYPE is all that can differ, by __mbmax
-struct __locale { int mbmax; };
+// A locale_t: for each category a bit, 1 << LC_CTYPE & so on, which is set when it's C.UTF-8's & not C's
+struct __locale { int utf8; };
+int __isutf8(int c, struct __locale *l); // for category c. l can be NULL for the one in use
 
 #define bitsof(x) __asm__(unsigned long long, "i64.reinterpret_f64", x)
 

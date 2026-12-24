@@ -91,7 +91,7 @@ int main(void) {
 	setenv("LANG", "C.UTF-8", 1);
 	T(!strcmp(setlocale(LC_ALL, ""), "C.UTF-8") && MB_CUR_MAX == 4 && !strcmp(setlocale(LC_CTYPE, NULL), "C.UTF-8"));
 	setenv("LC_CTYPE", "POSIX", 1);
-	T(!strcmp(setlocale(LC_ALL, ""), "C") && MB_CUR_MAX == 1);
+	T(setlocale(LC_ALL, "") && MB_CUR_MAX == 1 && !strcmp(setlocale(LC_CTYPE, NULL), "C") && !strcmp(setlocale(LC_TIME, NULL), "C.UTF-8"));
 	setenv("LC_ALL", "C.UTF-8", 1);
 	T(setlocale(LC_CTYPE, "") && MB_CUR_MAX == 4 && setlocale(LC_NUMERIC, "C") && MB_CUR_MAX == 4);
 	// one it lacks changes nothing

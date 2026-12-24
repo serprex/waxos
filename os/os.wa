@@ -16,6 +16,8 @@
 #   host_real:i32 op:i32 h:i32 p:i32 n:i32 q:i32 r:i32 s:i32 at_:i64    see RL_ROOT in layout.wa, & real.wa
 # & one for sockets to what's outside, which can give -ENOSYS too. It calls os_net when something may have happened to one:
 #   host_net:i32 op:i32 h:i32 p:i32 n:i32 q:i32 r:i32    see NT_SOCK in layout.wa, & net.wa
+# & one that can do nothing:
+#   host_limit p:i32        p's PC_NICE or PC_LIMITS changed
 # What else the host has to do is in a queue, see os_event.
 #
 # A call never blocks here. One that can't be done yet is tried again when what it waits for changes.
@@ -56,7 +58,7 @@ data os_names "wfd_read ir>1\0" "wfd_write iw>1\0" "wfd_pread irI>1\0" "wfd_pwri
 	"xchown siii\0" "xfdchmod ii\0" "xfdchown iii\0" "xlock ii=6\0" "xumask i\0" "xmkfifo si\0" "xmknod siI\0" "xstatvfs s>12\0"
 	"xgetpid \0" "xfork >1\0" "xsock iii>1\0" "xsockpair iii>2\0" "xbind is\0" "xconnect is\0" "xlisten ii\0" "xaccept ii>2>32\0"
 	"xsend iwie>1\0" "xrecv iri>32>3\0" "xshutdown ii\0" "xsockname ii>1>32\0" "xsockget ii>2\0" "xsockset iiii\0"
-	"xnameservers b>1\0" "\0"
+	"xnameservers b>1\0" "xnice iiii>1\0" "xlimit ii=4\0" "\0"
 
 # whose call it is, where its args are, 8 bytes each, & what became of it
 global os_me:i32
@@ -204,8 +206,33 @@ func pipe_write:i32 q:i32 iov:i32 n:i32 nb:i32 part:i32 res:i32
 	end
 	0
 end
+# Writing n bytes at pos in a file, or making it that long. Gives how many are within its size limit, or -1 & the signal for that when none are
+func file_most:i64 pos:i64 n:i64
+	local most:i64
+	os_me LM_FSIZE pc_limit =most
+	n i64.eqz most i64.const -1 i64.eq | if n return end
+	pos most i64.ge_u if os_me SIG_XFSZ 0 0 0 0 pc_signal i64.const -1 return end
+	n most pos i64.sub i64.gt_u if most pos i64.sub return end
+	n
+end
+# Has a list end after its first n bytes, of which it has more. Gives how many items that leaves
+func iov_first:i32 iov:i32 n:i64
+	local k:i32 len:i64
+	loop $l
+		k 1 + =k
+		iov i64.load32_u offset=4 =len
+		len n i64.lt_u
+		if
+			n len i64.sub =n
+			iov 8 + =iov
+			br $l
+		end
+	end
+	iov n i64.store32 offset=4
+	k
+end
 func op_write:i32 f:i32 iov:i32 n:i32 at_:i64 seeks:i32 res:i32
-	local i:i32 p:i32 len:i32 sum:i32 e:i32 all:i64 pos:i64
+	local i:i32 p:i32 len:i32 sum:i32 e:i32 all:i64 pos:i64 most:i64
 	f ! if os_err return end
 	f ld OF_W ! if EBADF return end
 	at_ i64.const 0 i64.lt_s seeks & if EINVAL return end
@@ -238,8 +265,13 @@ func op_write:i32 f:i32 iov:i32 n:i32 at_:i64 seeks:i32 res:i32
 		res iov n iov_sum i32.wrap_i64 i32.store
 		0 return
 	end
+	os_me LM_FSIZE pc_limit i64.const -1 i64.ne f ld OF_H & if i in_load end
+	seeks if at_ =pos else f ld OF_APPEND then i in_size =pos else f ld8 OF_POS =pos end
+	iov n iov_sum =all
+	pos all file_most =most
+	most i64.const 0 i64.lt_s if EFBIG return end
+	most all i64.lt_u if iov most iov_first =n end
 	f ld OF_H if f iov n at_ seeks res real_write return end
-	seeks if at_ =pos else f ld OF_APPEND then i i64.load32_u offset=(IN_SIZE) =pos else f ld8 OF_POS =pos end
 	# room for all of it at once
 	iov n iov_sum pos i64.add =all
 	all i64.const 0xffffffff i64.gt_u if EFBIG return end
@@ -875,6 +907,7 @@ func op_fork:i32 res:i32
 	p os_me st PC_PARENT
 	p 1 st PC_COPY
 	p os_me ld PC_UMASK st PC_UMASK
+	p os_me pc_inherit
 	p os_me ld PC_GROUP st PC_GROUP
 	p os_me ld PC_KIDGROUP st PC_KIDGROUP
 	p os_me ld PC_SESSION st PC_SESSION
@@ -910,6 +943,48 @@ func op_kill:i32 pid:i32 n:i32
 	any_ if:i32 0 else ESRCH end
 end
 # Puts me, or a child that hasn't called exec yet, in group g
+# The nice value of process, group or user who, as which is 0, 1 or 2. who 0 is me's. how 1 sets it to v & 2 adds v.
+# It's root who asks, so it can go down. The least of them all goes at res
+func op_nice:i32 which:i32 who:i32 how:i32 v:i32 res:i32
+	local o:i32 hit:i32 n:i32 least:i32
+	which 2 >u how 2 >u | if EINVAL return end
+	# far enough either way, & adding it can't wrap around
+	v -40 <s if -40 =v end
+	v 40 >s if 40 =v end
+	who ! which 2 != & if os_me ld PC_GROUP os_me ld PC_PID which select =who end
+	20 =least
+	pc_first i32.load =o
+	while o do
+		which if:i32 which 1 == if:i32 o ld PC_GROUP who == else who ! end else o ld PC_PID who == end o ld PC_DEAD ! & =hit
+		hit
+		if
+			o ld PC_NICE =n
+			how 1 == if v =n end
+			how 2 == if n v + =n end
+			n -20 <s if -20 =n end
+			n 19 >s if 19 =n end
+			n o ld PC_NICE != if o n st PC_NICE o host_limit end
+			n least <s if n =least end
+		end
+		o ld PC_NEXT =o
+	end
+	least 20 == if ESRCH return end
+	res least i32.store
+	0
+end
+# me's limit k, one of LM_: sets it to the two i64s at p if set_ is 1, & else puts it there
+func op_limit:i32 k:i32 set_:i32 p:i32
+	local at_:i32
+	k NLIMITS >=u set_ 1 >u | if EINVAL return end
+	os_me PC_LIMITS + k 4 << + =at_
+	set_ ! if p at_ 16 memory.copy 0 return end
+	p i64.load p i64.load offset=8 i64.gt_u if EINVAL return end
+	# only root is here, so the most can go up, but not past what there's room for
+	k LM_FILES == p i64.load offset=8 i64.const FDMAX i64.gt_u & if EPERM return end
+	at_ p 16 memory.copy
+	os_me host_limit
+	0
+end
 func op_setpgid:i32 pid:i32 g:i32
 	local p:i32 o:i32 there:i32
 	os_me =p
@@ -1207,6 +1282,12 @@ func os_do:i32 op:i32
 		p 0 os_a fd_get =r
 		r ! if EBADF return end
 		r ld OF_T OF_FILE != r ld OF_W ! | 1 os_a8 i64.const 0 i64.lt_s | if EINVAL return end
+		# making one shorter is fine
+		r ld OF_IN in_load
+		r ld OF_IN in_size 1 os_a8 i64.lt_u
+		if
+			i64.const 0 1 os_a8 file_most 1 os_a8 i64.ne if os_me SIG_XFSZ 0 0 0 0 pc_signal EFBIG return end
+		end
 		r ld OF_H if r RL_SIZE 0 0 1 os_a8 of_move real_e return end
 		r ld OF_IN =r
 		r ld IN_KIND S_REG != if EINVAL return end
@@ -1316,6 +1397,8 @@ func os_do:i32 op:i32
 		0 os_a 1 os_a op_names =r
 		2 os_used os_put
 		r return
+	case OP_NICE 0 os_a 1 os_a 2 os_a 3 os_a 4 os_a op_nice return
+	case OP_LIMIT 0 os_a 1 os_a 2 os_a op_limit return
 	end
 	EINVAL
 end
