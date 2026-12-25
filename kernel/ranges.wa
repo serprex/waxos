@@ -1,23 +1,24 @@
-# Each of programs' memories has 4 GiB of addresses for itself, all a 32 bit address can reach, so it never moves when it grows.
-# See blocks.wa for the funcs. The addresses are over 4 GiB, so only far_copy & far_zero reach them.
+# Each of programs' memories has 8 GiB of addresses for itself, so it never moves when it grows. That's all that a 32 bit address & offset can reach,
+# & just the memory's own pages are there. So compiled code needn't compare addresses with the length: a load or store past the end faults,
+# & that's made a trap, see `past`. See blocks.wa for the funcs. The addresses are over 4 GiB, so only far_copy & far_zero reach them.
 #
 # One that's dropped keeps its RAM, up to ranges_most pages in all, as getting that is slow. So what the next one gets isn't 0, up to R_DIRTY
 # Who includes this has
 #   far_move & far_zero, in its ops.wa
-#   RANGEHEAP                 whether that RAM is from the heap. It's set before this is included
+#   RANGEHEAP                 whether that RAM is from the heap. This & NRANGES, how many there are, are set before this is included
 #   ranges_map:i32            makes the addresses usable, for all cores. Gives how many pages of 64 KiB there may be in all, more or less
-#   range_more:i32 a have n   the range at a has RAM for its first have pages. Gives it more, all 0, so it's for n or a few more. Gives for how many
-#                             it is now, less than n when there's no RAM
-#   range_empty a n           gives back the RAM of the n pages from a on that it has
+#   range_more:i32 a have n   the range at a has have pages. Gives it more, all 0, so that it has n. Gives how many it has now, less when there's no RAM
+#   range_less:i32 a have n   takes all from page n on. Gives how many it has now, which can be less than n
 #   tables_forget             this core forgets what page tables said
 
 const RANGES 0x100000000000	# where the first is
-const NRANGES 4096
-const RANGESZ 0x100000000000	# of all of them
-const MAXPAGES 0xffff	# so that a length has 32 bits
+const RANGEBITS 33	# of one
+const RANGESZ (NRANGES RANGEBITS <<)	# of all of them
+global nranges:i32 = NRANGES end	# ranges_map can make this less
+const MAXPAGES 0xffff	# so that a length has 32 bits. jit.wa's `beyond` counts on this
 const KEEPMOST 2048
 global ranges_most:i32
-# for each of them, at range_list: the next free one + 1, how many pages have RAM, & how many of them may not be 0
+# for each of them, at range_list: the next free one + 1, how many pages it has, & how many of them may not be 0
 const R_HAVE 4
 const R_DIRTY 6
 const RSZ 8
@@ -36,11 +37,24 @@ func far_copy to:i64 from:i64 n:i32
 end
 
 func range_at:i64 i:i32
-	i i64.extend_i32_u i64.const 32 i64.shl i64.const (RANGES) i64.add
+	i i64.extend_i32_u i64.const RANGEBITS i64.shl i64.const (RANGES) i64.add
 end
 # the item of the one at a
 func range_of:i32 a:i64
-	a i64.const (RANGES) i64.sub i64.const 32 i64.shr_u i32.wrap_i64 RSZ * range_list +
+	a i64.const (RANGES) i64.sub i64.const RANGEBITS i64.shr_u i32.wrap_i64 RSZ * range_list +
+end
+# whether a fault of code at pc, at address a, only means that a program went past the end of its memory. Else it's a bug
+func past:i32 pc:i64 a:i64
+	pc CODEAT phys i64.sub i64.const CODESZ i64.ge_u if 0 return end
+	a i64.const (RANGES) i64.sub i64.const (RANGESZ) i64.ge_u if 0 return end
+	a i64.const (1 RANGEBITS << 1 -) i64.and i64.const 16 i64.shr_u a range_of i64.load16_u offset=(R_HAVE) i64.ge_u
+end
+# what compiled code leaves with then, & the place. It could be anywhere in a func, so this is no place that has a scope
+const PASTWHY (T_MEMORY 8 << TRAP |)
+const PASTPLACE 0x80000000
+# where it leaves, as the CPU has it. All modules start with the same code, so os's does for all. It's just been compiled
+func way_out:i64
+	s_out place 0x7fffffff & CODEAT + phys
 end
 func ranges_init
 	ranges_map 4 >>u =ranges_most
@@ -55,7 +69,7 @@ func range_new:i64
 		i 1 - =i
 		ranges_free i RSZ * range_list + i32.load i32.store
 		ranges_kept ranges_kept i32.load i RSZ * range_list + i32.load16_u offset=(R_HAVE) - i32.store
-	else ranges_used i32.load NRANGES <u
+	else ranges_used i32.load nranges <u
 	then
 		ranges_used i32.load =i
 		ranges_used i 1 + i32.store
@@ -74,7 +88,7 @@ func ranges_trim:i32
 		r i32.load16_u offset=(R_HAVE) =n
 		n
 		if
-			i 1 - range_at n range_empty
+			i 1 - range_at n 0 range_less drop
 			r 0 i32.store offset=(R_HAVE)
 			all_ n + =all_
 		end
@@ -84,20 +98,21 @@ func ranges_trim:i32
 	RANGELOCK unlock_
 	all_
 end
-# n pages of the one at a can be used from now on. Gives 0 when there's not enough RAM
+# the one at a has n pages from now on, no more & no less. Gives 0 when there's not enough RAM, & then it has no more than before
 func range_has:i32 a:i64 n:i32
-	local r:i32 have:i32
+	local r:i32 have:i32 was_:i32
 	a range_of =r
+	r i32.load16_u offset=(R_HAVE) =have
+	have n >u if a have n range_less =have end
+	have =was_
+	r i32.load16_u offset=(R_DIRTY) have >u if r have i32.store16 offset=(R_DIRTY) end
 	loop $again
-		r i32.load16_u offset=(R_HAVE) =have
-		have n >=u if 1 return end
-		a have n range_more =have
-		have MAXPAGES >u if MAXPAGES =have end
-		r have i32.store16 offset=(R_HAVE)
-		have n >=u if 1 return end
-		ranges_trim br_if $again
+		have n <u if a have n range_more =have end
+		have n <u if ranges_trim br_if $again end
 	end
-	0
+	have n != if a have was_ range_less =have end
+	r have i32.store16 offset=(R_HAVE)
+	have n ==
 end
 # n pages may not be 0 any more
 func range_dirty r:i32 n:i32
@@ -140,7 +155,7 @@ func room_drop a:i64
 	r i32.load16_u offset=(R_HAVE) =n
 	n ranges_kept i32.load + ranges_most >u
 	if
-		n if a n range_empty end
+		n if a n 0 range_less drop end
 		r 0 i32.store offset=(R_HAVE)
 	end
 	RANGELOCK lock_

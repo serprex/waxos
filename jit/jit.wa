@@ -12,6 +12,7 @@ export room
 export apart
 export compile
 export bad
+export checks
 export err
 export at
 export extra
@@ -40,6 +41,14 @@ const EXTERNREF 0xbf6f
 # only in structs & arrays
 const I8 0x78
 const I16 0x77
+
+# Whether loads & stores compare the address with memory's length. If not, all past the end has to fault, up to 8 GiB from the start, & who runs
+# the code makes that trap T_MEMORY. jit/wasm/ always compares
+global checks:i32
+# whether that can only trap, whatever the address. All others stay within the 8 GiB. No memory has the last 64 KiB
+func beyond:i32 off:i64 n:i32
+	off n i64.extend_i32_u i64.add i64.const 0xffff0000 i64.gt_u
+end
 
 # Wasm's stack while compiling: 16 bytes for each value, up from STK
 const E_TYPE 0	# i16, or 0 when it can be any. After an op that never ends
@@ -72,7 +81,10 @@ const LSLOTS 0x130000	# & for its slot
 const LSET 0x150000	# a byte: whether it has a value. A ref that can't be null has none at first
 const SETS 0x160000	# 2 bytes for each local that got its first value, as that's forgotten where the block ends
 const WANTS 0x180000	# types of what an op takes
-const HEAP 0x190000	# the module goes here, then what take gives
+# A compare is done when it's known what for, as a branch on it is one op. Till then what it compares is here. That's above STK, as grabof goes by address
+const PX 0x190000
+const PY 0x190010
+const HEAP 0x190020	# the module goes here, then what take gives
 # A type of the module. Lists have 2 bytes for each type
 const T_NP 0	# a func's params, or the types a struct.new takes: how many & where
 const T_PP 4
@@ -142,10 +154,7 @@ reserve inittype 8
 reserve skips 8	# jumps past code that's only for one branch
 reserve skips2 8
 
-# A compare is done when it's known what for, as a branch on it is one op. Till then what it compares is here
-reserve PX 16
-reserve PY 16
-global p_k:i32	# which one: 0 to 9 are eq ne lt_s lt_u gt_s gt_u le_s le_u ge_s ge_u
+global p_k:i32	# which compare is in PX & PY: 0 to 9 are eq ne lt_s lt_u gt_s gt_u le_s le_u ge_s ge_u
 global p_w:i32	# 1 for 64 bits
 data opposite "\x01\x00\x08\x09\x06\x07\x04\x05\x02\x03"
 

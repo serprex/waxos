@@ -27,17 +27,47 @@ macro fresh_ { fresh }
 # with a register to read or write: csrw & such
 macro csr op r { @op @r 15 << | word }
 
+# as bltu, but signed
+macro blt a b l { 4 @a @b @l branch }
+macro shri d a n { 0x5013 @d @a @n ins }
+macro sfence { 0x12000073 word }
+
 data s_vectors "vectors\0"
 data s_store_sync "store_sync\0"
+data s_tables_forget "tables_forget\0"
+data s_tables_on "tables_on\0"
+data s_cas "cas\0"
+data s_relax "relax\0"
+data s_far_move "far_move\0"
+data s_far_zero "far_zero\0"
+data s_on_start "on_start\0"
+
+const BORNAT (RAM 0x2ff000 + 3072 -)	# as in kernel/pages.wa
+const CODE (RAM 0x3220000 +)	# as CODEAT & CODESZ in kernel/base.wa & main.wa
+const CODESZ 0x1000000
+
+# has loads & stores go through the page tables at r, as if from U mode: see riscv/cores.wa
+macro paged r {
+	li T1 -1 csr 0x3b001073 T1	# pmpaddr0 & pmpcfg0: U may use all of memory
+	li T1 0x1f csr 0x3a001073 T1
+	shri @r @r 12
+	li T1 9 shli T1 T1 60
+	or @r @r T1
+	sfence
+	csr 0x18001073 @r	# satp
+	sfence
+	li T1 0x1800 csr 0x30003073 T1	# MPP in mstatus is U
+	li T1 0x20000 csr 0x30002073 T1	# MPRV
+}
 
 include "risc.wa"
 
 func machine
-	# vectors at state: mtvec & mscratch. & interrupts of the timer & of devices are let through, once they're on
+	# vectors at state: mtvec & mscratch. & interrupts of the timer, other cores & devices are let through, once they're on
 	fn vectors
 	topop T0 csr 0x34001073 T0
 	topop T0 csr 0x30501073 T0
-	li T0 0x880 csr 0x30402073 T0
+	li T0 0x888 csr 0x30402073 T0
 	endfn
 	# compiled code has SP go on from our stack, at a multiple of 16
 	fn enter
@@ -55,15 +85,96 @@ func machine
 	# an interrupt that comes right before wfi ends it too
 	fn halt 0x10500073 word irq_on irq_off endfn
 	fn store_sync 0x0ff0000f word endfn	# fence
+	fn tables_forget sfence endfn
+	fn tables_on popx T0 uxt T0 paged T0 endfn
+	fn relax 0x0100000f word endfn	# pause
+	# lr & sc, which fails if another core wrote there in between
+	fn cas
+	popx A1 popx A0 sxt A0 topop T0
+	0x0ff0000f word
+	label 1
+	0x1000202f T1 T0 0 ins
+	bne T1 A0 f2
+	0x1800202f T2 T0 A1 ins
+	bne T2 Z b1
+	label 2
+	0x0ff0000f word
+	pushx T1
+	endfn
+	# as arm64.wa's
+	fn far_move
+	popx A2 uxt A2 popx A1 popx A0
+	li A3 16
+	sub T0 A0 A1
+	bltu T0 A2 f4
+	label 1
+	bltu A2 A3 f3
+	ldx T0 A1 0 ldx T1 A1 8
+	sdx T0 A0 0 sdx T1 A0 8
+	addi A0 A0 16 addi A1 A1 16 addi A2 A2 -16
+	j b1
+	label 3
+	beq A2 Z f7
+	lb T0 A1 0 sb T0 A0 0
+	addi A0 A0 1 addi A1 A1 1 addi A2 A2 -1
+	j b3
+	label 4
+	add A0 A0 A2 add A1 A1 A2
+	label 5
+	bltu A2 A3 f6
+	addi A0 A0 -16 addi A1 A1 -16 addi A2 A2 -16
+	ldx T0 A1 0 ldx T1 A1 8
+	sdx T0 A0 0 sdx T1 A0 8
+	j b5
+	label 6
+	beq A2 Z f7
+	addi A0 A0 -1 addi A1 A1 -1 addi A2 A2 -1
+	lb T0 A1 0 sb T0 A0 0
+	j b6
+	label 7
+	endfn
+	fn far_zero
+	popx A2 uxt A2 popx A0
+	li A3 16
+	label 1
+	bltu A2 A3 f2
+	sdx Z A0 0 sdx Z A0 8
+	addi A0 A0 16 addi A2 A2 -16
+	j b1
+	label 2
+	beq A2 Z f3
+	sb Z A0 0
+	addi A0 A0 1 addi A2 A2 -1
+	j b2
+	label 3
+	endfn
 
-	# adds 1 to ticked, which mscratch has the address of, & sets the timer to go off when it has gone on by what's after that.
-	# Then there's room for 2 registers. If a device interrupts, it takes that from the PLIC, see irq_done in riscv/mmio.wa.
-	# A fault ends QEMU with 255
+	# Adds 1 to ticked, which mscratch has the address of, & sets the timer to go off when it has gone on by what's after that.
+	# Then there's room for 2 registers, & what else this needs: see riscv/cpu.wa. If a device interrupts, it takes that from the PLIC,
+	# see irq_done in riscv/mmio.wa. If compiled code went past the end of its memory, it goes on where it leaves, with why in A0 & the place in A1,
+	# see `past` in ranges.wa. Any other fault ends QEMU with 255
 	s_on_tick dbegin
 	0x34001073 T0 7 << | T0 15 << | word	# csrrw, swaps them
 	sdx T1 T0 16
 	0x34202073 T1 7 << | word	# csrr mcause. Its top bit says it's an interrupt
-	4 T1 Z f1 branch	# blt
+	blt T1 Z f1
+	0x34302073 T1 7 << | word	# csrr mtval
+	li T2 1 shli T2 T2 44	# RANGES
+	sub T1 T1 T2
+	shri T1 T1 45
+	bne T1 Z f3
+	0x34102073 T1 7 << | word	# csrr mepc
+	li T2 CODE
+	sub T1 T1 T2
+	li T2 CODESZ
+	bgeu T1 T2 f3
+	ldx T1 T0 56
+	csr 0x34101073 T1
+	ldx A0 T0 64
+	li A1 0x80000000
+	0x34001073 T0 7 << | T0 15 << | word
+	0x30200073 word
+	label 3
 	li T0 0x100000
 	li T1 0xff3333
 	sw T1 T0 0
@@ -74,17 +185,33 @@ func machine
 	ldx T1 T0 0
 	addi T1 T1 1
 	sdx T1 T0 0
-	li T1 0x0c200004
+	ldx T1 T0 40
+	sw Z T1 0
+	ldx T1 T0 48
 	lw T1 T1 0
 	li T1 0x0200c000
 	ldx T2 T1 -8	# mtime
 	ldx T1 T0 8
 	add T2 T2 T1
-	li T1 0x02004000
+	ldx T1 T0 32
 	sdx T2 T1 0	# mtimecmp
 	ldx T2 T0 24
 	ldx T1 T0 16
 	0x34001073 T0 7 << | T0 15 << | word
 	0x30200073 word	# mret
+	enddata
+	# Where cores_start has the others start, with their page tables in A0. As at the start of boot/seed/riscv/seed.wa, then on as stack_go does
+	s_on_start dbegin
+	paged A0
+	li T0 0x2000 csr 0x30002073 T0	# floats, as in k0
+	0xf1402073 T0 7 << | word	# csrr mhartid
+	shli T0 T0 2
+	li T1 0x02000000
+	add T0 T0 T1
+	sw Z T0 0	# says that we're here
+	li SP BORNAT
+	popx FP popx T2
+	li T0 1
+	jr T2
 	enddata
 end

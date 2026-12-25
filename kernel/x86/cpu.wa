@@ -100,23 +100,43 @@ func on_int n:i32 at_:i32
 	n at_ 0xffff & 0x80000 | i32.store
 	n at_ -0x10000 & 0x8e00 | i32.store offset=4
 end
-# A CPU fault, which is a bug in k1 or in what it compiled: says what & where, & ends QEMU with 251
+# A CPU fault. If compiled code went past the end of its memory, that's a trap of wasm's. Any other is a bug in k1 or in what it compiled:
+# says what & where, & ends QEMU with 251
 reserve fault_stubs 512	# 16 bytes each: they push a 0 if the CPU pushes no code, then their number, & jump to on_fault
 const FAULTS (0x206200 GUEST -)	# as in ops/x86.wa
 const FAULTSTACK 0x208000	# as the CPU has it. It's between where stop goes & the stack
 const FAULTCODES 0x60227d00	# a bit for each that comes with a code
 global faulting:i32
 reserve fault_at 8
+global leave_at:i64	# where compiled code goes on after a fault that's a trap
+func faults_on
+	way_out =leave_at
+end
 data s_fault "\nk1: CPU fault\n\0"
 # in the order they're on the stack. Those with no name aren't shown
 data fault_names "cr2 \0 r15 \0 r14 \0 r13 \0 r12 \0 r11 \0 r10 \0 r9 \0 r8 \0\nrdi \0 rsi \0 rbp \0\0 rbx \0 rdx \0 rcx \0 rax \0"
 	"\nfault \0 code \0 rip \0\0\0 rsp \0"
+# where some of them are
+const FT_RAX 128
+const FT_RCX 120
+const FT_NUM 136
+const FT_RIP 152
+# goes back to where a fault was, with the registers as they are at p, where on_fault put them
+func fault_back p:i32
+end
 func fault_show
 	local p:i32
+	FAULTS i32.load offset=16 GUEST - =p
+	p i32.load offset=(FT_NUM) 14 == if:i32 p i64.load offset=(FT_RIP) p i64.load past else 0 end
+	if
+		p leave_at i64.store offset=(FT_RIP)
+		p i64.const (PASTWHY) i64.store offset=(FT_RAX)
+		p i64.const (PASTPLACE) i64.store offset=(FT_RCX)
+		p fault_back
+	end
 	# one in here
 	faulting if 125 quit end
 	1 =faulting
-	FAULTS i32.load offset=16 GUEST - =p
 	s_fault say
 	p fault_names 23 say_regs
 	125 quit

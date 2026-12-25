@@ -4,11 +4,30 @@
 const LOW (0x40000000 GUEST -)
 const ENTRIES 0x11000
 const PAGEBITS 0x701	# as the seed has them
+func pte:i64 a:i32
+	a phys
+end
+func pte_at:i32 v:i32
+	v -0x1000 & GUEST -
+end
+const FORGETNEW 0
 include "../pages.wa"
 
 const L1 0x10000	# in a core's first page: a table with 1 GiB each
 const TOP 0x12000
+const TABLEBITS 3
 const SMALLBITS 0x703
+func pte_leaf:i32 v:i32
+	v 2 & !
+end
+# No core may still know the old one when there's a new one, even if both say the same
+func pte_put e:i32 v:i64
+	e i64.const 0 i64.store
+	tables_forget_all
+	e v i64.store
+end
+func tables_forget_all
+end
 include "../tables.wa"
 
 func tables_forget
@@ -26,7 +45,7 @@ func top_init
 	(TABLES TOP +) 0 4096 memory.fill
 	(TABLES) gibs_new
 	(TABLES L1 +) i64.const 0x40000701 i64.store offset=8
-	(TABLES TOP +) (TABLES L1 +) phys i64.const (TABLEBITS) i64.or i64.store
+	(TABLES TOP +) (TABLES L1 +) pte i64.const (TABLEBITS) i64.or i64.store
 	(TABLES TOP + GUEST +) tables_on
 end
 const MOST 8	# as many as this GIC can have
@@ -46,10 +65,10 @@ end
 # The GiB after the devices is RAM, 2 MiB at a time here
 func tables_new f:i32
 	local i:i32
-	f f (L1) + phys i64.const (TABLEBITS) i64.or i64.store offset=(TOP)
+	f f (L1) + pte i64.const (TABLEBITS) i64.or i64.store offset=(TOP)
 	f gibs_new
-	f f (ENTRIES) + phys i64.const 3 i64.or i64.store offset=(L1 8 +)
-	for i 512 do f i LOW i 21 << + map_page end
+	f f (ENTRIES) + pte i64.const (TABLEBITS) i64.or i64.store offset=(L1 8 +)
+	for i 512 do f i LOW i 21 << + i64.const (PAGEBITS) map_page end
 end
 
 # Asks the firmware, here QEMU, to do f. See ARM's PSCI

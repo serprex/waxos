@@ -1,7 +1,7 @@
 # What jit.wa needs from a kind of CPU, for x86-64
 #
-# Registers in compiled code: r15 the context, r12 the instance's record, rbp the frame. r13 & r14 memory's address & length,
-# when memok. rax, rcx, rdx, xmm0 to xmm3 are for one op. rbx, rsi, rdi & r8 to r11 hold values of wasm's stack.
+# Registers in compiled code: r15 the context, r12 the instance's record, rbp the frame. r13 is memory's address, when memok.
+# rax, rcx, rdx, xmm0 to xmm3 are for one op. rbx, rsi, rdi, r8 to r11 & r14 hold values of wasm's stack.
 #
 # An op gets its values as they are on the stack in jit.wa: in a register, a slot or as a constant. r is the register for its result.
 # It may be the first value's own, but never another's.
@@ -13,7 +13,7 @@ const R12 12
 const R13 13
 const R14 14
 const R15 15
-global pool:i32 fixed = 0xfc8 end	# those that hold values
+global pool:i32 fixed = 0x4fc8 end	# those that hold values
 
 const CALL 7	# a reason to leave, after those of jit.wa
 
@@ -1014,7 +1014,6 @@ end
 func needmem
 	memok if return end
 	1 MOV R13 R12 I_MEM rm
-	1 MOV R14 R12 I_LEN rm
 	dead ! =memok
 end
 global disp:i32
@@ -1022,6 +1021,7 @@ global disp:i32
 func address e:i32 off:i64 size:i32
 	RAX e load
 	needmem
+	off size beyond if T_MEMORY m_trap i64.const 0 =off end
 	off i64.const 0x7ffffff0 i64.ge_u
 	if
 		RCX off movi
@@ -1029,8 +1029,9 @@ func address e:i32 off:i64 size:i32
 		i64.const 0 =off
 	end
 	off i32.wrap_i64 =disp
+	checks ! if return end
 	1 LEA RCX RAX disp size + rm
-	1 CMPR RCX R14 rr
+	1 CMPR RCX R12 I_LEN rm
 	IFA T_MEMORY trap
 end
 # the opcode of each load & store, with P66 as 0x1000 & 64 bits as 0x2000
@@ -1060,7 +1061,7 @@ end
 # traps when the rcx bytes at r aren't all in memory
 func inmem r:i32
 	1 LEA RAX r RCX 0 0 rx
-	1 CMPR RAX R14 rr
+	1 CMPR RAX R12 I_LEN rm
 	IFA T_MEMORY trap
 end
 func m_copy s:i32
@@ -1088,7 +1089,7 @@ end
 func m_fill s:i32
 	RAX s three
 	1 LEA RDX RDI RCX 0 0 rx
-	1 CMPR RDX R14 rr
+	1 CMPR RDX R12 I_LEN rm
 	IFA T_MEMORY trap
 	1 ADD RDI R13 rr
 	0xf3 db 0xaa db	# rep stosb
@@ -1111,8 +1112,7 @@ func m_grow e:i32 s:i32
 	MEMORY away
 end
 func m_size r:i32
-	needmem
-	1 MOV r R14 rr
+	1 MOV r R12 I_LEN rm
 	1 SHR r 16 oneb
 end
 

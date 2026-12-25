@@ -1,7 +1,7 @@
 # What ARM64 & RISC-V do the same way. arm64/cpu.wa & riscv/cpu.wa have what's under it: which registers, & funcs for an instruction or a few.
 #
 # T0 to T5 are for one op, & FAR for a number too large for an instruction, inside those funcs. ZERO is a register that's always 0.
-# CTX is the context, INST the instance's record, FP the frame. MB & ML are memory's address & length, when memok.
+# CTX is the context, INST the instance's record, FP the frame. MB is memory's address, when memok.
 #
 # An op gets its values as they are on the stack in jit.wa: in a register, a slot or as a constant. r is the register for its result.
 # It may be the first value's own, but never another's.
@@ -462,30 +462,41 @@ end
 func needmem
 	memok if return end
 	1 MB INST I_MEM ld
-	1 ML INST I_LEN ld
 	dead ! =memok
 end
-# T0 = the address right after the n bytes at e + off
+global disp:i32
+# T0 + disp = the address of the n bytes at e + off
 func address e:i32 off:i64 n:i32
 	needmem
-	T0 e T0 inreg off n i64.extend_i32_u i64.add zadd
-	GT_U T0 ML T_MEMORY traps
+	checks
+	if
+		T0 e T0 inreg off n i64.extend_i32_u i64.add zadd
+		1 T1 INST I_LEN ld
+		GT_U T0 T1 T_MEMORY traps
+		T0 T0 MB 0 index
+		0 n - =disp
+		return
+	end
+	off n beyond if T_MEMORY m_trap i64.const 0 =off end
+	off i64.const 128 i64.lt_u if off i32.wrap_i64 =disp T0 MB e T0 inreg zindex return end
+	0 =disp
+	T0 e T0 inreg off zadd
 	T0 T0 MB 0 index
 end
 # r = the bytes at e + off, as op c loads them
 func m_read c:i32 r:i32 e:i32 off:i64 n:i32
 	e off n address
-	c r T0 0 n - access_
+	c r T0 disp access_
 end
 func m_write c:i32 e:i32 v:i32 off:i64 n:i32
 	e off n address
-	c v T2 orzero T0 0 n - access_
+	c v T2 orzero T0 disp access_
 end
 # their args are in slots from s on. No value is in a register
 func m_copy s:i32
 	s three
 	T3 T1 T2 0 index
-	GT_U T3 ML T_MEMORY traps
+	GT_U T3 T4 T_MEMORY traps
 	T1 T1 MB 0 index
 	s_copy 1 stub
 end
@@ -493,14 +504,15 @@ func m_fill s:i32
 	s three
 	s_fill 1 stub
 end
-# all 3 in T0 to T2. The first is where to write, so it's made an address
+# all 3 in T0 to T2, & memory's length in T4. The first is where to write, so it's made an address
 func three s:i32
 	needmem
 	T0 FP s 3 << ldu
 	T1 FP s 3 << 8 + ldu
 	T2 FP s 3 << 16 + ldu
+	1 T4 INST I_LEN ld
 	T3 T0 T2 0 index
-	GT_U T3 ML T_MEMORY traps
+	GT_U T3 T4 T_MEMORY traps
 	T0 T0 MB 0 index
 end
 # grows memory 0 by e pages. What it had goes in slot s
@@ -515,8 +527,8 @@ func m_grow e:i32 s:i32
 	MEMORY away
 end
 func m_size r:i32
-	needmem
-	r ML 16 shri
+	1 T0 INST I_LEN ld
+	r T0 16 shri
 end
 
 # Calls. The args are in slots from a on. No value is in a register, but for what callind is given

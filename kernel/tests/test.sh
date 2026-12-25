@@ -6,7 +6,7 @@
 #     in the kernel, as is & with all that can move moved whenever a program asks for something
 #   - all that on each CPU, as a program on Linux, & as wasm in node
 #   sh kernel/tests/test.sh [x86 linux arm64 riscv wasm]     from the top dir
-#   CPUS=1 sh kernel/tests/test.sh ..     how many cores all but riscv & wasm have, 4 if not set. arm64 has 8 at most
+#   CPUS=1 sh kernel/tests/test.sh ..     how many cores all but wasm have, 4 if not set. arm64 has 8 at most
 set -e
 host=$PWD/boot/js/host.js out=$PWD/out/boot
 sh boot/boot.sh "$host" "$out"
@@ -37,7 +37,7 @@ boot() {
 	arm64) timeout 300 qemu-system-aarch64 -M virt -cpu cortex-a72 -smp "${CPUS:-4}" -semihosting "$@" || st=$? ;;
 	# with as much memory as QEMU has. k1 lifts the soft limit for addresses it only sets aside
 	linux) (ulimit -Sv 300000; export CPUS=${CPUS:-4}; exec timeout 300 "$t/seed-linux" "$t/$n.tape" </dev/null >"$t/$n.serial" 2>&1) || st=$? ;;
-	riscv) timeout 300 qemu-system-riscv64 -M virt -bios none "$@" || st=$? ;;
+	riscv) timeout 300 qemu-system-riscv64 -M virt -bios none -smp "${CPUS:-4}" "$@" || st=$? ;;
 	wasm) MEMORY=256 timeout 300 boot/seed/js/node.js "$t/$n.tape" </dev/null >"$t/$n.serial" 2>&1 || st=$? ;;
 	esac
 	echo $st >"$t/$n.st"
@@ -150,6 +150,7 @@ mkdir -p "$t/prog/bin" "$t/slow.out" "$t/shake.out"
 "$host" wa kernel/tests/link.wa "$t/prog/bin/link-test"
 "$host" wa kernel/tests/fork.wa "$t/prog/bin/fork-test"
 "$host" wa kernel/tests/range.wa "$t/prog/bin/range-test"
+"$host" wa kernel/tests/past.wa "$t/prog/bin/past-test"
 cp "$t/main/bin/multi-test" "$t/prog/bin"
 cp kernel/tests/link-types.wa "$t"
 awk -v t="$t" '/^== / { f = t "/" $2 ".wa"; print "include \"link-types.wa\"" >f; next } f { print >f }' kernel/tests/link.txt
@@ -170,6 +171,12 @@ fork-test
 range-test 40
 range-test 3
 range-test 40" >>"$t/again"
+# ranges are used again with fewer pages & with more. From 32 on they're not in parts
+for n in 1 33 2 65 64 32 40 31 63 3 100; do echo "past-test $n 5 1
+past-test $n 24 0
+range-test $n
+past-test $n 15 1"; done >>"$t/again"
+for k in $(seq 0 26); do for d in 0 1 2; do echo "past-test 2 $k $d"; done; done >>"$t/again"
 cp "$out/bin/wawk" "$t/prog/bin/awk"
 cp layers/wawk/test/run/*.awk layers/wawk/test/run/*.in "$t/prog/bin"
 cp kernel/tests/math.awk "$t/prog/bin/math-test.awk"

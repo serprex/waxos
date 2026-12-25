@@ -26,7 +26,7 @@
 # CPU=linux & wasm have this computer's network. What listens on 0.0.0.0 in waxos can be reached from outside.
 # x86, arm64 & riscv have the one QEMU makes, where 10.0.2.2 is this computer
 #   HOSTFWD=,hostfwd=tcp::8080-:80 ./run.sh ..   what listens on port 80 there can be reached at 8080 here
-#   CPUS=1 ./run.sh ..             how many cores, all of this computer's if not set. arm64 has 8 at most, & riscv & wasm 1 so far
+#   CPUS=1 ./run.sh ..             how many cores, all of this computer's if not set. arm64 has 8 at most, & wasm 1 so far
 #   QEMUFLAGS=.. ./run.sh ..       more flags for QEMU, as -monitor or -s
 set -e
 from=$PWD

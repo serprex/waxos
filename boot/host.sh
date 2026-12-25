@@ -51,7 +51,7 @@ qemu() {
 		n=${CPUS:-$(nproc)}
 		[ "$n" -le 8 ] || n=8
 		qemu-system-aarch64 -M virt -cpu cortex-a72 -smp "$n" -semihosting $mmio "$@" || st=$? ;;
-	riscv) qemu-system-riscv64 -M virt -bios none $mmio "$@" || st=$? ;;
+	riscv) qemu-system-riscv64 -M virt -bios none -smp "${CPUS:-$(nproc)}" $mmio "$@" || st=$? ;;
 	esac
 	return $st
 }

@@ -46,7 +46,7 @@ for a in ${*:-x86 arm64 riscv}; do
 		try $a more net $new -m 2G -device virtio-rng-device -netdev user,id=n -device virtio-net-device,netdev=n -device virtio-rng-device & all="$all $!"
 		# QEMU's default is the old way, which we don't have
 		try $a old none -netdev user,id=n -device virtio-net-device,netdev=n & all="$all $!"
-		if [ $a = arm64 ]; then try $a cores net $new -smp 4 -netdev user,id=n -device virtio-net-device,netdev=n & all="$all $!"; fi
+		try $a cores net $new -smp 4 -netdev user,id=n -device virtio-net-device,netdev=n & all="$all $!"
 	fi
 done
 st=0

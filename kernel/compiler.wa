@@ -1,0 +1,181 @@
+# The compiler as a module: wa makes it from jit/ when k1 starts, before os, & k1's own compiler only compiles that one. It's 2.5 times faster than
+# k1's own, which k0 built, & its memory can grow. Not on wasm, where the engine compiles k1 well.
+#
+# Each core has an instance of its own, made when it first compiles something. It has a program's record, comp_pr, but no thread, as os has.
+# What it runs doesn't give others a turn. If it traps it ends in stop, as k1's own does, & mod_make calls comp_done
+
+global comp_pr:i32	# this core's, or 0
+global comp_on:i32	# whether it runs, or what it gave is still to be used
+global comp_for:i32	# pr & argsat meanwhile
+global comp_args:i32
+global comp_lost:i32	# it ended in a way it shouldn't, so it's not used again
+global comp_pages:i32	# what's counted in n_pages for it
+const COMPKEEP 0x800000	# with more memory than that it goes once it's done
+
+data c_room "room\0"
+data c_compile "compile\0"
+data c_which "which\0"
+data c_bad "bad\0"
+data c_checks "checks\0"
+data w_exports "the compiler lacks an export\0"
+
+# whether what runs is part of k1: os, wa while that makes os, or the compiler
+func ours:i32
+	pr os_pr == pr comp_pr == |
+end
+
+func comp_count n:i32
+	n 0x1fffff + 21 >>u =n
+	n_pages n comp_pages - add_at drop
+	n =comp_pages
+end
+
+func comp_arg k:i32 v:i32
+	pr i32.load offset=(PR_STACK) k 3 << + v i64.extend_i32_u i64.store
+end
+# its export with this name goes in found
+func comp_find name:i32 kind:i32
+	0 name name text_len kind find_export ! if w_exports comp_fail end
+end
+# calls a func, with the args that comp_arg put. Gives why it ended, or 0
+func comp_call:i32 name:i32
+	local why:i32
+	name 0 comp_find
+	# there may be frames left from when it trapped
+	pr pr i32.load offset=(PR_FRAMES) phys i64.store offset=(X_FTOP)
+	pr ticked i64.load i64.store offset=(X_SEEN)
+	found 0 first_func =why
+	why ! if go =why end
+	why
+end
+# where a global's value is
+func comp_global:i32 name:i32
+	name 3 comp_find
+	V_GSLOTS V_GLOBALS found 12 at_in i32.load 8 at_in
+end
+func comp_fail why:i32
+	1 =comp_lost
+	why =err
+	stop
+end
+# it trapped. That's how it says that a module is bad
+func comp_bad why:i32
+	V_MEMS 0 16 at_in i32.load offset=8 comp_count
+	c_bad comp_global i32.load ! if why comp_fail end
+	c_which comp_call =why
+	why if why comp_fail end
+	pr i32.load offset=(PR_STACK) i32.load e_end + =err
+	stop
+end
+
+# has pr be a new one
+func comp_new
+	local p:i32 why:i32
+	PRSZ heap_new =p
+	p ! if e_room comp_fail end
+	p =comp_pr
+	p =pr
+	comps_n 1 add_at drop
+	pr -1 i32.store offset=(PR_MEMMOST)
+	pr -1 i32.store offset=(PR_SLOTMOST)
+	compiler_m i32.load mod_use
+	pr compiler_m i32.load i32.store offset=(PR_MODULE)
+	prog_load =why
+	why if why comp_fail end
+end
+# gives back all it has. Not while it runs
+func comp_drop
+	local was_:i32 base_:i32 blocks_:i32
+	comp_pr ! if return end
+	pr =was_
+	# prog_free would free the heap of the program that runs
+	gbase =base_
+	gblocks =blocks_
+	0 =gbase
+	0 =gblocks
+	comp_pr =pr
+	prog_free
+	pr heap_drop
+	base_ =gbase
+	blocks_ =gblocks
+	was_ =pr
+	0 =comp_pr
+	0 comp_count
+	comps_n -1 add_at drop
+end
+# frees what this core's has, for when there's no room. Gives 0 if there's none, or it runs
+func comp_spare:i32
+	comp_pr ! comp_on | if 0 return end
+	comp_drop
+	1
+end
+# the program that wanted it goes on
+func comp_back
+	comp_on ! if return end
+	0 =comp_on
+	comp_for =pr
+	comp_args =argsat
+	comp_lost if comp_drop end
+	0 =comp_lost
+end
+
+# Compiles the n bytes at t for place at_. OUT is a copy of its own then, & out_from is where its memory starts. Call comp_done after those were used,
+# as till then it isn't dropped
+func comp_compile t:i32 n:i32 at_:i32
+	local p:i32 why:i32
+	pr =comp_for
+	argsat =comp_args
+	1 =comp_on
+	comp_pr if comp_pr =pr else comp_new end
+	c_checks comp_global checks i32.store
+	0 n comp_arg
+	c_room comp_call =why
+	why if why comp_bad end
+	pr i32.load offset=(PR_STACK) i32.load =p
+	V_MEMS 0 16 at_in i64.load p i64.extend_i32_u i64.add t phys n far_copy
+	0 p comp_arg
+	1 n comp_arg
+	2 at_ comp_arg
+	c_compile comp_call =why
+	why if why comp_bad end
+	# it's somewhere else if it grew
+	V_MEMS 0 16 at_in i64.load =out_from
+	OUT pr i32.load offset=(PR_STACK) i32.load 128 from_out
+	V_MEMS 0 16 at_in i32.load offset=8 comp_count
+	t p - =text_by
+	comp_for =pr
+	comp_args =argsat
+end
+func comp_done
+	comp_back
+	comp_pages (COMPKEEP 21 >>u) >u if comp_drop end
+end
+
+# Has all cores drop theirs, & waits till they did. Only core 0 does this, when no program runs
+func comps_drop
+	local k:i32
+	comp_drop
+	COMPSGO 1 i32.store
+	while comps_n i32.load do
+		1 =k
+		while k NCORES i32.load <u do
+			k core_at i32.load offset=(C_ID) core_wake
+			k 1 + =k
+		end
+		i64.const 100000 core_look
+	end
+	COMPSGO 0 i32.store
+end
+
+data t_jit "the compiler\0"
+# wa makes it
+func comp_make
+	local m:i32
+	t_compiler wa_make
+	NOFILE made_text made_n mod_find =m
+	m if m mod_mine mod_ready =m end
+	m ! if t_jit =os_doing load_err os_fail end
+	made_text heap_drop
+	compiler_m m i32.store
+	pages_free
+end

@@ -100,7 +100,7 @@ done
 kernel_in "$t/src"
 mkdir "$t/src/src/waxos/kernel/linux-nosimd"
 for f in "$t"/src/src/waxos/kernel/linux/*.wa; do
-	sed '/jit\/x86\/simd.wa"/d; s,jit/simd.wa",jit/nosimd.wa",' "$f" >"$t/src/src/waxos/kernel/linux-nosimd/${f##*/}"
+	sed '/jit\/x86\/simd.wa"/d; s,jit/simd.wa",jit/nosimd.wa",; s,jit/x86/main.wa,jit/tests/x86-nosimd.wa,' "$f" >"$t/src/src/waxos/kernel/linux-nosimd/${f##*/}"
 done
 tar --format=ustar -cf "$t/files.tar" -C "$t/src" src -C "$t/s" .
 

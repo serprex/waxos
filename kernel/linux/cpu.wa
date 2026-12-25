@@ -21,6 +21,7 @@ const S_MADVISE 28
 const S_SETITIMER 38
 const S_GETPID 39
 const S_FORK 57
+const S_FTRUNCATE 77
 const S_KILL 62
 const S_GETRLIMIT 97
 const S_SYSINFO 99
@@ -33,6 +34,7 @@ const S_CLOCK 228
 const S_EXIT 231
 const S_PPOLL 271
 const S_GETRANDOM 318
+const S_MEMFD 319
 const EINTR_ -4
 const EAGAIN_ -11
 
@@ -45,6 +47,9 @@ func ram_init end_:i32
 	S_MMAP SHARED GUEST + end_ SHARED - 7 0x4031 -1 0 sys SHARED GUEST + != if 125 quit end
 	S_MADVISE (GUEST 0x1000 +) (COMPILEREND 0x1000 -) 4 0 0 0 sys drop
 end
+# each core has its own there, so the heap can't have it. Hardly any of it was used, so Linux gave little RAM for it
+func pages_free
+end
 func ram_end:i32
 	0
 end
@@ -52,20 +57,45 @@ func ram_back a:i32 b:i32
 	S_MMAP a GUEST + b a - 7 0x4031 -1 0 sys a GUEST + != if 125 quit end
 end
 reserve info_ 112
-# see ../ranges.wa. Linux gives RAM for them once it's used
-data s_ranges "k1: ulimit -v is too low for programs' memory\n\0"
+# See ../ranges.wa. Linux gives RAM for them once it's used. Each range is a file of its own in memory, which all cores have mapped, as they are processes:
+# one mprotect would only be for the core that does it. Past the end of the file a load or store gives SIGBUS, wherever the end is moved to by whom
+data s_ranges "k1: ulimit -v or -n is too low for programs' memory\n\0"
+data s_memory "memory\0"
 const RLIMIT_AS 9
+const RLIMIT_NOFILE 7
+reserve range_fds (NRANGES 4 *)
+# lets us have as much of it as we may. Gives how much it was
+func limit_most:i64 what:i32
+	local was_:i64
+	S_GETRLIMIT what info_ GUEST + 0 0 0 0 sys drop
+	info_ i64.load =was_
+	info_ info_ i64.load offset=8 i64.store
+	S_SETRLIMIT what info_ GUEST + 0 0 0 0 sys drop
+	was_
+end
+# makes range i. Gives 0 if it can't be
+func range_make:i32 i:i32
+	local f:i32
+	# never to be run, & without that flag for a Linux that doesn't know it
+	S_MEMFD s_memory GUEST + 9 0 0 0 0 sys =f
+	f 0 <s if S_MEMFD s_memory GUEST + 1 0 0 0 0 sys =f end
+	f 0 <s if 0 return end
+	range_fds i 2 << + f i32.store
+	S_MMAP i range_at i64.const (1 RANGEBITS <<) 3 0x4011 f 0 sys64 !
+end
 func ranges_map:i32
-	local most:i64 ram_:i64 n:i32
+	local most:i64 ram_:i64 fds:i64 n:i32 i:i32
 	S_SYSINFO info_ GUEST + 0 0 0 0 0 sys drop
 	# half of the RAM, as for a tmpfs. It's told in units
 	info_ i64.load offset=32 info_ i64.load32_u offset=104 i64.mul i64.const 17 i64.shr_u =ram_
 	# ulimit -v is about addresses, & these are far more than what gets used. So the soft limit is for what's used, & is lifted
-	S_GETRLIMIT RLIMIT_AS info_ GUEST + 0 0 0 0 sys drop
-	info_ i64.load i64.const 16 i64.shr_u =most
-	info_ info_ i64.load offset=8 i64.store
-	S_SETRLIMIT RLIMIT_AS info_ GUEST + 0 0 0 0 sys drop
-	S_MMAP i64.const (RANGES) i64.const (RANGESZ) 3 0x4031 -1 0 sys64 if 2 =term_fd s_ranges say 125 quit end
+	RLIMIT_AS limit_most i64.const 16 i64.shr_u =most
+	# programs' files need some of them too
+	RLIMIT_NOFILE limit_most drop
+	info_ i64.load i64.const 1 i64.shr_u =fds
+	while i NRANGES <u if:i32 i i64.extend_i32_u fds i64.lt_u else 0 end if:i32 i range_make else 0 end do i 1 + =i end
+	i 16 <u if 2 =term_fd s_ranges say 125 quit end
+	i =nranges
 	most ram_ most ram_ i64.lt_u select i32.wrap_i64 =n
 	ranges_left n i32.store
 	n
@@ -73,17 +103,24 @@ end
 
 func tables_forget
 end
+# has the file of the range at a be n pages long. Gives 0 if it's done
+func range_size:i32 a:i64 n:i32
+	S_FTRUNCATE a range_of range_list - RSZ /u 2 << range_fds + i64.load32_u n i64.extend_i32_u i64.const 16 i64.shl 0 0 0 0 sys64
+end
 func range_more:i32 a:i64 have:i32 n:i32
 	local ok:i32
 	RANGELOCK lock_
 	ranges_left i32.load n have - >=u =ok
 	ok if ranges_left ranges_left i32.load n have - - i32.store end
 	RANGELOCK unlock_
-	ok if:i32 n else have end
+	ok ! if have return end
+	a n range_size if ranges_left n have - add_at drop have return end
+	n
 end
-func range_empty a:i64 n:i32
-	S_MADVISE a n i64.extend_i32_u i64.const 16 i64.shl 9 0 0 0 sys64 drop
-	ranges_left n add_at drop
+func range_less:i32 a:i64 have:i32 n:i32
+	a n range_size drop
+	ranges_left have n - add_at drop
+	n
 end
 
 func random_init
@@ -165,20 +202,41 @@ data s_core "k1: a core is gone\n\0"
 # as Linux has them. Those with no name aren't shown
 data reg_names "r8 \0 r9 \0 r10 \0 r11 \0 r12 \0 r13 \0 r14 \0 r15 \0\nrdi \0 rsi \0 rbp \0 rbx \0 rdx \0 rax \0 rcx \0 rsp \0"
 	"\nrip \0\0\0 code \0 fault \0\0 cr2 \0"
-# a signal that ends k1. After a fault, which is a bug in k1 or in what it compiled, it says where
+# Where these are, from what Linux gave
+const UC_RAX 144
+const UC_RCX 152
+const UC_RIP 168
+const UC_CR2 216
+global leave_at:i64	# where compiled code goes on after a fault that's a trap
+func faults_on
+	way_out =leave_at
+end
+# goes back to where a signal came, with the registers as they are in uc
+func sig_back uc:i32
+end
+# Compiled code went past the end of its memory, which is a trap of wasm's, or a signal that ends k1. After any other fault, which is a bug in k1 or
+# in what it compiled, it says where
 func signalled
-	local n:i32
+	local n:i32 uc:i32
+	SIGS i32.load offset=16 =n
+	SIGS i32.load offset=20 GUEST - =uc
+	n SIGBUS_ == n SIGSEGV_ == | if:i32 uc i64.load offset=(UC_RIP) uc i64.load offset=(UC_CR2) past else 0 end
+	if
+		uc leave_at i64.store offset=(UC_RIP)
+		uc i64.const (PASTWHY) i64.store offset=(UC_RAX)
+		uc i64.const (PASTPLACE) i64.store offset=(UC_RCX)
+		uc GUEST + sig_back
+	end
 	# one in here
 	faulting if 125 quit end
 	1 =faulting
 	0 =out_n
 	2 =term_fd
-	SIGS i32.load offset=16 =n
 	n SIGHUP_ == n SIGTERM_ == | if n 128 + quit end
 	n SIGCHLD_ == if s_core say
 	else
 		s_fault say
-		SIGS i32.load offset=20 (GUEST 40 -) - reg_names 23 say_regs
+		uc 40 + reg_names 23 say_regs
 	end
 	125 quit
 end

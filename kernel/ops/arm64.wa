@@ -47,14 +47,19 @@ data s_on_start "on_start\0"
 data s_far_move "far_move\0"
 data s_far_zero "far_zero\0"
 data s_tables_forget "tables_forget\0"
+data s_tables_forget_all "tables_forget_all\0"
 data s_tables_on "tables_on\0"
 
 const BORNAT (RAM 0x2ff000 + 3072 -)	# as in kernel/pages.wa
+const CODE (RAM 0x3220000 +)	# as CODEAT & CODESZ in kernel/base.wa & main.wa
+const CODESZ 0x1000000
 
 # semihosting's exit, with the address of its reason & status in A1. Without it, it's a fault
 macro blo l { 0x54000003 @l to 0x7ffff & 5 << | word }
 macro bz2 l { 0xb4000002 @l to 0x7ffff & 5 << | word }	# if x2 is 0
 macro tlbi { 0xd508871f word }
+macro bnz0 l { 0xb5000000 @l to 0x7ffff & 5 << | word }	# if x0 isn't 0
+macro bhs l { 0x54000002 @l to 0x7ffff & 5 << | word }
 macro leave_ { li A0 0x18 0xd45e0000 word }
 
 include "risc.wa"
@@ -151,6 +156,8 @@ func machine
 	label 4
 	endfn
 	fn tables_forget settle_ tlbi settle_ endfn
+	# on all cores
+	fn tables_forget_all settle_ 0xd508831f word settle_ endfn
 	# it can't change while it's in use, so it's off for a moment
 	fn tables_on
 	popx T0 mv T0 T0
@@ -209,8 +216,27 @@ func machine
 	li T0 1
 	jr T2
 	enddata
-	# ends QEMU with 255
+	# If compiled code went past the end of its memory, it goes on where it leaves, with why in A0 & the place in A1, see `past` in ranges.wa.
+	# tpidr has the address of ticked, where faults_on puts those. Else this ends QEMU with 255. It has room for 32 instructions
 	s_on_fault dbegin
+	mrs 0xd5386000 A0	# far
+	0xd2c20001 word	# mov x1 RANGES
+	0xcb010000 word	# sub x0 x0 x1
+	0xd36dfc00 word	# lsr x0 x0 45
+	bnz0 f3
+	mrs 0xd5384020 A0	# elr
+	li A1 CODE
+	0xcb010000 word
+	li A1 CODESZ
+	0xeb01001f word	# cmp x0 x1
+	bhs f3
+	mrs 0xd538d080 A1
+	ldx A0 A1 16
+	msr 0xd5184020 A0
+	ldx A0 A1 24
+	li A1 0x80000000
+	0xd69f03e0 word	# eret
+	label 3
 	la A1 f1
 	leave_
 	label 2

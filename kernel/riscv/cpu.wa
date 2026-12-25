@@ -2,6 +2,7 @@
 include "../cpu-risc.wa"
 
 const CLINT (0x02000000 GUEST -)
+const PLIC (0x0c000000 GUEST -)
 func cpu_ticks:i64
 	CLINT i64.load offset=0xbff8
 end
@@ -18,18 +19,38 @@ end
 
 # The timer
 
+# after ticked & per_10ms, for on_tick. All are the CPU's addresses. 16 bytes are for registers
+const ST_CMP 32	# when this core's timer goes off
+const ST_SOFT 40	# what other cores interrupt it by
+const ST_CLAIM 48	# reading this takes a device's interrupt, on core 0
+const ST_OUT 56	# where compiled code goes on after a fault that's a trap, & why
+const ST_WHY 64
 func timer_set n:i64
-	CLINT cpu_ticks n i64.add i64.store offset=0x4000
+	ticked i32.load offset=(ST_CMP) GUEST - cpu_ticks n i64.add i64.store
 end
-reserve trap_code 256
+func faults_on
+	ticked way_out i64.store offset=(ST_OUT)
+	ticked i64.const (PASTWHY) i64.store offset=(ST_WHY)
+end
+reserve trap_code 320
+# state_ is where on_tick has ticked, which is with no page tables
 func vectors at_:i32 state_:i32
 end
+# core k's own
+func state_init k:i32
+	local soft:i32
+	k 2 << (CLINT GUEST +) + =soft
+	ticked soft i64.extend_i32_u i64.store offset=(ST_SOFT)
+	ticked k 3 << (CLINT GUEST + 0x4000 +) + i64.extend_i32_u i64.store offset=(ST_CMP)
+	ticked k if:i32 soft else (PLIC GUEST + 0x200004 +) end i64.extend_i32_u i64.store offset=(ST_CLAIM)
+	trap_code ticked own_at vectors
+end
 func timer_init
-	trap_code on_tick 256 memory.copy
+	trap_code on_tick 320 memory.copy
 	code_new
 	ticked per_10ms i64.store offset=8
+	0 state_init
 	timer_on
-	trap_code ticked vectors
 end
 
 # with QEMU's test device
