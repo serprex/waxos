@@ -16,7 +16,7 @@ sums() {
 # only for what is built on Linux
 modes() { for l in "$@"; do (cd out/waxos/$l/root && find . ! -type l -exec stat -c '%a %n' {} + | sort); done; }
 # else the second build would only take what the first one made
-forget() { for l in "$@"; do rm -f "out/candles/$l"-*.tar; done; }
+forget() { for l in "$@"; do rm -f "out/candles/$l"-*.tar.gz; done; }
 forget "$@"
 BUILD=node ./build.sh "$@"
 sums "$@" >"$tmp/node"

@@ -9,7 +9,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cp candles/links/test/next.html candles/links/test/tls.c "$tmp/"
 mkdir "$tmp/lib"
-tar -xf "$(ls -t out/candles/mbedtls-*.tar | head -n 1)" -C "$tmp/lib"
+tar -xf "$(ls -t out/candles/mbedtls-*.tar.gz | head -n 1)" -C "$tmp/lib"
 cd "$tmp"
 quiet() { "$@" >log 2>&1 || { cat log; exit 1; }; }
 root() { quiet openssl req -x509 -newkey rsa:2048 -nodes -days 30 -keyout "$1.key" -out "$1.pem" -subj "/C=XX/O=Birds/CN=$1" -addext "$2"; }

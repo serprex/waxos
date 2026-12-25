@@ -23,6 +23,12 @@ ok 0 'a 1 cwd\n' wick -r w ls
 ok 0 '#!/bin/sh\n# made by wick for a\nexec box -d . /candles/a/root a "$@"\n' cat w/bin/a
 ok 0 'one\n' box w/candles/a/root a
 ok 0 '' wick -r w check
+# packed with gzip it's the same candle. One that's cut short isn't
+deflate a.tar >a.tar.gz
+dd if=a.tar.gz of=cut.tar.gz bs=1 count=100 2>/dev/null
+bad 1 '' wick -r w add cut.tar.gz
+ok 0 'a 1, wants cwd\n' wick -r w add a.tar.gz
+ok 0 'one\n' box w/candles/a/root a
 # a has no run. That of r has an arg, & more can follow
 bad 1 '' wick -r w run a
 bad 1 '' wick -r w run nosuch

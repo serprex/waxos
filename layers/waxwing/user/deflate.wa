@@ -1,0 +1,387 @@
+# deflate [file]: packs a file, stdin if none is given, as gzip to stdout. inflate unpacks it. It has no name or time in it,
+# so the same bytes always give the same file. All of the input is in memory at once
+include "../../posix/lib/io.wa"
+
+macro dec v { @v 1 - =@v }
+data spec "\0"
+data m_use "usage: deflate [file]\0"
+# magic, deflate, no flags, no time, & from no known system
+data head "\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff"
+data order "\x10\x11\x12\x00\x08\x07\x09\x06\x0a\x05\x0b\x04\x0c\x03\x0d\x02\x0e\x01\x0f"
+
+const WIN 32768
+# the longest match there can be
+const LONGEST 258
+# how many earlier places are tried for each match. More packs a bit better & takes longer
+const TRIES 128
+# a match this long is used without a look for a longer one at the next byte
+const ENOUGH 32
+# how many literals & matches a block has. Each block has codes of its own
+const TOKENS 16384
+
+global in:i32
+global size:i32
+# the last place + 1 with each hash of 3 bytes, & for each place in the window the one before it with the same hash
+global last_:i32
+global prev:i32
+# the block: a literal is its byte, a match its length << 16 | its distance
+global toks:i32
+global ntoks:i32
+# for each of the 3 codes: how often each symbol is used, how long its code is, & the code, its first bit lowest
+global lfreq:i32
+global llen:i32
+global lcode:i32
+global dfreq:i32
+global dlen:i32
+global dcode:i32
+global cfreq:i32
+global clen:i32
+global ccode:i32
+# code's tree: the weight of each node, then its depth, & its parent
+global weight:i32
+global parent:i32
+# the lengths of the first 2 codes, & those as symbols of the third: symbol | what its extra bits say << 8
+global sizes:i32
+global runs:i32
+global nruns:i32
+global acc:i32
+global nbits:i32
+# what the last find gave
+global mlen:i32
+global mdist:i32
+
+# writes the low n bits of v, 16 at most
+func bits v:i32 n:i32
+	acc v nbits << | =acc
+	nbits n + =nbits
+	while nbits 8 >=u do
+		acc putc
+		acc 8 >>u =acc
+		nbits 8 - =nbits
+	end
+end
+func half v:i32 v putc v 8 >>u putc end
+
+func count freq:i32 s_:i32
+	freq s_ 2 << + =freq
+	freq freq i32.load 1 + i32.store
+end
+
+# makes the code for n symbols from how often each is used, with none longer than max bits
+func code freq:i32 n:i32 max:i32 lens:i32 codes:i32
+	local i:i32 k:i32 a:i32 b:i32 next:i32 w:i32 c:i32 r:i32 deep:i32
+	# a code of less than 2 symbols has bits left over, which not all that read it take
+	for i n do freq i 2 << + i32.load 0 != k + =k end
+	0 =i
+	while k 2 <u do
+		freq i 2 << + i32.load ! if freq i count inc k end
+		inc i
+	end
+	loop $again
+		weight freq n 2 << memory.copy
+		parent 0 n 3 << memory.fill
+		n =next
+		# joins the 2 lightest till there's one
+		loop $join
+			-1 =a
+			-1 =b
+			0 =i
+			for i next do
+				weight i 2 << + i32.load =w
+				w 0 != parent i 2 << + i32.load ! & if
+					a 0 <s if:i32 1 else w weight a 2 << + i32.load <u end if
+						a =b
+						i =a
+					else b 0 <s if:i32 1 else w weight b 2 << + i32.load <u end then
+						i =b
+					end
+				end
+			end
+			b 0 >=s if
+				weight next 2 << + weight a 2 << + i32.load weight b 2 << + i32.load + i32.store
+				parent a 2 << + next i32.store
+				parent b 2 << + next i32.store
+				inc next
+				br $join
+			end
+		end
+		# a parent comes after its children
+		0 =deep
+		next =i
+		while i do
+			dec i
+			parent i 2 << + i32.load =k
+			k if:i32 weight k 2 << + i32.load 1 + else 0 end =w
+			weight i 2 << + w i32.store
+			i n <u if lens i + w i32.store8 end
+			w deep >u if w =deep end
+		end
+		# too long: brings the weights closer to each other
+		deep max >u if
+			0 =i
+			for i n do
+				freq i 2 << + =k
+				k k i32.load 1 + 1 >>u i32.store
+			end
+			br $again
+		end
+	end
+	# in order of length, then symbol
+	0 =c
+	1 =k
+	while k max <=u do
+		0 =i
+		for i n do
+			lens i + i32.load8_u k == if
+				0 =r
+				0 =a
+				for a k do r 1 << c a >>u 1 & | =r end
+				codes i 1 << + r i32.store16
+				inc c
+			end
+		end
+		c 1 << =c
+		inc k
+	end
+end
+func symbol lens:i32 codes:i32 s_:i32
+	codes s_ 1 << + i32.load16_u lens s_ + i32.load8_u bits
+end
+
+# The symbol of a length - 3 or a distance - 1. Each power of 2 has 1 << part symbols. The other bits, extra of them, follow it
+func extra:i32 v:i32 part:i32
+	v 2 part << <u if 0 return end
+	31 v i32.clz - part -
+end
+func sym:i32 v:i32 part:i32
+	local e:i32
+	v part extra =e
+	e part << v e >>u +
+end
+func lsym:i32 len:i32
+	len LONGEST == if 285 return end
+	len 3 - 2 sym 257 +
+end
+
+func run s_:i32 more:i32
+	runs nruns 1 << + s_ more 8 << | i32.store16
+	inc nruns
+	cfreq s_ count
+end
+# how many of n lengths are left without the zeros at the end, but at least low
+func used:i32 lens:i32 n:i32 low:i32
+	while n low >u if:i32 lens n + 1 - i32.load8_u ! else 0 end do dec n end
+	n
+end
+
+# writes the block, & starts the next
+func block_ last:i32
+	local nl:i32 nd:i32 nc:i32 n:i32 i:i32 k:i32 c:i32 t:i32 e:i32
+	lfreq 256 count
+	lfreq 286 15 llen lcode code
+	dfreq 30 15 dlen dcode code
+	llen 286 257 used =nl
+	dlen 30 1 used =nd
+	nl nd + =n
+	sizes llen nl memory.copy
+	sizes nl + dlen nd memory.copy
+	0 =nruns
+	while i n <u do
+		sizes i + i32.load8_u =c
+		1 =k
+		while i k + n <u if:i32 sizes i + k + i32.load8_u c == else 0 end do inc k end
+		c ! k 3 >=u & if
+			k 138 >u if 138 =k end
+			k 11 >=u if 18 k 11 - run else 17 k 3 - run end
+			i k + =i
+		else
+			c 0 run
+			inc i
+			dec k
+			c 0 != k 3 >=u & if
+				k 6 >u if 6 =k end
+				16 k 3 - run
+				i k + =i
+			end
+		end
+	end
+	cfreq 19 7 clen ccode code
+	19 =nc
+	while nc 4 >u if:i32 clen order nc + 1 - i32.load8_u + i32.load8_u ! else 0 end do dec nc end
+	last 1 bits
+	2 2 bits
+	nl 257 - 5 bits
+	nd 1 - 5 bits
+	nc 4 - 4 bits
+	0 =i
+	for i nc do clen order i + i32.load8_u + i32.load8_u 3 bits end
+	0 =i
+	for i nruns do
+		runs i 1 << + i32.load16_u =t
+		t 255 & =c
+		clen ccode c symbol
+		c 16 >=u if t 8 >>u c 16 == if:i32 2 else c 17 == if:i32 3 else 7 end end bits end
+	end
+	0 =i
+	for i ntoks do
+		toks i 2 << + i32.load =t
+		t 256 <u if llen lcode t symbol
+		else
+			t 16 >>u =k
+			llen lcode k lsym symbol
+			k LONGEST != if
+				k 3 - =k
+				k 2 extra =e
+				k 1 e << 1 - & e bits
+			end
+			t 0xffff & 1 - =k
+			dlen dcode k 1 sym symbol
+			k 1 extra =e
+			k 1 e << 1 - & e bits
+		end
+	end
+	llen lcode 256 symbol
+	0 =ntoks
+	lfreq 0 (286 4 *) memory.fill
+	dfreq 0 (30 4 *) memory.fill
+	cfreq 0 (19 4 *) memory.fill
+end
+func token t:i32
+	# before it, so the last block is never written here
+	ntoks TOKENS == if 0 block_ end
+	toks ntoks 2 << + t i32.store
+	inc ntoks
+	t 256 <u if lfreq t count
+	else
+		lfreq t 16 >>u lsym count
+		dfreq t 0xffff & 1 - 1 sym count
+	end
+end
+
+# where last_ has the place of the 3 bytes at i
+func slot:i32 i:i32
+	last_ in i + i32.load16_u in i + i32.load8_u offset=2 16 << | 0x9e3779b1 * 17 >>u 2 << +
+end
+# makes place i one that later matches can start at
+func insert i:i32
+	local p:i32
+	i 3 + size >u if return end
+	i slot =p
+	prev i (WIN 1 -) & 2 << + p i32.load i32.store
+	p i 1 + i32.store
+end
+# the longest match for i, longer than have, to mlen & mdist. mlen is 0 if there's none
+func find i:i32 have:i32
+	local max:i32 at:i32 tries:i32 k:i32 p:i32 q:i32
+	0 =mlen
+	size i - =max
+	max LONGEST >u if LONGEST =max end
+	have 2 <u if 2 =have end
+	have max >=u if return end
+	in i + =p
+	i slot i32.load =at
+	TRIES =tries
+	loop $l
+		at ! tries ! | if return end
+		dec at
+		i at - WIN >u if return end
+		in at + =q
+		# it has to be right where it would get longer
+		q have + i32.load8_u p have + i32.load8_u == if
+			0 =k
+			while k max <u if:i32 q k + i32.load8_u p k + i32.load8_u == else 0 end do inc k end
+			k have >u if
+				k =have
+				k =mlen
+				i at - =mdist
+				k max == if return end
+			end
+		end
+		dec tries
+		prev at (WIN 1 -) & 2 << + i32.load =at
+		br $l
+	end
+end
+
+# finds what's been before. A match only counts if the one at the next byte isn't longer
+func pack
+	local i:i32 held:i32 len:i32 dist:i32 end_:i32
+	while i size <u do
+		len ENOUGH <u if i len find else 0 =mlen end
+		i insert
+		len 0 != mlen ! & if
+			# held is the byte before i, where the match starts
+			len 16 << dist | token
+			i 1 - len + =end_
+			inc i
+			while i end_ <u do i insert inc i end
+			0 =held
+			0 =len
+		else
+			held if in i + 1 - i32.load8_u token end
+			1 =held
+			mlen =len
+			mdist =dist
+			# 3 bytes from far away take more bits than as they are
+			len 3 == dist 4096 >u & if 0 =len end
+			inc i
+		end
+	end
+	held if in size + 1 - i32.load8_u token end
+	1 block_
+	nbits if 0 8 nbits - bits end
+end
+
+func crc:i32
+	local table:i32 i:i32 j:i32 c:i32
+	1024 alloc =table
+	for i 256 do
+		i =c
+		0 =j
+		for j 8 do c 1 & if:i32 c 1 >>u 0xedb88320 ^ else c 1 >>u end =c end
+		table i 2 << + c i32.store
+	end
+	-1 =c
+	0 =i
+	for i size do table c in i + i32.load8_u ^ 255 & 2 << + i32.load c 8 >>u ^ =c end
+	c -1 ^
+end
+
+func main
+	local fd:i32 c:i32
+	init
+	while spec getopt -1 != do end
+	argc optind - 1 >s if m_use 0 2 die end
+	m_dash =c
+	optind argc <s if optind arg =c end
+	c openin :=fd
+	-1 == if done end
+	fd slurp =size
+	size -1 == if c 8 i32.load fail done end
+	slurped =in
+	(WIN 4 *) alloc =last_
+	(WIN 4 *) alloc =prev
+	(TOKENS 4 *) alloc =toks
+	(286 4 *) alloc =lfreq
+	286 alloc =llen
+	(286 2 *) alloc =lcode
+	(30 4 *) alloc =dfreq
+	30 alloc =dlen
+	(30 2 *) alloc =dcode
+	(19 4 *) alloc =cfreq
+	19 alloc =clen
+	(19 2 *) alloc =ccode
+	(286 8 *) alloc =weight
+	(286 8 *) alloc =parent
+	320 alloc =sizes
+	640 alloc =runs
+	head 10 putn
+	pack
+	crc =c
+	c half
+	c 16 >>u half
+	size half
+	size 16 >>u half
+	done
+end
+export main "_start"

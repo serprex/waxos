@@ -4,8 +4,8 @@ Packages for waxwing. Each dir has a recipe, `candle.sh`, & what goes with it, a
 ./run.sh -l sqlite             SQLite's prompt, as that's its run
 ./run.sh -l sqlite -- sh       sh, in waxwing with SQLite in it
 wick run sqlite                in waxwing, the same as the first
-./build.sh sqlite              only builds. The candle is out/candles/NAME-VERSION-KEY.tar
-wick add sqlite-3.51.2-*.tar   in waxwing, installs one
+./build.sh sqlite              only builds. The candle is out/candles/NAME-VERSION-KEY.tar.gz
+wick add sqlite-*.tar.gz       in waxwing, installs one
 wick build sqlite              in waxwing, builds it from its recipe in /src/candles, & prints the file it made
 ```
 

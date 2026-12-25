@@ -86,7 +86,7 @@ fi
 sh boot/boot.sh "$host" "$boot"
 PATH=$boot/path:$PATH
 # find & the like only look there
-for t in box inflate sha256 ustar; do
+for t in box deflate inflate sha256 ustar; do
 	wa layers/waxwing/user/$t.wa "/bin/$t"
 	chmod +x "/bin/$t"
 done
