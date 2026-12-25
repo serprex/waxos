@@ -9,7 +9,7 @@ wick add sqlite-3.51.2-*.tar   in waxwing, installs one
 wick build sqlite              in waxwing, builds it from its recipe in /src/candles, & prints the file it made
 ```
 
-`build.sh` has `wick build` do it too, so both make the same file. In waxwing `fetch` gets the sources, over https, & they stay in `/var/wick`, each named by its SHA-256.
+`build.sh` has `wick build` do it too, so both make the same file. In waxwing `fetch` gets the sources, over https, if it was added, as with `./run.sh -l fetch`. They stay in `/var/wick`, each named by its SHA-256.
 QEMU & the page have no network yet, so there they have to be put there.
 With `CPU=linux ./run.sh -r .` it's `wick build -c candles -s out/src -o out/candles sqlite`, which keeps what it builds.
 
@@ -29,9 +29,9 @@ build() { }                    puts its files in $root. It starts in /build, whi
 - A layer in `tools` has to be one waxwing has. Its files are as they are in waxwing, so `echo` is that of posix-xsi
 - Its programs go in `$root/bin`. Each gets a script in waxwing's `/bin`, which starts it in its box
 - A candle has plain files only. Those in `bin` are 755, all others 644
-- It isn't built again until its dir, its sources or the files of its tools change.
+- It isn't built again until its dir, its sources or the files of its tools change. Its `test/` doesn't count, & `build` can't see it
 - Source stays as upstream has it. Settings go in `-D` or a header next to the recipe
-- A library goes in `$root/usr/lib` & its headers in `$root/usr/include`. A candle that has it in `tools` finds them with `c17 -l`, as sqlite does with zlib
+- A library is a candle of its own, with no programs, as only builds need it: `libcurl` is one, & `curl` has the program. It goes in `$root/usr/lib` & its headers in `$root/usr/include`. A candle that has it in `tools` finds them with `c17 -l`, as sqlite does with zlib. What it's built into needs nothing of it to run
 - A commit on GitHub can be a source, as https://github.com/OWNER/REPO/archive/COMMIT.tar.gz
 
 Tests are in a candle's `test/`. The top of its `run.sh` says what it does & how to start it, for most:

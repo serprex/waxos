@@ -1,9 +1,9 @@
 #!/bin/sh
 # Has waxwing get sources from GitHub & sqlite.org, & build a candle from what it got. This needs the network
-#   sh candles/fetch/test/run.sh     after ./run.sh -n, with the same CPU: linux, or wasm
+#   sh candles/fetch/test/run.sh     after ./run.sh -n -l fetch, with the same CPU: linux, or wasm
 set -e
 cd "$(dirname "$0")/../../.."
-CPU=${CPU:-linux} ./run.sh -q -- sh -ec '
+CPU=${CPU:-linux} ./run.sh -q -l fetch -- sh -ec '
 	bad() { echo "$*"; exit 1; }
 	cd /tmp
 	for n in lua sqlite; do

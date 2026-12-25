@@ -7,7 +7,7 @@
 #   wick run NAME [ARG ..]   starts what its recipe has as run, in its box. From / it starts in /tmp, as a box can't be given /
 #   wick build [-c RECIPES] [-s SOURCES] [-o DIR] NAME ..   builds them from their recipes, & prints their files. NAME can be the path of a recipe too
 #   wick -r ROOT ..        does it for the waxos in dir ROOT
-# build has recipes from /src/candles, & puts candles in /var/wick. Their sources are there too, each named by its SHA-256. fetch gets those that aren't
+# build has recipes from /src/candles, & puts candles in /var/wick. Their sources are there too, each named by its SHA-256. fetch, if it's added, gets those that aren't
 # A candle runs in a box, with a / that has nothing but its own files & those of the layers & candles it needs. So two candles can't clash, &
 # one that's bad can only harm itself & what it wants: cwd is the dir it's started in & all below, net the network, screen the screen & its keys,
 # & sound to play that.
@@ -261,10 +261,10 @@ plan_tool() {
 	plan "$1" "$2"
 	for x in $(setting "$1" needs); do plan_tool "$x" "$2"; done
 }
-# sha256 of the sums & names of all files in dir $1
-sum_of() { (cd "$1" && find . -type f -exec sha256 {} + | sort -k 2) | sha256; }
+# sha256 of the sums & names of all files in dir $1. More args are for find
+sum_of() { (cd "$1" && shift && find . -type f "$@" -exec sha256 {} + | sort -k 2) | sha256; }
 
-# waxwing has fetch, but where build.sh runs there's none
+# fetch is a candle, so it's only here if it was added
 get_source() {
 	command -v fetch >/dev/null || return 1
 	echo "wick: getting $1" >&2
@@ -272,7 +272,7 @@ get_source() {
 	if fetch "$1" "$2" >"$sources/$2.new"; then mv "$sources/$2.new" "$sources/$2"
 	else rm -f "$sources/$2.new"; return 1; fi
 }
-# Builds candle $1, unless $made has it, & sets tar to its file. Its key is made of all that can change it: its recipe's dir, its sources, & the
+# Builds candle $1, unless $made has it, & sets tar to its file. Its key is made of all that can change it: its recipe's dir but for test/, its sources, & the
 # files of its tools. Not the kernel: after a bug there, remove the file.
 # build() runs in a box with only its tools, what they need, & in /build its sources, unpacked, & its recipe's dir. There's no network
 make() {
@@ -292,12 +292,13 @@ make() {
 		cp "$top"/src/base/*.wa "$b/root/layers/base/" ;;
 	esac
 	setting "$1" source | sed '/^$/d' >"$b/sources"
-	key=$({ sum_of "$(recipe "$1")"; cat "$b/sources"; sum_of "$b/root"; } | sha256)
+	key=$({ sum_of "$(recipe "$1")" ! -path "./test/*"; cat "$b/sources"; sum_of "$b/root"; } | sha256)
 	version=$(setting "$1" version)
 	tar=$made/$1-$version-$(echo "$key" | cut -c 1-16).tar
 	if [ -f "$tar" ]; then return; fi
 	echo "wick: building $1 $version" >&2
 	cp -R "$(recipe "$1")/." "$b/root/build/"
+	rm -rf "${b:?}/root/build/test"
 	# a box with only pax: it can't write outside the dir it's in, & has no names for uids, so it writes the same file everywhere
 	mkdir -p "$b/pack/bin"
 	cp /bin/pax "$b/pack/bin/"

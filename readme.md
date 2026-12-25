@@ -45,7 +45,7 @@ Each layer's `root/` goes in as is, `user/*.wa` are built with `wa` to `/bin`, s
 - posix-xsi-dev: needs posix-xsi. SCCS (`admin`, `get`, `delta`, `sccs` & the rest), `cflow` & `cxref`
 - waxwing: needs posix-xsi. Where waxos ends & a distro starts: `wick`, which builds & installs [candles](candles/readme.md), programs that aren't part of waxos, & `box`, which each of them runs in.
   In a box `/` is another dir, & files, processes & the network outside it can't be reached. `./run.sh -l sqlite` goes straight to SQLite, as `wick run sqlite` does, & with `-- sh` to sh. `lua`, `luwa`, Lua with a JIT, & `doom` are candles too.
-  It comes with one, `fetch`, which gets a file over https when its SHA-256 is known. `wick build` gets sources with it.
+  `./run.sh -l fetch` has `fetch` in it, which gets a file over https when its SHA-256 is known. `wick build` gets sources with it.
   Its C library has a screen, keys, a mouse, gamepads & sound too: `<waxos/screen.h>` & `<waxos/sound.h>`. They work in the page, & with `./run.sh -d` in QEMU. With `-g` & `-a` there's only the picture & sound. `doom` is a candle that uses them.
   `sh kernel/tests/dev.sh` tests them. For `-d` QEMU needs its virtio-gpu, a window, SDL's or GTK's, & something for sound, as PipeWire's. In Arch these are
   `qemu-hw-display-virtio-gpu-pci` (or for ARM64 & RISC-V without `-pci`), `qemu-ui-sdl` & `qemu-audio-pipewire`. GTK's window can't hold the mouse on Wayland

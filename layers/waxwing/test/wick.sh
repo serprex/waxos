@@ -112,6 +112,10 @@ ok 0 'c 2\n' sh -c 'wick -r w add "$(cat tar)"'
 ok 0 'word\nmore\n' box w/candles/c/root c
 # it's not built again, unless what it's made of changes
 ok 0 '' sh -c 'wick -r w build c | cmp - tar'
+# nor for a test
+mkdir w/src/candles/c/test
+echo x >w/src/candles/c/test/run.sh
+ok 0 '' sh -c 'wick -r w build c | cmp - tar'
 echo changed >>w/src/candles/c/more
 bad 0 '' sh -c 'wick -r w build c >tar2'
 ok 1 '' cmp -s tar tar2

@@ -11,7 +11,6 @@
 #   needs='a b'    layers that go in the root first; a later layer can replace their files
 #   tools='a b'    layers it's built with. They're built first, in roots of their own, & don't go in this one
 #   wa='src dest'  .wa files to build, one a line: the source from the top dir, & where it goes in the root
-#   candles='a b'  candles that go in every root this layer is in.
 #   init='cmd'     what waxos runs when it's given no command, kept in /etc/waxos/init. Without one it's that of the last layer before it that has one
 #   build() { }    makes any other files. Runs last, from the top dir, with these set, all full paths:
 #                  $root the root being made, $out the dir it's in, $roots/LAYER/root another layer's, $host waxrun, which runs a tool
@@ -29,7 +28,7 @@ if [ -d /etc/waxos ]; then host=/bin/waxrun boot=/tmp/boot; else host=; fi
 # reads a layer's layer.sh, or a candle's candle.sh. Use it in a subshell, so one's settings don't reach another
 is_candle() { [ -f "candles/$1/candle.sh" ]; }
 load() {
-	needs= tools= wa= init= candles= version= source= wants= run=
+	needs= tools= wa= init= version= source= wants= run=
 	build() { :; }
 	if is_candle "$1"; then . "candles/$1/candle.sh"; else . "layers/$1/layer.sh"; fi
 }
@@ -43,7 +42,6 @@ add() {
 	if is_candle "$1"; then add waxwing; fi
 	for n in $(get "$1" needs); do add "$n"; done
 	order="$order $1"
-	for n in $(get "$1" candles); do add "$n"; done
 }
 # sets todo to the roots to build, each after those it's built with. $2 has the layers that led here
 todo=

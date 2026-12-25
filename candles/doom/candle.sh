@@ -11,7 +11,7 @@ version=0.13.0
 source="https://github.com/ozkl/doomgeneric/archive/$commit.tar.gz 26f8f60daa6c6e4d3c01e5eac9fb700d592dede803d13ac848154ff356b2a2e7
 https://github.com/chocolate-doom/chocolate-doom/archive/refs/tags/chocolate-doom-3.1.0.tar.gz f2c64843dcec312032b180c3b2f34b4cb26c4dcdaa7375a1601a3b1df11ef84d
 https://github.com/freedoom/freedoom/releases/download/v$version/freedoom-$version.zip 3f9b264f3e3ce503b4fb7f6bdcb1f419d93c7b546f4df3e874dd878db9688f59"
-tools='waxwing libarchive'
+tools='waxwing bsdtar'
 wants='screen sound'
 run=doom
 build() {

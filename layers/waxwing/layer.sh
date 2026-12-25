@@ -1,7 +1,5 @@
 # It adds wick, which builds & installs candles: programs that aren't part of waxos, see candles/.
 needs=posix-xsi
-# wick build gets sources with it
-candles=fetch
 build() {
 	# adds the screen & sound to libc. The times are as posix-c-dev has them
 	t=$out/dev

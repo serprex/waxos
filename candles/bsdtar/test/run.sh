@@ -1,6 +1,6 @@
 #!/bin/sh
-# Packs files with the libarchive candle & unpacks them. If this computer has a bsdtar, each has to read what the other wrote
-#   sh candles/libarchive/test/run.sh     after ./run.sh -n -l libarchive, with the same CPU: linux, or wasm
+# Packs files with the bsdtar candle & unpacks them. If this computer has a bsdtar, each has to read what the other wrote
+#   sh candles/bsdtar/test/run.sh     after ./run.sh -n -l bsdtar, with the same CPU: linux, or wasm
 set -e
 cd "$(dirname "$0")/../../.."
 tmp=$(mktemp -d)
@@ -8,7 +8,7 @@ tmp=$(mktemp -d)
 trap 'chmod -R u+w "$tmp"; rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/in/sub"
 cp build.sh "$tmp/in/text"
-cp out/waxos/libarchive/root/bin/wash "$tmp/in/sub/wasm"
+cp out/waxos/bsdtar/root/bin/wash "$tmp/in/sub/wasm"
 : >"$tmp/in/empty"
 all='zip 7z tar tar.gz tar.lz4 cpio iso'
 if command -v bsdtar >/dev/null; then
@@ -18,7 +18,7 @@ if command -v bsdtar >/dev/null; then
 		bsdtar -C "$tmp/in" -caf "$tmp/host.$f" text sub empty
 	done
 fi
-CPU=${CPU:-linux} ./run.sh -q -l libarchive -r "$tmp" -- sh -ec '
+CPU=${CPU:-linux} ./run.sh -q -l bsdtar -r "$tmp" -- sh -ec '
 	same() { cmp in/text $1/text; cmp in/sub/wasm $1/sub/wasm; cmp in/empty $1/empty; }
 	for f in '"$all"'; do
 		bsdtar -C in -caf ours.$f text sub empty
