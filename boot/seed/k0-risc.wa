@@ -25,6 +25,10 @@ macro res { pushx T0 ends }
 # loads & stores
 macro ld n op { inst @n num T1 'M' popx T0 add T1 T1 T0 uxt T1 @op T0 T1 0 res }
 macro st n op { inst @n num T1 'M' popx T2 popx T0 add T1 T1 T0 uxt T1 @op T2 T1 0 ends }
+# Atomics. storex gives 0, or fails if another core wrote there since loadx. All that's before the first barrier is seen first,
+# & all that's after the second one later
+macro atom { num T1 'M' barrier }
+macro addr { popx T0 add T1 T1 T0 uxt T1 }
 
 func seed
 	k0head
@@ -155,6 +159,7 @@ func seed
 	one 0xc3 sextx T0 16 res	# i64.extend16_s
 	one 0xc4 sextx T0 32 res	# i64.extend32_s
 	inst 0xfc letter 'D' ends	# what has a second byte
+	inst 0xfe letter 'D' ends	# atomics too. Their second bytes are none of 0xfc's
 
 	inst 0x10a letter 'Z' letter 'Z'	# memory.copy
 	popx A1 popx A2 popx A0 num A3 'A'
@@ -208,6 +213,33 @@ func seed
 	j b2
 	label 3
 	ends
+
+	inst 0x110 atom addr lw T0 T1 0 barrier res	# i32.atomic.load
+	inst 0x117 atom popx T2 addr sw T2 T1 0 barrier ends	# i32.atomic.store
+	inst 0x11e atom popx T2 addr	# i32.atomic.rmw.add
+	label 1
+	loadx T0 T1
+	add A0 T0 T2
+	storex A1 A0 T1
+	bne A1 Z b1
+	barrier
+	res
+	inst 0x141 atom popx T2 addr	# i32.atomic.rmw.xchg
+	label 1
+	loadx T0 T1
+	storex A1 T2 T1
+	bne A1 Z b1
+	barrier
+	res
+	inst 0x148 atom popx T2 popx A0 sxt A0 addr	# i32.atomic.rmw.cmpxchg
+	label 1
+	loadx T0 T1
+	bne T0 A0 f2
+	storex A1 T2 T1
+	bne A1 Z b1
+	label 2
+	barrier
+	res
 
 # what k0.w0 has names for
 	inst 0x200 popx T0 ends	# POP

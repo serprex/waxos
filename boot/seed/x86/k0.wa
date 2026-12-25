@@ -68,6 +68,7 @@ macro res { push eax ends }
 macro resc { push ecx ends }
 # loads & stores. op is what comes before the operand. a32 has the address wrap at 4 GiB
 macro a32 { 0x67 byte }
+macro lock_ { 0xf0 byte }	# no other core comes in between
 macro ldn n op { inst @n pop eax a32 @op eax eax 'M' based res }
 macro stn n op { inst @n two @op ecx eax 'M' based ends }
 macro comp n c { inst @n two cmp eax ecx setcc @c movzr eax eax res }
@@ -226,6 +227,7 @@ func seed
 	inst 0xc3 pop eax w movswr eax eax res	# i64.extend16_s
 	inst 0xc4 extend32 ends	# i64.extend32_s
 	inst 0xfc letter 'D' ends	# what has a second byte
+	inst 0xfe letter 'D' ends	# atomics too. Their second bytes are none of 0xfc's
 
 	inst 0x10a letter 'Z' letter 'Z'	# memory.copy
 	pop ecx pop esi pop edi
@@ -243,6 +245,11 @@ func seed
 	cld
 	ends
 	inst 0x10b letter 'Z' pop ecx pop eax pop edi mov ecx ecx addnum edi 'A' rep stosb ends	# memory.fill
+	ldn 0x110 { 0x8b byte }	# i32.atomic.load. What's locked is seen before any later load
+	stn 0x117 { a32 0x87 byte }	# i32.atomic.store: xchg, as a later load could be done before a mov
+	inst 0x11e two lock_ a32 0x0f byte 0xc1 byte ecx eax 'M' based resc	# i32.atomic.rmw.add: xadd
+	inst 0x141 two a32 0x87 byte ecx eax 'M' based resc	# i32.atomic.rmw.xchg, which always locks
+	inst 0x148 pop edx pop eax pop ecx lock_ a32 0x0f byte 0xb1 byte edx ecx 'M' based res	# i32.atomic.rmw.cmpxchg
 
 # what k0.w0 has names for
 	inst 0x200 pop eax ends	# POP

@@ -23,27 +23,20 @@ global synced:i32	# SYNCS when it last did core_sync
 func core_at:i32 k:i32
 	k 7 << (CORES) +
 end
+# No other core can come between in these, & what's before them is seen first
+# at old new: puts new there if old is there, & gives what was there
+macro cas { i32.atomic.rmw.cmpxchg }
 func add_at:i32 a:i32 n:i32
-	local old:i32
-	loop $l
-		a i32.load =old
-		a old old n + cas old != br_if $l
-	end
-	old n +
+	a n i32.atomic.rmw.add n +
 end
 func swap:i32 a:i32 v:i32
-	local old:i32
-	loop $l
-		a i32.load =old
-		a old v cas old != br_if $l
-	end
-	old
+	a v i32.atomic.rmw.xchg
 end
 func lock_ a:i32
 	while a 0 1 cas do while a i32.load do relax end end
 end
 func unlock_ a:i32
-	a 1 0 cas drop
+	a 0 i32.atomic.store
 end
 func heap_lock (HEAPLOCK) lock_ end
 func heap_unlock (HEAPLOCK) unlock_ end
@@ -68,8 +61,9 @@ func mail_add k:i32 m:i32 urgent:i32
 		m old i32.store
 		c old m cas old != br_if $l
 	end
-	# it says what it does & then looks for mail, we add mail & then see what it does. So one of us sees the other
-	c i32.load offset=(C_STATE) =state
+	# it says what it does & then looks for mail, we add mail & then see what it does. So one of us sees the other.
+	# Both look with an atomic load, as a plain one could be done before the atomic op it comes after
+	c i32.atomic.load offset=(C_STATE) =state
 	state HALTS == state RUNS == urgent & | if c i32.load offset=(C_ID) core_wake end
 end
 # all this core's mail, the oldest first
@@ -86,7 +80,7 @@ func mail_take:i32
 	list
 end
 func core_state v:i32
-	core core_at C_STATE + v swap drop
+	core core_at v i32.atomic.store offset=(C_STATE)
 end
 # looks for mail for a while, as waking up takes longer than most waits
 const LOOKNS 50000
@@ -104,7 +98,7 @@ end
 func core_rest
 	i64.const (LOOKNS) core_look
 	HALTS core_state
-	core core_at i32.load ! if core_halt end
+	core core_at i32.atomic.load ! if core_halt end
 	LOOKS core_state
 	# another may wait for that
 	range_sync
@@ -133,7 +127,7 @@ func tell p:i32 bits:i32 clear:i32
 	old ! if p i32.load offset=(PR_CORE) p PR_LINK + bits (TO_URGENT) & 0 != mail_add return end
 	# nobody was interrupted for what's there if none of it was urgent. p can be gone by now, so this only looks at its core
 	bits (TO_URGENT) & 0 != old (TO_URGENT) & ! &
-	if k core_at i32.load offset=(C_STATE) RUNS == if k core_at i32.load offset=(C_ID) core_wake end end
+	if k core_at i32.atomic.load offset=(C_STATE) RUNS == if k core_at i32.load offset=(C_ID) core_wake end end
 end
 # on the program's own core
 func told p:i32 bits:i32

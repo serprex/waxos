@@ -561,7 +561,7 @@ func m_size r:i32
 	setl r
 end
 
-# Atomics. There's one core, & a func is only left at a place, so nothing comes in between plain loads & stores
+# Atomics. There's one core, so loads & stores are plain. The rest are the engine's own, which it has for any memory
 
 func aligned e:i32 off:i64 n:i32
 	n 1 == if return end
@@ -580,44 +580,16 @@ func m_astore c:i32 e:i32 v:i32 off:i64 n:i32
 	e off n aligned
 	c e v off n m_write
 end
-# puts register r on wasm's stack as a t, an int
-func regval r:i32 t:i32
-	getl r
-	t I32 == if wop 0xa7 end
-end
-data atomops 0x6a 0x6b 0x71 0x72 0x73 0x7c 0x7d 0x83 0x84 0x85
 # r = what was there. v, or what op k makes of both, goes there. For A_CMPXCHG only if x was there
 func m_rmw k:i32 c:i32 r:i32 e:i32 x:i32 v:i32 off:i64 n:i32
 	local t:i32
 	c loadtype =t
 	e off n aligned
 	e off n address
-	setl LT
-	getl LT
-	c db 0 db off uleb
+	k A_CMPXCHG == if x t value end
+	v t value
+	0xfe db k 7 * 16 + seventh + db n i32.ctz db off uleb
 	r t result
-	getl LT
-	k A_CMPXCHG ==
-	if
-		v t value
-		r t regval
-		r t regval
-		x t value
-		# only as many bytes of it count
-		n 1 t wide 2 + << !=
-		if
-			t wide if i64.const 1 n 8 * i64.extend_i32_u i64.shl i64.const 1 i64.sub cl wop 0x83
-			else 1 n 8 * << 1 - ci wop 0x71 end
-		end
-		t wide if:i32 0x51 else 0x46 end db
-		wop 0x1b
-	else k A_XCHG == then v t value
-	else
-		r t regval
-		v t value
-		atomops k A_ADD - + t wide 5 * + i32.load8_u db
-	end
-	atomstores seventh + i32.load8_u db 0 db off uleb
 end
 func m_fence end
 
