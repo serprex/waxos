@@ -1,0 +1,144 @@
+# Tests heap.wa: blocks that are made, cut to size with heap_trim & dropped at random. See test.sh. Stops at the first check that fails, after saying which
+import func fd_write:i32 "wasi_snapshot_preview1" "fd_write" fd:i32 iov:i32 n:i32 res:i32
+dataspan 0x1000 0x10000
+memory ram 4
+export ram "memory"
+export _start
+include "../heap.wa"
+reserve heap_list 8
+data t_ok "ok\n"
+reserve line 16
+const FROM 0x10000
+const TO 0x40000
+# What there is: address & length
+const NBLOCKS 64
+reserve blocks 512
+global seed:i32 = 1 end
+global locks:i32
+
+func write fd:i32 a:i32 n:i32
+	0 a i32.store
+	4 n i32.store
+	fd 0 1 8 fd_write drop
+end
+func check n:i32 good:i32
+	local i:i32
+	good if return end
+	8 =i
+	while i do
+		i 1 - =i
+		i line + n 10 %u '0' + i32.store8
+		n 10 /u =n
+	end
+	line 10 i32.store8 offset=8
+	2 line 9 write
+	unreachable
+end
+func heap_lock
+	1 locks ! check
+	1 =locks
+end
+func heap_unlock
+	0 =locks
+end
+func heap_more:i32 n:i32 0 end
+func rnd:i32 n:i32
+	seed 1103515245 * 12345 + =seed
+	seed 16 >>u n %u
+end
+
+# block a has n bytes v
+func has a:i32 n:i32 v:i32
+	local e:i32
+	a n + =e
+	while a e <u do
+		10 a i32.load8_u v == check
+		a 1 + =a
+	end
+end
+# the free ones are in order, with something between them, & as many bytes as heap_list says. They & those in use are all there is
+func sound
+	local b:i32 end_:i32 free:i32 used:i32 i:i32 a:i32
+	heap_list i32.load offset=(B_NEXT) =b
+	while b do
+		20 b end_ >u check
+		b b i32.load + =end_
+		21 end_ TO <=u check
+		free b i32.load + =free
+		b i32.load offset=(B_NEXT) =b
+	end
+	22 free heap_left == check
+	for i NBLOCKS do
+		i 3 << blocks + i32.load =a
+		a
+		if
+			used a 16 - i32.load + =used
+			a i 3 << i32.load offset=(blocks 4 +) i has
+		end
+	end
+	23 free used + (TO FROM -) == check
+end
+func trims
+	local a:i32 b:i32 c:i32
+	FROM TO heap_init
+	1000 heap_get =a
+	100 heap_get =b
+	# what's cut off is the first that's large enough
+	a 200 heap_trim
+	500 heap_get =c
+	30 c a 224 + == check
+	c heap_drop
+	# too few bytes for a block, so all stays
+	heap_left =c
+	b 90 heap_trim
+	31 heap_left c == check
+	# what's cut off joins the free one after it
+	b 1 heap_trim
+	32 heap_left c 96 + == check
+	33 b 16 + heap_list i32.load offset=(B_NEXT) i32.load offset=(B_NEXT) == check
+	a heap_drop
+	b heap_drop
+	34 heap_left (TO FROM -) == heap_list i32.load offset=(B_NEXT) i32.load offset=(B_NEXT) ! & check
+end
+func random times:i32
+	local i:i32 k:i32 at_:i32 a:i32 n:i32
+	FROM TO heap_init
+	for i times do
+		NBLOCKS rnd =k
+		k 3 << blocks + =at_
+		at_ i32.load =a
+		a !
+		if
+			6000 rnd =n
+			n heap_get =a
+			a
+			if
+				at_ a i32.store
+				at_ n i32.store offset=4
+				a k n memory.fill
+			end
+		else 2 rnd
+		then
+			at_ i32.load offset=4 1 + rnd =n
+			a n heap_trim
+			at_ n i32.store offset=4
+		else
+			a heap_drop
+			at_ 0 i32.store
+		end
+		sound
+	end
+	0 =i
+	for i NBLOCKS do
+		i 3 << blocks + i32.load heap_drop
+		i 3 << blocks + 0 i32.store
+	end
+	40 heap_left (TO FROM -) == heap_list i32.load offset=(B_NEXT) i32.load offset=(B_NEXT) ! & check
+end
+func _start
+	trims
+	2000 random
+	3 =shaking
+	2000 random
+	2 t_ok 3 write
+end

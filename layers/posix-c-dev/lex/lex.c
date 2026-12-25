@@ -4,6 +4,7 @@
 // As POSIX has it, & unlike flex, {m,n} repeats all before it: ab{2} is abab, & a(b{2}) is abb.
 // Patterns match bytes. Table sizes, as %p 5000, are read & ignored: all tables grow.
 #include "../gen.h"
+#include "../libc/hash.h"
 
 static Buf src;
 static char *p;
@@ -526,9 +527,7 @@ static int dstate(void) {
 	for (int i = 0; i < nfound; i++)
 		if (reject || nfa[found[i]].set != ACCEPT || nfa[found[i]].a == rule) found[n++] = found[i];
 	qsort(found, n, sizeof *found, cmpint);
-	unsigned h = 0;
-	for (int i = 0; i < n; i++) h = h * 31 + found[i];
-	Dfa **d = &table[(h ^ h >> 12) & 4095];
+	Dfa **d = &table[memhash(found, n * sizeof *found) & 4095];
 	for (; *d; d = &(*d)->next)
 		if ((*d)->n == n && !memcmp((*d)->in, found, n * sizeof *found)) return (*d)->id;
 	*d = get(1, sizeof **d);

@@ -504,8 +504,9 @@ ok 0 '123456612 13\n' ./guard
 
 # c17 makes itself again
 csrc=/src/posix-c-dev/c17
-mkdir c17src
+mkdir c17src libc
 cp $csrc/*.[chly] c17src
+cp $csrc/../libc/hash.h libc
 cd c17src
 # the linker
 ok 0 '' wa $csrc/link.wa link.o

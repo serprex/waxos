@@ -1,0 +1,51 @@
+# Where compiled code is on wasm. See ../cache.wa for what these do, & ../code.wa for real CPUs.
+# A place also says where a func is in the table `codes`, see stacks.wa, so places have to be low. That's why code has an area of its own.
+# The engine only gives RAM for what was written to. There's one core, so there are no locks
+
+const M_HIGHER (M_ROOM)	# the next one in the area
+# as a module with no code, before all others
+reserve area (MSZ)
+global area_end:i32
+
+# The area goes from a to b, multiples of 16. a isn't 0
+func area_init a:i32 b:i32
+	area 0 MSZ memory.fill
+	area a i32.store offset=(M_AT)
+	b =area_end
+end
+func code_free m:i32
+	local p:i32
+	m i32.load offset=(M_LEN) ! if return end
+	area =p
+	while p i32.load offset=(M_HIGHER) m != do p i32.load offset=(M_HIGHER) =p end
+	p m i32.load offset=(M_HIGHER) i32.store offset=(M_HIGHER)
+	m 0 i32.store offset=(M_LEN)
+end
+# frees others if it has to
+func code_room:i32 m:i32 n:i32
+	local p:i32 q:i32 at:i32
+	m code_free
+	n area_end area i32.load offset=(M_AT) - >u if 0 return end
+	n n ! + 15 + -16 & =n
+	loop $again
+		area =p
+		while p do
+			p i32.load offset=(M_AT) p i32.load offset=(M_LEN) + =at
+			p i32.load offset=(M_HIGHER) =q
+			q if:i32 q i32.load offset=(M_AT) else area_end end at - n >=u
+			if
+				p m i32.store offset=(M_HIGHER)
+				m q i32.store offset=(M_HIGHER)
+				m at i32.store offset=(M_AT)
+				m n i32.store offset=(M_LEN)
+				1 return
+			end
+			q =p
+		end
+		cache_evict br_if $again
+	end
+	0
+end
+func code_fit m:i32 n:i32
+	m n n ! + 15 + -16 & i32.store offset=(M_LEN)
+end

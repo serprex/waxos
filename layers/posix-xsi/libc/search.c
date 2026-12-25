@@ -1,4 +1,5 @@
 // <search.h>: tables, lists & trees
+#include "../../posix-c-dev/libc/hash.h"
 #include <search.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,10 +24,8 @@ void hdestroy(void) {
 	tab = NULL;
 }
 ENTRY *hsearch(ENTRY e, ACTION act) {
-	unsigned h = 0;
 	if (!tab) return NULL;
-	for (const char *s = e.key; *s; s++) h = h * 31 + (unsigned char)*s;
-	struct node **b = &tab[(h ^ h >> 15) & mask], *p;
+	struct node **b = &tab[memhash(e.key, strlen(e.key)) & mask], *p;
 	for (p = *b; p; p = p->next) if (!strcmp(p->e.key, e.key)) return &p->e;
 	if (act != ENTER || !(p = malloc(sizeof *p))) return NULL;
 	*p = (struct node){ e, *b };

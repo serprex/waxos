@@ -3,6 +3,7 @@
 // Tables are LALR(1), by the method of DeRemer & Pennello. All of yacc's own tables grow, so there are no limits.
 // Past POSIX: %expect N, for a grammar with N shift/reduce conflicts, & a token numbered 0 names the end of input
 #include "../gen.h"
+#include "../libc/hash.h"
 
 typedef struct Sym {
 	struct Sym *next;
@@ -504,9 +505,7 @@ static int cmpint(const void *a, const void *b) {
 
 static int state(const int *items, int n) {
 	static State *table[4096];
-	unsigned h = 0;
-	for (int i = 0; i < n; i++) h = h * 31 + items[i];
-	State **s = &table[(h ^ h >> 12) & 4095];
+	State **s = &table[memhash(items, n * sizeof *items) & 4095];
 	for (; *s; s = &(*s)->next)
 		if ((*s)->n == n && !memcmp((*s)->items, items, n * sizeof *items)) return (*s)->id;
 	*s = get(1, sizeof **s);

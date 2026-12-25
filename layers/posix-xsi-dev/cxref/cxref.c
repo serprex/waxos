@@ -6,6 +6,7 @@
 // Names of members, tags & labels aren't shown. Macros are, from the source: it's read for them without asking which #if is true.
 // What a header from /usr/include has isn't shown, but its names are where the files use them.
 #include "../cflow/scan.h"
+#include "../../posix-c-dev/libc/hash.h"
 #include <unistd.h>
 #include <locale.h>
 #include <errno.h>
@@ -52,9 +53,7 @@ static char **dirs;
 static int ndir;
 
 static Macro **bucket(char *s, int n) {
-	unsigned h = 5381;
-	for (int i = 0; i < n; i++) h = h * 33 + (unsigned char)s[i];
-	return &macros[h & 1023];
+	return &macros[memhash(s, n) & 1023];
 }
 static Macro *macro(char *s, int n) {
 	for (Macro *m = *bucket(s, n); m; m = m->next) if (!strncmp(m->name, s, n) && !m->name[n]) return m;

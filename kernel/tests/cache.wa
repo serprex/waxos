@@ -1,20 +1,21 @@
-# Tests cache.wa, see test.sh. Stops at the first check that fails, after saying which. Then writes machine code that ends QEMU with 0
+# Tests cache.wa, with the area code has on wasm, wasm/area.wa. See test.sh. Stops at the first check that fails, after saying which.
+# Then writes machine code that ends QEMU with 0
 import func fd_write:i32 "wasi_snapshot_preview1" "fd_write" fd:i32 iov:i32 n:i32 res:i32
 dataspan 0x1000 0x40000
 memory ram 4
 export ram "memory"
 export _start
 include "../cache.wa"
+include "../wasm/area.wa"
 reserve cache_mods (NMODS MSZ *)
 reserve cache_hash 1024
-reserve cache_words 16
+reserve cache_words 8
 data quit "\x66\xba\xf4\x00\x31\xc0\xee\xf4"	# mov dx 0xf4, xor eax eax, out dx al, hlt
 data t_ok "ok\n"
 reserve line 16
-# The code area here is 64 units of 16 bytes, from 1 on. For each: the module whose code is there, & whether there ever was code
+# The area here is 64 units of 16 bytes, from 1 on. For each: the module whose code is there
 const UNITS 64
 reserve owner 512
-reserve ever 512
 const NFILES 24
 reserve slots 128	# the number each has for its module
 reserve vers 128	# which code a file should have
@@ -24,7 +25,6 @@ reserve texts 4096	# 64 bytes each
 const NUSES 40
 reserve uses 512
 global gones:i32
-global syncs:i32
 global seed:i32
 global ver:i32
 
@@ -51,27 +51,22 @@ func cache_gone m:i32
 	900 m i32.load offset=(M_USERS) ! check
 	901 m i32.load offset=(M_LEN) ! check
 end
-func cache_sync syncs 1 + =syncs end
 func rnd:i32 n:i32
 	seed 1103515245 * 12345 + =seed
 	seed 16 >>u n %u
 end
 
-# puts code in m, n units of it. Checks that all cores were told if there was some before
+# puts code in m, n units of it
 func fill m:i32 n:i32
-	local i:i32 e:i32 old:i32 s:i32
+	local i:i32 e:i32
 	m i32.load offset=(M_AT) 4 >>u =i
 	i n + =e
 	910 i 0 >u e (UNITS 1 +) <=u & check
-	syncs =s
 	while i e <u do
-		old i 2 << i32.load offset=(ever) | =old
-		i 2 << 1 i32.store offset=(ever)
 		i 2 << m i32.load offset=(M_INFO) i32.store offset=(owner)
 		i 1 + =i
 	end
 	m n 4 << cache_ready
-	911 old ! syncs s != | check
 	912 m i32.load READY == check
 end
 # whether m's code is still what was put there for version v
@@ -91,7 +86,14 @@ func slot_file:i32 slot:i32 slot i32.load cache_file end
 func slot_forget slot:i32 slot i32.load cache_forget end
 func made:i32 slot:i32 a:i32 n:i32 units:i32
 	local m:i32
-	a n units 4 << cache_new =m
+	a n cache_new =m
+	m if:i32 m units 4 << code_room ! else 0 end
+	if
+		m cache_failed
+		m cache_drop
+		gones 1 - =gones
+		0 =m
+	end
 	m
 	if
 		slot if slot m i32.load offset=(M_NUM) i32.store end
@@ -101,12 +103,11 @@ func made:i32 slot:i32 a:i32 n:i32 units:i32
 	m
 end
 func reset
-	16 (UNITS 1 + 16 *) cache_init
+	cache_init
+	16 (UNITS 1 + 16 *) area_init
 	slots 0 128 memory.fill
-	ever 0 512 memory.fill
 	uses 0 512 memory.fill
 	0 =gones
-	0 =syncs
 end
 
 func files
@@ -126,13 +127,11 @@ func files
 	slots 4 + 0 0 54 made =b
 	7 b 0 != gones ! & check
 	b 54 fill
-	8 syncs ! check
 	# a has no users, b has. So a goes, & its place is used again
 	slots 8 + 0 0 10 made =c
 	9 c 0 != gones 1 == & check
 	10 slots slot_mod ! check
 	c 10 fill
-	11 syncs 1 == check
 	# both have users now
 	12 slots 0 0 1 made ! check
 	13 slots slot_mod ! check
@@ -151,18 +150,18 @@ func files
 	slots 0 0 4 made :=a 4 fill
 	a cache_drop
 	18 slots 4 + 0 0 65 made ! check
-	19 0 0 -1 cache_new ! check
+	19 slots 4 + 0 0 -1 made ! check
 	20 slots slot_mod a == check
 	# more room than it asked for
 	slots 4 + 0 0 1 made =b
-	21 b 1024 cache_more check
+	21 b 1024 code_room check
 	22 slots slot_mod ! check
 	b 64 fill
 	b cache_drop
 	# it fails while another waits
 	slots 0 0 1 made =a
 	slots slot_file drop
-	23 a 1040 cache_more ! check
+	23 a 1040 code_room ! check
 	a cache_failed
 	24 a i32.load BAD == slots slot_file ! & check
 	gones =c
@@ -244,8 +243,8 @@ end
 # all lists & counts, against what we know
 func sound
 	local i:i32 n:i32 m:i32 p:i32 at:i32 total:i32 used:i32
-	# the code area's are in order & apart
-	AREA =m
+	# the area's are in order & apart
+	area =m
 	16 =at
 	while m i32.load offset=(M_HIGHER) :=m do
 		100 m i32.load offset=(M_AT) at >=u check
@@ -271,7 +270,7 @@ func sound
 	# free ones & those in use are all there are
 	cache_words i32.load offset=(c_free) =m
 	while m do total 1 + =total m i32.load offset=(M_CHAIN) =m end
-	106 total (NMODS 3 -) == check
+	106 total (NMODS 2 -) == check
 	for i NUSES do
 		i 3 << uses + i32.load =m
 		m if 107 m i 3 << i32.load offset=(uses 4 +) whole check end
@@ -318,7 +317,7 @@ func random times:i32
 						m cache_drop
 						0 =m
 					else
-						4 rnd ! if want 2 + =want m want 4 << cache_more ! if m cache_failed m cache_drop 0 =m end end
+						4 rnd ! if want 2 + =want m want 4 << code_room ! if m cache_failed m cache_drop 0 =m end end
 						m if m want rnd 1 + fill end
 						m 0 != n & if f m i32.load offset=(M_INFO) i32.store offset=(vers) end
 					end
@@ -341,8 +340,8 @@ func random times:i32
 	uses 0 512 memory.fill
 	while cache_evict do end
 	sound
-	110 AREA i32.load offset=(M_HIGHER) ! check
-	111 gones 100 >u syncs 100 >u & check
+	110 area i32.load offset=(M_HIGHER) ! check
+	111 gones 100 >u check
 end
 
 func _start

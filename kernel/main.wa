@@ -9,7 +9,7 @@
 #   real DIR AT the computer's own dir DIR is at AT, a whole path that's not there yet or an empty dir. What changes in it changes for real.
 #               AT can be / too. Then all files but /dev are DIR's, & none of the tar's are there
 #               Only on Linux. If it can't be done nothing more is, & it ends with 1
-#   cache       says how many modules were compiled, found compiled & freed so far, the most code there was at once,
+#   cache       says how many modules were compiled, found compiled & freed so far, how much code there is,
 #               how many modules are in use, what memory compilers have got & keep, & how much is free
 #   evict       frees all modules nothing uses, & what compilers have
 #   terminal    what comes after has the terminal. Without this there's nothing to read
@@ -76,10 +76,15 @@ data s_free " bytes free\n\0"
 func cache_inuse:i32
 	local i:i32 n:i32
 	for i NMODS do
-		i 2 >u if n cache_mods i MSZ * + i32.load offset=(M_USERS) 0 != + =n end
+		i 1 >u if n cache_mods i MSZ * + i32.load offset=(M_USERS) 0 != + =n end
 	end
 	# but os & the compiler
 	n 1 - compiler_m i32.load 0 != -
+end
+func cache_code:i32
+	local i:i32 n:i32
+	for i NMODS do n cache_mods i MSZ * + i32.load offset=(M_LEN) + =n end
+	n
 end
 
 global sets:i32	# the command only sets something for others
@@ -149,7 +154,7 @@ func command:i32 n:i32
 		n_compiled i32.load saynum s_compiled say
 		n_found i32.load saynum s_found say
 		n_freed i32.load saynum s_freed say
-		cache_words i32.load offset=(c_top) 10 >>u saynum s_code say
+		cache_code 10 >>u saynum s_code say
 		cache_inuse saynum s_used say
 		n_pages i32.load 2 * saynum s_pages say
 		free_all saynum s_free say
@@ -183,7 +188,8 @@ func _start
 	SHARED 0 (SHAREDSZ) memory.fill
 	LOOKS core_state
 	HEAPAT n heap_init
-	16 CODESZ cache_init
+	cache_init
+	code_init
 	random_init
 	clock_init
 	timer_init
@@ -198,7 +204,12 @@ func _start
 		p iov i32.load in c os_start
 	else p iov i32.load HEAPAT n os_start end
 	# os has a copy of the tar, so that's free too
-	iov i32.load 0 != c n >u & if n in heap_add end
+	iov i32.load
+	if
+		c ! if p iov i32.load + -16 & =in end
+		n in 4095 + -4096 & ram_back
+		n in heap_add
+	end
 	0 =in
 	# with 2 GiB that is 128 MiB
 	heap_left 4 >>u =os_spare

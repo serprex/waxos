@@ -1,8 +1,10 @@
 #!/bin/sh
 # Tests what's here in .wa:
+#   - heap.wa by itself, in node
 #   - cache.wa by itself: in node, then in QEMU, where the seed & k0 build & run it
 #   - the kernel, main.wa: it's built the same way, runs the commands below, & they have to give what they do in node, see want.sh
 #   - grow.wa: a shared memory that grows while other cores use it
+#   - push.wa: many programs at a time, with so little RAM that they push each other's code out
 #   - many programs at a time, fork, threads, link.txt's plugins, awk's tests, math & jit/tests/gc.awk's random modules (these need wasm-tools, & SEEDS="FROM TO" picks others)
 #     in the kernel, as is & with all that can move moved whenever a program asks for something
 #   - all that on each CPU, as a program on Linux, & as wasm in node
@@ -56,6 +58,9 @@ texts() {
 # it goes to 2
 [ "$(WAXBIN=$t "$host" cache-test 2>&1 >/dev/null)" = ok ] || { WAXBIN=$t "$host" cache-test >/dev/null; exit 1; }
 echo "ok cache"
+"$host" wa kernel/tests/heap.wa "$t/heap-test"
+[ "$(WAXBIN=$t "$host" heap-test 2>&1 >/dev/null)" = ok ] || { WAXBIN=$t "$host" heap-test >/dev/null; exit 1; }
+echo "ok heap"
 
 # The kernel's files. main-test r & u change some, so each run has its own. They go in /bin, & that's where commands start
 mkdir -p "$t/main/bin"
@@ -105,7 +110,7 @@ self
 main-test u prog
 main-test u prog
 E2
-# many programs, with more code than there's room for
+# many programs
 n=0
 while [ $n -lt 160 ]; do
 	cp "$t/main/bin/wa" "$t/main/bin/wa.$n"
@@ -113,7 +118,7 @@ while [ $n -lt 160 ]; do
 	[ $((n % 10)) != 0 ] || echo "prog.$n"
 	n=$((n + 1))
 done >"$t/many"
-# this one is still there, & the first isn't
+# the last one & the first
 echo "wa.159 two.wa prog.0
 prog.0
 wa.0 one.wa prog.0
@@ -246,6 +251,54 @@ for m in prog 0 1 2 3; do for a in $cpus; do
 		tar --format=ustar -cf - kernel/*.wa kernel/*/*.wa jit/*.wa jit/*/*.wa os/*.wa boot/wa.w0 -C "$t/prog" bin
 	} >"$t/$m-$a.tape"
 done; done
+# push.wa's programs. Each has code of its own: a sum that has to come to its number + 1. Calls make
+# more code than an i32.add would, & wa takes no larger programs.
+# They have 8 MiB of memory each, which is in the heap too but for Linux. The file is there to take room
+mkdir -p "$t/push/bin"
+"$host" wa kernel/tests/push.wa "$t/push/bin/push-test"
+# writes 54 MB. x86 & Linux free the tar at boot, so a file in it takes less room than one that is written later
+cat >"$t/fill.wa" <<'E4'
+import func fd_write:i32 "wasi_snapshot_preview1" "fd_write" fd:i32 iov:i32 n:i32 res:i32
+memory ram 17
+export ram "memory"
+export _start
+func _start
+	local i:i32
+	0 0x10000 i32.store
+	4 1000000 i32.store
+	for i 54 do 1 0 1 8 fd_write drop end
+end
+E4
+"$host" wa "$t/fill.wa" "$t/push/bin/fill"
+awk -v d="$t/push" 'BEGIN {
+	for (k = 0; k < 100; k++) {
+		f = sprintf("%s/p%02d.wa", d, k)
+		print "import func proc_exit \"wasi_snapshot_preview1\" \"proc_exit\" code:i32\nmemory ram 128\nexport ram \"memory\"\nexport _start\nfunc add:i32 a:i32 b:i32 a b + end" >f
+		sum = 0
+		for (i = 0; i < 15000; i++) {
+			if (i % 1000 == 0) print (i ? "a end\n" : "") "func f" i / 1000 ":i32 a:i32" >f
+			c = (i * 7919 + k * 104729) % 1000003
+			sum += c
+			print "a " c " add =a" >f
+		}
+		print "a end\nfunc _start\n0" >f
+		for (i = 0; i < 15; i++) print "f" i >f
+		printf "%.0f - %d + proc_exit end\n", sum % 4294967296, k + 1 >f
+		close(f)
+	}
+}'
+for p in "$t"/push/p*.wa; do echo "$p $t/push/bin/$(basename "$p" .wa)"; done | xargs -n 2 -P 8 "$host" wa
+for a in $cpus; do
+	# os can't start with a larger file on Linux, so it runs more of them
+	case $a in linux) mb=54 n=400 ;; wasm) mb=30 n=200 ;; x86) mb=50 n=200 ;; *) mb=60 n=200 ;; esac
+	case $a in linux | x86) fill='fill >more\n' ;; *) fill= ;; esac
+	head -c ${mb}000000 /dev/zero >"$t/push/bin/pad"
+	{
+		texts $a kernel/$a/main.wa
+		printf "cd /bin\n${fill}push-test 100 $n\ncache\nevict\ncache\n\0"
+		tar --format=ustar -cf - kernel/*.wa kernel/*/*.wa jit/*.wa jit/*/*.wa os/*.wa boot/wa.w0 -C "$t/push" bin
+	} >"$t/push-$a.tape"
+done
 # cache-test ends with x86 machine code that stops QEMU
 quits() {
 	case $1 in
@@ -264,8 +317,9 @@ sed 's/^\tcore_init$/&\n\tgrow_core/' kernel/host.wa >"$t/grow/kernel/host.wa"
 echo 'include "tests/grow.wa"' >>"$t/grow/kernel/main.wa"
 for a in $cpus; do
 	if [ $a != wasm ]; then
-		mkdir -p "$t/$a/kernel/tests"
+		mkdir -p "$t/$a/kernel/tests" "$t/$a/kernel/wasm"
 		cp kernel/cache.wa "$t/$a/kernel"
+		cp kernel/wasm/area.wa "$t/$a/kernel/wasm"
 		quits $a >"$t/$a/kernel/tests/cache.wa"
 		{ texts $a kernel/tests/cache.wa; tar --format=ustar -cf - boot/wa.w0 -C "$t/$a" kernel; } >"$t/cache-$a.tape"
 		{ texts $a kernel/$a/main.wa; printf '\0'; tar --format=ustar -cf - -C "$t/grow" kernel jit os boot; } >"$t/grow-$a.tape"
@@ -279,7 +333,7 @@ for a in $cpus; do
 done
 boots=
 for a in $cpus; do
-	for m in cache grow main prog 0 1 2 3; do
+	for m in cache grow push main prog 0 1 2 3; do
 		[ $a$m = wasmcache ] || [ $a$m = wasmgrow ] || { boot $a $m & boots="$boots $!"; }
 	done
 done
@@ -307,17 +361,23 @@ main() {
 	echo "ok $1 main: $(($(grep -vc "^cache$\|^cd " "$t/cmds"))) programs give what they do in node"
 	grep 'bytes free$' "$t/main-$1.serial" >"$t/counts"
 	# How often it compiled, found & freed. The 2nd & 3rd have to be the same but for that, with nothing in use: else something leaks.
-	# Then code & after that memory is short, so modules nobody uses go. On Linux programs' memory isn't in the heap, so there they stay
+	# Then many are kept, till memory is short & modules nobody uses go. On Linux programs' memory isn't in the heap, so there they stay
 	awk -v ranges=$([ $1 != linux ] || echo 1) '
 		$11 != 0 { bad = 1 }
 		NR == 1 { if ($1 != 11 || $3 != 14 || $5 != 6) bad = 1 }
 		NR == 3 { if ($14 != left) bad = 1 }
-		NR == 4 { if ($5 < freed + 10) bad = 1 }
 		NR == 5 { if (ranges ? $5 != freed : $5 < freed + 50) bad = 1 }
 		{ freed = $5; left = $14 }
 		END { exit bad || NR != 5 }
 	' "$t/counts" || { echo "$1 main: wrong counts"; cat "$t/counts"; return 1; }
 	cat "$t/counts"
+}
+push() {
+	ended $1 push 0 || return 1
+	# all were right, some had to go, & all did when nothing used them
+	awk 'NR == 1 { if ($0 != "ok") bad = 1; next } $11 != 0 { bad = 1 } NR == 2 { if ($5 < 1) bad = 1 } NR == 3 { if ($5 != $1) bad = 1 } END { exit bad || NR != 3 }' "$t/push-$1.serial" ||
+		{ echo "$1 push:"; tail -n 20 "$t/push-$1.serial"; return 1; }
+	echo "ok $1 push: all programs were right, & $(awk 'NR == 2 { print $5 }' "$t/push-$1.serial") pushed out"
 }
 # prog CPU PART
 prog() {
@@ -346,6 +406,7 @@ for a in $cpus; do
 	elif ended $a cache 0 && [ "$(cat "$t/cache-$a.serial")" = ok ]; then echo "ok $a cache in k0"; else bad=1; fi
 	if [ $a = wasm ]; then :
 	elif ended $a grow 0 && [ "$(cat "$t/grow-$a.serial")" = ok ]; then echo "ok $a grow"; else tail -c 300 "$t/grow-$a.serial"; bad=1; fi
+	push $a || bad=1
 	main $a || bad=1
 	for m in prog 0 1 2 3; do prog $a $m || bad=1; done
 done

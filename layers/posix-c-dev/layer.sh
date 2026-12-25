@@ -29,7 +29,9 @@ build() {
 	c "$t/bin/yacc" $d/yacc/yacc.c & y=$!
 	c "$t/bin/lex" $d/lex/lex.c
 	wait $y
-	# c17's source, with what yacc & lex write
+	# c17's source, with what yacc & lex write. pp.c wants ../libc/hash.h
+	mkdir "$t/libc"
+	cp $d/libc/hash.h "$t/libc/"
 	gen() {
 		mkdir "$1"
 		cp $d/c17/*.[chly] "$1"

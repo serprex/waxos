@@ -1,5 +1,6 @@
 // The scanner of cflow & cxref: enough of C to know what each name stands for where it's used
 #include "scan.h"
+#include "../../posix-c-dev/libc/hash.h"
 #include <stdarg.h>
 #include <sys/wait.h>
 
@@ -49,9 +50,7 @@ static int ntok, captok;
 typedef struct Text { struct Text *next; char s[]; } Text;
 static Text *texts[4096];
 static char *keep(const char *s, int n) {
-	unsigned h = 5381;
-	for (int i = 0; i < n; i++) h = h * 33 + (unsigned char)s[i];
-	Text **b = &texts[h & 4095];
+	Text **b = &texts[memhash(s, n) & 4095];
 	for (Text *p = *b; p; p = p->next) if (!strncmp(p->s, s, n) && !p->s[n]) return p->s;
 	Text *p = grow(NULL, sizeof *p + n + 1);
 	memcpy(p->s, s, n);

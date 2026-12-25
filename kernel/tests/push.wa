@@ -1,0 +1,82 @@
+# Programs that push each other's code out: test.sh has more of them than there's RAM for
+#   push-test N TIMES     runs p0 to pN-1, 8 at a time, in any order, TIMES of them in all. Each has to end with its own number + 1
+import func fd_write:i32 "wasi_snapshot_preview1" "fd_write" fd:i32 iov:i32 n:i32 res:i32
+import func args_sizes_get:i32 "wasi_snapshot_preview1" "args_sizes_get" n:i32 size:i32
+import func args_get:i32 "wasi_snapshot_preview1" "args_get" av:i32 buf:i32
+import func spawn:i32 "waxos" "spawn" argv:i32 len:i32 env:i32 envlen:i32 fds:i32 n:i32 res:i32
+import func wait:i32 "waxos" "wait" pid:i32 how:i32 res:i32
+dataspan 0x1000 0x2000
+memory ram 1
+export ram "memory"
+export _start
+reserve iov 16
+reserve av 64
+reserve argbuf 256
+reserve num_ 16
+reserve res 16
+reserve pids 32
+reserve which 32
+data name "p00\0"
+data t_status " ended with \0"
+data t_line "\n\0"
+data t_ok "ok\n\0"
+global seed:i32 = 1 end
+
+func say s:i32
+	local n:i32
+	while s n + i32.load8_u do n 1 + =n end
+	iov s i32.store
+	iov n i32.store offset=4
+	1 iov 1 iov 8 + fd_write drop
+end
+func saynum v:i32
+	local p:i32
+	(num_ 12 +) =p
+	p 0 i32.store8
+	loop $l
+		p 1 - =p
+		p v 10 %u '0' + i32.store8
+		v 10 /u :=v br_if $l
+	end
+	p say
+end
+func number:i32 k:i32
+	local p:i32 n:i32 c:i32
+	av k 2 << + i32.load =p
+	while p i32.load8_u :=c do n 10 * c + '0' - =n p 1 + =p end
+	n
+end
+func bad k:i32 status:i32
+	name k 10 /u '0' + i32.store8 offset=1
+	name k 10 %u '0' + i32.store8 offset=2
+	name say t_status say status saynum t_line say
+end
+func _start
+	local n:i32 times:i32 i:i32 j:i32 k:i32 failed:i32
+	iov iov 4 + args_sizes_get drop
+	av argbuf args_get drop
+	1 number =n
+	2 number =times
+	# after the last start, 8 more turns for those that still run
+	for i times 8 + do
+		i 7 & 2 << =j
+		pids j + i32.load
+		if
+			pids j + i32.load 0 res wait drop
+			which j + i32.load =k
+			res i32.load offset=4 k 1 + != if k res i32.load offset=4 bad 1 =failed end
+			pids j + 0 i32.store
+		end
+		i times <u
+		if
+			seed 1103515245 * 12345 + =seed
+			seed 16 >>u n %u =k
+			name k 10 /u '0' + i32.store8 offset=1
+			name k 10 %u '0' + i32.store8 offset=2
+			which j + k i32.store
+			name 4 0 -1 0 0 res spawn if k 1000 bad 1 =failed
+			else pids j + res i32.load i32.store end
+		end
+	end
+	failed ! if t_ok say end
+end

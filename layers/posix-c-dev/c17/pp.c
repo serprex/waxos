@@ -1,5 +1,6 @@
 // The preprocessor
 #include "c17.h"
+#include "../libc/hash.h"
 #include <ctype.h>
 #include <time.h>
 
@@ -14,12 +15,6 @@ struct Macro {
 static Name **names;
 static int nnames, cnames;
 
-static unsigned hash(const char *s, int n) {
-	unsigned h = 5381;
-	while (n--) h = h * 33 + (unsigned char)*s++;
-	return h;
-}
-
 Name *intern(const char *s, int n) {
 	if (nnames * 2 >= cnames) {
 		int c = cnames ? cnames * 2 : 4096;
@@ -28,7 +23,7 @@ Name *intern(const char *s, int n) {
 		for (int i = 0; i < cnames; i++)
 			for (Name *p = names[i], *q; p; p = q) {
 				q = p->next;
-				Name **b = &t[hash(p->s, p->len) & (c - 1)];
+				Name **b = &t[memhash(p->s, p->len) & (c - 1)];
 				p->next = *b;
 				*b = p;
 			}
@@ -36,7 +31,7 @@ Name *intern(const char *s, int n) {
 		names = t;
 		cnames = c;
 	}
-	Name **b = &names[hash(s, n) & (cnames - 1)];
+	Name **b = &names[memhash(s, n) & (cnames - 1)];
 	for (Name *p = *b; p; p = p->next)
 		if (p->len == n && !memcmp(p->s, s, n)) return p;
 	Name *p = mk(sizeof *p);

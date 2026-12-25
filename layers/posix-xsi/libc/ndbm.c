@@ -4,6 +4,7 @@
 // A page has how many shorts are used, then for each pair where its key & its content start. Those are put in from
 // the page's end
 #include "../../posix-c-dev/libc/wax.h"
+#include "../../posix-c-dev/libc/hash.h"
 #include <ndbm.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -27,11 +28,6 @@ struct __dbm {
 	char key[PAGE];            // what dbm_fetch gives, as the page may change
 };
 
-static unsigned hash(const char *s, size_t n) {
-	unsigned h = 2166136261u;
-	while (n--) h = (h ^ (unsigned char)*s++) * 16777619;
-	return h ^ h >> 15;
-}
 static int fail(DBM *b) { b->err = 1; return -1; }
 
 // reads what's there, & 0 for the rest
@@ -121,7 +117,7 @@ static int room(DBM *b, unsigned h, size_t need, long bit, unsigned mask) {
 		half[0].s[0] = half[1].s[0] = 0;
 		for (int j = 1; j < b->p.s[0]; j += 2) {
 			datum k = pick(&b->p, j);
-			put(&half[(hash(k.dptr, k.dsize) & next) != 0], k, pick(&b->p, j + 1));
+			put(&half[(memhash(k.dptr, k.dsize) & next) != 0], k, pick(&b->p, j + 1));
 		}
 		long at[2] = { h & mask, (h & mask) | next };
 		int me = (h & next) != 0;
@@ -185,13 +181,13 @@ datum dbm_fetch(DBM *b, datum k) {
 	long bit;
 	unsigned mask;
 	int i;
-	if (seek(b, hash(k.dptr, k.dsize), &bit, &mask) || !(i = find(&b->p, k))) return none;
+	if (seek(b, memhash(k.dptr, k.dsize), &bit, &mask) || !(i = find(&b->p, k))) return none;
 	datum v = pick(&b->p, i + 1);
 	v.dptr = memcpy(b->key, v.dptr, v.dsize);
 	return v;
 }
 int dbm_store(DBM *b, datum k, datum v, int how) {
-	unsigned h = hash(k.dptr, k.dsize), mask;
+	unsigned h = memhash(k.dptr, k.dsize), mask;
 	long bit;
 	if (b->ro) { errno = EPERM; return fail(b); }
 	if (k.dsize > PAGE || v.dsize > PAGE || k.dsize + v.dsize > PAGE - 6) { errno = EINVAL; return fail(b); }
@@ -210,7 +206,7 @@ int dbm_delete(DBM *b, datum k) {
 	long bit;
 	int i;
 	if (b->ro) { errno = EPERM; return fail(b); }
-	if (seek(b, hash(k.dptr, k.dsize), &bit, &mask) || !(i = find(&b->p, k))) return -1;
+	if (seek(b, memhash(k.dptr, k.dsize), &bit, &mask) || !(i = find(&b->p, k))) return -1;
 	cut(&b->p, i);
 	if (save(b->pag, &b->p, b->at)) { b->at = -1; return fail(b); }
 	return 0;
