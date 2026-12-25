@@ -242,6 +242,7 @@ int main(void) {
 	T(a[2] == 1 && a[3] == 7);
 	__asm__(void, "memory.fill", a, 255, 4);
 	T(a[0] == -1 && sizeof __asm__(double, "f64.const 1") == 8);
+	T(__asm__(int, "memory.atomic.notify", a, 1) == 0 && __asm__(int, "memory.atomic.notify offset=4 align=4", a, -1) == 0);
 	puts(bad ? "bad" : "all right");
 	return bad;
 }

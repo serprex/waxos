@@ -5,14 +5,14 @@
 #               select has the map & start the menu. To name a saved game takes a keyboard
 #   doom -warp 1 3        starts at episode 1, map 3. Others are at https://doomwiki.org/wiki/Source_port_parameters
 #   doom -timedemo demo1  plays a demo as fast as the screen takes it, & says how long that took
-# Saved games are in its own root, so they're gone when it's added again. The music is played by the OPL chip of Chocolate Doom
+# Saved games stay when it's added again. The music is played by the OPL chip of Chocolate Doom
 commit=e257a09527062bfb986b6e5e0780839b6cbd5b71
 version=0.13.0
 source="https://github.com/ozkl/doomgeneric/archive/$commit.tar.gz 26f8f60daa6c6e4d3c01e5eac9fb700d592dede803d13ac848154ff356b2a2e7
 https://github.com/chocolate-doom/chocolate-doom/archive/refs/tags/chocolate-doom-3.1.0.tar.gz f2c64843dcec312032b180c3b2f34b4cb26c4dcdaa7375a1601a3b1df11ef84d
 https://github.com/freedoom/freedoom/releases/download/v$version/freedoom-$version.zip 3f9b264f3e3ce503b4fb7f6bdcb1f419d93c7b546f4df3e874dd878db9688f59"
 tools='waxwing bsdtar'
-wants='screen sound'
+wants='screen sound keep'
 run=doom
 build() {
 	d=doomgeneric-$commit/doomgeneric c=chocolate-doom-chocolate-doom-3.1.0

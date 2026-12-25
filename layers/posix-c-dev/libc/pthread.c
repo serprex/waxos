@@ -39,7 +39,7 @@ int pthread_equal(pthread_t a, pthread_t b) { return a == b; }
 // Waits while the int at a is v, until a time or for good with 0. Gives 0, EAGAIN if it wasn't v, ETIMEDOUT, or EINTR after a signal's handler
 static int await(_Atomic int *a, int v, long long until) {
 	int e;
-	WAIT(e, 1, __wax_thread_wait(a, v, until));
+	WAIT(e, 1, __wax_thread_wait32(a, v, until));
 	return e;
 }
 
@@ -207,7 +207,7 @@ void __cleanup_pop(int runs) {
 
 // 0 not done, 1 being done, 2 the same & others may wait, 3 done
 static void undo(void *o) {
-	if (atomic_exchange(&((pthread_once_t *)o)->__state, 0) == 2) __wax_thread_wake(&((pthread_once_t *)o)->__state, -1);
+	if (atomic_exchange(&((pthread_once_t *)o)->__state, 0) == 2) WAKE(&((pthread_once_t *)o)->__state, -1);
 }
 int pthread_once(pthread_once_t *o, void (*f)(void)) {
 	for (int s; (s = o->__state) != 3; ) {
@@ -217,7 +217,7 @@ int pthread_once(pthread_once_t *o, void (*f)(void)) {
 			pthread_cleanup_push(undo, o);
 			f();
 			pthread_cleanup_pop(0);
-			if (atomic_exchange(&o->__state, 3) == 2) __wax_thread_wake(&o->__state, -1);
+			if (atomic_exchange(&o->__state, 3) == 2) WAKE(&o->__state, -1);
 		} else if (s == 2 || atomic_compare_exchange_strong(&o->__state, &s, 2)) await(&o->__state, 2, 0);
 	}
 	return 0;
@@ -305,7 +305,7 @@ static int lock(pthread_mutex_t *m, long long until) {
 }
 static void unlock(pthread_mutex_t *m) {
 	m->__by = NULL;
-	if (atomic_exchange(&m->__state, 0) == 2) __wax_thread_wake(&m->__state, 1);
+	if (atomic_exchange(&m->__state, 0) == 2) WAKE(&m->__state, 1);
 }
 // whether this thread has it already. *e is what to give then
 static int have(pthread_mutex_t *m, int *e) {
@@ -409,7 +409,7 @@ int pthread_cond_timedwait(pthread_cond_t *restrict c, pthread_mutex_t *restrict
 static int wake(pthread_cond_t *c, int n) {
 	if (c->__waits) {
 		c->__turn++;
-		__wax_thread_wake(&c->__turn, n);
+		WAKE(&c->__turn, n);
 	}
 	return 0;
 }
@@ -462,7 +462,7 @@ int pthread_rwlock_clockrdlock(pthread_rwlock_t *restrict l, clockid_t c, const 
 int pthread_rwlock_clockwrlock(pthread_rwlock_t *restrict l, clockid_t c, const struct timespec *restrict t) { return rw(l, 1, c, t); }
 int pthread_rwlock_unlock(pthread_rwlock_t *l) {
 	int left = l->__state < 0 ? (l->__state = 0) : --l->__state;
-	if (!left && l->__waits) __wax_thread_wake(&l->__state, -1);
+	if (!left && l->__waits) WAKE(&l->__state, -1);
 	return 0;
 }
 int pthread_rwlock_init(pthread_rwlock_t *restrict l, const pthread_rwlockattr_t *restrict a) { *l = (pthread_rwlock_t){ 0 }; return 0; }
@@ -485,7 +485,7 @@ int pthread_barrier_wait(pthread_barrier_t *b) {
 	else b->__waits++;
 	pthread_mutex_unlock(&b->__lock);
 	if (last) {
-		__wax_thread_wake(&b->__turn, -1);
+		WAKE(&b->__turn, -1);
 		return PTHREAD_BARRIER_SERIAL_THREAD;
 	}
 	while (b->__turn == turn) await(&b->__turn, turn, 0);

@@ -2,10 +2,12 @@
 mkdir -p w/bin w/etc/waxos/layers
 cp /bin/sh /bin/cat /bin/echo w/bin/
 printf 'needs \nbin/cat\nbin/echo\nbin/sh\n' >w/etc/waxos/layers/tiny
-# mk NAME VERSION NEEDS [RUN], of the files in dir p
+# mk NAME VERSION NEEDS [RUN], of the files in dir p, with $wants & $starts
+wants=cwd starts=
 mk() {
 	{
-		echo "name $1"; echo "version $2"; echo "key 0123"; echo "needs $3"; echo "wants cwd"
+		echo "name $1"; echo "version $2"; echo "key 0123"; echo "needs $3"; echo "wants $wants"
+		[ -z "$starts" ] || echo "starts $starts"
 		[ -z "$4" ] || echo "run $4"
 		(cd p && find . -type f ! -name .info -exec sha256 {} +) | sed 's,  \./, ,' | while read -r s f; do
 			case $f in bin/*) echo "file $s 755 $f" ;; *) echo "file $s 644 $f" ;; esac
@@ -20,7 +22,7 @@ echo one >p/lib/a.txt
 mk a 1 tiny
 ok 0 'a 1, wants cwd\n' wick -r w add a.tar
 ok 0 'a 1 cwd\n' wick -r w ls
-ok 0 '#!/bin/sh\n# made by wick for a\nexec box -d . /candles/a/root a "$@"\n' cat w/bin/a
+ok 0 '#!/bin/sh\n# made by wick for a\nexec box -r -d. /candles/a/root a "$@"\n' cat w/bin/a
 ok 0 'one\n' box w/candles/a/root a
 ok 0 '' wick -r w check
 # packed with gzip it's the same candle. One that's cut short isn't
@@ -66,6 +68,126 @@ ok 1 'a: bin/a is gone\n' wick -r w check a
 ok 0 '' wick -r w rm a b
 ok 0 '' wick -r w ls
 ok 0 'cat\necho\nsh\n' ls w/bin
+# g starts s, which starts u. Each has only its own files, & the current dir
+cp /bin/box w/bin/
+prog() { rm -r p; mkdir -p p/bin p/lib; echo "$1" >"p/lib/$1.txt"; printf "#!/bin/sh\n$2\n" >"p/bin/$1"; }
+prog u 'cat /lib/*.txt "$1"'
+mk u 1 tiny
+prog s 'cat /lib/*.txt; exec u "$1"'
+starts=u
+mk s 1 tiny
+prog g 'cat /lib/*.txt; s "$1"; echo "$?"'
+starts=s
+mk g 1 tiny g
+bad 1 '' wick -r w add g.tar
+bad 1 '' wick -r w add g.tar s.tar
+ok 1 '' test -e w/candles/g
+ok 0 'g 1, wants cwd\ns 1, wants cwd\nu 1, wants cwd\n' wick -r w add g.tar s.tar u.tar
+mkdir work
+echo file >work/f
+ok 0 'g\ns\nu\nfile\n0\n' sh -c 'cd work && wick -r ../w run g f'
+bad 1 '' wick -r w rm u
+bad 1 '' wick -r w rm s
+ok 0 '#!/bin/sh\n# made by wick for s\nexec box -r -v/candles/u/root:/candles/u/root:ro -d. -v/tmp /candles/s/root s "$@"\n' cat w/candles/g/root/bin/s
+# a new u gets to g too
+prog u 'echo new'
+starts=
+mk u 2 tiny
+ok 0 'u 2, wants cwd\n' wick -r w add u.tar
+ok 0 'g\ns\nnew\n0\n' sh -c 'cd work && wick -r ../w run g f'
+# but not one that wants more, or leads back to g
+wants='cwd net'
+mk u 3 tiny
+bad 1 '' wick -r w add u.tar
+wants=cwd starts=g
+mk u 3 tiny
+bad 1 '' wick -r w add u.tar
+# nor can g be without sh, which the scripts for s are for
+printf 'needs \nbin/cat\n' >w/etc/waxos/layers/bare
+prog g 'echo'
+starts=s
+mk g 2 bare
+bad 1 '' wick -r w add g.tar
+ok 0 'g 1 cwd\ns 1 cwd\nu 2 cwd\n' wick -r w ls
+ok 0 '' wick -r w rm g s u
+ok 0 'box\ncat\necho\nsh\n' ls w/bin
+starts=
+# its root is read only. What it wants to keep stays when it's added again
+rm -r p; mkdir -p p/bin
+printf '#!/bin/sh\necho x >/x || echo no\ncat ~/n; echo "$1" >/var/n\n' >p/bin/k
+wants=keep
+mk k 1 tiny k
+ok 0 'k 1, wants keep\n' wick -r w add k.tar
+bad 0 'no\n' wick -r w run k 1
+bad 0 'no\n1\n' wick -r w run k 2
+ok 0 'k 1, wants keep\n' wick -r w add k.tar
+bad 0 'no\n2\n' wick -r w run k 3
+# each want has a flag
+wants='cwd net screen sound'
+mk k 2 tiny k
+ok 0 'k 2, wants cwd net screen sound\n' wick -r w add k.tar
+ok 0 'exec box -r -d. -n -s -a /candles/k/root k "$@"\n' sed -n 3p w/bin/k
+wants=keep
+mk k 1 tiny k
+ok 0 'k 1, wants keep\n' wick -r w add k.tar
+wants=cwd starts=k
+mk g 1 tiny
+bad 1 '' wick -r w add g.tar
+starts=
+# its files are links to where they're from
+ok 0 'w/candles/k/root/bin/cat\n' find w/candles/k/root/bin/cat -links +1
+ok 0 '' wick -r w rm k
+# unboxed. usr/ is left out below a PATH
+rm -r p; mkdir -p p/bin p/usr/lib/x
+printf '#!/bin/sh\ncat "${0%%/bin/x}/lib/x/one"\n' >p/bin/x
+echo one >p/usr/lib/x/one
+echo gone >p/usr/lib/x/two
+mk x 1 tiny
+bad 1 '' wick -r w unbox x
+ok 0 'x 1, wants cwd\n' wick -r w add x.tar
+mkdir -p w/home/lib/x
+bad 1 '' wick -r w unbox x /
+echo mine >w/home/lib/x/one
+bad 1 '' wick -r w unbox x w/home
+ok 1 '' test -e w/home/bin/x
+rm w/home/lib/x/one
+bad 0 '' wick -r w unbox x w/home
+ok 0 'one\n' w/home/bin/x
+bad 1 '' wick -r w unbox x w/home
+ok 0 'x 1 cwd\n  unboxed to /home\n' wick -r w ls
+ok 0 '' wick -r w unbox x
+ok 0 '' cmp w/bin/x p/bin/x
+ok 0 'one\n' cat w/usr/lib/x/one
+# a new one is there too, & what it no longer has isn't
+rm p/usr/lib/x/two
+echo two >p/usr/lib/x/one
+mk x 2 tiny
+ok 0 'x 2, wants cwd\n' wick -r w add x.tar
+ok 0 'two\n' w/home/bin/x
+ok 0 'one\n' ls w/usr/lib/x
+ok 0 '' wick -r w check
+# changing one, in place of a link, only changes that
+rm w/home/lib/x/one
+echo changed >w/home/lib/x/one
+ok 1 'x: /home/lib/x/one has changed\n' wick -r w check
+bad 0 '' wick -r w box x w/home
+ok 0 'changed\n' cat w/home/lib/x/one
+ok 1 '' test -e w/home/bin
+ok 0 '' wick -r w box x
+ok 1 '' test -e w/usr
+ok 0 '# made by wick for x\n' sed -n 2p w/bin/x
+bad 1 '' wick -r w box x
+# one that needs it has to be with it
+rm -r p; mkdir -p p/bin
+echo 'echo y' >p/bin/y
+mk y 1 'tiny x'
+ok 0 'y 1, wants cwd\n' wick -r w add y.tar
+bad 1 '' wick -r w unbox y
+ok 0 '' sh -c 'wick -r w unbox x 2>/dev/null; wick -r w unbox y 2>/dev/null'
+bad 1 '' wick -r w box x
+ok 0 '' wick -r w rm y x
+ok 0 'box\ncat\necho\nsh\n' ls w/bin
+ok 1 '' test -e w/usr
 # what it won't take: a need or a program that's there, files not in .info, & ways out
 mk c 1 nosuch
 bad 1 '' wick -r w add c.tar

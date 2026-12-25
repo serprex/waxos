@@ -9,10 +9,10 @@ build() {
 	mkdir "$root/lib"
 	wa luwa.wa "$root/bin/luwa"
 	# compiles the prelude, with the compiler mkcomp.lua makes
-	wa luac.wa /bin/luac
-	chmod +x /bin/luac
-	export LUAC='luac /build/comp.wasm'
+	wa luac.wa /tmp/luac
+	chmod +x /tmp/luac
+	export LUAC='/tmp/luac /tmp/comp.wasm'
 	cd "luwa-$commit"
-	lua rt/mkcomp.lua /build/comp.wasm
+	lua rt/mkcomp.lua /tmp/comp.wasm
 	lua rt/mkrt.lua "$root/lib/luwa.wasm"
 }

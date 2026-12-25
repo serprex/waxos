@@ -23,6 +23,43 @@ bad 126 '' box -d / b.root sh
 # nor can it hide the box's own files, but dirs with none are fine
 bad 126 '' sh -c 'cd /bin && box -d . "$1" sh' sh "$here/b.root"
 ok 0 "$here\n" box -d . b.root sh -c 'pwd'
+# more than one dir, at other paths, & read only
+mkdir b.more
+echo more >b.more/m
+ok 0 'more\nin\n' box -v b.more:/a/b -d b.work b.root sh -c 'cat /a/b/m f'
+ok 0 '/a/b\n/a\n' box -v b.more:/a/b b.root sh -c 'cd /a/b; pwd -P; cd ..; pwd -P'
+ok 0 'more\n' box -v b.more:ro b.root cat "$here/b.more/m"
+bad 1 '' box -v b.more:/m:ro b.root sh -c 'echo x >/m/m'
+bad 1 '' box -v b.more:/m:ro b.root sh -c 'echo x >/m/new'
+ok 0 'more\n' cat b.more/m
+ok 0 '' box -v b.more:/m b.root sh -c 'echo x >/m/new'
+ok 0 'x\n' cat b.more/new
+rm b.more/new
+bad 126 '' box -v b.more:/m -v b.work:/m b.root sh
+bad 126 '' box -v b.work:/m -v b.work/sub:/n b.root sh
+bad 126 '' box -v b.more:/bin b.root sh
+# with -r root is read only, but not /tmp, which is new each time. Another box in it can't write there either
+ok 0 '' box -r b.root sh -c 'echo x >/tmp/x; echo x >/dev/shm/x; echo x >/dev/null'
+ok 0 '' box -r b.root sh -c 'ls /tmp; ls /dev/shm/'
+ok 1 '' test -e b.root/tmp/x
+bad 1 '' box -r b.root sh -c 'echo x >/new'
+bad 1 '' box -r b.root sh -c 'echo x >/bin/cat'
+ok 0 '' box -r -d b.work b.root sh -c 'echo new >g'
+cp /bin/ln /bin/rm /bin/mv /bin/chmod /bin/touch /bin/mkdir /bin/box b.root/bin/
+bad 1 '' box -r -d b.work b.root ln /bin/cat cat
+bad 1 '' box -r b.root rm /bin/cat
+bad 1 '' box -r b.root mv /bin/cat /bin/dog
+bad 1 '' box -r b.root chmod 600 /bin/cat
+bad 1 '' box -r b.root touch /bin/cat
+bad 1 '' box -r b.root mkdir /new
+bad 1 '' box -r b.root box / sh -c 'echo x >/new'
+bad 1 '' box -v b.more:/m:ro b.root box -v /m:/n / sh -c 'echo x >/n/new'
+# one with other names too, by the one that's in a dir it can write to
+ln b.root/bin/echo b.more/echo
+ok 0 '' box -r -v b.more:/m b.root chmod 700 /m/echo
+rm b.more/echo b.root/bin/ln b.root/bin/rm b.root/bin/mv b.root/bin/chmod b.root/bin/touch b.root/bin/mkdir b.root/bin/box
+# it can start in /tmp
+(cd /tmp && ok 0 '/tmp\n' box -r -d . "$here/b.root" sh -c pwd)
 # symlinks lead to what's in the box
 ln -s "$here/secret" b.work/link
 ln -s /bin b.work/bin

@@ -36,7 +36,7 @@ static void *ring(void *x) {
 		if (!r->at || now < r->at) {
 			long long at = r->at;
 			UNLOCK(L_SIGNALS);
-			__wax_thread_wait(&r->turn, turn, at);
+			__wax_thread_wait32(&r->turn, turn, at);
 			LOCK(L_SIGNALS);
 			continue;
 		}
@@ -87,7 +87,7 @@ static int ring_set(Ring *r, long long at, long long every, struct itimerspec *o
 		r->at = at;
 		r->every = every;
 		r->turn++;
-		__wax_thread_wake(&r->turn, 1);
+		WAKE(&r->turn, 1);
 	}
 	UNLOCK(L_SIGNALS);
 	return 0;
@@ -96,7 +96,7 @@ static void ring_end(Ring *r) {
 	LOCK(L_SIGNALS);
 	r->over = 1;
 	r->turn++;
-	__wax_thread_wake(&r->turn, 1);
+	WAKE(&r->turn, 1);
 	UNLOCK(L_SIGNALS);
 }
 

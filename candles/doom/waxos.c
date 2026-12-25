@@ -385,6 +385,8 @@ int main(int argc, char **argv) {
 	args[n++] = "-iwad";
 	args[n++] = "/doom/freedoom1.wad";
 	for (int i = 1; i < argc; i++) args[n++] = argv[i];
+	// where it saves games
+	chdir("/var");
 	// the bits tell uses. Doom's own settings file can say otherwise
 	mousebprevweapon = 3;
 	mousebnextweapon = 4;

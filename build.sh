@@ -28,7 +28,7 @@ if [ -d /etc/waxos ]; then host=/bin/waxrun boot=/tmp/boot; else host=; fi
 # reads a layer's layer.sh, or a candle's candle.sh. Use it in a subshell, so one's settings don't reach another
 is_candle() { [ -f "candles/$1/candle.sh" ]; }
 load() {
-	needs= tools= wa= init= version= source= wants= run=
+	needs= starts= tools= wa= init= version= source= wants= run=
 	build() { :; }
 	if is_candle "$1"; then . "candles/$1/candle.sh"; else . "layers/$1/layer.sh"; fi
 }
@@ -41,7 +41,7 @@ add() {
 	case " $order " in *" $1 "*) return ;; esac
 	[ -f "layers/$1/layer.sh" ] || is_candle "$1" || { echo "build.sh: no layer or candle $1" >&2; exit 1; }
 	if is_candle "$1"; then add waxwing; fi
-	for n in $(get "$1" needs); do add "$n"; done
+	for n in $(get "$1" needs) $(get "$1" starts); do add "$n"; done
 	order="$order $1"
 }
 # sets todo to the roots to build, each after those it's built with. $2 has the layers that led here
@@ -70,7 +70,7 @@ fetch() {
 		[ -n "$url" ] && [ ! -f "out/src/$sum" ] || continue
 		mkdir -p out/src
 		echo "build.sh: getting $url" >&2
-		curl -fsSL -o "out/src/$sum.new" "$url"
+		curl -fsSL --connect-timeout 20 --speed-limit 1 --speed-time 30 --retry 3 -o "out/src/$sum.new" "$url"
 		mv "out/src/$sum.new" "out/src/$sum"
 	done
 	for x in $(get "$1" needs) $(get "$1" tools); do fetch "$x"; done

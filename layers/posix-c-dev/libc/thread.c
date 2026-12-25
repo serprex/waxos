@@ -16,7 +16,7 @@ static int take1(Lock *l, int wait) {
 		for (int i = 0; i < 200 && l->state; i++);
 		no = 0;
 		if (!atomic_compare_exchange_strong(&l->state, &no, 1))
-			while (atomic_exchange(&l->state, 2)) __wax_thread_wait(&l->state, 2, 0);
+			while (atomic_exchange(&l->state, 2)) __wax_thread_wait32(&l->state, 2, 0);
 	}
 	l->by = &errno;
 	return 1;
@@ -30,7 +30,7 @@ static void give(Lock *l) {
 	__nocancel--;
 	if (l->deep) { l->deep--; return; }
 	l->by = NULL;
-	if (atomic_exchange(&l->state, 0) == 2) __wax_thread_wake(&l->state, 1);
+	if (atomic_exchange(&l->state, 0) == 2) WAKE(&l->state, 1);
 }
 
 // The stack goes from sp down to low

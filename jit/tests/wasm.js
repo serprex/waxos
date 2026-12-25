@@ -75,7 +75,8 @@ const [
   THROW,
   THROWREF,
   TABGROW,
-] = Array(22).keys();
+  NOTIFY,
+] = Array(23).keys();
 const TRAPS = [
   "unreachable",
   "integer divide by zero",
@@ -533,6 +534,12 @@ class Program {
         this.d.setUint32(p, n + arg(1), true);
         this.fill(i, n, arg(0), arg(1));
         return give(n);
+      }
+      case NOTIFY: {
+        const a = arg(0) + i;
+        if (a % 4) throw new Trap(TRAPS[13]);
+        if (a + 4 > this.pages * 65536) throw new Trap(TRAPS[4]);
+        return give(0); // nothing can wait
       }
       case NEWSTRUCT:
         return give(this.newstruct(i, flag ? undefined : s));

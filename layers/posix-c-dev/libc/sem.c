@@ -7,7 +7,7 @@
 // Waits while the int at a is v, until a time or for good with 0. Gives 0, EAGAIN if it wasn't v, ETIMEDOUT, EINTR after a signal's handler, or ECANCELED when the thread is to end
 int __point(_Atomic int *a, int v, long long until) {
 	int e;
-	POINT(e, 1, __wax_thread_wait(a, v, until));
+	POINT(e, 1, __wax_thread_wait32(a, v, until));
 	return e;
 }
 // t by clock c as that wants it. Gives an errno
@@ -55,6 +55,6 @@ int sem_post(sem_t *s) {
 	int n = s->__n;
 	do if (n == SEM_VALUE_MAX) { errno = EOVERFLOW; return -1; }
 	while (!atomic_compare_exchange_weak(&s->__n, &n, n + 1));
-	if (s->__waits) __wax_thread_wake(&s->__n, 1);
+	if (s->__waits) WAKE(&s->__n, 1);
 	return 0;
 }

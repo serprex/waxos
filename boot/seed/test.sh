@@ -120,7 +120,9 @@ plain() {
 	} >"$t/large-$1.w0"
 	quits $1 <$d/ops.w0 >"$t/ops-$1.w0"
 	"$host" w0 <"$t/large-$1.w0" >"$t/large-$1"
-	texts boot/hex.hex boot/h1.hex boot/w0.h1 "$t/large-$1.w0" >"$t/chain-$1.tape"
+	# this one ends with its last page, & has no 0 there, so a seed that takes it as longer reads what isn't there
+	{ texts boot/hex.hex boot/h1.hex boot/w0.h1; cat "$t/large-$1.w0"; } >"$t/chain-$1.tape"
+	printf '%*s' $((4096 - $(wc -c <"$t/chain-$1.tape") % 4096)) '' >>"$t/chain-$1.tape"
 	texts boot/hex.hex boot/h1.hex boot/w0.h1 "$t/ops-$1.w0" >"$t/ops-$1.tape"
 	boot $1 chain-$1
 	dumped "$out/bin/hex" "$out/bin/h1" "$out/bin/w0" "$t/large-$1" >"$t/chain-$1.want"

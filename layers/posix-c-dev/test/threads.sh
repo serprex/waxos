@@ -18,7 +18,7 @@ cat >start.h <<'X'
 #include <unistd.h>
 #include <wchar.h>
 _Import("waxos", "thread_exit") int thread_exit(_Atomic int *);
-_Import("waxos", "thread_wait") int thread_wait(_Atomic int *, int, long long);
+_Import("waxos", "thread_wait32") int thread_wait32(_Atomic int *, int, long long);
 int __thread_new(void (*)(void *), void *, void *, void *, void *, int *);
 extern char __tls_image[], __tls_filled[], __tls_size[], __tls_align[];
 enum { N = 4 };
@@ -41,7 +41,7 @@ static void start(void (*f)(int)) {
 		T(!__thread_new(run, (void *)i, (char *)((int)(stack + 65536) & -16), stack, own, &id));
 	}
 }
-static void join(void) { for (int i = 0; i < N; i++) while (live[i]) thread_wait(&live[i], 1, 0); }
+static void join(void) { for (int i = 0; i < N; i++) while (live[i]) thread_wait32(&live[i], 1, 0); }
 X
 
 cat >heap.c <<'X'

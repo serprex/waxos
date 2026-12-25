@@ -1,5 +1,8 @@
-# box [-ans] [-d dir] root utility [arg ..]: runs utility where root is /, & nothing outside it can be reached: no files, & no processes.
+# box [-anrs] [-d dir] [-v dir[:at][:ro]] .. root utility [arg ..]: runs utility where root is /, & nothing outside it can be reached: no files, & no processes.
 #   -d dir   dir, & all below it, is there too, at its own path, & is the current dir. It can't be /, or hide files that root has, as /bin does
+#   -v dir[:at][:ro]   the same, but it's seen at the path at if that's given, & isn't the current dir. With ro it can't be written to.
+#            None of these can be in another
+#   -r       root can't be written to either. /tmp & /dev/shm are new dirs then, which are gone when all in the box have ended
 #   -n       it has the network. Without it there are only AF_UNIX sockets
 #   -s       it can have the screen, & hears of keys while it does
 #   -a       it can play sound
@@ -8,35 +11,94 @@
 include "../../posix/lib/io.wa"
 
 import func exec:i32 "waxos" "exec" argv:i32 len:i32 env:i32 envlen:i32 fds:i32 n:i32
-import func box:i32 "waxos" "box" root:i32 rootlen:i32 dir:i32 dirlen:i32 may:i32
+import func box:i32 "waxos" "box" how:i32 len:i32
 
-data spec "ansd:\0"
-data m_use "usage: box [-ans] [-d dir] root utility [arg ..]\0"
+data spec "ansrd:v:\0"
+data m_use "usage: box [-anrs] [-d dir] [-v dir[:at][:ro]] .. root utility [arg ..]\0"
 data notfound ": not found\0"
 data m_all "it would be given all there is. cd to another dir than /\0"
-data m_hide "the current dir would hide the program's own files. cd to another\0"
+data m_hide "a dir it's given would hide the program's own files. cd to another, if it's the current one\0"
+data m_twice "a dir it's given is in another one, or two are at the same place\0"
+data w_read "read\0"
+data w_write "write\0"
+data w_top "/\0"
+data w_own ".\0"
+data w_tmps "tmp\0/tmp\0tmp\0/dev/shm\0"
+data w_cwd "cwd\0.\0"
+data w_net "net\0"
+data w_screen "screen\0"
+data w_sound "sound\0"
+
+# the list for waxos.box
+global how:i32
+global how_n:i32
+func add p:i32 n:i32
+	how how_n + p n memory.copy
+	how_n n + =how_n
+end
+func adds p:i32
+	p p strlen 1 + add
+end
+# adds a dir as -v has it
+func dir p:i32
+	local n:i32 at_:i32 k:i32 ro:i32
+	p strlen =n
+	n 3 >u if:i32 p n + 3 - i32.load align=1 ':ro' == else 0 end if n 3 - =n 1 =ro end
+	n =at_
+	for k n 1 - do
+		p k + i32.load16_u align=1 ':/' == if k =at_ end
+	end
+	w_read w_write ro select adds
+	at_ n == if w_own adds
+	else
+		p at_ + 1 + n at_ - 1 - add
+		w_own 1 + 1 add
+	end
+	p at_ add
+	w_own 1 + 1 add
+end
 
 func main
-	local c:i32 may:i32 dir:i32 root:i32 last:i32 e:i32
+	local c:i32 cwd:i32 root:i32 last:i32 e:i32 k:i32 n:i32 ro:i32 net:i32 screen:i32 sound:i32
 	init
+	0 arg =root
+	argc 1 - arg =last
+	# each arg gives its text & little more
+	last last strlen + root - argc 16 * + 128 + alloc =how
 	while spec getopt :=c -1 != do
-		c 'd' == if optarg =dir end
-		# as MAY_ in os/layout.wa
-		c 'n' == if may 1 | =may end
-		c 's' == if may 2 | =may end
-		c 'a' == if may 4 | =may end
+		c 'd' == if optarg =cwd end
+		c 'n' == if 1 =net end
+		c 's' == if 1 =screen end
+		c 'a' == if 1 =sound end
+		c 'r' == if 1 =ro end
 	end
 	argc optind - 2 <s if m_use 0 126 die end
 	optind arg =root
+	w_read w_write ro select adds
+	w_top adds
+	root adds
+	ro if w_tmps 22 add end
+	# the current dir comes after the others, as it can be in one
+	optind =n
+	1 =optind
+	0 =optpos
+	while spec getopt :=c -1 != do
+		c 'v' == if optarg dir end
+	end
+	n =optind
 	inc optind
-	root root strlen dir dir if:i32 dir strlen else 0 end may box :=e
+	cwd if w_write adds w_own adds cwd adds w_cwd 6 add end
+	net if w_net adds end
+	screen if w_screen adds end
+	sound if w_sound adds end
+	how how_n box :=e
 	if
-		e 28 == if m_all 0 126 die end
+		e 10 == if m_twice 0 126 die end
+		e 28 == cwd 0 != & if m_all 0 126 die end
 		e 55 == if m_hide 0 126 die end
-		dir if:i32 dir else root end e fail
+		cwd if:i32 cwd else root end e fail
 		126 proc_exit
 	end
-	argc 1 - arg =last
 	optind arg last last strlen + 1 + optind arg - 0 -1 0 0 exec =e
 	e 44 == if optind arg warn 2 notfound puts 2 newline 127 proc_exit end
 	optind arg e fail 126 proc_exit

@@ -2,6 +2,7 @@
 # Runs the posix layer's tests: each NAME.sh here tests one utility.
 #   sh /test/run.sh [-P N] [NAME ..]     in waxos: ./run.sh -l posix -- sh /test/run.sh, or in node: CPU=wasm ./run.sh -l posix -- sh /test/run.sh
 # N run at a time, 8 if not given. -P 1 runs them in turn
+# One that takes over 5 minutes is ended, & has failed
 # A test is a line like:
 #   printf 'b\na\n' | ok 0 'a\nb\n' sort
 # ok STATUS OUT CMD..: CMD's status is STATUS, its stdout is OUT (as printf takes it) & its stderr is empty.
@@ -80,10 +81,10 @@ done
 if [ "$jobs" = 1 ]; then
 	last="$list $last"
 else
-	printf '%s\n' $list | xargs -P "$jobs" -I @ sh -c 'sh "$1/run.sh" -1 "$2" "$3" >"$2/$3.log" 2>&1' sh "$dir" "$tmp" @
+	printf '%s\n' $list | xargs -P "$jobs" -I @ sh -c 'timeout -k 10 300 sh "$1/run.sh" -1 "$2" "$3" >"$2/$3.log" 2>&1' sh "$dir" "$tmp" @
 	for name in "$@"; do [ ! -e "$tmp/$name.log" ] || cat "$tmp/$name.log"; done
 fi
-for name in $last; do sh "$dir/run.sh" -1 "$tmp" "$name"; done
+for name in $last; do timeout -k 10 300 sh "$dir/run.sh" -1 "$tmp" "$name"; done
 # one that didn't get to its end has failed too
 for name in "$@"; do
 	[ -e "$tmp/$name.counts" ] || { echo "FAIL $name: it didn't get to its end"; echo fail >"$tmp/$name.counts"; }

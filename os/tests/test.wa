@@ -472,14 +472,41 @@ data b_out "/out\0"
 data b_up "..\0"
 data b_rel "f\0"
 data b_null "/dev/null\0"
-data b_gone "/bx/dev/null\0/bx/dev/zero\0/bx/dev/full\0/bx/dev/random\0/bx/dev/urandom\0/bx/dev/tty\0/bx/dev/console\0/bx/dev/stdin\0/bx/dev/stdout\0/bx/dev/stderr\0/bx/dev/fd\0/bx/dev/shm\0/bx/dev\0/bx/work\0/bx\0/out\0/work/f\0/work\0\0"
+data b_new "/new\0"
+data b_gone "/bx/dev/null\0/bx/dev/zero\0/bx/dev/full\0/bx/dev/random\0/bx/dev/urandom\0/bx/dev/tty\0/bx/dev/console\0/bx/dev/stdin\0/bx/dev/stdout\0/bx/dev/stderr\0/bx/dev/fd\0/bx/dev/shm\0/bx/dev\0/bx/out\0/bx/work\0/bx\0/out\0/work/f\0/work\0\0"
 func dir_op:i32 pid:i32 op:i32 p:i32
 	3 a p s
 	pid op does
 end
-func enter:i32 pid:i32 root:i32 dir:i32 net:i32
-	root s dir if dir s else 0 a 0 a end net a
+# the list for OP_BOX
+data h_write "write\0"
+data h_read "read\0"
+data h_tmp "tmp\0"
+data h_cwd "cwd\0"
+data h_net "net\0"
+data h_screen "screen\0"
+data h_sound "sound\0"
+data h_own ".\0"
+reserve hows 256
+global how_n:i32
+func how p:i32
+	local n:i32
+	p text_n 1 + =n
+	hows how_n + p n memory.copy
+	how_n n + =how_n
+end
+func boxed:i32 pid:i32
+	hows a how_n a
 	pid OP_BOX does
+end
+func enter:i32 pid:i32 root:i32 dir:i32 may:i32
+	0 =how_n
+	h_write how p_top how root how
+	dir if h_write how h_own how dir how h_cwd how h_own how end
+	may MAY_NET & if h_net how end
+	may MAY_SCREEN & if h_screen how end
+	may MAY_SOUND & if h_sound how end
+	pid boxed
 end
 func cd:i32 pid:i32 p:i32
 	p s
@@ -539,6 +566,30 @@ func test_box
 	553 j OP_KILL does ESRCH == check
 	j a 0 a
 	554 k OP_KILL does ! check
+	j 0 0 os_exit drop
+	# another in it, with / read only. It can't be written to in the next one either, even if that asks for it
+	res a
+	580 k OP_FORK does ! check
+	res i32.load =j
+	0 =how_n
+	h_read how p_top how p_top how h_tmp how b_out how
+	581 j boxed ! check
+	582 j b_new 1 64 0 open -1 == os_r EROFS == & check
+	583 j OP_MKDIR b_new dir_op EROFS == check
+	584 j b_out 0 2 0 open :=fd -1 != check
+	fd a 0x1ff a
+	585 j OP_FDCHMOD does ! check
+	0 =how_n
+	h_write how p_top how p_top how
+	586 j boxed ! check
+	587 j b_new 1 64 0 open -1 == os_r EROFS == & check
+	# lists it doesn't take
+	0 =how_n
+	588 j boxed EINVAL == check
+	h_net how
+	589 j boxed EINVAL == check
+	h_write how p_top how p_top how b_new how
+	590 j boxed EINVAL == check
 	j 0 0 os_exit drop
 	# a dir that's moved out doesn't lead out
 	555 k b_sub cd ! check

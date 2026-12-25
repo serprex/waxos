@@ -3,7 +3,7 @@
 //   __asm__(double, "f64.sqrt", x)      __asm__(int, "i32.load offset=4", p)      __asm__(void, "memory.copy", a, b, n)
 // The text is instructions with spaces between, as many as wanted. What's on the stack is checked, & nothing is converted:
 // a double wants a cast to be an f32. int, long & pointers are i32, long long is i64.
-// Left out: blocks, branches, calls, locals, globals, SIMD & all atomics but the fence, as _Atomic has those
+// Left out: blocks, branches, calls, locals, globals, SIMD & all atomics but notify & the fence, as _Atomic has those
 #include "c17.h"
 
 // Each row is instructions with codes that follow on from each other, & what they take & leave, of i l f d
@@ -46,7 +46,7 @@ static const struct { int op; const char *sig, *names; } ops[] = {
 	{ 0xfc00, "f>i", "i32.trunc_sat_f32_s i32.trunc_sat_f32_u" }, { 0xfc02, "d>i", "i32.trunc_sat_f64_s i32.trunc_sat_f64_u" },
 	{ 0xfc04, "f>l", "i64.trunc_sat_f32_s i64.trunc_sat_f32_u" }, { 0xfc06, "d>l", "i64.trunc_sat_f64_s i64.trunc_sat_f64_u" },
 	{ 0xfc0a, "iii>", "memory.copy memory.fill" },
-	{ 0xfe03, ">", "atomic.fence" },
+	{ 0xfe00, "ii>i", "memory.atomic.notify" }, { 0xfe03, ">", "atomic.fence" },
 	{ 0 }
 };
 
@@ -89,8 +89,9 @@ static u64 number(const char *w, const char *s) {
 // offset= & align= of a load or store
 static void memarg(const char *w, const char **s, Buf *b) {
 	const char *p = strpbrk(w + 4, "123468");
-	// its size is at the end of its name, or else that of its type
-	int n = p ? atoi(p) : atoi(w + 1);
+	// its size is at the end of its name, or else that of its type. notify has neither
+	bool notify = *w == 'm';
+	int n = notify ? 32 : p ? atoi(p) : atoi(w + 1);
 	int most = n == 64 ? 3 : n == 32 ? 2 : n == 16 ? 1 : 0, align = most;
 	u64 off = 0;
 	for (;;) {
@@ -102,7 +103,7 @@ static void memarg(const char *w, const char **s, Buf *b) {
 		} else if (a && !strncmp(a, "align=", 6)) {
 			u64 v = number(w, a + 6);
 			for (align = 0; align < most && 1 << align < v; align++);
-			if (1 << align != v) die(at, "%s can't have %s", w, a);
+			if (1 << align != v || notify && align != most) die(at, "%s can't have %s", w, a);
 		} else { *s = was; break; }
 	}
 	uleb(b, align);
@@ -143,7 +144,7 @@ void assemble(Tok *t, const char *s, const char *args, int want, Buf *b) {
 
 		if (c > 255) put1(b, c >> 8);
 		put1(b, c & 255);
-		if (c >= 0x28 && c <= 0x3e) memarg(w, &s, b);
+		if (c >= 0x28 && c <= 0x3e || c == 0xfe00) memarg(w, &s, b);
 		else if (c >= 0x41 && c <= 0x44 || c == 8) {
 			char *a = word(&s);
 			if (!a) die(t, "%s needs a number", w);

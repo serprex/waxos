@@ -3,8 +3,8 @@ include "link-types.wa"
 import func thread_new:i32 "waxos" "thread_new" f:funcref x:i32 sp:i32 low:i32 tls:i32 res:i32
 import func thread_exit:i32 "waxos" "thread_exit" a:i32
 import func thread_self:i32 "waxos" "thread_self"
-import func thread_wait:i32 "waxos" "thread_wait" a:i32 v:i32 until:i64
-import func thread_wake:i32 "waxos" "thread_wake" a:i32 n:i32
+import func thread_wait32:i32 "waxos" "thread_wait32" a:i32 v:i32 until:i64
+import func thread_wait64:i32 "waxos" "thread_wait64" a:i32 v:i64 until:i64
 import func fork:i32 "waxos" "fork" res:i32
 import func wait:i32 "waxos" "wait" pid:i32 how:i32 res:i32
 import func getpid:i32 "waxos" "getpid"
@@ -32,6 +32,7 @@ reserve ups 4	# added to with atomics,
 reserve locked 4	# with the lock,
 reserve bare 4	# & with neither
 reserve ball 4
+reserve long 8
 reserve bad 4	# how much went wrong
 reserve turns 4
 reserve lives 64	# a word for each thread, which thread_exit makes 0
@@ -59,7 +60,7 @@ func starts i:i32 f:funcref
 end
 func ended i:i32
 	i live =i
-	while i i32.atomic.load do i 1 i64.const 0 thread_wait drop end
+	while i i32.atomic.load do i 1 i64.const 0 thread_wait32 drop end
 end
 # doesn't come back
 func done i:i32
@@ -77,11 +78,11 @@ func take
 	lock 0 1 i32.atomic.rmw.cmpxchg =v
 	while v do
 		lock 2 i32.atomic.rmw.xchg =v
-		v if lock 2 i64.const 0 thread_wait drop end
+		v if lock 2 i64.const 0 thread_wait32 drop end
 	end
 end
 func give
-	lock 0 i32.atomic.rmw.xchg 2 == if lock 1 thread_wake drop end
+	lock 0 i32.atomic.rmw.xchg 2 == if lock 1 memory.atomic.notify drop end
 end
 const ADDS 20000
 func adder i:i32
@@ -119,12 +120,12 @@ func player i:i32
 			ball i32.atomic.load =v
 			v 1 & i !=
 			if
-				ball v i64.const 0 thread_wait drop
+				ball v i64.const 0 thread_wait32 drop
 				br $l
 			end
 		end
 		ball v 1 + i32.atomic.store
-		ball 1 thread_wake drop
+		ball 1 memory.atomic.notify drop
 	end
 	i done
 end
@@ -137,6 +138,32 @@ func wakes
 	ball i32.load say
 end
 
+# the same with 8 bytes, of which only the high half changes
+func player8 i:i32
+	local n:i32 v:i64
+	for n TURNS do
+		loop $l
+			long i64.atomic.load =v
+			v i64.const 32 i64.shr_u i32.wrap_i64 1 & i !=
+			if
+				long v i64.const 0 thread_wait64 drop
+				br $l
+			end
+		end
+		long v i64.const 0x100000000 i64.add i64.atomic.store
+		long 1 memory.atomic.notify drop
+	end
+	i done
+end
+func wakes8
+	local i:i32
+	0 =i
+	for i 2 do i ref.func player8 starts end
+	0 =i
+	for i 2 do i ended end
+	long i32.load offset=4 say
+end
+
 # Threads that end at once. The next has the same word, & is there before the last one is gone from k1
 func short i:i32
 	i own
@@ -145,7 +172,7 @@ end
 # its func returns, so nothing says when it's gone
 func falls i:i32
 	turns 1 i32.atomic.rmw.add drop
-	turns 1 thread_wake drop
+	turns 1 memory.atomic.notify drop
 end
 func joins
 	local i:i32 k:i32
@@ -158,7 +185,7 @@ func joins
 	0 =k
 	for k 100 do
 		3 ref.func falls starts
-		while turns i32.atomic.load k <=s do turns k i64.const 0 thread_wait drop end
+		while turns i32.atomic.load k <=s do turns k i64.const 0 thread_wait32 drop end
 	end
 	turns i32.load say
 end
@@ -206,7 +233,7 @@ func busy i:i32
 	loop $l turns 1 i32.atomic.rmw.add drop br $l end
 end
 func waits i:i32
-	loop $l ball ball i32.load i64.const 0 thread_wait drop br $l end
+	loop $l ball ball i32.load i64.const 0 thread_wait32 drop br $l end
 end
 func grown i:i32
 	while 1 memory.grow 0 >=s do end
@@ -265,18 +292,42 @@ func others
 	turns i32.load say
 	# it doesn't wait if it isn't that, or till a time that's over
 	ball 1 i32.store
-	ball 0 i64.const 0 thread_wait say
-	ball 1 i64.const 1 thread_wait say
+	ball 0 i64.const 0 thread_wait32 say
+	ball 1 i64.const 1 thread_wait32 say
 	1 i64.const 0 time clock_time_get drop
-	ball 1 time i64.load i64.const 3000000 i64.add thread_wait say
+	ball 1 time i64.load i64.const 3000000 i64.add thread_wait32 say
+	# 8 bytes: the high half counts, but not for thread_wait32
+	long i64.const 0x100000001 i64.store
+	long i64.const 1 i64.const 1 thread_wait64 say
+	long i64.const 0x100000001 i64.const 1 thread_wait64 say
+	long 1 i64.const 1 thread_wait32 say
+	# an address that is no multiple of 8 ends the program
+	res fork drop
+	res i32.load =pid
+	pid ! if long 4 + i64.const 0 i64.const 1 thread_wait64 say 0 proc_exit end
+	pid 0 res wait drop
+	res i32.load offset=4 say
+	# nobody waits there
+	ball 4 - 1 memory.atomic.notify offset=4 say
+	# it traps as other atomics do
+	res fork drop
+	res i32.load =pid
+	pid ! if ball 1 memory.atomic.notify offset=2 say 0 proc_exit end
+	pid 0 res wait drop
+	res i32.load offset=4 say
+	res fork drop
+	res i32.load =pid
+	pid ! if -4 1 memory.atomic.notify offset=8 say 0 proc_exit end
+	pid 0 res wait drop
+	res i32.load offset=4 say
 	# signals are for the first
 	SIGUSR1 2 signal drop
 	8 ref.func waits starts
 	9 ref.func sends starts
 	# it may have come before the first wait
-	while sigtake :=i ! do ball 1 i64.const 0 thread_wait 27 != if wrong end end
+	while sigtake :=i ! do ball 1 i64.const 0 thread_wait32 27 != if wrong end end
 	i say
-	while ball 5 thread_wake ! do end
+	while ball 5 memory.atomic.notify ! do end
 	# not a func that a thread can start with
 	ref.null func 0 0 0 0 res thread_new say
 	ref.func pair 0 0 0 0 res thread_new say
@@ -307,6 +358,7 @@ func _start
 	case 'c' count br $s
 	case 'r' race br $s
 	case 'w' wakes br $s
+	case 'l' wakes8 br $s
 	case 'j' joins br $s
 	case 'g' grows br $s
 	case 'o' others br $s

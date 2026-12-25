@@ -432,7 +432,7 @@ function run({ module, wasm, args, env, pid, exec }) {
       return 0;
     };
   };
-  const os = { w: {}, x: {} };
+  const os = { w: {}, x: {}, i: {} };
   for (const [op, [mod, name, kinds]] of calls.entries())
     os[mod][name] = func(kinds, op);
 
@@ -495,8 +495,8 @@ function run({ module, wasm, args, env, pid, exec }) {
     ...os.x,
     fork: () => ENOTSUP,
     thread_new: () => ENOTSUP,
-    thread_wait: () => ENOTSUP,
-    thread_wake: () => 0,
+    thread_wait32: () => ENOTSUP,
+    thread_wait64: () => ENOTSUP,
     thread_exit: () => wasi.proc_exit(0),
     getpid: () => pid,
     cores: () => navigator.hardwareConcurrency,

@@ -49,7 +49,10 @@ include "sound.wa"
 # ---- the calls
 
 # The WASI & waxos imports that are done here, in the order of OP_READ .. OP_NAMES. A w or x for the module, the name, & what it's given:
+# An i is for an instruction, memory.atomic.notify, so nothing can import it
 #   i I     a number, i32 or i64
+#   a       the address of a word, a multiple of 4. The host looks at it, see mail_word in host.wa
+#   A       the same for 8 bytes, a multiple of 8
 #   s       the address of bytes it reads, & how many
 #   e       as s, or how many is -1 for none
 #   b       the address of bytes it writes, & how many there's room for. os_used is how many it wrote
@@ -72,11 +75,11 @@ data os_names "wfd_read ir>1\0" "wfd_write iw>1\0" "wfd_pread irI>1\0" "wfd_pwri
 	"xchown siii\0" "xfdchmod ii\0" "xfdchown iii\0" "xlock ii=6\0" "xumask i\0" "xmkfifo si\0" "xmknod siI\0" "xstatvfs s>12\0"
 	"xgetpid \0" "xfork >1\0" "xsock iii>1\0" "xsockpair iii>2\0" "xbind is\0" "xconnect is\0" "xlisten ii\0" "xaccept ii>2>32\0"
 	"xsend iwie>1\0" "xrecv iri>32>3\0" "xshutdown ii\0" "xsockname ii>1>32\0" "xsockget ii>2\0" "xsockset iiii\0"
-	"xnameservers b>1\0" "xnice iiii>1\0" "xlimit ii=4\0" "xbox ssi\0"
+	"xnameservers b>1\0" "xnice iiii>1\0" "xlimit ii=4\0" "xbox s\0"
 	"xscreen iii>1\0" "xscreen_put iwiiiii\0" "xscreen_info i>8\0" "xscreen_mouse ii\0" "xsound iiii>1\0" "xsound_info i>8\0" "xarg0 s\0"
-	"xthread_new Fiiii>1\0" "xthread_exit a\0" "xthread_self \0" "xthread_wait aiI\0" "xthread_wake ai\0"
+	"xthread_new Fiiii>1\0" "xthread_exit a\0" "xthread_self \0" "xthread_wait32 aiI\0" "ithread_wake ai\0"
 	"xopen isiiii>1\0" "xmkdir isi\0" "xthread_kill ii\0" "xsigwait iI>5\0" "xsigpending \0"
-	"xmmap iiiiI\0" "xmsync i\0" "\0"
+	"xmmap iiiiI\0" "xmsync i\0" "xthread_wait64 AII\0" "\0"
 
 # whose call it is, where its args are, 8 bytes each, & what became of it
 global os_me:i32
@@ -502,7 +505,7 @@ end
 # oflags: 1 create, 2 directory, 4 excl, 8 trunc. Rights: 2 read, 64 write. fdflags: 1 append, 4 not to wait for a fifo
 # A new file gets mode, less the umask. WASI has no modes, but waxos's open & mkdir do
 func op_open:i32 dir:i32 p:i32 n:i32 of:i32 rights:i32 flags_:i32 mode:i32 res:i32
-	local i:i32 f:i32 q:i32 r:i32 w:i32 fd:i32 made:i32
+	local i:i32 f:i32 q:i32 r:i32 w:i32 fd:i32 made:i32 ro:i32
 	os_th ld PT_ST2
 	if
 		# this waits for the other end of a fifo. PT_ST is how often that was opened
@@ -553,6 +556,8 @@ func op_open:i32 dir:i32 p:i32 n:i32 of:i32 rights:i32 flags_:i32 mode:i32 res:i
 	end
 	i ld IN_KIND S_DIR == if EISDIR return end
 	i ld IN_KIND S_SOCK == if EOPNOTSUPP return end
+	made ! i ld IN_KIND S_REG == & if:i32 fs_in fs_ro else 0 end =ro
+	ro w of 8 & 0 != | & if EROFS return end
 	i ld IN_KIND S_REG == i ld IN_H ! & of 8 & 0 != & if i ld IN_SIZE if i i64.const 0 in_resize drop end end
 	i ld IN_KIND S_FIFO == if i ld IN_BUF =q end
 	flags_ 4 & 0 != r ! & i ld IN_KIND S_FIFO == & if q if:i32 q ld PI_R ! else 1 end if ENXIO return end end
@@ -564,6 +569,7 @@ func op_open:i32 dir:i32 p:i32 n:i32 of:i32 rights:i32 flags_:i32 mode:i32 res:i
 	f w st OF_W
 	f flags_ 1 & st OF_APPEND
 	f flags_ 4 & st OF_NB
+	f ro st OF_RO
 	i ld IN_H
 	if
 		f i of 8 & 0 != made of_real =fd
@@ -724,7 +730,6 @@ func op_fstat:i32 fd:i32 p:i32
 	os_me f of_in p op_stat
 end
 func op_mode:i32 i:i32 mode:i32
-	i if i fd_aim =i end
 	i ! if os_err return end
 	i ld IN_H if RL_MODE i real_h 0 0 mode 0xfff & 0 0 i64.const 0 host_real real_e return end
 	i mode 0xfff & st IN_MODE
@@ -732,7 +737,6 @@ func op_mode:i32 i:i32 mode:i32
 	0
 end
 func op_owner:i32 i:i32 uid:i32 gid:i32
-	i if i fd_aim =i end
 	i ! if os_err return end
 	i ld IN_H if RL_OWNER i real_h 0 0 uid gid 0 i64.const 0 host_real real_e return end
 	uid 0 >=s if i uid st IN_UID end
@@ -742,7 +746,6 @@ func op_owner:i32 i:i32 uid:i32 gid:i32
 end
 # WASI's fstflags: 1 at_ is given, 2 it's now, 4 mt is given, 8 it's now
 func op_times:i32 i:i32 at_:i64 mt:i64 how:i32
-	i if i fd_aim =i end
 	i ! if os_err return end
 	i ld IN_H
 	if
@@ -1078,7 +1081,7 @@ func op_twake:i32 a:i64 n:i32
 	end
 	k
 end
-# Waits till op_twake. same is whether the word had the value it was asked for with: the host looks, as we can't see it.
+# Waits till op_twake, for thread_wait32. The host makes thread_wait64 one of those once it has compared. same is whether the word had the value it was asked for with: the host looks, as we can't see it.
 # A thread that was stopped may have missed the wake, so it doesn't wait again
 func op_twait:i32 same:i32 until:i64
 	os_caller os_th !=
@@ -1102,47 +1105,193 @@ func op_texit:i32 a:i64
 	0
 end
 
-# From now on me, & all it starts, has the dir at p as its /. The one at q is seen in it too, at the path it has now, & is the current dir then.
-# That can't hide files of the first.
-# may has bits for what else it can have, see MAY_. Without MAY_NET it can't make sockets but AF_UNIX's. Processes outside the box aren't there for it. It can't get out: it has no path to what's
-# outside, & its fds of dirs are closed. Other fds stay. Each box can only take more away, so one in a box can make another
-func op_box:i32 p:i32 n:i32 q:i32 m:i32 may:i32
-	local r:i32 d:i32 at_:i32 b:i32 old:i32 e:i32 f:i32 k:i32
-	os_me ld PC_CWD p n 1 fs_look =r
-	r ! if os_err return end
-	r ld IN_KIND S_DIR != if ENOTDIR return end
-	m
-	if
-		os_me ld PC_CWD q m 1 fs_look =d
-		d ! if os_err return end
-		d ld IN_KIND S_DIR != if ENOTDIR return end
-		d fs_path ! if os_err return end
-		# it can't be both /
-		path_n 1 == if EINVAL return end
-		cm_path path_at path_n memory.copy
-		path_n =cm_n
+# whether dir i is d, or in it
+func in_below:i32 i:i32 d:i32
+	local up:i32
+	loop $up
+		i d == if 1 return end
+		i in_up =up
+		up ! up i == | if 0 return end
+		up =i
+		br $up
 	end
-	BX_SZ heap_new =b
-	b ! if ENOMEM return end
-	box =old
-	b 1 st BX_REFS
-	b r st BX_ROOT
-	r in_hold
-	b may MAY_ALL & old if:i32 old ld BX_MAY else MAY_ALL end & st BX_MAY
-	b =box
-	fs_devs
-	m
+	0
+end
+# Gives box b, which is the current one, dir d, or a new one with HOW_TMP. It's seen at the path in cm_path
+func box_add:i32 b:i32 d:i32 how:i32
+	local at_:i32 e:i32 k:i32 new:i32
+	b ld BX_N =k
+	b BX_DIRS + k BD_SZ * + =new
+	k !
 	if
-		cm_path cm_n S_DIR 0x1ed os_now fs_put =at_
-		at_ if:i32 at_ ld IN_KIND S_DIR != if:i32 ENOTDIR else 0 end else os_err end =e
-		# the box's own files there would be hidden
-		e at_ d == | if:i32 e else ENOTEMPTY 0 at_ fs_filled select end =e
-		e if old =box b box_drop e return end
-		b d st BX_DIR
-		d in_hold
-		b at_ st BX_AT
+		cm_n 1 != how HOW_TMP & | if EINVAL return end
+	else
+		k BD_MOST == cm_n 1 == | if EINVAL return end
+		fs_top cm_path cm_n 1 fs_look =at_
+		at_ ! if cm_path cm_n S_DIR 0x1ed os_now fs_put =at_ end
+		at_ ! if os_err return end
+		at_ ld IN_KIND S_DIR != if ENOTDIR return end
+		# it's there already, by one given before
+		at_ d == if 0 return end
+		at_ BD_DIR bx_dir =e
+		how HOW_TMP & !
+		if
+			# the box's own files there would be hidden
+			at_ fs_filled if ENOTEMPTY return end
+			# a dir has one place, & one set of rights
+			while k 1 - :=k do
+				b BX_DIRS + k BD_SZ * + =new
+				new ld BD_HOW HOW_TMP & ! if d new ld BD_DIR in_below new ld BD_DIR d in_below | if EBUSY return end end
+			end
+			b BX_DIRS + b ld BX_N BD_SZ * + =new
+		end
+		e
+		if
+			# one can take the place of a new dir
+			e ld BD_HOW HOW_TMP & 0 != how HOW_TMP & ! & ! if EBUSY return end
+			e ld BD_DIR in_unlink
+			e d st BD_DIR
+			e how st BD_HOW
+			d in_hold
+			0 return
+		end
+		how HOW_TMP &
+		if
+			S_DIR 0x3ff in_new =d
+			d ! if os_err return end
+			d b ld (BX_DIRS BD_DIR +) st IN_PARENT
+			d 1 st IN_TMP
+		end
 		at_ in_hold
 	end
+	how HOW_TMP & ! if d in_hold end
+	new d st BD_DIR
+	new at_ st BD_AT
+	new how st BD_HOW
+	b b ld BX_N 1 + st BX_N
+	b ld BX_N 1 == if fs_devs end
+	0
+end
+data w_read "read"
+data w_write "write"
+data w_tmp "tmp"
+data w_cwd "cwd"
+data w_net "net"
+data w_screen "screen"
+data w_sound "sound"
+global box_at:i32	# where op_box is in its list
+global box_end:i32
+global box_n:i32	# the length of the last text
+# the next text of the list, or 0
+func box_text:i32
+	local p:i32
+	box_at =p
+	p box_end >=u if 0 return end
+	p box_end p - tar_len =box_n
+	p box_n + 1 + =box_at
+	p
+end
+# the next one is a path in the box, for cm_path
+func box_path:i32
+	local p:i32
+	box_text =p
+	p ! if EINVAL return end
+	p i32.load8_u '/' != box_n PATHMAX >u | if EINVAL return end
+	cm_path p box_n memory.copy
+	box_n =cm_n
+	0
+end
+# fills box b, made in old, from the list, & gives an errno. cwd is at box_cwd
+global box_cwd:i32
+func box_fill:i32 b:i32 old:i32
+	local w:i32 n:i32 how:i32 at_:i32 d:i32 e:i32
+	loop $next
+		box_text =w
+		w ! if b ld BX_N if:i32 0 else EINVAL end return end
+		box_n =n
+		b =box
+		w n w_net 3 fs_order ! if b b ld BX_MAY MAY_NET | st BX_MAY br $next end
+		w n w_screen 6 fs_order ! if b b ld BX_MAY MAY_SCREEN | st BX_MAY br $next end
+		w n w_sound 5 fs_order ! if b b ld BX_MAY MAY_SOUND | st BX_MAY br $next end
+		w n w_tmp 3 fs_order !
+		if
+			box_path =e
+			e if e return end
+			b 0 HOW_TMP box_add =e
+			e if e return end
+			br $next
+		end
+		w n w_cwd 3 fs_order !
+		if
+			# . is the last dir it was given
+			box_at i32.load16_u align=1 '.' == if box_text drop d =box_cwd br $next end
+			box_path =e
+			e if e return end
+			fs_top cm_path cm_n 1 fs_look =d
+			d ! if os_err return end
+			d ld IN_KIND S_DIR != if ENOTDIR return end
+			d =box_cwd
+			br $next
+		end
+		w n w_read 4 fs_order ! =how
+		how ! if w n w_write 5 fs_order if EINVAL return end end
+		# as the one who makes the box sees it
+		old =box
+		box_at =at_
+		box_text ! if EINVAL return end
+		box_text =w
+		w ! if EINVAL return end
+		os_me ld PC_CWD w box_n 1 fs_look =d
+		d ! if os_err return end
+		d ld IN_KIND S_DIR != if ENOTDIR return end
+		box_at =w
+		0 =box_made
+		d fs_ro how | =how
+		1 =box_made
+		at_ i32.load16_u align=1 '.' ==
+		if
+			d fs_path ! if os_err return end
+			# it can't be both /
+			path_n 1 == if EINVAL return end
+			cm_path path_at path_n memory.copy
+			path_n =cm_n
+		else
+			at_ =box_at
+			box_path =e
+			e if e return end
+			w =box_at
+		end
+		b =box
+		how if b 1 st BX_RO end
+		b d how box_add =e
+		e if e return end
+		br $next
+	end
+	0
+end
+# From now on me, & all it starts, is in a new box. The list at p says what that has, as texts that each end in a 0:
+#   write AT DIR   DIR, one of ours, is seen at AT, a whole path. With . as AT that's the path it has now. The first has / as AT
+#   read AT DIR    the same, but it can't be written to
+#   tmp AT         a new dir that's gone when the box is
+#   cwd AT         where me is then. With . it's the last DIR. Without it that's /
+#   net screen sound   it can have that, see MAY_
+# None can hide files of those before it, but a tmp can. Processes outside the box aren't there for it. It can't get out: it has no path to what's
+# outside, & its fds of dirs are closed. Other fds stay. Each box can only take more away, so one in a box can make another
+func op_box:i32 p:i32 n:i32
+	local b:i32 old:i32 e:i32 f:i32 k:i32
+	BX_SZ heap_new =b
+	b ! if ENOMEM return end
+	b 1 st BX_REFS
+	box =old
+	p =box_at
+	p n + =box_end
+	0 =box_cwd
+	1 =box_made
+	b old box_fill =e
+	0 =box_made
+	b =box
+	e if old =box b box_drop e return end
+	old if b b ld BX_MAY old ld BX_MAY & st BX_MAY end
 	# me's hold on the old box is this one's now
 	b old st BX_UP
 	os_me b st PC_BOX
@@ -1150,10 +1299,10 @@ func op_box:i32 p:i32 n:i32 q:i32 m:i32 may:i32
 		os_me ld PC_FDS k 2 << + i32.load -2 & =f
 		f if:i32 f ld OF_T OF_DIR == f ld OF_IN 0 != & else 0 end if os_me k fd_shut end
 	end
-	d r d select =d
-	d in_hold
+	box_cwd ! if fs_top =box_cwd end
+	box_cwd in_hold
 	os_me ld PC_CWD in_drop
-	os_me d st PC_CWD
+	os_me box_cwd st PC_CWD
 	0
 end
 
@@ -1314,7 +1463,7 @@ func op_files:i32 pid:i32 n:i32 res:i32
 	o pc_seen ! if ESRCH return end
 	0 =files_n
 	o ld PC_CWD 'c' 0 files_add
-	o ld PC_BOX if:i32 o ld PC_BOX ld BX_ROOT else fs_root i32.load end 'r' 0 files_add
+	o ld PC_BOX if:i32 o ld PC_BOX ld (BX_DIRS BD_DIR +) else fs_root i32.load end 'r' 0 files_add
 	for k o ld PC_NFDS do
 		o ld PC_FDS k 2 << + i32.load -2 & =f
 		f
@@ -1572,12 +1721,12 @@ func os_do:i32 op:i32
 		3 os_a r ld IN_BUF os_used memory.copy
 		5 os_used os_put
 		0 return
-	case OP_UTIMES p 0 os_a fd_dir 2 os_a 3 os_a 1 os_a 1 & fs_look 4 os_a8 5 os_a8 6 os_a op_times return
+	case OP_UTIMES p 0 os_a fd_dir 2 os_a 3 os_a 1 os_a 1 & fs_look path_rw 4 os_a8 5 os_a8 6 os_a op_times return
 	case OP_FUTIMES
 		p 0 os_a fd_get =r
 		r ! if EBADF return end
 		r ld OF_IN ! if EINVAL return end
-		r ld OF_IN 1 os_a8 2 os_a8 3 os_a op_times return
+		p 0 os_a fd_rw 1 os_a8 2 os_a8 3 os_a op_times return
 	case OP_TRUNCATE
 		p 0 os_a fd_get =r
 		r ! if EBADF return end
@@ -1652,10 +1801,10 @@ func os_do:i32 op:i32
 		r fd_node == if r ld IN_BUF 3 os_a op_fstat return end
 		r 3 os_a op_stat return
 	case OP_FSTAT 0 os_a 1 os_a op_fstat return
-	case OP_CHMOD p ld PC_CWD 0 os_a 1 os_a 1 fs_look 2 os_a op_mode return
-	case OP_CHOWN p ld PC_CWD 0 os_a 1 os_a 4 os_a 0 != fs_look 2 os_a 3 os_a op_owner return
-	case OP_FDCHMOD p 0 os_a fd_in 1 os_a op_mode return
-	case OP_FDCHOWN p 0 os_a fd_in 1 os_a 2 os_a op_owner return
+	case OP_CHMOD p ld PC_CWD 0 os_a 1 os_a 1 fs_look path_rw 2 os_a op_mode return
+	case OP_CHOWN p ld PC_CWD 0 os_a 1 os_a 4 os_a 0 != fs_look path_rw 2 os_a 3 os_a op_owner return
+	case OP_FDCHMOD p 0 os_a fd_rw 1 os_a op_mode return
+	case OP_FDCHOWN p 0 os_a fd_rw 1 os_a 2 os_a op_owner return
 	case OP_LOCK 0 os_a 1 os_a 2 os_a op_lock return
 	case OP_UMASK
 		p ld PC_UMASK =r
@@ -1695,7 +1844,7 @@ func os_do:i32 op:i32
 		r return
 	case OP_NICE 0 os_a 1 os_a 2 os_a 3 os_a 4 os_a op_nice return
 	case OP_LIMIT 0 os_a 1 os_a 2 os_a op_limit return
-	case OP_BOX 0 os_a 1 os_a 2 os_a 3 os_a 4 os_a op_box return
+	case OP_BOX 0 os_a 1 os_a op_box return
 	case OP_SCREEN 0 os_a 1 os_a 2 os_a 3 os_a op_screen return
 	case OP_SCRPUT 0 os_a scr_get 1 os_a 3 os_a 4 os_a 5 os_a 6 os_a 7 os_a op_scrput return
 	case OP_SCRINFO 0 os_a scr_get 1 os_a op_scrinfo return

@@ -21,9 +21,9 @@ done
 # nor threads
 awk '/^thread-test/ { printf "%05d %s\n", NR, $2 $3 }' "$t/shake" | while read -r n k; do
 	case $k in
-	o) printf '0\n40\n6\n73\n73\n30\n28\n28\n' ;;
+	o) printf '0\n40\n6\n73\n73\n6\n73\n73\nthread-test: wasm trap: out of bounds memory access\n1\n0\nthread-test: wasm trap: unaligned atomic\n1\nthread-test: wasm trap: out of bounds memory access\n1\n30\n28\n28\n' ;;
 	c) printf '80000\n10000\n' ;;
-	w) echo 4000 ;;
+	w | l) echo 4000 ;;
 	j) echo 100 ;;
 	g) echo 81 ;;
 	e0) printf '3\n3\n3\n' ;;

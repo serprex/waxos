@@ -184,6 +184,7 @@ fork-test-shared
 thread-test o
 thread-test c
 thread-test w
+thread-test l
 thread-test j
 thread-test g
 thread-test e 0

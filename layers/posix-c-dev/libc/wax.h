@@ -56,8 +56,9 @@ WAX(hold)(int, int);
 WAX(sigpending)(void);
 WAX(sigwait)(int, long long, void *);
 WAX(thread_kill)(int, int);
-WAX(thread_wait)(_Atomic int *, int, long long);
-WAX(thread_wake)(_Atomic int *, int);
+WAX(thread_wait32)(_Atomic int *, int, long long);
+// Wakes up to n threads that wait for the int at a, or all with -1. Gives how many
+#define WAKE(a, n) __asm__(int, "memory.atomic.notify", a, n)
 WAX(timer)(int, int, long long, long long, long long *);
 WAX(group)(int);
 WAX(pgrp)(int, int *);
@@ -140,7 +141,7 @@ extern _Thread_local int __nocancel; // how many reasons there are not to: locks
 // ppoll's & pselect's mask. Gives whether a handler ran, so there's no wait
 int __sigmasked(const unsigned long long *m, unsigned long long *old);
 int __ret(int e);                  // 0, or -1 with errno set. See POINT too
-int __point(_Atomic int *a, int v, long long until);  // thread_wait, see sem.c
+int __point(_Atomic int *a, int v, long long until);  // thread_wait32, see sem.c
 int __fd(int fd);                  // the host's number for fd, or -1
 int __newfd(int host, int from, int flags); // ours for a new host fd
 int __cwd(void);                   // the fd paths are from
