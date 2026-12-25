@@ -11,8 +11,8 @@ const V_FUNCS 304	# 12 bytes each: type, instance or -1, place or number
 const V_GSLOTS 316	# 8: globals' values
 const V_TABLES 328	# 16: address, length
 const V_TABX 340	# 16: type, whether there's a max, max, room
-const V_MEMS 352	# 16: address, length
-const V_MEMX 364	# 16: whether there's a max, max in pages, & a word of blocks.wa's
+const V_MEMS 352	# 16: address, length. See mem_at
+const V_MEMX 364	# 16: 1 if there's a max + SHAREDMEM, max in pages, a word of blocks.wa's, & a shared one's record or 0
 const V_INSTS 376	# 128: see N_M
 const V_TYPES 388	# TYPESZ: as the compiler has them, but heap types are numbers in this list
 const V_CASTS 400	# 16: what compiled code knows of types: supertypes, how many, kind
@@ -78,8 +78,11 @@ const PR_CSIZE (PR_PARTS 28 +)
 const PR_CPTRS (PR_PARTS 32 +)
 const PR_CGAPN (PR_PARTS 36 +)	# where in it the room of a b starts, which only os writes to, & how much that is, or 0
 const PR_CGAP (PR_PARTS 40 +)
-const PR_BASE (PR_PARTS 48 +)	# where the memory is that those are in, for far_copy
-const PRSZ (PR_PARTS 56 +)
+const PR_THREAD (PR_PARTS 44 +)	# whether thread_new or the like made it, so its end needn't be the end of its process
+const PR_BASE (PR_PARTS 48 +)	# where the memory is that those are in, for far_copy, or the word that thread_wait & thread_exit are about
+const PR_SPLOW (PR_PARTS 56 +)	# for a thread: where its stack in memory ends, or 0, & the global that says how far it is now
+const PR_SPAT (PR_PARTS 60 +)
+const PRSZ (PR_PARTS 64 +)
 enum { PH_LOAD PH_START PH_MAIN }	# it has no instance yet, runs its first one's start func, or _start
 global pr:i32
 
@@ -92,7 +95,13 @@ const N_GONE 92	# a byte for each data: whether it was dropped
 const N_GLOBALS 96	# as I_FUNCS, for globals
 const N_GBASE 104	# the slot of its own first global
 const N_BLOCK 108	# the block its lists are in
+const I_SHARED 112	# where the address & length of its memory 0 are, for a module that has a shared one
 const NSZ 128
+# The record of a shared memory. Each thread is a program of its own, & those that have the memory all have this
+const MR_X 16	# this & what's before it are as in V_MEMX & V_MEMS. blocks.wa's word is used here, & SHAREDMEM
+const MR_LOCK 32	# for growing
+const MR_USERS 36	# how many programs have it. The last one frees it
+const MRSZ 48
 enum { HK_MISSING HK_OTHER HK_CAST }	# not done, with the import's name; can't be called; func, its type, the type it's called as
 enum { OB_NONE OB_MOD OB_INST OB_ERR }
 const X_MEMS 96
@@ -172,8 +181,9 @@ func moved
 		a V_GSLOTS a i32.load offset=(N_GBASE) 8 at_in phys i64.store offset=(I_GLOBALS)
 		a i32.load offset=(N_INFO) O_MEMS many_
 		if
-			V_MEMS i I_MEMS 0 numbered 16 at_in =m
-			a I_MEM + m 16 memory.copy
+			i I_MEMS 0 numbered =m
+			m mem_rec ! if a I_MEM + m mem_at 16 memory.copy end
+			a m mem_at phys i64.store offset=(I_SHARED)
 		end
 		i 1 + =i
 	end
@@ -353,20 +363,72 @@ func table_fill i:i32 from:i32 n:i32 v:i32
 		n 1 - =n
 	end
 end
-# memory i has n pages in all
+# the record of memory i, or 0 if it isn't shared
+func mem_rec:i32 i:i32
+	V_MEMX i 16 at_in i32.load offset=12
+end
+# where memory i's address & length are
+func mem_at:i32 i:i32
+	local r:i32
+	i mem_rec =r
+	r if:i32 r else V_MEMS i 16 at_in end
+end
+func mem_lock i:i32
+	i mem_rec =i
+	i if i MR_LOCK + lock_ end
+end
+func mem_unlock i:i32
+	i mem_rec =i
+	i if i MR_LOCK + unlock_ end
+end
+# memory i has at least n pages. Gives 0 if it can't
 func mem_to:i32 i:i32 n:i32
-	local m:i32 x:i32 len:i32
-	V_MEMS i 16 at_in =m
+	i mem_lock
+	i n mem_grow =n
+	i mem_unlock
+	n
+end
+# memory i gets n pages more. Gives how many it had, or -1 if it can't
+func mem_more:i32 i:i32 n:i32
+	local had:i32
+	i mem_lock
+	i mem_at i32.load offset=8 16 >>u =had
+	n 0x10000 >u if:i32 0 else i had n + mem_grow end ! if -1 =had end
+	i mem_unlock
+	had
+end
+# as mem_to, for who has the lock
+func mem_grow:i32 i:i32 n:i32
+	local m:i32 x:i32 len:i32 was_:i64
+	i mem_at =m
 	V_MEMX i 16 at_in =x
 	n x i32.load if:i32 x i32.load offset=4 else 0x10000 end >u if 0 return end
 	n MAXPAGES >u if 0 return end
 	# there are no ranges till os runs
 	pr os_pr == checks | if n os_mem_to return end
 	n 16 << =len
-	len m i32.load offset=8 >u if:i32 len m i32.load offset=8 - mem_allowed else 1 end ! if 0 return end
+	m i64.load i64.eqz !
+	if
+		# another thread was first
+		len m i32.load offset=8 <=u if 1 return end
+		len m i32.load offset=8 - mem_allowed ! if 0 return end
+	else len mem_allowed ! if 0 return end end
+	i mem_rec if m MR_X + =x end
+	m i64.load =was_
 	m x len room_to ! if 0 return end
-	m len i32.store offset=8
+	was_ i64.eqz was_ m i64.load i64.eq | ! if was_ m i64.load bases_moved end
+	# others may use what's new as soon as they see this
+	m 8 + len swap drop
 	1
+end
+# frees memory i, unless another thread has it
+func mem_drop i:i32
+	local r:i32 a:i64
+	i mem_rec =r
+	r if r MR_USERS + -1 add_at if return end end
+	i mem_at i64.load =a
+	a i64.eqz ! if a room_drop end
+	r heap_drop
 end
 
 # Constant expressions. Their values are on the program's stack, where the GC sees them
@@ -636,7 +698,8 @@ func find_import:i32 n:i32 p:i32 rt:i32 from:i32 mbase:i32 tbase:i32
 			br $s
 		case 2
 			V_MEMX found 16 at_in =x
-			d V_MEMS found 16 at_in i32.load offset=8 16 >>u x i32.load x i32.load offset=4 limited ! br_if $bad
+			d found mem_at i32.load offset=8 16 >>u x i32.load x i32.load offset=4 limited ! br_if $bad
+			d i32.load offset=4 x i32.load ^ SHAREDMEM & br_if $bad
 			br $s
 		case 3
 			V_GLOBALS found 12 at_in =x
@@ -738,10 +801,17 @@ func make_inst:i32 m:i32 rt:i32 from:i32 mbase:i32 tbase:i32
 	while i nm <u do
 		info O_MEMS list_ i 12 * + =p
 		V_MEMS many_in =n
-		V_MEMS 16 add_to drop
 		V_MEMX 16 add_to =x
 		x p i32.load offset=4 i32.store
 		x p i32.load offset=8 i32.store offset=4
+		p i32.load offset=4 SHAREDMEM &
+		if
+			MRSZ get_room =k
+			k 1 i32.store offset=(MR_USERS)
+			k SHAREDMEM i32.store offset=(MR_X)
+			x k i32.store offset=12
+		end
+		V_MEMS 16 add_to drop
 		n p i32.load mem_to ! if w_room die end
 		a i32.load offset=(I_MEMS) GUEST - i 2 << + n i32.store
 		i 1 + =i
@@ -880,7 +950,7 @@ end
 # n bytes of data segment i, from from on, to to in memory 0. 0 when they aren't all there
 func data_in:i32 at_:i32 i:i32 to:i32 from:i32 n:i32
 	local m:i32
-	V_MEMS at_ I_MEMS 0 numbered 16 at_in =m
+	at_ I_MEMS 0 numbered mem_at =m
 	n m i32.load offset=8 >u if 0 return end
 	to m i32.load offset=8 n - >u if 0 return end
 	at_ i from n data_at =from

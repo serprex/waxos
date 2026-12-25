@@ -87,7 +87,7 @@ int main(int argc, char **argv) {
 	T(!timer_delete(t) && timer_delete(t) == -1 && errno == EINVAL && timer_gettime(t, &o) == -1 && errno == EINVAL && timer_settime(99, 0, &i, NULL) == -1 && errno == EINVAL);
 	i.it_value.tv_nsec = -1;
 	T(timer_settime(u, 0, &i, NULL) == -1 && errno == EINVAL && timer_create(CLOCK_PROCESS_CPUTIME_ID, NULL, &t) == -1 && errno == ENOTSUP && timer_create(77, NULL, &t) == -1 && errno == EINVAL);
-	e.sigev_notify = SIGEV_THREAD;
+	e.sigev_notify = 9;
 	T(timer_create(CLOCK_MONOTONIC, &e, &t) == -1 && errno == EINVAL);
 	int n = 0;
 	while (!timer_create(CLOCK_MONOTONIC, &(struct sigevent){ .sigev_notify = SIGEV_NONE }, &t)) n++;

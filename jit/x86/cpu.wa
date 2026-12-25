@@ -41,6 +41,7 @@ const I_TYPES 24
 const I_FUNCS 32
 const I_TABLES 40
 const I_MEMS 48
+const I_SHARED 112
 const I_GSLOT 56
 const I_GLOBALS 72
 
@@ -72,6 +73,10 @@ const MOVZX16 0x0fb7
 const BSF 0x0fbc	# lowest bit that's 1. Sets E when there's none
 const BSR 0x0fbd	# highest
 const POPCNT (0x0fb8 PF3 |)
+# These change m too: r gets what was there
+const XCHG 0x87
+const XADD 0x0fc1
+const CMPXCHG 0x0fb1	# m = r if rax was there. rax gets what was
 const CMOV 0x0f40	# + a condition
 const SETCC 0x0f90	# + a condition
 const JMP 0xe9	# const SETCC 0x0f90	# + a condition how far, 4 bytes
@@ -80,6 +85,7 @@ const CALLN 0xe8	# the same for call
 const DIV 0x060000f7	# rdx:rax / m. rax is the quotient, rdx what's left
 const IDIV 0x070000f7
 const DEC 0x010000ff
+const NEG 0x030000f7
 const JMPR 0x040000ff
 const SHR1 0x050000d1	# by 1
 const SAR1 0x070000d1
@@ -1013,8 +1019,13 @@ end
 
 func needmem
 	memok if return end
-	1 MOV R13 R12 I_MEM rm
+	sharedmem if 1 MOV R13 R12 I_SHARED rm 1 MOV R13 R13 0 rm else 1 MOV R13 R12 I_MEM rm end
 	dead ! =memok
+end
+# traps when r is more than memory's length. x is for where a shared one has it
+func within r:i32 x:i32
+	sharedmem if 1 MOV x R12 I_SHARED rm 1 CMPR r x 8 rm else 1 CMPR r R12 I_LEN rm end
+	IFA T_MEMORY trap
 end
 global disp:i32
 # has the address e + off in rax, but for what's in disp, for size bytes
@@ -1030,9 +1041,9 @@ func address e:i32 off:i64 size:i32
 	end
 	off i32.wrap_i64 =disp
 	checks ! if return end
-	1 LEA RCX RAX disp size + rm
-	1 CMPR RCX R12 I_LEN rm
-	IFA T_MEMORY trap
+	1 LEA RAX RAX disp size + rm
+	RAX RCX within
+	0 size - =disp
 end
 # the opcode of each load & store, with P66 as 0x1000 & 64 bits as 0x2000
 data loads_
@@ -1061,8 +1072,7 @@ end
 # traps when the rcx bytes at r aren't all in memory
 func inmem r:i32
 	1 LEA RAX r RCX 0 0 rx
-	1 CMPR RAX R12 I_LEN rm
-	IFA T_MEMORY trap
+	RAX RDX within
 end
 func m_copy s:i32
 	local up:i32 end_:i32
@@ -1089,8 +1099,7 @@ end
 func m_fill s:i32
 	RAX s three
 	1 LEA RDX RDI RCX 0 0 rx
-	1 CMPR RDX R12 I_LEN rm
-	IFA T_MEMORY trap
+	RDX RSI within
 	1 ADD RDI R13 rr
 	0xf3 db 0xaa db	# rep stosb
 end
@@ -1112,8 +1121,78 @@ func m_grow e:i32 s:i32
 	MEMORY away
 end
 func m_size r:i32
-	1 MOV r R12 I_LEN rm
+	sharedmem if 1 MOV r R12 I_SHARED rm 1 MOV r r 8 rm else 1 MOV r R12 I_LEN rm end
 	1 SHR r 16 oneb
+end
+
+# Atomics
+
+# r = the address of the n bytes at e + off
+func aligned r:i32 e:i32 off:i64 n:i32
+	e off n address
+	1 LEA r R13 RAX 0 disp rx
+	n 1 >u
+	if
+		0 (0xf6 BYTE |) 0 r rr	# test r, n - 1
+		n 1 - db
+		IFNE T_UNALIGNED trap
+	end
+end
+# op on r & the n bytes at [m], with no other core in between
+func locked op:i32 r:i32 m:i32 n:i32
+	0xf0 db
+	n 1 == if op 1 - BYTE | =op end
+	n 2 == if op P66 | =op end
+	n 8 == op r m 0 rm
+end
+# r = what's at [m], as op c loads it
+func loadat c:i32 r:i32 m:i32
+	c 1 << (loads_ 0x50 -) + i32.load16_u =c
+	c 13 >>u c 0xfff & r m 0 rm
+end
+func m_aload c:i32 r:i32 e:i32 off:i64 n:i32
+	r e off n aligned
+	c r r loadat
+end
+# an mov could be done after later loads
+func m_astore c:i32 e:i32 v:i32 off:i64 n:i32
+	RAX e off n aligned
+	RDX v load
+	XCHG RDX RAX n locked
+end
+# r = what was there. v, or what op k makes of both, goes there. For A_CMPXCHG only if x was there
+func m_rmw k:i32 c:i32 r:i32 e:i32 x:i32 v:i32 off:i64 n:i32
+	local again:i32 was:i32
+	r e off n aligned
+	k A_AND <u k A_XCHG == |
+	if
+		RDX v load
+		k A_SUB == if 1 NEG RDX one end
+		k A_XCHG == if:i32 XCHG else XADD end RDX r n locked
+		RDX =was
+	else
+		# RAX is what CMPXCHG compares with. It has what was there after
+		k A_CMPXCHG ==
+		if
+			RAX x load
+			RDX v load
+			CMPXCHG RDX r n locked
+		else
+			c RAX r loadat
+			o =again
+			1 MOV RDX RAX rr
+			v i32.load16_u wide k A_AND == if:i32 AND else k A_OR == then:i32 OR else XOR end RDX v alu
+			CMPXCHG RDX r n locked
+			0x70 IFNE | db
+			again o 1 + - db
+		end
+	end
+	n 1 == if 0 (MOVZX8 BYTE |) r was rr return end
+	n 2 == if 0 MOVZX16 r was rr return end
+	n 8 == MOV r was rr
+end
+func m_fence
+	0x0f db 0xae db 0xf0 db	# mfence
 end
 
 # Calls. The args are in slots from a on. No value is in a register, but for what callind is given

@@ -12,10 +12,10 @@
 
 static struct __locale made[LC_ALL_MASK + 1]; // each there can be, by its bits
 static int global;           // the bits of what setlocale set. uselocale's can hide it
-static locale_t mine = LC_GLOBAL_LOCALE;
+static _Thread_local locale_t mine = LC_GLOBAL_LOCALE;
 
 static int bits(locale_t l) { return l == LC_GLOBAL_LOCALE ? global : l->utf8; }
-static int maxof(locale_t l) { return bits(l) & LC_CTYPE_MASK ? 4 : 1; }
+static int maxof(int b) { return b & LC_CTYPE_MASK ? 4 : 1; }
 int __isutf8(int c, locale_t l) { return bits(l ? l : mine) >> c & 1; }
 static locale_t get(int b) { made[b].utf8 = b; return &made[b]; }
 
@@ -48,7 +48,7 @@ char *setlocale(int c, const char *l) {
 		} else b = with(global, c ? 1 << c : LC_ALL_MASK, l);
 		if (b < 0) return NULL;
 		global = b;
-		__mbmax = maxof(mine);
+		__mbglobal = maxof(global);
 	}
 	if (c) return global >> c & 1 ? "C.UTF-8" : "C";
 	if (!global || global == LC_ALL_MASK) return global ? "C.UTF-8" : "C";
@@ -75,7 +75,7 @@ locale_t uselocale(locale_t l) {
 	locale_t was = mine;
 	if (l) {
 		mine = l;
-		__mbmax = maxof(l);
+		__mbmine = l == LC_GLOBAL_LOCALE ? 0 : maxof(l->utf8);
 	}
 	return was;
 }
@@ -84,7 +84,7 @@ const char *getlocalename_l(int c, locale_t l) {
 	return bits(l) >> c & 1 ? "C.UTF-8" : "C";
 }
 
-char *nl_langinfo_l(nl_item i, locale_t l) { return i == CODESET ? maxof(l) > 1 ? "UTF-8" : "ASCII" : nl_langinfo(i); }
+char *nl_langinfo_l(nl_item i, locale_t l) { return i == CODESET ? maxof(bits(l)) > 1 ? "UTF-8" : "ASCII" : nl_langinfo(i); }
 
 // All the rest are the same in both
 #define C1(f) int f##_l(int c, locale_t l) { (void)l; return f(c); }

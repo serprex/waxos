@@ -15,7 +15,7 @@ char *__moget(const char *file, const char *id, int plural, unsigned n, const ch
 int __mopath(char *out, int k, const char *dir, const char *langs, const char *locale, const char *cat, const char *domain);
 
 // All of a file, with a 0 after it, or NULL with errno set
-static char *load(const char *p, int *size) {
+static char *load1(const char *p, int *size) {
 	int fd = open(p, O_RDONLY | O_CLOEXEC), n = 0, room = 0, k;
 	char *b = NULL;
 	if (fd < 0) return NULL;
@@ -28,7 +28,7 @@ static char *load(const char *p, int *size) {
 		k = read(fd, b + n, room - n - 1);
 		if (k < 0) break;
 		if (!k) {
-			close(fd);
+			__close(fd);
 			b[n] = 0;
 			*size = n;
 			return b;
@@ -37,22 +37,26 @@ static char *load(const char *p, int *size) {
 	}
 	k = errno;
 	free(b);
-	close(fd);
+	__close(fd);
 	errno = k;
 	return NULL;
 }
+static char *load(const char *p, int *size) { WHOLE(char *, load1(p, size)); }
 
-// Sets *p to a copy of s, & gives it
+// Sets *p to a copy of s, & gives it. One that's the same stays, as other threads may be using it
 static char *keep(char **p, const char *s) {
+	if (*p && !strcmp(*p, s)) return *p;
 	char *t = strdup(s);
 	if (!t) return NULL;
 	free(*p);
 	return *p = t;
 }
+static char *domain;
 char *textdomain(const char *d) {
-	static char *now;
-	if (d) return keep(&now, *d ? d : "messages");
-	return now ? now : "messages";
+	LOCK(L_TEXTS);
+	char *r = d ? keep(&domain, *d ? d : "messages") : domain ? domain : "messages";
+	UNLOCK(L_TEXTS);
+	return r;
 }
 // What was bound to each domain, so it can be asked for
 struct bound { struct bound *next; char *dir, *set, *name; };
@@ -69,14 +73,18 @@ static struct bound *find(const char *d, int make) {
 	return all = b;
 }
 char *bindtextdomain(const char *d, const char *dir) {
+	LOCK(L_TEXTS);
 	struct bound *b = find(d, dir != NULL);
-	if (dir) return b ? keep(&b->dir, dir) : NULL;
-	return b && b->dir ? b->dir : d && *d ? DIR : NULL;
+	char *r = dir ? b ? keep(&b->dir, dir) : NULL : b && b->dir ? b->dir : d && *d ? DIR : NULL;
+	UNLOCK(L_TEXTS);
+	return r;
 }
 char *bind_textdomain_codeset(const char *d, const char *set) {
+	LOCK(L_TEXTS);
 	struct bound *b = find(d, set != NULL);
-	if (set) return b ? keep(&b->set, set) : NULL;
-	return b ? b->set : NULL;
+	char *r = !b ? NULL : set ? keep(&b->set, set) : b->set;
+	UNLOCK(L_TEXTS);
+	return r;
 }
 
 // The files that were looked for. They're kept, as texts from them may be in use. data is NULL for those that aren't there
@@ -102,6 +110,7 @@ static char *look(const char *d, const char *a, const char *b, unsigned long n, 
 	char *none = (char *)(b && n != 1 ? b : a), *path, *data = NULL, *s = NULL;
 	int was = errno;
 	if (c <= 0 || c > LC_TIME || !__isutf8(c, l)) return none;
+	LOCK(L_TEXTS);
 	if (!d || !*d) d = textdomain(NULL);
 	const char *dir = bindtextdomain(d, NULL), *langs = getenv("LANGUAGE"), *set = bind_textdomain_codeset(d, NULL);
 	if (!langs) langs = "";
@@ -112,6 +121,7 @@ static char *look(const char *d, const char *a, const char *b, unsigned long n, 
 		if (data) s = __moget(data, a, b != NULL, n, set);
 		free(path);
 	}
+	UNLOCK(L_TEXTS);
 	errno = was;
 	return s ? s : none;
 }

@@ -15,29 +15,44 @@ static int nexit, nmore, nquick;
 
 static void runexits(void) {
 	// one may add others
-	for (;;) {
-		if (nmore) more[--nmore]();
-		else if (nexit) exits[--nexit]();
-		else return;
+	for (void (*f)(void);;) {
+		LOCK(L_EXITS);
+		f = nmore ? more[--nmore] : nexit ? exits[--nexit] : NULL;
+		UNLOCK(L_EXITS);
+		if (!f) return;
+		f();
 	}
 }
 int atexit(void (*f)(void)) {
+	int r = 0;
+	LOCK(L_EXITS);
 	__atexits = runexits;
-	if (nexit < 32) { exits[nexit++] = f; return 0; }
-	void (**m)(void) = realloc(more, (nmore + 1) * sizeof *m);
-	if (!m) return -1;
-	more = m;
-	more[nmore++] = f;
-	return 0;
+	if (nexit < 32) exits[nexit++] = f;
+	else {
+		void (**m)(void) = realloc(more, (nmore + 1) * sizeof *m);
+		if (m) {
+			more = m;
+			more[nmore++] = f;
+		} else r = -1;
+	}
+	UNLOCK(L_EXITS);
+	return r;
 }
 int at_quick_exit(void (*f)(void)) {
-	if (nquick == 32) return -1;
-	quicks[nquick++] = f;
-	return 0;
+	LOCK(L_EXITS);
+	int r = nquick == 32 ? -1 : 0;
+	if (!r) quicks[nquick++] = f;
+	UNLOCK(L_EXITS);
+	return r;
 }
 _Noreturn void quick_exit(int c) {
-	while (nquick) quicks[--nquick]();
-	_Exit(c);
+	for (void (*f)(void);;) {
+		LOCK(L_EXITS);
+		f = nquick ? quicks[--nquick] : NULL;
+		UNLOCK(L_EXITS);
+		if (!f) _Exit(c);
+		f();
+	}
 }
 _Noreturn void abort(void) {
 	// held or not, its handler runs

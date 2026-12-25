@@ -1,4 +1,5 @@
 // fmtmsg: a message for the user, as LABEL: SEVERITY: TEXT & TO FIX: ACTION TAG
+#include "../../posix-c-dev/libc/wax.h"
 #include <fmtmsg.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -34,7 +35,7 @@ static int put(int fd, int on, const char *label, const char *sev, const char *t
 	return dprintf(fd, "%s%s%s%s%s%s%s%s%s%s%s", S(label), label && (sev || text) ? ": " : "", S(sev), sev && text ? ": " : "", S(text),
 		one && two ? "\n" : "", act ? "TO FIX: " : "", S(act), act && tag ? " " : "", S(tag), one || two ? "\n" : "") < 0;
 }
-int fmtmsg(long class, const char *label, int sev, const char *text, const char *act, const char *tag) {
+static int fmtmsg1(long class, const char *label, int sev, const char *text, const char *act, const char *tag) {
 	static const char *const names[] = { NULL, "HALT", "ERROR", "WARNING", "INFO" };
 	const char *colon = label ? strchr(label, ':') : NULL;
 	int r = MM_OK;
@@ -48,3 +49,4 @@ int fmtmsg(long class, const char *label, int sev, const char *text, const char 
 	}
 	return r == (MM_NOMSG | MM_NOCON) ? MM_NOTOK : r;
 }
+int fmtmsg(long class, const char *label, int sev, const char *text, const char *act, const char *tag) { WHOLE(int, fmtmsg1(class, label, sev, text, act, tag)); }

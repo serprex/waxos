@@ -2,6 +2,7 @@
 # It's made here whole, & then os makes a process for it. So one that can't be made has no pid yet
 
 global was:i32	# the one that's copied, while pr is the new one
+global sharing:i32	# the new one is a thread of the same process, see sys_thread
 
 # whether list v has fewer items than the one that's copied
 func fewer:i32 v:i32
@@ -101,7 +102,7 @@ func copy_insts:i32
 end
 
 func copy_memories:i32
-	local a:i32 b:i32
+	local a:i32 b:i32 r:i32
 	V_TABX 0 copy_list V_TABLES 1 copy_list & V_MEMX 0 copy_list & V_MEMS 1 copy_list & ! if 0 return end
 	while V_TABLES fewer do
 		V_TABLES V_TABLES many_in 16 at_in =a
@@ -110,11 +111,28 @@ func copy_memories:i32
 		a b phys i64.store
 		V_TABLES item_done
 	end
-	while V_MEMS fewer do
-		V_MEMS V_MEMS many_in 16 at_in =a
-		a V_MEMX V_MEMS many_in 16 at_in room_copy ! if 0 return end
+	loop $next V_MEMS fewer
+	if
+		V_MEMS many_in =b
+		V_MEMS b 16 at_in =a
+		b mem_rec =r
+		sharing if r MR_USERS + 1 add_at drop V_MEMS item_done br $next end
+		r
+		if
+			# the copy has no threads yet, so it needs a record of its own
+			MRSZ heap_new =a
+			a ! if 0 return end
+			r MR_LOCK + lock_
+			a r MR_LOCK memory.copy
+			a 1 i32.store offset=(MR_USERS)
+			a a MR_X + room_copy =b
+			r MR_LOCK + unlock_
+			b ! if a heap_drop 0 return end
+			V_MEMX V_MEMS many_in 16 at_in a i32.store offset=12
+		else a V_MEMX b 16 at_in room_copy ! if 0 return end end
 		V_MEMS item_done
-	end
+		br $next
+	end end
 	1
 end
 
@@ -185,16 +203,19 @@ func copy_all:i32
 	copy_insts ! if 0 return end
 	copy_memories ! if 0 return end
 	copy_objs ! if 0 return end
-	copy_stack ! if 0 return end
-	copy_gc ! if 0 return end
+	sharing if:i32 SLOTS0 stack_to FRAMES0 frames_to & else copy_stack end ! if 0 return end
+	sharing if gc_init gc_save else copy_gc ! then 0 return end
 	PR_ARGS copy_block ! if 0 return end
 	PR_ENV copy_block ! if 0 return end
 	pr was i32.load offset=(PR_ARGZ) i32.store offset=(PR_ARGZ)
 	pr was i32.load offset=(PR_ENVZ) i32.store offset=(PR_ENVZ)
 	pr was i32.load offset=(PR_HOW) i32.store offset=(PR_HOW)
 	# prog_main sees by this that it's a copy
-	pr was i32.load offset=(PR_PHASE) i32.store offset=(PR_PHASE)
-	pr was i32.load offset=(PR_STARTS) i32.store offset=(PR_STARTS)
+	pr sharing if:i32 PH_MAIN else was i32.load offset=(PR_PHASE) end i32.store offset=(PR_PHASE)
+	pr sharing if:i32 0 else was i32.load offset=(PR_STARTS) end i32.store offset=(PR_STARTS)
+	pr sharing if:i32 1 else was i32.load offset=(PR_THREAD) end i32.store offset=(PR_THREAD)
+	# fork copies a thread with its stack
+	pr was i64.load offset=(PR_SPLOW) i64.store offset=(PR_SPLOW)
 	moved
 	1
 end
@@ -250,4 +271,106 @@ func sys_fork:i32 slot:i32
 	end
 	slot slot_at r i64.extend_i32_u i64.store
 	0
+end
+
+# Threads. Each is a program of its own, on any core, that has the same memory as the others of its process: see MR_ in inst.wa.
+# The rest is a copy, so what one changes in a table or a global the others don't see
+
+data n_sp "__stack_pointer"
+data n_tls "__tls_base"
+# Sets the first instance's global of that name. Gives 0 if it has none that's an i32 & can be set, unless v is 0
+func thread_global:i32 name:i32 n:i32 v:i32
+	local g:i32
+	0 name n 3 find_export ! if v ! return end
+	V_GLOBALS found 12 at_in =g
+	g i32.load offset=4 I32 != g i32.load offset=8 ! | if v ! return end
+	V_GSLOTS g i32.load 8 at_in v i64.extend_i32_u i64.store
+	1
+end
+# whether all its memories can be shared, & it has one
+func all_shared:i32
+	local i:i32
+	while i V_MEMS many_in <u do
+		i mem_rec ! if 0 return end
+		i 1 + =i
+	end
+	i 0 !=
+end
+# A thread of the program that runs, which calls func f with arg x once it's started. sp & tls are for its own two globals. Its stack goes down to low, or 0 if that needn't be looked at.
+# Gives 0 & what went wrong in os_said when it can't be made
+func thread_copy:i32 f:i32 x:i32 sp:i32 low:i32 tls:i32
+	local p:i32 t:i32 ok:i32
+	EINVAL =os_said
+	f ! if 0 return end
+	V_FUNCS f 1 - 12 at_in =t
+	t i32.load offset=4 -1 == if 0 return end
+	t i32.load coretype =t
+	t i32.load 1 != t i32.load offset=(T_NR) 0 != | if 0 return end
+	t i32.load offset=(T_PP) i32.load16_u I32 != if 0 return end
+	ENOTSUP =os_said
+	all_shared ! if 0 return end
+	# it would need a copy of what's in there
+	gblocks if gc_collect end
+	gused if 0 return end
+	EAGAIN =os_said
+	PRSZ heap_new =p
+	p ! if 0 return end
+	gc_save
+	pr =was
+	p =pr
+	gc_load
+	1 =sharing
+	pr thread_room if:i32 copy_all else 0 end =ok
+	0 =sharing
+	ok
+	if
+		n_tls 10 tls thread_global n_sp 15 sp thread_global & =ok
+		ok ! if EINVAL =os_said end
+	end
+	ok
+	if
+		0 slot_at x i64.extend_i32_u i64.store
+		pr low i32.store offset=(PR_SPLOW)
+		# thread_global has just found it. There may be none if sp is 0
+		sp if pr V_GLOBALS found 12 at_in i32.load i32.store offset=(PR_SPAT) end
+		f 1 - 0 first_func !  =ok
+	end
+	was =pr
+	gc_load
+	ok ! if p copy_drop 0 return end
+	p
+end
+# Does the call: gives what do_sys does
+func sys_thread:i32 slot:i32
+	local p:i32 r:i32 state_:i32
+	arg 5 4 has ! if t_memory return end
+	arg 0 arg 1 arg 2 arg 3 arg 4 thread_copy =p
+	os_said =r
+	p
+	if
+		pr p i32.store offset=(PR_KID)
+		OP_THREAD slot sys_os =state_
+		os_said =r
+		# it's 0 once os has it
+		pr i32.load offset=(PR_KID) =p
+		pr 0 i32.store offset=(PR_KID)
+		p if p copy_drop end
+		state_ if 1 return end
+	end
+	slot slot_at r i64.extend_i32_u i64.store
+	0
+end
+# The program ends if that was the last one. Gives what do_sys does
+func sys_texit:i32 slot:i32
+	OP_TEXIT slot sys_os if 1 return end
+	os_said ASTRAY == if t_memory return end
+	os_said if slot slot_at os_said i64.extend_i32_u i64.store 0 return end
+	pr 0 i32.store offset=(PR_EXIT)
+	1
+end
+# its func returned, which is as thread_exit with no address
+func thread_done
+	0 slot_at =argsat
+	0 give
+	0 sys_texit drop
 end

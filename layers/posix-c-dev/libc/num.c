@@ -155,7 +155,7 @@ static int rd(Src *s) {
 }
 
 double __readnum(int (*next)(void *), void *p, int max, int flt, int *took, int *read) {
-	static Big a, b;
+	Big a, b;
 	Src s = { next, p, max, 0 };
 	int c = rd(&s), neg = 0;
 	*took = 0;

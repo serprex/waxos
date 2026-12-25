@@ -154,62 +154,91 @@ func ranges_map:i32
 	heap_left 16 >>u
 end
 # The first 2 MiB have parts from anywhere. After that all parts of 2 MiB are in one frame. While only some of it is the memory's it has a table too,
-# & a part is cleared when it's mapped, as who had the frame before may have written there
+# & a part is cleared when it's mapped, as who had the frame before may have written there.
+# All RAM & tables come first: what another core may have used can't be taken back
 func range_more:i32 a:i64 have:i32 n:i32
-	local now_:i32
+	local i:i32 k:i32 e:i32 p:i32 t:i32 parts:i32 frames_:i32
+	have =i
 	loop $l
-		have n <u
+		i n <u
 		if
-			a have n range_step =now_
-			now_ have != now_ =have br_if $l
+			i FRAMEPARTS <u
+			if
+				part_get =p
+				p if p parts i32.store p =parts end
+				i 1 + =i
+			else
+				i (FRAMEPARTS 1 -) & if:i32 1
+				else
+					frame_get =p
+					p if p frames_ i32.store p =frames_ end
+					p
+				end =p
+				i (0 FRAMEPARTS -) & FRAMEPARTS + =i
+			end
+			p br_if $l
+			parts frames_ ram_drop
+			have return
+		end
+	end
+	have =i
+	while i n <u do
+		a i big_entry =e
+		i FRAMEPARTS <u n i (0 FRAMEPARTS -) & - FRAMEPARTS <u |
+		if e if e table_at =e end end
+		e ! if parts frames_ ram_drop have return end
+		i (0 FRAMEPARTS -) & FRAMEPARTS + =i
+	end
+	have =i
+	while i n <u do
+		a i big_entry =e
+		i FRAMEPARTS <u
+		if
+			parts =p
+			p i32.load =parts
+			p 0 PART memory.fill
+			store_sync
+			e i p part_map
+			i 1 + =i
+		else
+			i (FRAMEPARTS 1 -) & =k
+			k if e 0 part_entry i32.load pte_at =p else frames_ =p p i32.load =frames_ end
+			# it can still have a table, from when there was no RAM or from a shared memory
+			k ! n i - FRAMEPARTS >=u & e i32.load ! &
+			if
+				p 0 FRAME memory.fill
+				store_sync
+				e p pte i64.const (PAGEBITS) i64.or i64.store
+				i FRAMEPARTS + =i
+			else
+				while k FRAMEPARTS <u i n <u & do
+					p k 16 << + 0 PART memory.fill
+					store_sync
+					e k p k 16 << + part_map
+					k 1 + =k
+					i 1 + =i
+				end
+				# It's all there, so one entry does. But when other threads use the memory their cores may just be going through the table
+				k FRAMEPARTS == a range_of i32.load offset=(R_SHARED) ! &
+				if
+					e i32.load pte_at =t
+					store_sync
+					e p pte i64.const (PAGEBITS) i64.or pte_put
+					RANGESYNC 1 add_at drop
+					t table_drop
+				end
+			end
 		end
 	end
 	store_sync
 	FORGETNEW if RANGESYNC 1 add_at drop end
-	have
+	n
 end
-# the same for the next few pages. When there's no RAM it's as many as before
-func range_step:i32 a:i64 have:i32 n:i32
-	local e:i32 p:i32 k:i32 t:i32
-	a have big_entry =e
-	e ! if have return end
-	have (FRAMEPARTS 1 -) & =k
-	have FRAMEPARTS <u
-	if
-		e table_at if:i32 part_get else 0 end =p
-		p ! if have return end
-		p 0 PART memory.fill
-		store_sync
-		e k p part_map
-		have 1 + return
-	end
-	k if:i32 e 0 part_entry i32.load pte_at else frame_get end =p
-	p ! if have return end
-	k ! n have - FRAMEPARTS >=u &
-	if
-		p 0 FRAME memory.fill
-		store_sync
-		e p pte i64.const (PAGEBITS) i64.or i64.store
-		have FRAMEPARTS + return
-	end
-	e table_at ! if p frame_drop have return end
-	while k FRAMEPARTS <u have n <u & do
-		p k 16 << + 0 PART memory.fill
-		store_sync
-		e k p k 16 << + part_map
-		k 1 + =k
-		have 1 + =have
-	end
-	k FRAMEPARTS ==
-	if
-		# it's all there, so one entry does
-		e i32.load pte_at =t
-		store_sync
-		e p pte i64.const (PAGEBITS) i64.or pte_put
-		RANGESYNC 1 add_at drop
-		t table_drop
-	end
-	have
+# lists, where each one's first word is the next
+func ram_drop parts:i32 frames_:i32
+	local p:i32
+	while parts do parts =p p i32.load =parts p part_drop end
+	while frames_ do frames_ =p p i32.load =frames_ p frame_drop end
 end
 # What's taken is only free once all cores have to forget where it was
 func range_less:i32 a:i64 have:i32 n:i32
@@ -221,7 +250,6 @@ func range_less:i32 a:i64 have:i32 n:i32
 		if
 			e i part_entry i32.load pte_at =p
 			e i 0 part_map
-			# each one's first word is the next
 			p parts i32.store
 			p =parts
 			i 1 + =i
@@ -244,8 +272,7 @@ func range_less:i32 a:i64 have:i32 n:i32
 	end
 	store_sync
 	RANGESYNC 1 add_at drop
-	while parts do parts =p p i32.load =parts p part_drop end
-	while frames_ do frames_ =p p i32.load =frames_ p frame_drop end
+	parts frames_ ram_drop
 	while tables do tables =p p i32.load =tables p table_drop end
 	n
 end

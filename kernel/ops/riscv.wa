@@ -40,11 +40,13 @@ data s_cas "cas\0"
 data s_relax "relax\0"
 data s_far_move "far_move\0"
 data s_far_zero "far_zero\0"
+data s_far_word "far_word\0"
 data s_on_start "on_start\0"
 
 const BORNAT (RAM 0x2ff000 + 3072 -)	# as in kernel/pages.wa
 const CODE (RAM 0x3220000 +)	# as CODEAT & CODESZ in kernel/base.wa & main.wa
 const CODESZ 0x1000000
+const HAVES (RAM 0x3214000 + 4 +)	# as range_list & R_HAVE in kernel/base.wa & ranges.wa
 
 # has loads & stores go through the page tables at r, as if from U mode: see riscv/cores.wa
 macro paged r {
@@ -148,21 +150,43 @@ func machine
 	j b2
 	label 3
 	endfn
+	# the word at an address, all at once
+	fn far_word popx T0 lw T0 T0 0 pushx T0 endfn
 
 	# Adds 1 to ticked, which mscratch has the address of, & sets the timer to go off when it has gone on by what's after that.
 	# Then there's room for 2 registers, & what else this needs: see riscv/cpu.wa. If a device interrupts, it takes that from the PLIC,
 	# see irq_done in riscv/mmio.wa. If compiled code went past the end of its memory, it goes on where it leaves, with why in A0 & the place in A1,
-	# see `past` in ranges.wa. Any other fault ends QEMU with 255
+	# see `past` in ranges.wa. If another core has just made it longer it tries again. Any other fault ends QEMU with 255
 	s_on_tick dbegin
 	0x34001073 T0 7 << | T0 15 << | word	# csrrw, swaps them
 	sdx T1 T0 16
 	0x34202073 T1 7 << | word	# csrr mcause. Its top bit says it's an interrupt
 	blt T1 Z f1
+	sdx T2 T0 24
+	0x6013 T1 T1 2 ins	# or
+	addi T1 T1 -15
+	bne T1 Z f3	# neither 13 nor 15: not a page that isn't there
 	0x34302073 T1 7 << | word	# csrr mtval
 	li T2 1 shli T2 T2 44	# RANGES
 	sub T1 T1 T2
-	shri T1 T1 45
-	bne T1 Z f3
+	shri T2 T1 45
+	bne T2 Z f3
+	# how many pages this memory has, & which one that was
+	sdx A0 T0 72
+	shri T2 T1 33 shli T2 T2 3
+	li A0 HAVES
+	add T2 T2 A0
+	lh T2 T2 0
+	ldx A0 T0 72
+	shli T1 T1 31 shri T1 T1 47
+	bgeu T1 T2 f4
+	# this CPU still knows that there was nothing
+	sfence
+	ldx T2 T0 24
+	ldx T1 T0 16
+	0x34001073 T0 7 << | T0 15 << | word
+	0x30200073 word
+	label 4
 	0x34102073 T1 7 << | word	# csrr mepc
 	li T2 CODE
 	sub T1 T1 T2

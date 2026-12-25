@@ -197,9 +197,9 @@ int main(int argc, char **argv) {
 		}
 		ppinit();
 		for (int j = 0; j < n; j++)
-			if (a[j].kind == 'D') cmdmacro(a[j].s, false);
+			if (a[j].kind == 'D') cmdmacro(a[j].s);
 		for (int j = 0; j < n; j++)
-			if (a[j].kind == 'U') cmdmacro(a[j].s, true);
+			if (a[j].kind == 'U') name(a[j].s)->macro = NULL;
 		Tok *t = preprocess(s);
 		if (pp) {
 			FILE *f = outname ? fopen(outname, "w") : stdout;

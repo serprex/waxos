@@ -2,7 +2,8 @@
 # Tests what's here in .wa:
 #   - cache.wa by itself: in node, then in QEMU, where the seed & k0 build & run it
 #   - the kernel, main.wa: it's built the same way, runs the commands below, & they have to give what they do in node, see want.sh
-#   - many programs at a time, fork, link.txt's plugins, awk's tests, math & jit/tests/gc.awk's random modules (these need wasm-tools, & SEEDS="FROM TO" picks others)
+#   - grow.wa: a shared memory that grows while other cores use it
+#   - many programs at a time, fork, threads, link.txt's plugins, awk's tests, math & jit/tests/gc.awk's random modules (these need wasm-tools, & SEEDS="FROM TO" picks others)
 #     in the kernel, as is & with all that can move moved whenever a program asks for something
 #   - all that on each CPU, as a program on Linux, & as wasm in node
 #   sh kernel/tests/test.sh [x86 linux arm64 riscv wasm]     from the top dir
@@ -149,10 +150,16 @@ plain() { sed 's,^/bin/,,'; }
 mkdir -p "$t/prog/bin" "$t/slow.out" "$t/shake.out"
 "$host" wa kernel/tests/link.wa "$t/prog/bin/link-test"
 "$host" wa kernel/tests/fork.wa "$t/prog/bin/fork-test"
+"$host" wa kernel/tests/thread.wa "$t/prog/bin/thread-test"
 "$host" wa kernel/tests/range.wa "$t/prog/bin/range-test"
 "$host" wa kernel/tests/past.wa "$t/prog/bin/past-test"
 cp "$t/main/bin/multi-test" "$t/prog/bin"
 cp kernel/tests/link-types.wa "$t"
+# the same with a shared memory
+sed 's/^memory ram 1$/memory ram 1 0x1000 shared/' kernel/tests/range.wa >"$t/range-shared.wa"
+"$host" wa "$t/range-shared.wa" "$t/prog/bin/range-test-shared"
+sed 's/^memory ram 2$/memory ram 2 0x1000 shared/' kernel/tests/fork.wa >"$t/fork-shared.wa"
+"$host" wa "$t/fork-shared.wa" "$t/prog/bin/fork-test-shared"
 awk -v t="$t" '/^== / { f = t "/" $2 ".wa"; print "include \"link-types.wa\"" >f; next } f { print >f }' kernel/tests/link.txt
 plugins=$(sed -n 's/^== //p' kernel/tests/link.txt)
 for p in $plugins; do
@@ -168,8 +175,24 @@ multi-test c
 multi-test t
 multi-test e
 fork-test
+fork-test-shared
+thread-test o
+thread-test c
+thread-test w
+thread-test j
+thread-test g
+thread-test e 0
+thread-test e 0 t
+thread-test e 1
+thread-test e 1 t
+thread-test e 2
+thread-test e 2 t
+thread-test e 3
+thread-test e 3 t
 range-test 40
 range-test 3
+range-test-shared 40
+range-test-shared 70
 range-test 40" >>"$t/again"
 # ranges are used again with fewer pages & with more. From 32 on they're not in parts
 for n in 1 33 2 65 64 32 40 31 63 3 100; do echo "past-test $n 5 1
@@ -233,12 +256,19 @@ quits() {
 	esac
 	sed "s/^data quit .*/data quit \"$quit\"/" kernel/tests/cache.wa
 }
+# main.wa, but the cores do what grow.wa says
+mkdir -p "$t/grow"
+tar -cf - kernel/*.wa kernel/*/*.wa jit/*.wa jit/*/*.wa os/*.wa boot/wa.w0 | tar -xf - -C "$t/grow"
+sed 's/^\tcores_start$/&\n\tgrow_test/' kernel/main.wa >"$t/grow/kernel/main.wa"
+sed 's/^\tcore_init$/&\n\tgrow_core/' kernel/host.wa >"$t/grow/kernel/host.wa"
+echo 'include "tests/grow.wa"' >>"$t/grow/kernel/main.wa"
 for a in $cpus; do
 	if [ $a != wasm ]; then
 		mkdir -p "$t/$a/kernel/tests"
 		cp kernel/cache.wa "$t/$a/kernel"
 		quits $a >"$t/$a/kernel/tests/cache.wa"
 		{ texts $a kernel/tests/cache.wa; tar --format=ustar -cf - boot/wa.w0 -C "$t/$a" kernel; } >"$t/cache-$a.tape"
+		{ texts $a kernel/$a/main.wa; printf '\0'; tar --format=ustar -cf - -C "$t/grow" kernel jit os boot; } >"$t/grow-$a.tape"
 	fi
 	{
 		texts $a kernel/$a/main.wa
@@ -249,8 +279,8 @@ for a in $cpus; do
 done
 boots=
 for a in $cpus; do
-	for m in cache main prog 0 1 2 3; do
-		[ $a$m = wasmcache ] || { boot $a $m & boots="$boots $!"; }
+	for m in cache grow main prog 0 1 2 3; do
+		[ $a$m = wasmcache ] || [ $a$m = wasmgrow ] || { boot $a $m & boots="$boots $!"; }
 	done
 done
 cat "$t/progs" "$t/again" >"$t/shake"
@@ -314,6 +344,8 @@ bad=0
 for a in $cpus; do
 	if [ $a = wasm ]; then :
 	elif ended $a cache 0 && [ "$(cat "$t/cache-$a.serial")" = ok ]; then echo "ok $a cache in k0"; else bad=1; fi
+	if [ $a = wasm ]; then :
+	elif ended $a grow 0 && [ "$(cat "$t/grow-$a.serial")" = ok ]; then echo "ok $a grow"; else tail -c 300 "$t/grow-$a.serial"; bad=1; fi
 	main $a || bad=1
 	for m in prog 0 1 2 3; do prog $a $m || bad=1; done
 done

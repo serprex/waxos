@@ -18,7 +18,7 @@ const MS_RES 44
 const MS_ARGS 48
 const MSSZ 128
 const ARGSZ (MSSZ MS_ARGS -)
-enum { MS_CALL MS_EXIT MS_SAY }
+enum { MS_CALL MS_EXIT MS_SAY MS_ONLY }
 
 global runs:i32	# programs that can go on, & the last of them
 global runs_last:i32
@@ -54,6 +54,14 @@ func prog_of:i32 n:i32
 	local p:i32
 	n (PROGMAX 1 -) & 2 << i32.load offset=(progs) =p
 	p if:i32 p i32.load offset=(PR_NUM) n == else 0 end if:i32 p else 0 end
+end
+# A memory moved, which only blocks.wa has, with one core. Other threads can be in a call that has its address
+func bases_moved from:i64 to:i64
+	local i:i32 p:i32
+	for i PROGMAX do
+		i 2 << i32.load offset=(progs) =p
+		p if p i64.load offset=(PR_BASE) from i64.eq if p to i64.store offset=(PR_BASE) end end
+	end
 end
 # gives p a number, or gives 0 when there are too many
 func prog_num:i32 p:i32
@@ -234,6 +242,16 @@ func answer p:i32 state_:i32
 	p state_ i32.store offset=(PR_MSG MS_STATE +)
 	p TO_ANSWER 0 tell
 end
+# What os can't do by itself, as it can't see p's memory: the word that thread_wait compares, & the one that thread_exit makes 0.
+# Who wakes one that waits stores first, & then sends its message. So either the new value is there now, or its message comes after this one
+func mail_word p:i32
+	local m:i32 op:i32 a:i64
+	p PR_MSG + =m
+	m i32.load offset=(MS_OP) =op
+	p i64.load offset=(PR_BASE) m i64.load32_u offset=(MS_ARGS) i64.add =a
+	op OP_TWAIT == if m a far_load m i32.load offset=(MS_ARGS 8 +) == i32.store offset=(MS_ARGS 8 +) end
+	op OP_TEXIT == m i32.load offset=(MS_ARGS) 0 != & if a 0 far_put end
+end
 # Whose message this is. What os says of that one goes with its answer, as its core can free it once it's told that it ended
 global asking:i32
 global asking_woke:i32
@@ -248,7 +266,9 @@ func mail_do m:i32
 	m i64.load offset=(MS_USER) ns_of =user
 	m i64.load offset=(MS_SYS) ns_of =sys_
 	kind MS_SAY == if pid m i32.load offset=(MS_OP) m i32.load offset=(MS_N) user sys_ os_say p OS_DONE answer return end
-	kind MS_EXIT == if:i32 pid m i32.load offset=(MS_OP) user sys_ os_exit else p user sys_ os_call end =r
+	kind MS_ONLY == if pid p i32.load offset=(PR_NUM) os_only p OS_DONE answer return end
+	kind MS_CALL == if p mail_word end
+	kind MS_EXIT == if:i32 pid m i32.load offset=(MS_OP) user sys_ p i32.load offset=(PR_NUM) os_exit else p user sys_ os_call end =r
 	r ! kind MS_CALL == &
 	if
 		m os_r i32.store offset=(MS_RES)
@@ -465,7 +485,7 @@ func prog_new p:i32
 		a if:i32 a else w_noname end load_err said
 		a heap_drop
 		pid said_at said_n i64.const 0 i64.const 0 os_say
-		pid 126 i64.const 0 i64.const 0 os_exit drop
+		pid 126 i64.const 0 i64.const 0 0 os_exit drop
 		return
 	end
 	mod_mine =i
@@ -484,7 +504,7 @@ func prog_new p:i32
 		a if:i32 a else w_noname end w_room said
 		a heap_drop
 		pid said_at said_n i64.const 0 i64.const 0 os_say
-		pid 126 i64.const 0 i64.const 0 os_exit drop
+		pid 126 i64.const 0 i64.const 0 0 os_exit drop
 		return
 	end
 	q m i32.store offset=(PR_MODULE)

@@ -62,17 +62,20 @@ static void place(Buf *b, int base, int n) {
 	put1(b, 0x0b);
 }
 
-enum { G_SP, G_MEMORY, G_TABLE, NGLOBAL };
+enum { G_SP, G_MEMORY, G_TABLE, NGLOBAL, G_TLS = NGLOBAL };
 
 // Makes an object of u
 Buf object(Unit *u) {
 	Buf o = {0}, b = {0}, c = {0}, t = {0};
-	int nfn = 0, ntab = 0, nglob = NGLOBAL, ndata = 0, nptr = 0, nweak = 0, nexp = 0;
+	int nfn = 0, ntab = 0, nbase = NGLOBAL, ndata = 0, nptr = 0, nweak = 0, nexp = 0;
 	ntypes = nimp = 0;
 	imps = NULL;
 	lastimp = &imps;
-	for (int i = 0; i < u->n; i++)
+	for (int i = 0; i < u->n; i++) {
 		if (u->s[i]->kind == S_FUNC) u->s[i]->idx = nfn++;
+		if (u->s[i]->kind == S_DATA && u->s[i]->tls) nbase = G_TLS + 1;
+	}
+	int nglob = nbase;
 	// what it needs from elsewhere, & whose addresses it has
 	Symb **datas = mk((u->n + 1) * sizeof *datas), **tab = mk((u->n + 1) * sizeof *tab);
 	for (int i = 0; i < u->n; i++) {
@@ -95,16 +98,16 @@ Buf object(Unit *u) {
 			}
 		}
 	}
-	int nundef = ndata, at = 0;
+	int nundef = ndata, ends[2] = {0}; // of its data, & of its threads' own
 	for (int i = 0; i < u->n; i++)
 		if (u->s[i]->kind == S_DATA) {
 			Symb *s = u->s[i];
 			s->glob = nglob++;
 			datas[ndata++] = s;
-			at = (at + s->align - 1) / s->align * s->align;
-			s->addr = at;
+			int *at = &ends[s->tls];
+			s->addr = (*at + s->align - 1) / s->align * s->align;
 			// each has a place of its own
-			at += s->size ? s->size : 1;
+			*at = s->addr + (s->size ? s->size : 1);
 		}
 	for (int i = 0; i < ntab; i++) tab[i]->glob = nglob++;
 
@@ -129,6 +132,11 @@ Buf object(Unit *u) {
 	puts1(&b, "env");
 	puts1(&b, "__table_base");
 	putn(&b, "\3\x7f", 3);
+	if (nbase > G_TLS) {
+		puts1(&b, "env");
+		puts1(&b, "__tls_base");
+		putn(&b, "\3\x7f\1", 3);
+	}
 	for (int i = 0; i < nundef; i++) {
 		puts1(&b, "env");
 		puts1(&b, datas[i]->name);
@@ -182,7 +190,7 @@ Buf object(Unit *u) {
 		if (e[1] != 'v') put1(&b, valtype(e[1]));
 	}
 	section(&o, 1, &b);
-	uleb(&b, nimp + NGLOBAL + nundef + 3);
+	uleb(&b, nimp + nbase + nundef + 3);
 	putn(&b, im.p, im.n);
 	free(im.p);
 	section(&o, 2, &b);
@@ -191,7 +199,7 @@ Buf object(Unit *u) {
 	uleb(&b, ndata - nundef + ntab);
 	for (int i = nundef; i < ndata; i++) {
 		putn(&b, "\x7f", 2);
-		place(&b, G_MEMORY, datas[i]->addr);
+		place(&b, datas[i]->tls ? G_TLS : G_MEMORY, datas[i]->addr);
 	}
 	for (int i = 0; i < ntab; i++) {
 		putn(&b, "\x7f", 2);
@@ -236,7 +244,7 @@ Buf object(Unit *u) {
 		nptr += s->nrel;
 		if (!s->code.n) continue;
 		put1(&b, 0);
-		place(&b, G_MEMORY, s->addr);
+		place(&b, s->tls ? G_TLS : G_MEMORY, s->addr);
 		uleb(&b, s->code.n);
 		putn(&b, s->code.p, s->code.n);
 	}

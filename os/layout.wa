@@ -213,6 +213,7 @@ const SIG_XFSZ 25
 const SIG_WINCH 28
 const SIGS_STOP 0x780000	# those that stop a process
 const SIGS_NONE 0x10860000	# those that do nothing if they aren't caught: CHLD, CONT, URG & WINCH
+const NOHOLD (1 9 << 1 19 << |)	# KILL & STOP, which can't be held
 
 # Why a signal came, with Linux's codes
 const WHY_EXITED 1
@@ -228,7 +229,7 @@ const PC_PARENT 8	# 0 when it's gone, or for the first one
 const PC_DEAD 12	# it ended, but its parent hasn't waited for it
 const PC_STATUS 16
 const PC_ENDSIG 20
-const PC_HOST 24	# the host's number for its program, see os_bind
+const PC_THREADS 24	# a list, the oldest first
 const PC_ARGS 28	# texts, each ending in 0
 const PC_ARGZ 32
 const PC_ENV 36
@@ -242,48 +243,56 @@ const PC_KIDGROUP 64	# what group sets for those it starts
 const PC_SESSION 68
 const PC_PROG 72	# its program's inode
 const PC_STARTS 76	# how many of its STARTs & EXECs the host hasn't taken yet
-# signals: masks of those it ignores, as its parent does, catches & has to deal with. PC_HELD is those that wait while
-# they aren't caught, & PC_KIDHELD that of those it starts
+# signals: masks of those it ignores, as its parent does, catches & has to deal with. The last are for any thread that does not hold them
 const PC_IGN 80
 const PC_CAUGHT 84
 const PC_PEND 88
-const PC_HELD 92
-const PC_KIDHELD 96
-const PC_NOSTOP 100	# it needn't hear of a child that stops
-const PC_STOPPED 104
-const PC_STOPSIG 108	# what stopped it or had it go on, till its parent waited for that
-const PC_RESUME 112	# what's left to do once it goes on
-# its call: where its args are, its number, & whether it waits
-const PC_ARGP 116
-const PC_OP 120
-const PC_WAITS 124
-const PC_NKEYS 128
-const PC_KEYS 132	# what for, 4 of them. With more it's for anything
-const PC_RES 148
-const PC_USED 152	# bytes put in a buffer it gave
-const PC_ST2 156	# what a call that waits keeps, 0 at first
-const PC_ST 160
-const PC_UNTIL 168	# till when, or 0
-const PC_WANT 176	# the lock it waits for
-const PC_TODO 180	# see os_settle
-const PC_TNEXT 184
-const PC_MARK 188
-const PC_TIMERS 192
-const PC_COPY 196	# fork made it, & it hasn't called exec since
-const PC_START 200
+const PC_NOSTOP 96	# it needn't hear of a child that stops
+const PC_STOPPED 100
+const PC_STOPSIG 104	# what stopped it or had it go on, till its parent waited for that
+const PC_MARK 108
+const PC_TIMERS 112
+const PC_COPY 116	# fork made it, & it hasn't called exec since
+const PC_START 120
 # CPU time in ns, of itself & of those it waited for
-const PC_USER 208
-const PC_SYS 216
-const PC_KUSER 224
-const PC_KSYS 232
-const PC_SINCE 240	# when it had its last answer
-const PC_WHYS 248	# for each signal, the last one's: pid, code, status & how often it came too late
-const PC_DUE 760	# when a call on a socket has waited for as long as it may, or 0
-const PC_ARG0 768	# argv[0] for the next program it starts, or 0. Then that has it till it is loaded
-const PC_NICE 776	# -20 to 19
-const PC_LIMITS 784	# for each of LM_, i64s: what it is now, & the most it can be set to. -1 is no limit
-const PC_BOX 880	# or 0
-const PC_SZ 888
+const PC_USER 128
+const PC_SYS 136
+const PC_KUSER 144
+const PC_KSYS 152
+const PC_WHYS 160	# for each signal, the last one's: pid, code, status & how often it came too late
+const PC_ARG0 672	# argv[0] for the next program it starts, or 0. Then that has it till it is loaded
+const PC_NICE 676	# -20 to 19
+const PC_LIMITS 680	# for each of LM_, i64s: what it is now, & the most it can be set to. -1 is no limit
+const PC_BOX 776	# or 0
+const PC_SZ 780
+
+# A thread of a process, & its call
+const PT_NEXT 0	# the process's next one
+const PT_PC 4	# the process
+const PT_HOST 8	# the host's number for its program, see os_bind
+const PT_HELD 12	# signals that wait
+const PT_RESUME 16	# what's left to do once the process goes on
+const PT_ARGP 20	# where its call's args are
+const PT_OP 24
+const PT_WAITS 28
+const PT_NKEYS 32
+const PT_KEYS 36	# what for, 4 of them. With more it's for anything
+const PT_RES 52
+const PT_USED 56	# bytes put in a buffer it gave
+const PT_ST2 60	# what a call that waits keeps, 0 at first
+const PT_ST 64
+const PT_UNTIL 72	# till when, or 0
+const PT_DUE 80	# when a call on a socket has waited for as long as it may, or 0
+const PT_SINCE 88	# when it had its last answer
+const PT_WANT 96	# the lock it waits for
+const PT_TODO 100	# see os_settle
+const PT_TNEXT 104
+const PT_PEND 108	# those only for this thread, which it holds or catches
+const PT_KIDHELD 112	# PT_HELD of the next process it starts
+const PT_KIDDEF 116	# what that one doesn't ignore, though we do
+const PT_POKE 120	# the next wait ends at once
+const PT_WHY 124	# of the last signal it took, as in PC_WHYS
+const PT_SZ 140
 
 # What a process & all it starts can reach, see op_box
 const BX_REFS 0
@@ -308,16 +317,16 @@ const PG_ARGS 16	# as PC_ARGS
 const PG_ARGZ 20
 const PG_ENV 24
 const PG_ENVZ 28
-const PG_HOST 32	# as PC_HOST
+const PG_HOST 32	# as PT_HOST
 const PG_SZ 36
 
 # In bytes, but LM_FILES is one more than the highest fd can be. LM_CORE does nothing, as waxos leaves no cores.
 # LM_DATA, LM_STACK & LM_AS are for the host to see to
 enum { LM_CORE LM_DATA LM_FSIZE LM_FILES LM_STACK LM_AS NLIMITS }
 
-# PC_RESUME
-enum 1 { PC_RESUME_CALL PC_RESUME_ANS PC_RESUME_EXIT }
-# PC_TODO
+# PT_RESUME
+enum 1 { PT_RESUME_CALL PT_RESUME_ANS PT_RESUME_EXIT }
+# PT_TODO
 const DO_RETRY 1
 const DO_INTR 2
 const DO_RESUME 4
@@ -455,7 +464,8 @@ enum { OP_READ OP_WRITE OP_PREAD OP_PWRITE OP_SEEK OP_TELL
 	OP_CHOWN OP_FDCHMOD OP_FDCHOWN OP_LOCK OP_UMASK OP_MKFIFO OP_MKNOD OP_STATVFS
 	OP_GETPID OP_FORK OP_SOCK OP_SOCKPAIR OP_BIND OP_CONNECT OP_LISTEN OP_ACCEPT
 	OP_SEND OP_RECV OP_SHUTDOWN OP_SOCKNAME OP_SOCKGET OP_SOCKSET OP_NAMES
-	OP_NICE OP_LIMIT OP_BOX OP_SCREEN OP_SCRPUT OP_SCRINFO OP_SCRMOUSE OP_SOUND OP_SNDINFO OP_ARG0 }
+	OP_NICE OP_LIMIT OP_BOX OP_SCREEN OP_SCRPUT OP_SCRINFO OP_SCRMOUSE OP_SOUND OP_SNDINFO OP_ARG0
+	OP_THREAD OP_TEXIT OP_TSELF OP_TWAIT OP_TWAKE OP_XOPEN OP_XMKDIR OP_TKILL OP_SIGWAIT OP_SIGPEND }
 
 # ---- events: what the host has to do after a call into here. It takes them all, one at a time
 

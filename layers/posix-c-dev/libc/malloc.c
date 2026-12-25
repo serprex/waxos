@@ -88,10 +88,12 @@ static int grow(unsigned n) {
 }
 
 void *malloc(size_t n) {
+	void *r = NULL;
 	if (n > 0x7ffe0000) { errno = ENOMEM; return NULL; }
 	n = (n + HEAD + 7) & ~7u;
 	if (n < MIN) n = MIN;
-	for (;;) {
+	LOCK(L_HEAP);
+	do {
 		int i = bin(n);
 		for (; i < NBIN; i = (i + 32) & ~31) {
 			unsigned int word = used[i >> 5];
@@ -102,18 +104,23 @@ void *malloc(size_t n) {
 					for (Chunk *c = bins[found]; c; c = c->next)
 						if (c->size >= n) {
 							take(c);
-							return use(c, c->size, n);
+							r = use(c, c->size, n);
+							goto end;
 						}
 				}
 			}
 		}
-		if (!grow(n)) { errno = ENOMEM; return NULL; }
-	}
+	} while (grow(n));
+	errno = ENOMEM;
+end:
+	UNLOCK(L_HEAP);
+	return r;
 }
 
 void free(void *p) {
 	if (!p) return;
 	Chunk *c = (Chunk *)((char *)p - HEAD);
+	LOCK(L_HEAP);
 	unsigned n = sizeof1(c);
 	Chunk *a = at(c, n);
 	if (!(a->size & 1)) { take(a); n += a->size; }
@@ -122,6 +129,7 @@ void free(void *p) {
 		if (!(b->size & 1)) { take(b); n += b->size; c = b; }
 	}
 	put(c, n);
+	UNLOCK(L_HEAP);
 }
 
 void *calloc(size_t a, size_t b) {
@@ -139,11 +147,15 @@ void *realloc(void *p, size_t n) {
 	unsigned have = sizeof1(c), want = (n + HEAD + 7) & ~7u;
 	if (want < MIN) want = MIN;
 	if (want > have) {
+		LOCK(L_HEAP);
 		Chunk *a = at(c, have);
-		if (!(a->size & 1) && have + a->size >= want) {
+		int fits = !(a->size & 1) && have + a->size >= want;
+		if (fits) {
 			take(a);
-			return use(c, have + a->size, want);
+			use(c, have + a->size, want);
 		}
+		UNLOCK(L_HEAP);
+		if (fits) return p;
 		void *q = malloc(n);
 		if (!q) return NULL;
 		memcpy(q, p, have - HEAD);
@@ -151,12 +163,14 @@ void *realloc(void *p, size_t n) {
 		return q;
 	}
 	if (have - want >= MIN) {
+		LOCK(L_HEAP);
 		c->size = want | 1;
 		Chunk *r = at(c, want);
 		r->prev = want;
 		r->size = (have - want) | 1;
 		at(r, have - want)->prev = have - want;
 		free((char *)r + HEAD);
+		UNLOCK(L_HEAP);
 	}
 	return p;
 }
@@ -176,12 +190,14 @@ void *aligned_alloc(size_t al, size_t n) {
 	// the part in front becomes a chunk of its own
 	char *q = (char *)(((uintptr_t)p + MIN + al - 1) & ~(al - 1));
 	Chunk *c = (Chunk *)(p - HEAD), *d = (Chunk *)(q - HEAD);
+	LOCK(L_HEAP);
 	unsigned all = sizeof1(c), cut = q - p;
 	c->size = cut | 1;
 	d->prev = cut;
 	d->size = (all - cut) | 1;
 	at(d, all - cut)->prev = all - cut;
 	free(p);
+	UNLOCK(L_HEAP);
 	return q;
 }
 

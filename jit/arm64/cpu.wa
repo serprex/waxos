@@ -73,6 +73,11 @@ const STR 0xb9000000
 const LDRF 0xbd400000
 const BYREG 0x206800	# at n + m
 const LDUR 0x38000000	# at n + a number, of any size, that comes from loads_
+# Atomics. + the size's log at bit 30
+const LDAR 0x08dffc00
+const STLR 0x089ffc00
+const LDAXR 0x085ffc00
+const STLXR 0x0800fc00	# only if nobody wrote there since the LDAXR
 const LDP 0xa9400000	# 2 registers of 64
 const STP 0xa9000000
 # Floats. They're for f32, F makes it f64
@@ -261,6 +266,44 @@ data loads_
 func access_ c:i32 r:i32 n:i32 d:i32
 	c 1 << (loads_ 0x50 -) + =c
 	0 LDUR c i32.load8_u 30 << | c i32.load8_u offset=1 22 << | d 0x1ff & 12 << | r n 0 ins
+end
+
+# Atomics. No CPU before ARMv8.1 has more for them than loads & stores that go together
+
+# op on r & the n bytes at T0. s is where STLXR says whether it failed
+func excl op:i32 n:i32 r:i32 s:i32
+	0 op n i32.ctz 30 << | r T0 s ins
+end
+func m_aload c:i32 r:i32 e:i32 off:i64 n:i32
+	e off n aligned
+	LDAR n r ZERO excl
+end
+func m_astore c:i32 e:i32 v:i32 off:i64 n:i32
+	e off n aligned
+	STLR n v T2 orzero ZERO excl
+end
+# r = what was there. v, or what op k makes of both, goes there. For A_CMPXCHG only if x was there
+func m_rmw k:i32 c:i32 r:i32 e:i32 x:i32 v:i32 off:i64 n:i32
+	local again:i32 no:i32
+	e off n aligned
+	v T2 orzero =v
+	k A_CMPXCHG ==
+	if
+		# only as many bytes of it count
+		x T3 inreg =x
+		n 8 != if 1 UBFM T3 x 0 n 8 * 1 - bits T3 =x end
+	end
+	o =again
+	LDAXR n T1 ZERO excl
+	k A_CMPXCHG == if NE T1 x hop =no end
+	k A_XCHG <u if 1 k atomop T4 T1 v ins T4 =v end
+	STLXR n v T5 excl
+	NE T5 ZERO 0 again branch
+	no if no land end
+	1 r T1 mov
+end
+func m_fence
+	0xd5033fbf dd	# dmb
 end
 
 # all that C's funcs keep, on the stack

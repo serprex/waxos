@@ -23,6 +23,7 @@ WASI(clock_time_get)(int, long long, unsigned long long *);
 WASI(clock_res_get)(int, unsigned long long *);
 WASI(poll_oneoff)(const void *, void *, int, int *);
 WASI(random_get)(void *, int);
+WASI(sched_yield)(void);
 WASI(fd_write)(int, const Iovec *, int, int *);
 WASI(fd_read)(int, const Iovec *, int, int *);
 WASI(fd_pwrite)(int, const Iovec *, int, long long, int *);
@@ -37,8 +38,6 @@ WASI(fd_filestat_get)(int, void *);
 WASI(fd_filestat_set_size)(int, long long);
 WASI(fd_filestat_set_times)(int, long long, long long, int);
 WASI(fd_sync)(int);
-WASI(path_open)(int, int, const char *, int, int, long long, long long, int, int *);
-WASI(path_create_directory)(int, const char *, int);
 WASI(path_unlink_file)(int, const char *, int);
 WASI(path_remove_directory)(int, const char *, int);
 WASI(path_rename)(int, const char *, int, int, const char *, int);
@@ -47,11 +46,18 @@ WASI(path_symlink)(const char *, int, int, const char *, int);
 WASI(path_readlink)(int, const char *, int, char *, int, int *);
 WASI(path_filestat_get)(int, int, const char *, int, void *);
 WASI(path_filestat_set_times)(int, int, const char *, int, long long, long long, int);
+WAX(open)(int, const char *, int, int, int, int, int, int *);
+WAX(mkdir)(int, const char *, int, int);
 WAX(kill)(int, int);
 WAX(signal)(int, int);
 WAX(sigtake)(void);
 WAX(sigfrom)(int, int *);
 WAX(hold)(int, int);
+WAX(sigpending)(void);
+WAX(sigwait)(int, long long, void *);
+WAX(thread_kill)(int, int);
+WAX(thread_wait)(_Atomic int *, int, long long);
+WAX(thread_wake)(_Atomic int *, int);
 WAX(timer)(int, int, long long, long long, long long *);
 WAX(group)(int);
 WAX(pgrp)(int, int *);
@@ -98,15 +104,40 @@ WAX(sockget)(int, int, int *);
 WAX(sockset)(int, int, int, int);
 WAX(nameservers)(char *, int, int *);
 
+// Locks, for what threads share. These two are only there once a second thread is made, so a program with one just looks at
+// a pointer. See thread.c
+typedef struct { _Atomic int state; const int *by; int deep; } Lock;
+extern int (*__take)(Lock *, int wait);
+extern void (*__give)(Lock *);
+// While a thread has any it isn't cancelled, see __cancel
+#define TAKE(l) do if (__take) __take(l, 1); while (0)
+#define GIVE(l) do if (__take) __give(l); while (0)
+// libc's own, in the order they're taken in. fork takes all of these. None is held while a program's function runs, but for a signal's.
+// A lock can be static in its file instead if no other is taken under it, & a forked child may hang on it
+// A FILE starts with one too. L_FILES is for their list, & who has that never waits for a FILE's
+enum { L_EXITS, L_TEXTS, L_IDS, L_FILES, L_FDS, L_SIGNALS, L_HEAP, LOCKS };
+extern Lock __locks[];
+extern _Atomic int __threads;       // how many there are. With the last one the program ends
+#define LOCK(n) TAKE(&__locks[n])
+#define UNLOCK(n) GIVE(&__locks[n])
+
 extern void (*__flushall)(void);   // stdio's, once it's used
 extern void (*__atexits)(void);
+extern void (*__atfork)(int when);  // pthread_atfork's: 0 before, 1 after in the parent, 2 in the child
 // Runs the handlers of signals that came, once there are any. e is what a call that can wait gave. Gives whether to make
-// it again. again: SA_RESTART counts for this call, or with -1 the host gets back those that are held, for exec
+// it again. again: SA_RESTART counts for this call
 extern int (*__came)(int e, int again);
 #define WAIT(e, again, call) do e = call; while (__came && __came(e, again))
+void __watch(void);                // has that be there
+// Whether this thread was cancelled & can end now. With act it ends then. Only there once pthread_cancel was called
+extern int (*__cancel)(int act);
+extern _Thread_local int __nocancel; // how many reasons there are not to: locks it has, or a function that has to finish
+#define WHOLE(type, call) do { __nocancel++; type r = call; __nocancel--; return r; } while (0)
+// WAIT for a function that can be cancelled. e is ECANCELED then, & __ret ends the thread. So before that, what it has is given back
+#define POINT(e, again, call) do { if (__cancel && __cancel(0)) { e = ECANCELED; break; } e = call; } while (__came && __came(e, again))
 // ppoll's & pselect's mask. Gives whether a handler ran, so there's no wait
 int __sigmasked(const unsigned long long *m, unsigned long long *old);
-int __ret(int e);                  // 0, or -1 with errno set
+int __ret(int e);                  // 0, or -1 with errno set. See POINT too
 int __fd(int fd);                  // the host's number for fd, or -1
 int __newfd(int host, int from, int flags); // ours for a new host fd
 int __cwd(void);                   // the fd paths are from
@@ -117,7 +148,9 @@ extern unsigned char __timer[];     // for each: its signal & 1, 0 when there's 
 void __forked(void);               // in signal.c
 extern int __over[];               // how often each went by unseen, as of its last signal
 long long __now(int clock);
-int __rw(int fd, const Iovec *v, int n, int *got, int out); // read & write. Gives an errno
+int __rw(int fd, const Iovec *v, int n, int *got, int out, int can); // read & write. Gives an errno. can: it can be cancelled
+int __close(int fd);               // close for libc itself, which isn't cancelled
+int __open(const char *p, int flags); // & open, for a file that's there
 extern int __dirat[];              // where posix_getdents is, by the host's number for a dir
 int __isdir(int host);
 // A stream that isn't on an fd. Each of these gets x. read & write give how many bytes, or -1 with errno set
@@ -146,7 +179,9 @@ typedef struct { int (*get)(void *); void (*unget)(void *, int); void *p; } In;
 int __scan(In *in, const char *f, va_list ap);
 // How long a character can be: 1 in C, where each byte is one, & 4 in C.UTF-8. Bytes past ASCII are WIDE(c) in C,
 // which are numbers Unicode keeps free
-extern int __mbmax;
+int __mbmax(void);
+extern int __mbglobal;             // setlocale's
+extern _Thread_local int __mbmine; // uselocale's, or 0
 #define WIDE(c) ((c) < 128 ? (c) : 0xdf00 | (c))
 int __putwc(char *s, unsigned c);  // c as the locale has it, or -1
 size_t __getutf8(wchar_t *w, const char *s, size_t n, void *st); // mbrtowc, always from UTF-8

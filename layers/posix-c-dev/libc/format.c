@@ -79,7 +79,7 @@ static void floating(Out *o, double v, int c, int fl, int w, int prec) {
 		return;
 	}
 	if (prec < 0) prec = 6;
-	static char digits[DIGITS + 16];
+	char digits[DIGITS + 16];
 	b = digits;
 	int point, n, g = k == 'g', zeros = 0;
 	if (g && !prec) prec = 1;
@@ -134,10 +134,12 @@ static int number(const char **f) {
 	return n;
 }
 
-int __mbmax = 1;
+int __mbglobal = 1;
+_Thread_local int __mbmine;
+int __mbmax(void) { return __mbmine ? __mbmine : __mbglobal; }
 // c in the locale's bytes
 int __putwc(char *s, unsigned c) {
-	if (__mbmax == 1) {
+	if (__mbmax() == 1) {
 		if (c != WIDE(c & 255)) { errno = EILSEQ; return -1; }
 		s[0] = c;
 		return 1;
@@ -356,7 +358,7 @@ int __scan(In *in, const char *f, va_list ap) {
 				n++;
 				if (l == 2) {
 					// wide characters are counted, not bytes
-					if (__mbmax == 1) wc = WIDE(c);
+					if (__mbmax() == 1) wc = WIDE(c);
 					else if (left) { wc = wc << 6 | (c & 63); left--; }
 					else if (c < 0xc0) wc = c;
 					else { left = c < 0xe0 ? 1 : c < 0xf0 ? 2 : 3; wc = c & (0x3f >> left); }

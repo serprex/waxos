@@ -6,7 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-// One of the two files, & the line of it that's in use
+// One of the two files, & the line of it that's in use. Only the _r functions have to be safe with threads
 typedef struct { const char *path; int nf; FILE *f; char *line; size_t cap; } Db;
 static Db users = { "/etc/passwd", 7 }, groups = { "/etc/group", 4 };
 
@@ -73,14 +73,16 @@ void setpwent(void) { end(&users); }
 void endpwent(void) { end(&users); }
 static int user2(const char *s, int id, struct passwd *p, char *b, size_t size, struct passwd **r) {
 	char *f[7];
-	int n = find(&users, s, id, f);
+	LOCK(L_IDS);
+	int n = find(&users, s, id, f), e = n < 0 ? errno : n && (size_t)n > size ? ERANGE : 0;
 	*r = NULL;
-	if (n <= 0) return n ? errno : 0;
-	if ((size_t)n > size) return ERANGE;
-	copy(&users, f, b, n);
-	user(p, f);
-	*r = p;
-	return 0;
+	if (n && !e) {
+		copy(&users, f, b, n);
+		user(p, f);
+		*r = p;
+	}
+	UNLOCK(L_IDS);
+	return e;
 }
 int getpwnam_r(const char *s, struct passwd *p, char *b, size_t n, struct passwd **r) { return user2(s, 0, p, b, n, r); }
 int getpwuid_r(uid_t u, struct passwd *p, char *b, size_t n, struct passwd **r) { return user2(NULL, u, p, b, n, r); }
@@ -115,16 +117,21 @@ void setgrent(void) { end(&groups); }
 void endgrent(void) { end(&groups); }
 static int group2(const char *s, int id, struct group *g, char *b, size_t size, struct group **r) {
 	char *f[4];
-	int n = find(&groups, s, id, f);
+	LOCK(L_IDS);
+	int n = find(&groups, s, id, f), e = n < 0 ? errno : 0;
 	*r = NULL;
-	if (n <= 0) return n ? errno : 0;
-	// the members' pointers go first
-	size_t skip = -(uintptr_t)b & 3, m = skip + members(f[3]) * sizeof(char *);
-	if (m + n > size) return ERANGE;
-	copy(&groups, f, b + m, n);
-	group(g, f, (char **)(b + skip));
-	*r = g;
-	return 0;
+	if (n > 0) {
+		// the members' pointers go first
+		size_t skip = -(uintptr_t)b & 3, m = skip + members(f[3]) * sizeof(char *);
+		if (m + n > size) e = ERANGE;
+		else {
+			copy(&groups, f, b + m, n);
+			group(g, f, (char **)(b + skip));
+			*r = g;
+		}
+	}
+	UNLOCK(L_IDS);
+	return e;
 }
 int getgrnam_r(const char *s, struct group *g, char *b, size_t n, struct group **r) { return group2(s, 0, g, b, n, r); }
 int getgrgid_r(gid_t u, struct group *g, char *b, size_t n, struct group **r) { return group2(NULL, u, g, b, n, r); }

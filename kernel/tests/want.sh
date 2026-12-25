@@ -18,6 +18,21 @@ done
 awk '/^fork-test/ { printf "%05d\n", NR }' "$t/shake" | while read -r n; do
 	printf '8\n1\n7\n1\n1\n5\n40\n45150\n1\n2\n2\n4\n0\n0\n6\n41\n545678\n1\n1\n5\n6\n0\n6\n1\n1\n7\n1\n1\n3\n6\n41\n45178\n1\n1\n5\n6\n0\n6\n1\n6\n100\n4\n0\n' >"$t/shake.out/$n"
 done
+# nor threads
+awk '/^thread-test/ { printf "%05d %s\n", NR, $2 $3 }' "$t/shake" | while read -r n k; do
+	case $k in
+	o) printf '0\n40\n6\n73\n73\n30\n28\n28\n' ;;
+	c) printf '80000\n10000\n' ;;
+	w) echo 4000 ;;
+	j) echo 100 ;;
+	g) echo 81 ;;
+	e0) printf '3\n3\n3\n' ;;
+	e1) for i in 1 2 3; do printf 'thread-test: wasm trap: unreachable\n1\n'; done ;;
+	e2) printf '5\n5\n5\n' ;;
+	e3) printf '137\n137\n137\n' ;;
+	esac >"$t/shake.out/$n"
+	echo 0 >>"$t/shake.out/$n"
+done
 # those of main, which change files, so it's one after another
 cp "$t"/main/bin/* /bin/
 { cat "$t/list" "$t/twice" "$t/twice" "$t/many"; echo main-test g; cat "$t/own"; } | while read -r l; do

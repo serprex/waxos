@@ -16,7 +16,7 @@ static const char *const info[] = {
 	"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
 };
 char *nl_langinfo(nl_item i) {
-	if (i == CODESET && __mbmax > 1) return "UTF-8";
+	if (i == CODESET && __mbmax() > 1) return "UTF-8";
 	return (char *)(i >= 0 && i < (int)(sizeof info / sizeof *info) ? info[i] : "");
 }
 

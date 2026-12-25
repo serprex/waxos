@@ -5,10 +5,10 @@
 # i32 i64 f64 or func. MATH0 on are the math module's, see math
 data sysnames "wargs_sizes_get ii:i\0" "wargs_get ii:i\0" "wenviron_sizes_get ii:i\0" "wenviron_get ii:i\0" "wproc_exit i:\0"
 	"xmodule_new ii:i\0" "xmodule_error iii:i\0" "xdrop i:\0" "xinstantiate iiii:i\0" "xexport_func iiiF:F\0"
-	"xmem_read iiii:i\0" "xmem_write iiii:i\0" "wclock_time_get iIi:i\0" "wclock_res_get ii:i\0" "wsched_yield :i\0" "wrandom_get ii:i\0"
+	"xmem_read iiii:i\0" "xmem_write iiii:i\0" "wclock_time_get iIi:i\0" "wclock_res_get ii:i\0" "wsched_yield :i\0" "wrandom_get ii:i\0" "xcores :i\0"
 	"msin D:D\0" "mcos D:D\0" "mtan D:D\0" "masin D:D\0" "macos D:D\0" "matan D:D\0" "mexp D:D\0" "mlog D:D\0"
 	"matan2 DD:D\0" "mfmod DD:D\0" "mpow DD:D\0" "\0"
-const MATH0 16
+const MATH0 17
 const FILECALLS 32	# for wa, while it makes os. See os.wa
 const HOSTCALLS 40	# what os asks of us
 const OSCALLS 64	# + one of OP_, for os's
@@ -97,8 +97,8 @@ func os_types:i32 kinds:i32 a:i32 n:i32
 		c '0' - 9 >u
 		if
 			1 =k
-			c 'I' == if:i32 I64 else I32 end =t
-			c 'p' == if 3 =k else c 'a' >=u c 'i' != & c 'o' != & then 2 =k end
+			c 'I' == if:i32 I64 else c 'F' == if:i32 FUNCREF else I32 end end =t
+			c 'p' == if 3 =k else c 'b' >=u c 'i' != & c 'o' != & then 2 =k end
 			while k do
 				n ! if 0 return end
 				a i32.load16_u t != if 0 return end
@@ -151,7 +151,7 @@ end
 reserve no_mem 16
 func our_mem:i32
 	0 inst i32.load offset=(N_INFO) O_MEMS many_ ! if no_mem return end
-	V_MEMS 0 I_MEMS 0 numbered 16 at_in
+	0 I_MEMS 0 numbered mem_at
 end
 
 func obj_free i:i32
@@ -305,13 +305,13 @@ func sys_mem:i32 at_:i32 ours:i32 n:i32 out_:i32
 	ours n has ! if EFAULT return end
 	at_ n + =end_
 	end_ at_ <u if EFAULT return end
-	end_ V_MEMS m 16 at_in i32.load offset=8 >u
+	end_ m mem_at i32.load offset=8 >u
 	if
 		out_ ! if EFAULT return end
 		m end_ 1 - 16 >>u 1 + mem_to ! if EFAULT return end
 		moved
 	end
-	V_MEMS m 16 at_in i64.load at_ i64.extend_i32_u i64.add =a
+	m mem_at i64.load at_ i64.extend_i32_u i64.add =a
 	out_ if a ours user_at n far_copy else ours user_at a n far_copy end
 	0
 end
@@ -325,6 +325,7 @@ func sys_os:i32 op:i32 slot:i32
 	local kinds:i32 n:i32 at_:i32
 	pr i32.load offset=(PR_PID) =os_said
 	op OP_GETPID == if OS_DONE return end
+	op OP_TSELF == if pr i32.load offset=(PR_NUM) =os_said OS_DONE return end
 	0 =os_said
 	op OP_SIGTAKE == pr i32.load offset=(PR_SIG) ! & if OS_DONE return end
 	op 2 << i32.load offset=(os_kinds) =kinds
@@ -373,7 +374,12 @@ func sys_args:i32 kinds:i32 how:i32 at_:i32
 		a i32.load offset=8 =n
 		n =len
 		switch $s c
-		case 'i' case 'I'
+		case 'a'
+			# core 0 looks at the word, see mail_word
+			p 4 has p 3 & ! & ! if -1 return end
+			how C_IN == if to p i64.extend_i32_u i64.store pr our_mem i64.load i64.store offset=(PR_BASE) end
+			br $s
+		case 'i' case 'I' case 'F'
 			how C_IN == if to a i64.load i64.store end
 			br $s
 		case 'e' case 's' case 'b' case 'f' case 'r' case 'w'
@@ -442,7 +448,7 @@ func sys_args:i32 kinds:i32 how:i32 at_:i32
 			else p len at_ 0 how sys_bring ! if -1 return end end
 			br $s
 		end
-		c 'i' == c 'I' == | ! if at_ len + 7 + -8 & =at_ end
+		oneof c { 'i' 'I' 'a' 'F' } ! if at_ len + 7 + -8 & =at_ end
 		a 8 + =a
 		to 8 + =to
 	end
@@ -500,6 +506,8 @@ func do_sys:i32 n:i32 slot:i32
 	n OSCALLS >=u
 	if
 		n (OSCALLS OP_FORK +) == if slot sys_fork return end
+		n (OSCALLS OP_THREAD +) == if slot sys_thread return end
+		n (OSCALLS OP_TEXIT +) == if slot sys_texit return end
 		n OSCALLS - slot sys_os if 1 return end
 		os_said ASTRAY == if t_memory return end
 		slot slot_at os_said i64.extend_i32_u i64.store
@@ -549,6 +557,7 @@ func do_sys:i32 n:i32 slot:i32
 		arg 0 arg 1 has ! if ASTRAY =r br $s end
 		# ENOSYS
 		arg 0 arg 1 sys_random ! if 52 =r end
+	case 16 NCORES i32.load =r
 	end
 	r ASTRAY == if t_memory return end
 	slot slot_at r i64.extend_i32_u i64.store

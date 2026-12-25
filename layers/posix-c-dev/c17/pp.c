@@ -643,8 +643,7 @@ static Tok *directives(Tok *t) {
 	return head.next;
 }
 
-void cmdmacro(char *def, bool undef) {
-	if (undef) { name(def)->macro = NULL; return; }
+void cmdmacro(char *def) {
 	char *eq = strchr(def, '=');
 	char *s = eq ? fmt("%.*s %s\n", (int)(eq - def), def, eq + 1) : fmt("%s 1\n", def);
 	Tok *t = tokenize(s, "-D");
@@ -656,22 +655,20 @@ void cmdmacro(char *def, bool undef) {
 void ppinit(void) {
 	for (int i = 0; i < cnames; i++)
 		for (Name *p = names[i]; p; p = p->next) p->macro = NULL;
-	cmdmacro("__STDC__", false);
-	cmdmacro("__STDC_HOSTED__", false);
-	cmdmacro("__STDC_VERSION__=201710L", false);
-	cmdmacro("__STDC_UTF_16__", false);
-	cmdmacro("__STDC_UTF_32__", false);
-	cmdmacro("__STDC_ISO_10646__=201706L", false);
-	cmdmacro("__STDC_NO_COMPLEX__", false);
-	cmdmacro("__STDC_NO_THREADS__", false);
-	cmdmacro("__STDC_NO_ATOMICS__", false);
-	cmdmacro("__waxos__", false);
+	cmdmacro("__STDC__");
+	cmdmacro("__STDC_HOSTED__");
+	cmdmacro("__STDC_VERSION__=201710L");
+	cmdmacro("__STDC_UTF_16__");
+	cmdmacro("__STDC_UTF_32__");
+	cmdmacro("__STDC_ISO_10646__=201706L");
+	cmdmacro("__STDC_NO_COMPLEX__");
+	cmdmacro("__waxos__");
 	time_t now = time(NULL);
 	char b[64];
 	strftime(b, sizeof b, "__DATE__=\"%b %e %Y\"", localtime(&now));
-	cmdmacro(b, false);
+	cmdmacro(b);
 	strftime(b, sizeof b, "__TIME__=\"%H:%M:%S\"", localtime(&now));
-	cmdmacro(b, false);
+	cmdmacro(b);
 	Macro *m = mk(sizeof *m);
 	m->special = 1;
 	name("__FILE__")->macro = m;

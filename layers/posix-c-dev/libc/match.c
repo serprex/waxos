@@ -15,7 +15,7 @@
 // in fnmatch.wa
 int __fnmatch(const char *p, const char *s, int fl);
 enum { BYTES = 16 };
-int fnmatch(const char *p, const char *s, int fl) { return __fnmatch(p, s, (fl & (BYTES - 1)) | (__mbmax == 1 ? BYTES : 0)) ? 0 : FNM_NOMATCH; }
+int fnmatch(const char *p, const char *s, int fl) { return __fnmatch(p, s, (fl & (BYTES - 1)) | (__mbmax() == 1 ? BYTES : 0)) ? 0 : FNM_NOMATCH; }
 
 typedef struct { char **v; int n, cap; } List;
 
@@ -211,7 +211,7 @@ static const char script[] =
 	"case $# in 0) ;; *) printf '%s\\0' \"$@\" ;; esac";
 extern char **environ;
 
-int wordexp(const char *restrict s, wordexp_t *restrict o, int fl) {
+static int wordexp1(const char *restrict s, wordexp_t *restrict o, int fl) {
 	if (fl & WRDE_REUSE) wordfree(o);
 	const char *e = s;
 	int r = scan(&e, 0, 0, fl & WRDE_NOCMD && (strstr(s, "$(") || strchr(s, '`')));
@@ -219,19 +219,17 @@ int wordexp(const char *restrict s, wordexp_t *restrict o, int fl) {
 	char *words = strndup(s, e - s), *b = NULL;
 	if (!words) return WRDE_NOSPACE;
 	int p[2];
-	if (pipe(p)) { free(words); return WRDE_NOSPACE; }
+	if (pipe2(p, O_CLOEXEC)) { free(words); return WRDE_NOSPACE; }
 	posix_spawn_file_actions_t a;
 	posix_spawn_file_actions_init(&a);
 	posix_spawn_file_actions_adddup2(&a, p[1], 1);
-	if (p[0] != 1) posix_spawn_file_actions_addclose(&a, p[0]);
-	if (p[1] != 1) posix_spawn_file_actions_addclose(&a, p[1]);
 	if (!(fl & WRDE_SHOWERR)) posix_spawn_file_actions_addopen(&a, 2, "/dev/null", O_WRONLY, 0);
 	char *argv[] = { "sh", "-c", (char *)script, "sh", words, fl & WRDE_UNDEF ? "u" : NULL, NULL };
 	pid_t pid;
 	int err = posix_spawnp(&pid, "sh", &a, NULL, argv, environ), st = 0;
 	posix_spawn_file_actions_destroy(&a);
 	free(words);
-	close(p[1]);
+	__close(p[1]);
 	size_t n = 0, cap = 0;
 	ssize_t k = 0;
 	while (!err) {
@@ -244,7 +242,7 @@ int wordexp(const char *restrict s, wordexp_t *restrict o, int fl) {
 		if (k <= 0) break;
 		n += k;
 	}
-	close(p[0]);
+	__close(p[0]);
 	if (b && waitpid(pid, &st, 0) < 0) err = ECHILD;
 	List l = {0};
 	size_t i = 0;
@@ -263,6 +261,7 @@ int wordexp(const char *restrict s, wordexp_t *restrict o, int fl) {
 	if (!(fl & WRDE_APPEND)) { o->we_wordc = 0; o->we_wordv = NULL; }
 	return join(&l, &o->we_wordv, &o->we_wordc, o->we_offs) ? r : WRDE_NOSPACE;
 }
+int wordexp(const char *restrict s, wordexp_t *restrict o, int fl) { WHOLE(int, wordexp1(s, o, fl)); }
 void wordfree(wordexp_t *o) {
 	drop(o->we_wordv, o->we_wordc, o->we_offs);
 	o->we_wordv = NULL;

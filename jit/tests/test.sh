@@ -6,7 +6,7 @@
 #   - modules with random damage: it has to refuse those V8 does
 #   - the rest runs in k1, as is & with all that can move moved at ticks & whenever a program asks for something, see spec-test.wa:
 #     - the spec's tests, far.awk's, & those of exceptions.wast & modules.wast
-#     - random funcs, which have to do what they do in V8: vectors.awk's, gc.awk's with structs, casts, exceptions & so on, & arrays.awk's.
+#     - random funcs, which have to do what they do in V8: vectors.awk's, atomics.awk's, gc.awk's with structs, casts, exceptions & so on, & arrays.awk's.
 #       Seeds 1 to 100, or SEEDS="FROM TO"
 #     - the compiler for each CPU, by which it has compiled itself. The code it makes has to be the same as when V8 runs it
 set -e
@@ -59,7 +59,7 @@ sh kernel/ops/hex.sh "$host" "$out"
 sh boot/seed/k0.sh "$host" "$out"
 t=$(mktemp -d "${TMPDIR:-/tmp}/jit.XXXXXX")
 [ -n "$KEEP" ] || trap 'rm -rf "$t"' EXIT
-mkdir "$t/json" "$t/vectors" "$t/gc" "$t/arrays" "$t/src"
+mkdir "$t/json" "$t/vectors" "$t/gc" "$t/arrays" "$t/atomics" "$t/src"
 
 # what to test
 [ $# -gt 0 ] || set -- $(cd "$dir" && ls *.wast | sed 's/\.wast$//')
@@ -68,11 +68,18 @@ printf '%s\n' "$@" | xargs -P 8 -I @ sh -c "$json" sh "$dir" "$t/json"
 awk -f jit/tests/far.awk >"$t/far.wast"
 cp jit/tests/exceptions.wast jit/tests/modules.wast "$t"
 printf '%s\n' far exceptions modules | xargs -I @ sh -c "$json" sh "$t" "$t/json"
-for k in "vectors wasm" "vectors plain -vplain=1" "gc wasm"; do
+for k in "vectors wasm" "vectors plain -vplain=1" "gc wasm" "atomics wasm"; do
 	seq ${SEEDS:-1 100} | xargs -P 8 -I @ sh -c 'set -- "$1" $2; awk -v seed=@ $4 -f jit/tests/$2.awk >"$1/$2/@.$3.wat" && wasm-tools parse "$1/$2/@.$3.wat" -o "$1/$2/@.$3"' sh "$t" "$k"
 done
 awk -f jit/tests/arrays.awk >"$t/all.wat"
 wasm-tools parse "$t/all.wat" -o "$t/arrays/all.wasm"
+# the spec's for atomics & shared memory. The other files there are older than those above
+for n in atomic exports; do
+	[ ! -e "$dir/proposals/threads/$n.wast" ] || cp "$dir/proposals/threads/$n.wast" "$t/threads-$n.wast"
+done
+for f in "$t"/threads-*.wast; do
+	[ ! -e "$f" ] || basename "$f" .wast
+done | xargs -I @ sh -c "$json" sh "$t" "$t/json"
 node jit/tests/spec.js make "$t" "$t"/json/*/*.json "$t"/*/*.wasm
 "$host" wa jit/tests/spec-test.wa "$t/s/spec-test"
 "$host" wa jit/tests/spectest-memory.wa "$t/s/spectest.wasm"
@@ -111,6 +118,7 @@ damaged() {
 		echo "$t/s/spectest.wasm"
 		ls "$t"/json/*/*.0.wasm | awk 'NR % 12 == 0'
 		ls "$t"/vectors/*.wasm | head -8
+		ls "$t"/atomics/*.wasm | head -8
 		ls "$t"/json/*/*.wasm | grep "$new" | awk 'NR % 6 == 0'
 	} | sort -u >"$t/$1.list"
 	st=0
@@ -144,7 +152,7 @@ case " $cpus " in *" wasm "*)
 	for how in plain moved; do
 		echo "== wasm, $how"
 		in_node $how spec 30 "$t"/json/*/*.json || bad=1
-		in_node $how same 20 "$t"/vectors/*.wasm "$t"/gc/*.wasm "$t"/arrays/*.wasm || bad=1
+		in_node $how same 20 "$t"/vectors/*.wasm "$t"/gc/*.wasm "$t"/atomics/*.wasm "$t"/arrays/*.wasm || bad=1
 	done ;;
 esac
 cpus=$(for c in $cpus; do [ $c = wasm ] || echo $c; done)

@@ -60,12 +60,13 @@ int clock_nanosleep(clockid_t c, int fl, const struct timespec *t, struct timesp
 	Sub s = { .id = c, .time = at, .abs = 1 };
 	Event ev;
 	int n, e;
-	WAIT(e, 0, __wasi_poll_oneoff(&s, &ev, 1, &n));
+	POINT(e, 0, __wasi_poll_oneoff(&s, &ev, 1, &n));
 	if (e == EINTR && left && !(fl & TIMER_ABSTIME)) {
 		at -= __now(CLOCK_MONOTONIC);
 		if (at < 0) at = 0;
 		*left = (struct timespec){ at / 1000000000, at % 1000000000 };
 	}
+	if (e == ECANCELED) __cancel(1);
 	return e;
 }
 int nanosleep(const struct timespec *t, struct timespec *left) { return __ret(clock_nanosleep(CLOCK_MONOTONIC, 0, t, left)); }

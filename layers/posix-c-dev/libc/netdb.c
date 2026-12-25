@@ -254,7 +254,7 @@ static void map(Host *h) {
 }
 static int resolve(Found *f, const char *name, int four, int six);
 static int reach(const Host *h);
-int getaddrinfo(const char *restrict node, const char *restrict service, const struct addrinfo *restrict hints, struct addrinfo **restrict out) {
+static int getaddrinfo1(const char *restrict node, const char *restrict service, const struct addrinfo *restrict hints, struct addrinfo **restrict out) {
 	static const struct addrinfo none;
 	const struct addrinfo *h = hints ? hints : &none;
 	int fl = h->ai_flags, family = h->ai_family, port[KINDS], e;
@@ -306,6 +306,7 @@ int getaddrinfo(const char *restrict node, const char *restrict service, const s
 	else *out = first;
 	return e;
 }
+int getaddrinfo(const char *restrict node, const char *restrict service, const struct addrinfo *restrict hints, struct addrinfo **restrict out) { WHOLE(int, getaddrinfo1(node, service, hints, out)); }
 
 // ---- DNS, for names that aren't in there
 
@@ -420,10 +421,10 @@ static void ask_tcp(const Conf *c, int i, Ask *k, int end) {
 		if (whole(fd, a, n, end) && answers(k, a, n)) { free(k->a); k->a = a; k->an = n; }
 		else free(a);
 	}
-	close(fd);
+	__close(fd);
 }
 // Has n questions answered. Each server gets them at once, & the next one those it didn't answer. Gives 0, or an EAI_
-static int ask(const Conf *c, Ask *k, int n) {
+static int ask1(const Conf *c, Ask *k, int n) {
 	int left = n, e = EAI_AGAIN;
 	unsigned char b[UDP];
 	for (int t = 0; t < c->tries * c->n && left; t++) {
@@ -442,16 +443,17 @@ static int ask(const Conf *c, Ask *k, int n) {
 				// it's there, or there's no such name. All else is the server's trouble
 				int code = b[3] & 15;
 				if (code && code != 3) { if (code != 2) e = EAI_FAIL; continue; }
-				if (!(k[j].a = malloc(r))) { close(fd); return EAI_MEMORY; }
+				if (!(k[j].a = malloc(r))) { __close(fd); return EAI_MEMORY; }
 				memcpy(k[j].a, b, k[j].an = r);
 				if (b[2] & 2) ask_tcp(c, i, k + j, end);
 				left--;
 			}
 		}
-		close(fd);
+		__close(fd);
 	}
 	return left ? e : 0;
 }
+static int ask(const Conf *c, Ask *k, int n) { WHOLE(int, ask1(c, k, n)); }
 // Puts the name at i of an answer in to, which has room for NAME. Gives where it ends, or 0 if it's not right
 static int spell(const Ask *k, int i, char *to) {
 	int end = 0, n = 0;
@@ -503,7 +505,7 @@ static int gather(const Ask *k, char *name, Found *f) {
 static int reach(const Host *h) {
 	struct addrinfo *a = info(h, 1, htons(53), NULL);
 	int fd = a ? socket(h->family, SOCK_DGRAM | SOCK_CLOEXEC, 0) : -1, ok = fd >= 0 && !connect(fd, a->ai_addr, a->ai_addrlen);
-	if (fd >= 0) close(fd);
+	if (fd >= 0) __close(fd);
 	free(a);
 	return ok;
 }

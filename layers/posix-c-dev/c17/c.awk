@@ -1615,7 +1615,7 @@ BEGIN {
 	words(PUN, "... <<= >>= -> ++ -- << >> <= >= == != && || *= /= %= += -= &= ^= |= ##")
 	words(ASG, "= *= /= %= += -= &= ^= |= <<= >>=")
 	words(QUAL, "const volatile restrict _Atomic")
-	words(TW, "const volatile restrict _Atomic static extern typedef inline register _Noreturn _Alignas _Import struct union enum void _Bool char short int long float double signed unsigned")
+	words(TW, "const volatile restrict _Atomic static extern typedef inline register _Noreturn _Thread_local _Alignas _Import struct union enum void _Bool char short int long float double signed unsigned")
 	table(BINOP, "|| 1 && 2 | 3 ^ 4 & 5 == 6 != 6 < 7 > 7 <= 7 >= 7 << 8 >> 8 + 9 - 9 * 10 / 10 % 10")
 	table(SZ, "b 1 c 1 C 1 s 2 S 2 i 4 u 4 f 4 l 8 L 8 d 8")
 	table(LD, "b i32.load8_u c i32.load8_s C i32.load8_u s i32.load16_s S i32.load16_u i i32.load u i32.load p i32.load l i64.load L i64.load d f64.load")

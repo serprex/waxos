@@ -574,7 +574,7 @@ func so_queue l:i32
 end
 # s gets connected later. A signal ends the wait, but not that
 func so_joins:i32 s:i32
-	os_me 1 st PC_ST2
+	os_th 1 st PT_ST2
 	s pc_key
 	i64.const 0 pc_wait
 end
@@ -586,7 +586,7 @@ func op_connect:i32 f:i32 p:i32 n:i32
 	s ld SO_FAMILY AF_UNIX == =unix
 	s ld SO_ERR =e
 	e if s 0 st SO_ERR e return end
-	s ld SO_STATE SS_JOINED == if EISCONN 0 os_me ld PC_ST2 ! select return end
+	s ld SO_STATE SS_JOINED == if EISCONN 0 os_th ld PT_ST2 ! select return end
 	s ld SO_STATE SS_LISTENS == if EOPNOTSUPP return end
 	s ld SO_STATE SS_NEW ==
 	if
@@ -643,7 +643,7 @@ func op_accept:i32 f:i32 flags_:i32 res:i32 addr:i32
 		f ld OF_NB if EAGAIN return end
 		l l ld8 SO_RTIME so_late if EAGAIN return end
 		l pc_key
-		os_me ld8 PC_DUE pc_wait return
+		os_th ld8 PT_DUE pc_wait return
 	end
 	# a place for it first, so that it stays in the queue when there's none
 	OF_SOCK of_new =f
@@ -796,7 +796,7 @@ func dg_send:i32 s:i32 len:i32 nb:i32 p:i32 n:i32 res:i32
 		if
 			nb if EAGAIN return end
 			r pc_key
-			os_me ld8 PC_DUE pc_wait return
+			os_th ld8 PT_DUE pc_wait return
 		end
 		r len dg_put =m
 		m ! if os_err return end
@@ -850,7 +850,7 @@ func dg_recv:i32 s:i32 all:i32 flags_:i32 nb:i32 res:i32 addr:i32
 		s ld SO_SHUT SHUT_READ & if res 0 i32.store 0 return end
 		nb if:i32 1 else s s ld8 SO_RTIME so_late end if EAGAIN return end
 		s pc_key
-		os_me ld8 PC_DUE pc_wait return
+		os_th ld8 PT_DUE pc_wait return
 	end
 	all m ld MG_LEN >u if m ld MG_LEN =all end
 	0 m MG_DATA + all to_call
@@ -929,11 +929,11 @@ end
 
 # ---- moving bytes
 
-# Whether me's call has waited for as long as it may, or 0 for always. It waits till PC_DUE
+# Whether me's call has waited for as long as it may, or 0 for always. It waits till PT_DUE
 func so_late:i32 s:i32 most:i64
 	most i64.eqz if 0 return end
-	os_me ld8 PC_DUE i64.eqz if os_me os_now most i64.add st8 PC_DUE end
-	os_me ld8 PC_DUE os_now i64.le_u
+	os_th ld8 PT_DUE i64.eqz if os_th os_now most i64.add st8 PT_DUE end
+	os_th ld8 PT_DUE os_now i64.le_u
 end
 # an errno if s can't move any now
 func so_moves:i32 s:i32
@@ -954,8 +954,8 @@ func op_recv:i32 f:i32 all:i32 flags_:i32 res:i32 addr:i32
 	s so_moves =e
 	e if e return end
 	s ld SO_RP =q
-	# PC_ST is how much MSG_WAITALL has so far
-	os_me ld8 PC_ST i32.wrap_i64 =sum
+	# PT_ST is how much MSG_WAITALL has so far
+	os_th ld8 PT_ST i32.wrap_i64 =sum
 	s ld SO_H
 	if
 		s all sum flags_ MSG_PEEK & 0 != net_take =sum
@@ -975,10 +975,10 @@ func op_recv:i32 f:i32 all:i32 flags_:i32 res:i32 addr:i32
 	nb if:i32 1 else s s ld8 SO_RTIME so_late end
 	if sum if res sum i32.store 0 return end EAGAIN return end
 	# a signal would end the wait, & what it took would be lost
-	sum 0 != os_me ld PC_PEND os_me ld PC_CAUGHT & 0 != & if res sum i32.store 0 return end
-	os_me sum i64.extend_i32_u st8 PC_ST
+	sum 0 != os_th pt_sigs 0 != & if res sum i32.store 0 return end
+	os_th sum i64.extend_i32_u st8 PT_ST
 	q pc_key
-	os_me ld8 PC_DUE pc_wait
+	os_th ld8 PT_DUE pc_wait
 end
 # p is an address of len bytes, or len is -1. Only datagrams look at it
 # n is how many bytes, & p & len are who they're for

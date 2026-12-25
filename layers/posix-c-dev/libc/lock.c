@@ -18,7 +18,8 @@ int __lock(int fd, int h, int cmd, struct flock *l) {
 	k.n = l->l_len;
 	if (k.n < 0) { k.from += k.n; k.n = -k.n; }
 	if (k.from < 0) return __ret(EINVAL);
-	WAIT(e, 1, __wax_lock(h, how + open * 4, &k));
+	if (cmd == F_SETLKW || cmd == F_OFD_SETLKW) POINT(e, 1, __wax_lock(h, how + open * 4, &k));
+	else WAIT(e, 1, __wax_lock(h, how + open * 4, &k));
 	if (e || how) return __ret(e);
 	l->l_type = k.what;
 	if (k.what == F_UNLCK) return 0;

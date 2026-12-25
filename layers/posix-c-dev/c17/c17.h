@@ -7,7 +7,7 @@
 //   link.c   writes objects
 //   link.wa  joins them into a program. ../ld/link.wa has the code
 // Types: char is signed, int & long & pointers have 32 bits, long double is double.
-// Left out, as C17 allows: complex numbers, threads & atomics
+// Left out, as C17 allows: complex numbers & <threads.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -111,7 +111,7 @@ struct Var {
 	int depth;   // its scope
 	Var *outer;  // what the name meant before
 	Var *snext, *pnext, *lnext; // next in the scope, the params, the locals
-	bool stat, addr, weak, defined;
+	bool stat, addr, weak, defined, tls;
 	int align;
 	// locals: their wasm local, or with inmem their place in the frame. byref: the local has its address
 	bool inmem, byref;
@@ -126,7 +126,7 @@ enum {
 	N_ADD, N_SUB, N_MUL, N_DIV, N_MOD, N_AND, N_OR, N_XOR, N_SHL, N_SHR,
 	N_EQ, N_NE, N_LT, N_LE, N_GT, N_GE, // keep these 16 in this order
 	N_NEG, N_BITNOT, N_NOT, N_LAND, N_LOR, N_COND, N_COMMA,
-	N_ASSIGN, N_OPASSIGN, N_CALL, N_ASM, N_VAPTR, N_ALLOCA, N_SETJMP,
+	N_ASSIGN, N_OPASSIGN, N_CAS, N_CALL, N_ASM, N_VAPTR, N_ALLOCA, N_SETJMP,
 	N_ZERO, N_COPY, // fill a with zeros, copy b's bytes to a: v bytes
 	S_EXPR, S_BLOCK, S_IF, S_LOOP, S_SWITCH, S_CASE, S_LABEL, S_GOTO, S_BREAK, S_CONTINUE, S_RETURN
 };
@@ -143,7 +143,7 @@ struct Node {
 	Mem *mem;
 	Buf *code;   // of N_ASM
 	Type *opty;  // N_OPASSIGN: what it's computed as
-	int op;
+	int op;      // N_OPASSIGN: N_ADD & so on, or N_ASSIGN to swap b with what's there
 	bool post;   // N_OPASSIGN: gives the old value. S_LOOP: do while
 	// statements
 	bool lab;    // is made of pieces, see gen.c
@@ -169,7 +169,7 @@ enum { S_UNDEF, S_FUNC, S_DATA, S_IMPORT };
 struct Symb {
 	char *name;
 	int kind;
-	bool local, weak;
+	bool local, weak, tls;
 	char *sig;   // of a function: its params > its result, of i l f d v
 	char *mod, *field; // of an import
 	Buf code;    // code with its locals, or data. Data past the end of this is 0
@@ -203,7 +203,7 @@ Tok *tokenize(char *p, char *file);
 Name *intern(const char *s, int n);
 Name *name(const char *s);
 void ppinit(void);
-void cmdmacro(char *def, bool undef);
+void cmdmacro(char *def);
 Tok *preprocess(char *path);
 void printtoks(Tok *t, FILE *f);
 void lexed(Tok *t);

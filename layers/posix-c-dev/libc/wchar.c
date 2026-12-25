@@ -41,7 +41,7 @@ bad:
 size_t mbrtowc(wchar_t *restrict w, const char *restrict s, size_t n, mbstate_t *restrict st) {
 	static mbstate_t own;
 	if (!s) { s = ""; n = 1; w = NULL; }
-	if (__mbmax > 1) return __getutf8(w, s, n, st ? st : &own);
+	if (__mbmax() > 1) return __getutf8(w, s, n, st ? st : &own);
 	if (!n) return (size_t)-2;
 	unsigned c = (unsigned char)*s;
 	if (w) *w = WIDE(c);
@@ -121,8 +121,8 @@ int mblen(const char *s, size_t n) { return mbtowc(NULL, s, n); }
 int wctomb(char *s, wchar_t w) { return s ? __putwc(s, w) : 0; }
 size_t mbstowcs(wchar_t *restrict w, const char *restrict s, size_t n) { return mbsrtowcs(w, &s, n, NULL); }
 size_t wcstombs(char *restrict d, const wchar_t *restrict s, size_t n) { return wcsrtombs(d, &s, n, NULL); }
-wint_t btowc(int c) { return c >= 0 && c < (__mbmax > 1 ? 128 : 256) ? (wint_t)WIDE(c) : WEOF; }
-int wctob(wint_t c) { return c < 128 ? (int)c : __mbmax == 1 && c == WIDE(c & 255) ? (int)(c & 255) : EOF; }
+wint_t btowc(int c) { return c >= 0 && c < (__mbmax() > 1 ? 128 : 256) ? (wint_t)WIDE(c) : WEOF; }
+int wctob(wint_t c) { return c < 128 ? (int)c : __mbmax() == 1 && c == WIDE(c & 255) ? (int)(c & 255) : EOF; }
 
 size_t mbrtoc32(char32_t *restrict w, const char *restrict s, size_t n, mbstate_t *restrict st) { static mbstate_t own; return mbrtowc((wchar_t *)w, s, n, st ? st : &own); }
 size_t c32rtomb(char *restrict s, char32_t w, mbstate_t *restrict st) { return wcrtomb(s, w, st); }
@@ -159,17 +159,23 @@ size_t c16rtomb(char *restrict s, char16_t w, mbstate_t *restrict st) {
 	return __putwc(s, w);
 }
 
-wint_t fgetwc(FILE *f) {
+static wint_t get(FILE *f) {
 	mbstate_t t = {0};
 	wchar_t w;
 	for (;;) {
-		int c = fgetc(f);
+		int c = getc_unlocked(f);
 		if (c < 0) { if (t.need) errno = EILSEQ; return WEOF; }
 		char b = c;
 		size_t k = mbrtowc(&w, &b, 1, &t);
 		if (k == (size_t)-1) return WEOF;
 		if (k != (size_t)-2) return w;
 	}
+}
+wint_t fgetwc(FILE *f) {
+	TAKE((Lock *)f);
+	wint_t w = get(f);
+	GIVE((Lock *)f);
+	return w;
 }
 wint_t fputwc(wchar_t w, FILE *f) {
 	char b[4];
@@ -179,7 +185,9 @@ wint_t fputwc(wchar_t w, FILE *f) {
 wint_t ungetwc(wint_t w, FILE *f) {
 	char b[4];
 	if (w == WEOF) return WEOF;
-	for (int n = __putwc(b, w); n > 0;) if (ungetc((unsigned char)b[--n], f) < 0) return WEOF;
+	TAKE((Lock *)f);
+	for (int n = __putwc(b, w); n > 0;) if (ungetc((unsigned char)b[--n], f) < 0) { w = WEOF; break; }
+	GIVE((Lock *)f);
 	return w;
 }
 wint_t getwc(FILE *f) { return fgetwc(f); }
@@ -187,19 +195,25 @@ wint_t getwchar(void) { return fgetwc(stdin); }
 wint_t putwc(wchar_t w, FILE *f) { return fputwc(w, f); }
 wint_t putwchar(wchar_t w) { return fputwc(w, stdout); }
 wchar_t *fgetws(wchar_t *restrict s, int n, FILE *restrict f) {
-	int i = 0;
+	int i = 0, bad = 0;
+	TAKE((Lock *)f);
 	while (i < n - 1) {
-		wint_t c = fgetwc(f);
-		if (c == WEOF) { if (!i || ferror(f)) return NULL; break; }
+		wint_t c = get(f);
+		if (c == WEOF) { bad = !i || ferror(f); break; }
 		s[i++] = c;
 		if (c == '\n') break;
 	}
+	GIVE((Lock *)f);
+	if (bad) return NULL;
 	s[i] = 0;
 	return s;
 }
 int fputws(const wchar_t *restrict s, FILE *restrict f) {
-	for (; *s; s++) if (fputwc(*s, f) == WEOF) return -1;
-	return 0;
+	int r = 0;
+	TAKE((Lock *)f);
+	for (; !r && *s; s++) if (fputwc(*s, f) == WEOF) r = -1;
+	GIVE((Lock *)f);
+	return r;
 }
 int fwide(FILE *f, int m) { (void)f; return m; }
 

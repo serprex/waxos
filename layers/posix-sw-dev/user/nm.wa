@@ -3,9 +3,9 @@
 #   -A  each line starts with the file's name    -g  only names others can use     -t  the base of numbers: x by default
 #   -v  sort by value                            -u  only names from elsewhere
 # Types: T a func, D data, B data that starts as 0, A a constant, W & V a weak func & data, U a name from elsewhere.
-# t, d & b are static. A func's value is its index, & data's is its address, in its object's data.
+# t, d & b are static. A func's value is its index, & data's is its address, in its object's data. Thread-local data is counted from 0 by itself.
 #   -o  as -t o    -x  as -t x    -e, -f  taken, but change nothing: all names are shown, & wasm has none like .text
-# What the linker gives each object isn't shown: memory, __stack_pointer, __memory_base & __table_base
+# What the linker gives each object isn't shown: memory, __stack_pointer, __memory_base, __table_base & __tls_base
 include "../lib/ar.wa"
 include "../lib/wasm.wa"
 
@@ -18,7 +18,7 @@ data m_nosyms "it has no names\0"
 data s_waxlink "waxlink\0"
 data s_name "name\0"
 data s_env "env"
-data s_bases "\x0d__memory_base\x0c__table_base\x0f__stack_pointer\0"
+data s_bases "\x0d__memory_base\x0c__table_base\x0a__tls_base\x0f__stack_pointer\0"
 
 global all:i32
 global port:i32
@@ -35,16 +35,19 @@ global syms:i32
 global nsym:i32
 global capsym:i32
 # What's known of each func & global by its index, IDX bytes: 0 whether it has a name so far, 4 its value, 8 its size,
-# 12 its type as a name for others. nimp are imported
-const IDX 16
+# 12 its type as a name for others, 16 whether it's thread-local. nimp are imported
+const IDX 20
 global funcs:i32
 global nfunc:i32
 global nfimp:i32
 global globs:i32
 global nglob:i32
 global ngimp:i32
-# the index of __memory_base, or -1
+# the index of __memory_base, or -1, & of __tls_base
 global membase:i32
+global tlsbase:i32
+# whether what place was at is thread-local
+global tls:i32
 
 func isup:i32 t:i32 t 'a' <u end
 
@@ -146,6 +149,7 @@ func imports
 			wb drop
 			env if p len ours if
 				p i32.load8_u offset=2 'm' == if nglob =membase end
+				p i32.load8_u offset=3 'l' == if nglob =tlsbase end
 				inc nglob
 				inc ngimp
 				br $next
@@ -176,15 +180,17 @@ func toend
 	end
 end
 
-# where the data at this constant expression is: __memory_base & a number, or in a program just that. -1 when it's else
+# where the data at this constant expression is: __memory_base or __tls_base & a number, or in a program just that. -1 when it's else
 func place:i32
-	local at:i32 v:i32
+	local at:i32 v:i32 base1:i32
 	wp =at
 	-1 =v
 	block $no
 		membase 0 >=s if
 			wb 0x23 != br_if $no
-			wu membase != br_if $no
+			wu =base1
+			base1 tlsbase == =tls
+			base1 membase != tls ! & br_if $no
 		end
 		wb 0x41 != br_if $no
 		ws =v
@@ -209,6 +215,7 @@ func globals
 		inc nglob
 		# data is a const. 'b' until a segment for it is seen
 		g mut_ v 0 <s | if:i32 0 else v end i32.store offset=4
+		g tls i32.store offset=16
 		g mut_ v 0 <s | if:i32 '?' else membase 0 >=s if:i32 'B' else 'A' end end i32.store offset=12
 	end
 end
@@ -219,7 +226,7 @@ func hasdata v:i32
 	ngimp =i
 	for i nglob do
 		globs i IDX * + =g
-		g i32.load offset=12 'B' == g i32.load offset=4 v == & if g 'D' i32.store offset=12 end
+		g i32.load offset=12 'B' == g i32.load offset=4 v == & g i32.load offset=16 tls == & if g 'D' i32.store offset=12 end
 	end
 end
 
@@ -321,6 +328,8 @@ func module d:i32 n:i32
 	0 =nsym
 	0 =nfunc 0 =nfimp 0 =nglob 0 =ngimp
 	-1 =membase
+	-1 =tlsbase
+	0 =tls
 	d n wstart
 	while $l wsec :=id -1 != do
 		switch id

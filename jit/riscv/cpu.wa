@@ -63,6 +63,13 @@ const FLW 0x2007
 const SIZE 0x1000
 const LOAD 0x03	# + what's in loads_
 const STORE 0x23
+# Atomics, for 32 bits. No load or store before them can come later, & none after them earlier
+const LR 0x1600202f
+const SC 0x1a00202f	# only if nobody wrote there since the LR
+const AMO 0x0600202f	# + amos
+const FENCERW 0x0330000f	# loads & stores before it, then those after
+const FENCER 0x0230000f	# only loads before it
+const FENCEW 0x0310000f	# only stores after it
 # Floats. They're for f32, F makes it f64
 const F 0x02000000
 const FADD 0x7053
@@ -262,6 +269,84 @@ data loads_
 # op c on r & [n + d], d being from -8 to 127
 func access_ c:i32 r:i32 n:i32 d:i32
 	(loads_ 0x28 -) c + i32.load8_u SIZE * c 0x36 <u if:i32 LOAD else STORE end | r n d mem
+end
+
+# Atomics, with the fences RISC-V's manual has for this, in its table A.6
+
+# op on T0's address: d = what was there, or for SC whether it failed
+func amo op:i32 n:i32 d:i32 b:i32
+	op n 8 == 12 << | d T0 b ins
+end
+func m_aload c:i32 r:i32 e:i32 off:i64 n:i32
+	e off n aligned
+	FENCERW dd
+	c r T0 0 access_
+	FENCER dd
+end
+func m_astore c:i32 e:i32 v:i32 off:i64 n:i32
+	e off n aligned
+	v T2 orzero =v
+	FENCEW dd
+	c v T0 0 access_
+end
+# r = the low n bytes of m, & 0 above them
+func low r:i32 m:i32 n:i32
+	SLLI r m 64 n 8 * - ins
+	SRLI r r 64 n 8 * - ins
+end
+data amos 0 0 12 8 4 1	# from bit 27 on, for A_ADD & up
+# r = what was there. v, or what op k makes of both, goes there. For A_CMPXCHG only if x was there
+func m_rmw k:i32 c:i32 r:i32 e:i32 x:i32 v:i32 off:i64 n:i32
+	local again:i32 no:i32 long:i32
+	e off n aligned
+	v i32.load16_u wide =long
+	v T1 orzero =v
+	k A_CMPXCHG == if x T3 inreg =x end
+	n 4 <u if k r x v n partly return end
+	k A_CMPXCHG ==
+	if
+		# only as many bytes of it count
+		long n 4 == & if T3 x signed T3 =x end
+		o =again
+		LR n T2 ZERO amo
+		NE T2 x hop =no
+		SC n T4 v amo
+		NE T4 ZERO 0 again branch
+		no land
+		1 r T2 mov
+	else
+		k A_SUB == if SUB T1 ZERO v ins T1 =v end
+		AMO amos k A_ADD - + i32.load8_u 27 << | n r v amo
+	end
+	long n 4 == & if r r n low end
+end
+# the same for 1 or 2 bytes, at T0. There's none for those, so it's done on the 4 they're in
+func partly k:i32 r:i32 x:i32 v:i32 n:i32
+	local again:i32 no:i32
+	# T5 is how far up they are. Shifts of 32 bits only look at 5 of it. T4 has 1s there
+	SLLI T5 T0 3 ins
+	ANDI T0 T0 -4 ins
+	1 T4 1 n 8 * << 1 - i64.extend_i32_u movi
+	(SLL W |) T4 T4 T5 ins
+	(SLL W |) T1 v T5 ins
+	k A_CMPXCHG == if (SLL W |) T3 x T5 ins AND T3 T3 T4 ins end
+	o =again
+	LR 4 T2 ZERO amo
+	k A_CMPXCHG == if AND FAR T2 T4 ins NE FAR T3 hop =no end
+	k A_XCHG >=u if 1 FAR T1 mov
+	else k atomop FAR T2 T1 ins end
+	# the other bytes stay as they were
+	XOR FAR FAR T2 ins
+	AND FAR FAR T4 ins
+	XOR FAR FAR T2 ins
+	SC 4 FAR FAR amo
+	NE FAR ZERO 0 again branch
+	no if no land end
+	(SRL W |) r T2 T5 ins
+	r r n low
+end
+func m_fence
+	FENCERW dd
 end
 
 data keeps LINK FP 9 18 19 20 21 22 23 24 25 26 27

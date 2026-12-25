@@ -180,7 +180,7 @@ static const char *const errors[] = {
 	"No such process", "Stale file handle", "Timed out", "Text file busy", "Improper link"
 };
 char *strerror(int e) {
-	static char b[32];
+	static _Thread_local char b[32];
 	if (e >= 0 && e < (int)(sizeof errors / sizeof *errors)) return (char *)errors[e];
 	snprintf(b, sizeof b, "Unknown error %d", e);
 	return b;

@@ -17,6 +17,7 @@ struct dirent { ino_t d_ino; unsigned char d_type; char d_name[256]; };
 struct posix_dent { ino_t d_ino; reclen_t d_reclen; unsigned char d_type; char d_name[]; };
 DIR *opendir(const char *), *fdopendir(int);
 struct dirent *readdir(DIR *);
+int readdir_r(DIR *restrict, struct dirent *restrict, struct dirent **restrict);
 int closedir(DIR *), dirfd(DIR *);
 void rewinddir(DIR *);
 ssize_t posix_getdents(int, void *, size_t, int);

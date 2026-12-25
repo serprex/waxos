@@ -48,6 +48,7 @@ const I = {
   MEMS: 48,
   GSLOT: 56,
   GLOBALS: 72,
+  SHARED: 112,
 };
 const [RETURN, HOST, TICK, STACK, MEMORY, TRAP, HELP] = [1, 2, 3, 4, 5, 6, 8];
 // what help is for, as jit.wa has it
@@ -89,6 +90,7 @@ const TRAPS = [
   "null reference",
   "null i31 reference",
   "cast failure",
+  "unaligned atomic",
 ];
 const O = {
   CODE: 0,
@@ -192,6 +194,7 @@ class Program {
       return a;
     };
     const pages = mems.length ? u(mems[0]) : 0;
+    this.shared = mems.length && u(mems[0] + 4) & 2;
     this.max = mems.length && u(mems[0] + 4) ? u(mems[0] + 8) : 65536;
     const at = {
       code: take(BASE + c.code.length + 64),
@@ -642,7 +645,11 @@ class Program {
   }
   sized(pages) {
     this.pages = pages;
-    for (const a of [this.at.mems, INSTS + I.MEM]) {
+    this.big(INSTS + I.SHARED, this.at.mems);
+    // compiled code uses only one of them
+    for (const a of this.shared
+      ? [this.at.mems]
+      : [this.at.mems, INSTS + I.MEM]) {
       this.big(a, this.mem);
       this.big(a + 8, pages * 65536);
     }

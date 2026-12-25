@@ -30,6 +30,7 @@ const I_TYPES 24
 const I_FUNCS 32
 const I_TABLES 40
 const I_MEMS 48
+const I_SHARED 112
 const I_GSLOT 56
 const I_GLOBALS 72
 
@@ -461,8 +462,12 @@ end
 
 func needmem
 	memok if return end
-	1 MB INST I_MEM ld
+	sharedmem if 1 MB INST I_SHARED ld 1 MB MB 0 ld else 1 MB INST I_MEM ld end
 	dead ! =memok
+end
+# r = memory's length
+func length r:i32
+	sharedmem if 1 r INST I_SHARED ld 1 r r 8 ld else 1 r INST I_LEN ld end
 end
 global disp:i32
 # T0 + disp = the address of the n bytes at e + off
@@ -471,7 +476,7 @@ func address e:i32 off:i64 n:i32
 	checks
 	if
 		T0 e T0 inreg off n i64.extend_i32_u i64.add zadd
-		1 T1 INST I_LEN ld
+		T1 length
 		GT_U T0 T1 T_MEMORY traps
 		T0 T0 MB 0 index
 		0 n - =disp
@@ -510,7 +515,7 @@ func three s:i32
 	T0 FP s 3 << ldu
 	T1 FP s 3 << 8 + ldu
 	T2 FP s 3 << 16 + ldu
-	1 T4 INST I_LEN ld
+	T4 length
 	T3 T0 T2 0 index
 	GT_U T3 T4 T_MEMORY traps
 	T0 T0 MB 0 index
@@ -527,8 +532,24 @@ func m_grow e:i32 s:i32
 	MEMORY away
 end
 func m_size r:i32
-	1 T0 INST I_LEN ld
+	T0 length
 	r T0 16 shri
+end
+
+# T0 = the address of the n bytes at e + off, for an atomic
+func aligned e:i32 off:i64 n:i32
+	e off n address
+	disp if T0 T0 disp adds end
+	n 1 >u
+	if
+		T1 ZERO T0 64 n i32.ctz - index
+		NE T1 ZERO T_UNALIGNED traps
+	end
+end
+
+# the instruction for atomic op k, from A_ADD to A_XOR
+func atomop:i32 k:i32
+	k A_AND <u if:i32 k A_ADD - else k 3 + end arithop
 end
 
 # Calls. The args are in slots from a on. No value is in a register, but for what callind is given

@@ -2,7 +2,7 @@
 #define _REGEX_H
 #include <sys/types.h>
 typedef int regoff_t;
-typedef struct { size_t re_nsub; void *__re, *__mem; int __flags; } regex_t;
+typedef struct { size_t re_nsub; void *__re, *__mem; int __flags, __lock[3]; } regex_t;
 typedef struct { regoff_t rm_so, rm_eo; } regmatch_t;
 // regcomp's flags
 #define REG_EXTENDED 1

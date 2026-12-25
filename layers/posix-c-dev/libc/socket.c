@@ -30,7 +30,7 @@ int socketpair(int family, int type, int proto, int *v) {
 	int a = opened(h[0], type);
 	if (a < 0) { __wasi_fd_close(h[1]); return -1; }
 	int b = opened(h[1], type);
-	if (b < 0) { int e = errno; close(a); errno = e; return -1; }
+	if (b < 0) { int e = errno; __close(a); errno = e; return -1; }
 	v[0] = a;
 	v[1] = b;
 	return 0;
@@ -44,6 +44,7 @@ int connect(int fd, const struct sockaddr *a, socklen_t n) {
 	int e, again = 0;
 	// a handler can run while it waits, & meanwhile it gets connected
 	do {
+		if (__cancel && __cancel(0)) { e = ECANCELED; break; }
 		e = __wax_connect(h, a, n);
 		if (e == EISCONN && again) e = 0;
 		again = 1;
@@ -61,7 +62,7 @@ int accept4(int fd, struct sockaddr *restrict a, socklen_t *restrict an, int fl)
 	int e, r[2];
 	struct sockaddr_storage s;
 	if (fl & ~(FLAGS | SOCK_NONBLOCK)) { errno = EINVAL; return -1; }
-	WAIT(e, 1, __wax_accept(h, fl & SOCK_NONBLOCK, r, &s));
+	POINT(e, 1, __wax_accept(h, fl & SOCK_NONBLOCK, r, &s));
 	if (e) return __ret(e);
 	if ((fd = opened(r[0], fl)) >= 0) give(&s, r[1], a, an);
 	return fd;
@@ -127,14 +128,14 @@ int sockatmark(int fd) {
 static ssize_t put(int fd, const Iovec *v, int n, int fl, const void *a, int an) {
 	FD(h, fd);
 	int e, r;
-	WAIT(e, 1, __wax_send(h, v, n, fl, a, a ? an : -1, &r));
+	POINT(e, 1, __wax_send(h, v, n, fl, a, a ? an : -1, &r));
 	return __ret(e) ? -1 : r;
 }
 // r: how many bytes, MSG_TRUNC, & how long the address is
 static ssize_t get(int fd, const Iovec *v, int n, int fl, struct sockaddr_storage *a, int *r) {
 	FD(h, fd);
 	int e;
-	WAIT(e, 1, __wax_recv(h, v, n, fl, a, r));
+	POINT(e, 1, __wax_recv(h, v, n, fl, a, r));
 	return __ret(e) ? -1 : r[0];
 }
 ssize_t sendto(int fd, const void *b, size_t n, int fl, const struct sockaddr *a, socklen_t an) { Iovec v = { b, n }; return put(fd, &v, 1, fl, a, an); }

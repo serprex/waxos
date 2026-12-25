@@ -234,7 +234,7 @@ export class Kernel {
       if (!this.workers.has(w.n)) return;
       if (m.say) this.say(w.pid, m.say);
       else if (m.exit !== undefined) {
-        if (this.os.exit(w.pid, m.exit, ...this.spent(w, m.user)) !== WAIT)
+        if (this.os.exit(w.pid, m.exit, ...this.spent(w, m.user), w.n) !== WAIT)
           this.answer(w, GONE, 0, 0);
       } else this.call(w, m);
       this.events();
@@ -285,6 +285,7 @@ export class Kernel {
       m.op,
       at,
       ...this.spent(w, m.user),
+      w.n,
     );
     if (state !== WAIT) this.answer(w, state, r, used);
     w.sys += (performance.now() - t) * 1e6;
@@ -342,7 +343,7 @@ export class Kernel {
   // Ends a program that can't go on, after saying why, & its worker w if it has one
   fail(pid, why, w, status = 1) {
     this.say(pid, new TextEncoder().encode(why));
-    this.os.exit(pid, status, 0n, 0n);
+    this.os.exit(pid, status, 0n, 0n, 0);
     // not sooner, as os may still look at its args
     if (w) this.kill(w);
     this.events();

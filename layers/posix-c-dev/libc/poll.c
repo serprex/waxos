@@ -6,9 +6,9 @@
 
 enum { IN = POLLIN | POLLRDNORM, OUT = POLLOUT | POLLWRNORM };
 
-// Waits for ns, or with no end if it's less than 0. An fd with no events asked for only says if it's closed
+// Waits for ns, or with no end if it's less than 0. An fd with no events asked for only says if it's closed. Gives an errno as less than 0
 static int wait1(struct pollfd *p, nfds_t n, long long ns) {
-	if (n > 65536) { errno = EINVAL; return -1; }
+	if (n > 65536) return -EINVAL;
 	Sub *s = malloc((n * 2 + 1) * sizeof *s);
 	Event *e = malloc((n * 2 + 1) * sizeof *e);
 	// which ways each fd can't go: 1 to read, 2 to write
@@ -30,7 +30,7 @@ static int wait1(struct pollfd *p, nfds_t n, long long ns) {
 		else if (ns >= 0) s[k++] = (Sub){ .id = CLOCK_MONOTONIC, .time = until, .abs = 1 };
 		// it can't wait for nothing, so wait long, again & again
 		else if (!k) s[k++] = (Sub){ .id = CLOCK_MONOTONIC, .time = 1ll << 50 };
-		WAIT(err, 0, __wasi_poll_oneoff(s, e, k, &ready));
+		POINT(err, 0, __wasi_poll_oneoff(s, e, k, &ready));
 		for (int j = 0; !err && j < ready; j++) {
 			struct pollfd *f = p + e[j].data;
 			if (!e[j].type) { late = ns >= 0; continue; }
@@ -46,9 +46,10 @@ static int wait1(struct pollfd *p, nfds_t n, long long ns) {
 	free(s);
 	free(e);
 	free(no);
-	return err ? __ret(err) : got;
+	return err ? -err : got;
 }
-int poll(struct pollfd *p, nfds_t n, int ms) { return wait1(p, n, ms < 0 ? -1 : ms * 1000000ll); }
+static int ret(int k) { return k < 0 ? __ret(-k) : k; }
+int poll(struct pollfd *p, nfds_t n, int ms) { return ret(wait1(p, n, ms < 0 ? -1 : ms * 1000000ll)); }
 
 // t in ns, -1 for none, & -2 if it isn't valid
 static long long span(const struct timespec *t) {
@@ -60,24 +61,23 @@ int ppoll(struct pollfd *p, nfds_t n, const struct timespec *restrict t, const s
 	long long ns = span(t);
 	sigset_t old;
 	if (ns == -2) { errno = EINVAL; return -1; }
-	int r = (m && __sigmasked(m, &old)) ? __ret(EINTR) : wait1(p, n, ns);
+	int r = (m && __sigmasked(m, &old)) ? -EINTR : wait1(p, n, ns);
 	if (m) sigprocmask(SIG_SETMASK, &old, NULL);
-	return r;
+	return ret(r);
 }
 
 static int select1(int n, fd_set *r, fd_set *w, fd_set *x, long long ns) {
-	if (n < 0 || n > FD_SETSIZE || ns == -2) { errno = EINVAL; return -1; }
+	if (n < 0 || n > FD_SETSIZE || ns == -2) return -EINVAL;
 	struct pollfd *p = malloc((n + 1) * sizeof *p);
-	int k = 0, got = -1;
-	if (!p) return -1;
+	int k = 0, got;
+	if (!p) return -ENOMEM;
 	for (int i = 0; i < n; i++) {
 		int ev = (r && FD_ISSET(i, r) ? POLLIN : 0) | (w && FD_ISSET(i, w) ? POLLOUT : 0);
 		if (ev || (x && FD_ISSET(i, x))) p[k++] = (struct pollfd){ i, ev };
 	}
-	if (wait1(p, k, ns) >= 0) {
+	if ((got = wait1(p, k, ns)) >= 0) {
 		got = 0;
-		for (int i = 0; i < k; i++) if (p[i].revents & POLLNVAL) got = -1;
-		if (got) errno = EBADF;
+		for (int i = 0; i < k; i++) if (p[i].revents & POLLNVAL) got = -EBADF;
 	}
 	if (!got) {
 		if (r) FD_ZERO(r);
@@ -99,11 +99,11 @@ int select(int n, fd_set *restrict r, fd_set *restrict w, fd_set *restrict x, st
 		if (t->tv_usec < 0 || t->tv_usec > 999999) { errno = EINVAL; return -1; }
 		s = (struct timespec){ t->tv_sec, t->tv_usec * 1000 };
 	}
-	return select1(n, r, w, x, span(t ? &s : NULL));
+	return ret(select1(n, r, w, x, span(t ? &s : NULL)));
 }
 int pselect(int n, fd_set *restrict r, fd_set *restrict w, fd_set *restrict x, const struct timespec *restrict t, const sigset_t *restrict m) {
 	sigset_t old;
-	int k = (m && __sigmasked(m, &old)) ? __ret(EINTR) : select1(n, r, w, x, span(t));
+	int k = (m && __sigmasked(m, &old)) ? -EINTR : select1(n, r, w, x, span(t));
 	if (m) sigprocmask(SIG_SETMASK, &old, NULL);
-	return k;
+	return ret(k);
 }

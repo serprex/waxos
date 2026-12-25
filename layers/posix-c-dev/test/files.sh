@@ -85,6 +85,11 @@ int main(void) {
 	T(o && dirfd(o) == dir);
 	while ((e = readdir(o))) k++;
 	rewinddir(o);
+	struct dirent one;
+	for (k = 0; !readdir_r(o, &one, &e) && e == &one && *one.d_name; k++) ;
+	T(k == 6 && !e);
+	rewinddir(o);
+	k = 6;
 	T(k == 6 && (e = readdir(o)) && e->d_type == DT_DIR && !closedir(o) && fcntl(dir, F_GETFD) == -1);
 	T(!fdopendir(f = open("x", O_RDONLY)) && errno == ENOTDIR && !fdopendir(99) && errno == EBADF);
 

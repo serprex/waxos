@@ -5,10 +5,11 @@
 #
 # An object is a wasm module:
 #   exports                    the names others can use, which can be of imports. Other funcs & data are static
-#   imports from "env"         names from elsewhere, & memory, __stack_pointer, __memory_base, __table_base & the
-#                              longjmp tag. Imports from other modules stay imports
+#   imports from "env"         names from elsewhere, & memory, the table, __stack_pointer, __memory_base, __table_base,
+#                              __tls_base & the longjmp tag. Imports from other modules stay imports
 #   data                       a const global has its address, __memory_base & a place from there. Each name's data is
 #                              a segment of its own, & zeroed data has none
+#   _Thread_local data         the same with __tls_base, as each thread has its own. Who uses it needn't know that it is
 #   a func's address           a const global, __table_base & a place in the elem segment
 #   "waxlink", a custom section, with what wasm has no place for:
 #      count, & for each data: its global, size & alignment
@@ -21,10 +22,18 @@
 # Only what _start needs gets in the program, & only that code is read. Its memory: the stack, 1 MiB, then data, then
 # what malloc takes. The stack grows down, so one that's too deep goes past 0, which traps.
 #
+# A program that calls waxos's thread_new gets a shared memory, & exports __stack_pointer & __tls_base, which are each
+# thread's own. Its thread-local data is at a place from __tls_base. The first thread's is in the data, & for those of
+# others the program has these, whose addresses are what they say:
+#   __tls_image      what it starts as, but for the 0s at its end
+#   __tls_filled     how many bytes that has
+#   __tls_size  __tls_align
+# In all other programs thread-local data is like any other.
+#
 # A name or symbol, SYM bytes:
 #   0 name, 4 its length
 #   8 kind: UNDEF FUNC DATA IMPORT GLOBAL
-#   12 flags: LIVE SCANNED WEAK FOLLOWED
+#   12 flags: LIVE SCANNED WEAK FOLLOWED TLS FIXED
 #   16 its func type, or a global's type byte & << 8 whether it can be set
 #   20 entry in the table of names, 0 when static
 #   24 unit
@@ -35,7 +44,7 @@
 #   52 where the part of code to put in callers ends, 0 when it's only called
 #   56 where code starts past the types of its locals
 #   60 how many params & locals
-#   64 index in the program   68 place in its table   72 address, or the import this names
+#   64 index in the program   68 place in its table   72 address, with TLS from __tls_base, or the import this names
 #   76 next in the unit
 # A rel, something in code or data to fill in, REL bytes:
 #   0 where, 4 how many bytes are there now, 8 kind, 12 what to add or a param's number, 16 symbol or type
@@ -53,9 +62,13 @@ const LIVE 1
 const SCANNED 2
 const WEAK 4
 const FOLLOWED 8
+# thread-local
+const TLS 16
+# the linker sets its address
+const FIXED 32
 enum { R_CALL R_TAIL R_TYPE R_BLOCK R_FUNC R_ADDR R_GLOBAL R_LOCAL }
 # what a global of an object is
-enum { G_DATA G_FUNC G_REAL G_SP G_MEMBASE G_TABBASE }
+enum { G_DATA G_FUNC G_REAL G_SP G_MEMBASE G_TABBASE G_TLSBASE }
 const STACK 0x100000
 # the largest func put in its callers, less the numbers of its params
 const INLMAX 64
@@ -69,6 +82,7 @@ data t_twice " is defined in both \0"
 data t_and " & \0"
 data t_undef " isn't defined, used in \0"
 data t_both " is both a function & data\0"
+data t_istls " is _Thread_local, so data can't have its address: \0"
 data t_calls " calls \0"
 data t_as " with other types than it has in \0"
 data t_colon ": \0"
@@ -81,6 +95,12 @@ data t_heap "__heap_base"
 data t_sp "__stack_pointer"
 data t_membase "__memory_base"
 data t_tabbase "__table_base"
+data t_tlsbase "__tls_base"
+data t_image "__tls_image"
+data t_filled "__tls_filled"
+data t_size "__tls_size"
+data t_align "__tls_align"
+data t_thread "\x05waxos\x0athread_new"
 data t_memory "memory"
 data t_waxlink "waxlink"
 data t_name "name"
@@ -93,8 +113,26 @@ global NAMES:i32
 global TYPES:i32
 global MSG:i32
 global SPSYM:i32
+global HEAPSYM:i32
+global TLSIMAGE:i32
+global TLSFILLED:i32
+global TLSSIZE:i32
+global TLSALIGN:i32
 global MORE:i32
 global MAP:i32
+data t_linker "the linker\0"
+# a name whose address the linker sets
+func fixed:i32 p:i32 n:i32
+	local s:i32
+	32 alloc =unit
+	unit t_linker i32.store
+	0 =lastsym
+	DATA newsym =s
+	s FIXED i32.store offset=12
+	s p n setname
+	p n 0 entry s i32.store offset=12
+	s
+end
 func linkinit
 	NAMES if return end
 	16384 alloc =NAMES
@@ -103,6 +141,11 @@ func linkinit
 	SYM alloc =SPSYM
 	1024 alloc =MORE
 	1024 alloc =MAP
+	t_heap 11 fixed =HEAPSYM
+	t_image 11 fixed =TLSIMAGE
+	t_filled 12 fixed =TLSFILLED
+	t_size 10 fixed =TLSSIZE
+	t_align 11 fixed =TLSALIGN
 end
 
 # reading
@@ -128,6 +171,10 @@ global nmore:i32
 # of c.awk's program: where its data ends, & its segments: next, address, data, length
 global absend:i32
 global abssegs:i32
+# whether it has threads, the index of __tls_base & what thread-local data is aligned to
+global threads:i32
+global tlsidx:i32
+global tlsalign:i32
 # output: where it starts, goes on & has to end. out2 is another, for a func while its length isn't known
 global ob:i32
 global op:i32
@@ -332,11 +379,11 @@ func more off:i32 have:i32 n:i32 shift:i32
 	unit off + new i32.store
 end
 
-# a type of one byte, which is all C has
+# a type of one byte, which is all C has. .wa files can have a funcref too
 func valtype:i32
 	local c:i32
 	rb =c
-	c 0x7b <u c 0x7f >u | if t_old badfile end
+	c 0x7b <u c 0x7f >u | c 0x70 != & if t_old badfile end
 	c
 end
 
@@ -412,6 +459,7 @@ func secimports
 		f fn t_sp 15 is if G_SP SPSYM addglobal br $next end
 		f fn t_membase 13 is if G_MEMBASE 0 addglobal br $next end
 		f fn t_tabbase 12 is if G_TABBASE 0 addglobal br $next end
+		f fn t_tlsbase 10 is if G_TLSBASE 0 addglobal br $next end
 		t 0x7f != m | if t_old badfile end
 		UNDEF newsym =s
 		s f fn setname
@@ -468,7 +516,7 @@ func based:i32 base:i32
 end
 
 func secglobals
-	local n:i32 t:i32 at:i32 s:i32
+	local n:i32 t:i32 at:i32 s:i32 tls:i32
 	rcount =n
 	8 unit i32.load offset=12 n 3 more
 	while $next n do
@@ -476,9 +524,12 @@ func secglobals
 		valtype =t
 		t rb 8 << | =t
 		t 0x7f == if
+			0 =tls
 			G_MEMBASE based :=at
-			-1 != if
+			-1 == if G_TLSBASE based =at TLS =tls end
+			at -1 != if
 				DATA newsym =s
+				s tls i32.store offset=12
 				s at i32.store offset=72
 				s 1 i32.store offset=48
 				G_DATA s addglobal
@@ -596,7 +647,7 @@ func seccode
 end
 
 func secdata
-	local n:i32 c:i32 at:i32 s:i32 len:i32
+	local n:i32 c:i32 at:i32 s:i32 len:i32 tls:i32
 	rcount =n
 	unit i32.load offset=24 =s
 	while $next n do
@@ -604,8 +655,10 @@ func secdata
 		ru =c
 		c 1 == if ru skip drop br $next end
 		c if t_old badfile end
+		0 =tls
 		G_MEMBASE based :=at
-		-1 == if
+		-1 == if G_TLSBASE based =at TLS =tls end
+		at -1 == if
 			absend ! if t_old badfile end
 			0x41 want
 			16 alloc =c
@@ -622,7 +675,7 @@ func secdata
 		# symbols & segments are in the same order
 		loop $l
 			s ! if damaged end
-			s i32.load offset=8 DATA != s i32.load offset=72 at != | if
+			s i32.load offset=8 DATA != s i32.load offset=72 at != | s i32.load offset=12 TLS & tls != | if
 				s i32.load offset=76 =s
 				br $l
 			end
@@ -994,6 +1047,10 @@ func scan s:i32
 		case 0x3f case 0x40
 			rb drop
 			br $next
+		# table.get
+		case 0x25
+			ru if t_old badfile end
+			br $next
 		case 0x41 case 0x42
 			skipleb
 			br $next
@@ -1010,6 +1067,14 @@ func scan s:i32
 				k 8 <u br_if $next
 				k 10 - 2 <u ! br_if $bad
 				12 k - skip drop
+				br $next
+			end
+			# atomics, but for wait & notify
+			c 0xfe == if
+				ru =k
+				k 3 == if rb drop br $next end
+				k 0x10 - 0x3f <u ! br_if $bad
+				memarg
 				br $next
 			end
 			c 0xfd != br_if $bad
@@ -1099,6 +1164,10 @@ func follow s:i32
 		kind R_ADDR != t i32.load offset=8 DATA == == if
 			s i32.load offset=24 i32.load say t_colon say
 			t sayname t_both say stop
+		end
+		s i32.load offset=8 FUNC != t i32.load offset=12 TLS & 0 != & if
+			s i32.load offset=24 i32.load say t_colon say
+			t sayname t_istls say s sayname stop
 		end
 		kind R_TAIL <=u if
 			to i32.load offset=16 t i32.load offset=16 != if
@@ -1249,7 +1318,12 @@ func range s:i32 at:i32 to:i32 i:i32 mapped:i32 base:i32
 		case R_TYPE t i32.load offset=4 ou
 		case R_BLOCK t i32.load offset=4 os
 		case R_FUNC 0x41 o1 t i32.load offset=68 os
-		case R_ADDR 0x41 o1 t i32.load offset=72 r i32.load offset=12 + os
+		case R_ADDR
+			t i32.load offset=72 r i32.load offset=12 + =kind
+			t i32.load offset=12 TLS & if
+				0x23 o1 tlsidx ou
+				kind if 0x41 o1 kind os 0x6a o1 end
+			else 0x41 o1 kind os end
 		case R_GLOBAL t i32.load offset=64 ou
 		case R_LOCAL base MAP r i32.load offset=12 2 << + i32.load + ou
 		end
@@ -1295,12 +1369,30 @@ func eachidx:i32 kind:i32 n:i32
 	n
 end
 
+func roundup:i64 v:i64 align:i32
+	v align 1 - i64.extend_i32_u i64.add align i64.extend_i32_u i64.div_u align i64.extend_i32_u i64.mul
+end
+# Gives places from at on to the data with values, or with zeros to what's all 0. tls is TLS for that of threads, else 0. Gives its end
+func layout:i64 at:i64 zeros:i32 tls:i32
+	local i:i32 s:i32 j:i32
+	for $no i nall do
+		all i 2 << + i32.load =s
+		s i32.load offset=12 =j
+		s i32.load offset=8 DATA != j FIXED & | s i32.load offset=32 ! zeros != | j TLS & tls != | br_if $no
+		s i32.load offset=48 =j
+		tls if j tlsalign >u if j =tlsalign end end
+		at j roundup =at
+		s at i32.wrap_i64 i32.store offset=72
+		at s i32.load offset=44 i64.extend_i32_u i64.add =at
+		at i64.const 0x7fff0000 i64.gt_u if t_large say stop end
+	end
+	at
+end
+
 # Makes the program of what was added. Gives where it is, & puts its length at len. With strip it has no names
 func linkall:i32 strip:i32 len:i32
-	local e:i32 heap:i32 start:i32 i:i32 j:i32 s:i32 nimp:i32 nfn:i32 nglob:i32 at:i64 full:i32 pass:i32 p:i32 tag:i32 r:i32 v:i32
-	t_heap 11 0 entry =e
-	e i32.load offset=12 :=heap
-	if heap DATA i32.store offset=8 heap 16 i32.store offset=48 end
+	local start:i32 i:i32 j:i32 s:i32 nimp:i32 nfn:i32 nglob:i32 at:i64 full:i32 pass:i32 p:i32 tag:i32 r:i32 v:i32
+	local first:i32 filled:i32 size:i32
 	t_start 6 0 entry i32.load offset=12 =start
 	start if:i32 start i32.load offset=8 FUNC != else 1 end if t_nostart say stop end
 	SPSYM (LIVE SCANNED |) i32.store offset=12
@@ -1314,28 +1406,34 @@ func linkall:i32 strip:i32 len:i32
 	end
 	missing if stop end
 
+	t_thread 17 1 entry i32.load offset=12 =s
+	s if s i32.load offset=12 LIVE & 0 != =threads end
 	IMPORT 0 eachidx =nimp
 	FUNC nimp eachidx =nfn
 	GLOBAL 1 eachidx =nglob
-	# data with values first, then what's all 0
-	STACK =full
-	absend if absend =full end
-	full i64.extend_i32_u =at
-	for pass 2 do
+	threads if nglob =tlsidx inc nglob
+	else
 		0 =i
-		for $no i nall do
+		for i nall do
 			all i 2 << + i32.load =s
-			s i32.load offset=8 DATA != s heap == | s i32.load offset=32 ! pass != | br_if $no
-			s i32.load offset=48 =j
-			at j 1 - i64.extend_i32_u i64.add j i64.extend_i32_u i64.div_u j i64.extend_i32_u i64.mul =at
-			s at i32.wrap_i64 i32.store offset=72
-			at s i32.load offset=44 i64.extend_i32_u i64.add =at
-			at i64.const 0x7fff0000 i64.gt_u if t_large say stop end
+			s s i32.load offset=12 -1 TLS - & i32.store offset=12
 		end
-		pass ! if at i32.wrap_i64 =full end
 	end
-	at i64.const 15 i64.add i64.const -16 i64.and =at
-	heap if heap at i32.wrap_i64 i32.store offset=72 end
+	1 =tlsalign
+	i64.const 0 0 TLS layout i32.wrap_i64 =filled
+	filled i64.extend_i32_u 1 TLS layout i32.wrap_i64 =size
+	# data with values first, then what's all 0
+	absend if:i32 absend else STACK end i64.extend_i32_u 0 0 layout =at
+	at i32.wrap_i64 =full
+	TLSIMAGE full i32.store offset=72
+	at filled i64.extend_i32_u i64.add tlsalign roundup =at
+	at i32.wrap_i64 =first
+	filled if first filled + =full end
+	at size i64.extend_i32_u i64.add 1 0 layout i64.const 15 i64.add i64.const -16 i64.and =at
+	HEAPSYM at i32.wrap_i64 i32.store offset=72
+	TLSFILLED filled i32.store offset=72
+	TLSSIZE size i32.store offset=72
+	TLSALIGN tlsalign i32.store offset=72
 
 	t_tag 3 functype =tag
 	tag usetype
@@ -1381,8 +1479,9 @@ func linkall:i32 strip:i32 len:i32
 	ntab 1 + ou
 	secend
 	5 secstart
-	1 o1 0 o1
+	1 o1 threads if:i32 3 else 0 end o1
 	at i32.wrap_i64 16 >>u 1 + ou
+	threads if 65536 ou end
 	secend
 	13 secstart
 	1 o1 0 o1
@@ -1400,9 +1499,16 @@ func linkall:i32 strip:i32 len:i32
 			s 0 s i32.load offset=32 0 0 0 range
 		end
 	end
+	threads if 0x7f o1 1 o1 0x41 o1 first os 0x0b o1 end
 	secend
 	7 secstart
-	2 o1
+	threads if:i32 4 else 2 end o1
+	threads if
+		t_sp 15 ostr
+		3 o1 0 o1
+		t_tlsbase 10 ostr
+		3 o1 tlsidx ou
+	end
 	t_memory 6 ostr
 	2 o1 0 o1
 	t_start 6 ostr
@@ -1442,7 +1548,7 @@ func linkall:i32 strip:i32 len:i32
 		for $no i nall do
 			all i 2 << + i32.load =s
 			s i32.load offset=8 DATA != s i32.load offset=32 ! | br_if $no
-			p s i32.load offset=72 + STACK - =j
+			p s i32.load offset=72 + s i32.load offset=12 TLS & if:i32 TLSIMAGE i32.load offset=72 else 0 end + STACK - =j
 			j s i32.load offset=28 s i32.load offset=32 memory.copy
 			s i32.load offset=36 =r
 			s i32.load offset=40 =v
@@ -1455,6 +1561,7 @@ func linkall:i32 strip:i32 len:i32
 				v 1 - =v
 			end
 		end
+		p first + STACK - p TLSIMAGE i32.load offset=72 + STACK - filled memory.copy
 		11 secstart
 		1 o1 0 o1 0x41 o1 STACK os 0x0b o1
 		p full STACK - ostr

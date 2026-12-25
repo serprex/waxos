@@ -60,7 +60,10 @@ static int may(int fd, int ok) {
 	WAIT(e, 1, __wax_ttymay(__fd(fd)));
 	return __ret(e);
 }
-int tcdrain(int fd) { return may(fd, 1); }
+int tcdrain(int fd) {
+	if (__cancel) __cancel(1);
+	return may(fd, 1);
+}
 int tcsendbreak(int fd, int n) { (void)n; return may(fd, 1); }
 int tcflow(int fd, int how) { return may(fd, how >= TCOOFF && how <= TCION); }
 int tcflush(int fd, int which) {

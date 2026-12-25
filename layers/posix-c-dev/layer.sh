@@ -18,11 +18,11 @@ build() {
 	while [ $# -gt 0 ]; do wa "$1" "$2"; shift 2; done & wa=$!
 
 	# c makes yacc & lex, which make c17's parser & scanner. All three run at once
-	# c OUT FILE.c ..   c.awk has no setjmp, for regex.c
+	# c OUT FILE.c ..   c.awk has no setjmp, for regex.c, or atomics & threads, for the others
 	c() {
 		o=$1
 		shift
-		for f in $d/libc/*.c; do case $f in */regex.c) ;; *) set -- "$@" "$f" ;; esac; done
+		for f in $d/libc/*.c; do case $f in */regex.c | */atomic.c | */thread.c | */pthread.c | */timer.c) ;; *) set -- "$@" "$f" ;; esac; done
 		awk -f $d/c17/c.awk $d/root/usr/include "$@" >"$o.wa"
 		wa "$o.wa" "$o"
 	}
@@ -44,7 +44,7 @@ build() {
 	(cd "$t/o" && x c17a -c $d/libc/*.c)
 	mv "$t"/wa/*.o "$t/o/"
 	# it has these too, but -l m & the like want a file
-	for l in m rt xnet dl; do printf '!<arch>\n' >"$root/usr/lib/lib$l.a"; done
+	for l in m rt xnet dl pthread; do printf '!<arch>\n' >"$root/usr/lib/lib$l.a"; done
 	cp "$root/bin/ar" "$t/bin/ar"
 	(cd "$t/o" && x ar -rc "$root/usr/lib/libc.a" *.o)
 

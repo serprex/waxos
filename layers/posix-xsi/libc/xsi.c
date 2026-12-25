@@ -55,11 +55,11 @@ static int bad(const struct iovec *v, int n) {
 }
 ssize_t readv(int fd, const struct iovec *v, int n) {
 	int r;
-	return __ret(bad(v, n) ? EINVAL : __rw(fd, (const Iovec *)v, n, &r, 0)) ? -1 : r;
+	return __ret(bad(v, n) ? EINVAL : __rw(fd, (const Iovec *)v, n, &r, 0, 1)) ? -1 : r;
 }
 ssize_t writev(int fd, const struct iovec *v, int n) {
 	int r;
-	return __ret(bad(v, n) ? EINVAL : __rw(fd, (const Iovec *)v, n, &r, 1)) ? -1 : r;
+	return __ret(bad(v, n) ? EINVAL : __rw(fd, (const Iovec *)v, n, &r, 1, 1)) ? -1 : r;
 }
 // files are in memory, so there's nothing to write
 void sync(void) {}

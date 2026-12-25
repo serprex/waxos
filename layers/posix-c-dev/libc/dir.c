@@ -19,10 +19,10 @@ DIR *fdopendir(int fd) {
 	return d;
 }
 DIR *opendir(const char *p) {
-	int fd = open(p, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	int fd = __open(p, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 	if (fd < 0) return NULL;
 	DIR *d = fdopendir(fd);
-	if (!d) close(fd);
+	if (!d) __close(fd);
 	return d;
 }
 struct dirent *readdir(DIR *d) {
@@ -54,8 +54,21 @@ struct dirent *readdir(DIR *d) {
 		if (!d->len) return NULL;
 	}
 }
+int readdir_r(DIR *restrict d, struct dirent *restrict e, struct dirent **restrict res) {
+	static Lock lock;
+	int was = errno;
+	TAKE(&lock);
+	errno = 0;
+	struct dirent *p = readdir(d);
+	int r = errno;
+	if (p) *e = *p;
+	GIVE(&lock);
+	errno = was;
+	*res = p ? e : NULL;
+	return r;
+}
 int closedir(DIR *d) {
-	int r = close(d->fd);
+	int r = __close(d->fd);
 	free(d);
 	return r;
 }

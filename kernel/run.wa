@@ -151,6 +151,7 @@ data traps2 "wasm trap: undefined element\0" "wasm trap: uninitialized element\0
 data t_null "wasm trap: null reference\0"
 data traps3 "wasm trap: null i31 reference\0"
 data t_cast "wasm trap: cast failure\0"
+data traps4 "wasm trap: unaligned atomic\0"
 func trapname:i32 k:i32
 	local s:i32
 	trapnames =s
@@ -607,10 +608,12 @@ func go_on:i32
 			pop_frame
 			br $go
 		case HOST
+			too_deep if t_stack return end
 			pr i32.load offset=(X_A0) pr i32.load offset=(X_A1) go_host =r
 			r if r return end
 			br $go
 		case TICK
+			too_deep if t_stack return end
 			# os & the compiler go on till they're done
 			ours ! if thread_tick end
 			pr i32.load offset=(PR_GONE) if 1 return end
@@ -623,9 +626,9 @@ func go_on:i32
 			pr i32.load offset=(X_A0) =n
 			pr i32.load offset=(X_A1) =r
 			pr i32.load offset=(X_FRAME) pr i32.load offset=(X_A2) + slot_at =argsat
-			V_MEMS n 16 at_in i32.load offset=8 16 >>u =slot
-			r 0x10000 >u if:i32 0 else n slot r + mem_to end
-			if moved slot give else -1 give end
+			n r mem_more =slot
+			slot -1 != if moved end
+			slot give
 			br $go
 		case TRAP
 			why 8 >>u trapname return
@@ -646,7 +649,7 @@ func prog_free
 	0 =i
 	while i V_TABLES many_in <u do V_TABLES i 16 at_in i32.load :=a if a GUEST - heap_drop end i 1 + =i end
 	0 =i
-	while i V_MEMS many_in <u do V_MEMS i 16 at_in i32.load offset=4 V_MEMS i 16 at_in i32.load | if V_MEMS i 16 at_in i64.load room_drop end i 1 + =i end
+	while i V_MEMS many_in <u do i mem_drop i 1 + =i end
 	0 =i
 	while i V_INSTS many_in <u do
 		i inst =a
@@ -679,6 +682,11 @@ func prog_free
 	0 =typesof
 end
 
+# whether a thread's stack in memory went past its end. Nothing stops it there, as what's below is memory like any other, so this is looked at when code stops
+func too_deep:i32
+	pr i32.load offset=(PR_SPLOW) ! if 0 return end
+	V_GSLOTS pr i32.load offset=(PR_SPAT) 8 at_in i32.load pr i32.load offset=(PR_SPLOW) <u
+end
 # Has the program's module compiled if it's not yet, & runs it. A copy goes on where it was. Gives 0 when it returned, 1 when it exited, or why it ended
 func prog_run:i32
 	local why:i32
@@ -694,7 +702,9 @@ func prog_run:i32
 		prog_first =why
 		why if why return end
 	end
-	go
+	go =why
+	why ! pr i32.load offset=(PR_THREAD) & if thread_done 1 return end
+	why
 end
 # makes its first instance, & goes to that one's start func if it has one. Gives 0, or why it can't
 func prog_load:i32
@@ -731,6 +741,14 @@ func prog_first:i32
 	pr PH_MAIN i32.store offset=(PR_PHASE)
 	found 0 first_func
 end
+# Has the program's other threads end, & waits till they no longer use its memory
+func threads_end
+	local r:i32
+	V_MEMX many_in if 0 mem_rec =r end
+	r if:i32 r i32.load offset=(MR_USERS) 1 == else 1 end pr i32.load offset=(PR_GONE) | if return end
+	MS_ONLY ask drop
+	while r i32.load offset=(MR_USERS) 1 != pr i32.load offset=(PR_GONE) ! & do thread_yield end
+end
 # What a program's thread does, from start to end: see prog_new, which has set up its record. It doesn't go on after thread_end
 func prog_main
 	local why:i32
@@ -746,6 +764,7 @@ func prog_main
 		said_at said_n ask_say
 	else pr pr i32.load offset=(PR_EXIT) i32.store offset=(PR_HOW) end
 	# before others hear that it ended, so that they can have its memory
+	threads_end
 	prog_free
 	pr pr i32.load offset=(PR_HOW) i32.store offset=(PR_MSG MS_OP +)
 	MS_EXIT ask drop

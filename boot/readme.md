@@ -143,7 +143,7 @@ The table at the top of `wa.w0` has the rest. For loads & stores it's `0` to `4`
 
 `object` makes a module for a linker, in place of a program. Its memory is imported from `env`, & `data` & `reserve` are
 globals: `__memory_base`, imported too, + a place in the module's own data. So they can't be used in a `const`, & `data at=`,
-`dataspan`, `memory`, `table`, `elem`, `passive`, `start`, `tag` & `header` can't be used. Custom section `waxlink` has the size & alignment of each. Only what has an
+`dataspan`, `memory`, `table`, `elem`, `passive`, `start`, `tag` & `header` can't be used, but a table can be imported. Custom section `waxlink` has the size & alignment of each. Only what has an
 `export` can be seen from outside.
 
 `rec` puts types in a group of their own. Those groups come before all other types, so they can only name types in them, or in a `rec` before.

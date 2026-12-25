@@ -85,7 +85,7 @@ int main(void) {
 	T(!strcmp(v6("1:2"), "no") && !strcmp(v6(":1::"), "no") && !strcmp(v6("1::2::3"), "no") && !strcmp(v6("1:2:3:4:5:6:7:8:9"), "no") && !strcmp(v6("1:"), "no") && !strcmp(v6(":::"), "no") && !strcmp(v6("12345::"), "no") && !strcmp(v6(""), "no") && !strcmp(v6("1:2:3:4:5:6:7::8"), "no"));
 
 	errno = 0;
-	T(sysconf(_SC_THREADS) == -1 && !errno && sysconf(9999) == -1 && errno == EINVAL && sysconf(_SC_VERSION) == _POSIX_VERSION && sysconf(_SC_NSIG) == NSIG_MAX);
+	T(sysconf(_SC_SEMAPHORES) == -1 && !errno && sysconf(9999) == -1 && errno == EINVAL && sysconf(_SC_VERSION) == _POSIX_VERSION && sysconf(_SC_NSIG) == NSIG_MAX);
 	T(confstr(_CS_PATH, b, 99) == 5 && !strcmp(b, "/bin") && confstr(_CS_PATH, b, 3) == 5 && !strcmp(b, "/b") && !confstr(9999, NULL, 0) && errno == EINVAL);
 	errno = 0;
 	T(pathconf("/", _PC_ASYNC_IO) == -1 && !errno && pathconf("/", 999) == -1 && errno == EINVAL && pathconf("nosuch", _PC_NAME_MAX) == -1 && errno == ENOENT && fpathconf(99, _PC_NAME_MAX) == -1 && errno == EBADF);
@@ -105,22 +105,30 @@ int main(void) {
 X
 ok 0 '' c17 -o t t.c
 ok 0 'all right\n' ./t
-# getconf & sysconf have to agree
-cat >c.c <<'X'
-#include <stdio.h>
-#include <unistd.h>
-#define S(n) printf(#n " %ld\n", sysconf(_SC_##n))
-#define P(n) printf(#n " %ld\n", pathconf("/", _PC_##n))
-int main(void) {
-	S(ARG_MAX); S(BC_BASE_MAX); S(BC_DIM_MAX); S(BC_SCALE_MAX); S(BC_STRING_MAX); S(CHILD_MAX); S(CLK_TCK); S(COLL_WEIGHTS_MAX); S(EXPR_NEST_MAX);
-	S(HOST_NAME_MAX); S(LINE_MAX); S(LOGIN_NAME_MAX); S(NGROUPS_MAX); S(OPEN_MAX); S(PAGESIZE); S(PAGE_SIZE); S(RE_DUP_MAX); S(STREAM_MAX); S(SYMLOOP_MAX);
-	S(TTY_NAME_MAX); S(TZNAME_MAX);
-	P(FILESIZEBITS); P(LINK_MAX); P(MAX_CANON); P(MAX_INPUT); P(NAME_MAX); P(PATH_MAX); P(PIPE_BUF); P(SYMLINK_MAX); P(TEXTDOMAIN_MAX);
+# getconf has to agree with sysconf, pathconf & confstr, for all names unistd.h has. _UPE & _CHAR_TERM are for other layers to say
+awk 'BEGIN { print "#include <stdio.h>\n#include <unistd.h>\nstatic char b[99];\nstatic void put(const char *n, long v) { printf(v == -1 ? \"%s undefined\\n\" : \"%s %ld\\n\", n, v); }\nint main(void) {" }
+/^#define _SC_/ && !/_(CLK_TCK|GET.*_SIZE_MAX|NSIG|2_UPE|2_CHAR_TERM) / {
+	n = substr($2, 5)
+	if (n ~ /^2_/) n = "_POSIX" n
+	else if (n ~ /^XOPEN/) n = "_" n
+	else if (n ~ /^THREAD_(.*_MAX|DESTRUCTOR_ITERATIONS|STACK_MIN)$/) n = "P" n
+	else if (n !~ /^(NPROC|PAGE)|[^L]_MAX$/) n = "_POSIX_" n
+	printf "put(\"%s\", sysconf(%s));\n", n, $2
 }
-X
+/^#define _PC_/ {
+	n = substr($2, 5)
+	if (n == "2_SYMLINKS") n = "POSIX" n
+	else if (n ~ /^(ALLOC|REC)_/) n = "POSIX_" n
+	else if (n !~ /BITS$|_MAX|^PIPE|INPUT|CANON/) n = "_POSIX_" n
+	printf "put(\"%s /\", pathconf(\"/\", %s));\n", n, $2
+}
+/^#define _CS_/ { printf "confstr(%s, b, sizeof b);\nprintf(\"%s %%s\\n\", b);\n", $2, substr($2, 5) }
+END { print "}" }' /usr/include/unistd.h >c.c
 ok 0 '' c17 -o c c.c
 ./c >c.out
 while read -r n v; do
-	case $n in FILESIZEBITS | LINK_MAX | MAX_* | NAME_MAX | PATH_MAX | PIPE_BUF | SYMLINK_MAX | TEXTDOMAIN_MAX) p=/ ;; *) p= ;; esac
-	ok 0 "$v\n" getconf $n $p
-done <c.out
+	case $v in /*' '*) p=/ ;; *) p= ;; esac
+	echo "$n${p:+ /} $(getconf $n $p)"
+done <c.out >c.got
+ok 0 '' diff c.out c.got
+ok 0 '' test $(wc -l <c.out) -gt 150

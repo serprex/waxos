@@ -44,6 +44,7 @@ const WORDS = [
     /^illegal cast$|^type incompatibility when transforming from\/to JS$/,
     "cast failure",
   ],
+  [/^operation does not support unaligned accesses$/, "unaligned atomic"],
   [/^requested new array is too large$/, "GC heap out of memory"],
   [/^Maximum call stack size exceeded$/, "call stack exhausted"],
 ];
@@ -508,8 +509,16 @@ function run({ module, wasm, args, env, pid, exec }) {
   const waxos = {
     ...os.x,
     fork: () => ENOTSUP,
+    thread_new: () => ENOTSUP,
+    thread_wait: () => ENOTSUP,
+    thread_wake: () => 0,
+    thread_exit: () => wasi.proc_exit(0),
     getpid: () => pid,
+    cores: () => navigator.hardwareConcurrency,
     sigtake: () => (Atomics.load(ctl, SIG) ? os.x.sigtake() : 0),
+    // as with timer
+    sigwait: (set, until, res) =>
+      os.x.sigwait(set, until > 0n ? until + origin : until, res),
     // os has another clock 1
     timer: (id, n, at, every, res) =>
       os.x.timer(id, n, at > 0n ? at + origin : at, every, res),

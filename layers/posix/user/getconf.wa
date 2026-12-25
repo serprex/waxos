@@ -1,0 +1,89 @@
+# getconf [-v spec] system_var, getconf [-v spec] path_var pathname: a configuration value.
+# The values are in /etc/waxos/conf, a name & its value on each line. Those of paths are in path, & are the same for every path.
+# The others are in posix, & layers over it have files that say what they change. -v is checked, not used
+include "../lib/io.wa"
+
+import func cores:i32 "waxos" "cores"
+
+data spec "v:\0"
+data waxbin "WAXBIN=\0"
+data up "/..\0"
+data conf "/etc/waxos/conf/\0"
+data f_path "path\0"
+data layers "posix\0" "posix-sw-dev\0" "posix-c-dev\0" "posix-upe\0" "posix-xsi\0" "posix-xsi-dev\0" "\0"
+data nproc1 "NPROCESSORS_CONF\0"
+data nproc2 "NPROCESSORS_ONLN\0"
+data old "POSIX2_\0"
+data m_want "a name is wanted, & maybe a pathname\0"
+data m_unknown "not known: \0"
+
+global dir:i32
+global found:i32	# the value, up to its newline, or 0
+
+func add:i32 to:i32 p:i32
+	to p p strlen 1 + memory.copy
+	to p strlen +
+end
+# looks for name in file f. It's fine if there's no such file
+func look f:i32 name:i32
+	local p:i32 end_:i32 fd:i32 n:i32
+	dir strlen f strlen + 1 + alloc =p
+	p dir add f add drop
+	p 0 open :=fd
+	-1 == if return end
+	fd slurp =n
+	fd closein
+	n 0 <s if p 8 i32.load fail return end
+	name strlen =n
+	slurped =p
+	heap =end_
+	while p end_ <u do
+		p name n memcmp ! if
+			p n + i32.load8_u ' ' == if p n + 1 + =found end
+			p n + i32.load8_u 10 == if p n + =found end
+		end
+		p end_ 10 memchr 1 + =p
+	end
+end
+func find name:i32 path:i32
+	local f:i32
+	path if f_path name look return end
+	layers =f
+	while f i32.load8_u do
+		f name look
+		f f strlen + 1 + =f
+	end
+end
+
+func main
+	local name:i32 path:i32 p:i32 e:i32
+	init
+	while spec getopt -1 != do end
+	argc optind - 1 - 1 >u if m_want 0 2 die end
+	argc optind - 2 == =path
+	optind arg =name
+	path ! if
+		name nproc1 streq name nproc2 streq | if cores i64.extend_i32_u outnum 10 putc done end
+	end
+	waxbin getenv =p
+	p ! if m_none =p end
+	p strlen 32 + alloc =dir
+	dir p add =e
+	p i32.load8_u if e up add =e end
+	e conf add drop
+	name path find
+	# the names without the _ are from earlier versions
+	found path | ! if
+		name old 7 memcmp ! if
+			name strlen 2 + alloc =p
+			p '_' i32.store8
+			p 1 + name add drop
+			p 0 find
+		end
+	end
+	found ! if m_unknown name 1 die end
+	found found heap 10 memchr found - putn
+	10 putc
+	done
+end
+export main "_start"

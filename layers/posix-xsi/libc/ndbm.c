@@ -3,6 +3,7 @@
 // where the kids of bit n are 2n + 1 & 2n + 2.
 // A page has how many shorts are used, then for each pair where its key & its content start. Those are put in from
 // the page's end
+#include "../../posix-c-dev/libc/wax.h"
 #include <ndbm.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -34,13 +35,14 @@ static unsigned hash(const char *s, size_t n) {
 static int fail(DBM *b) { b->err = 1; return -1; }
 
 // reads what's there, & 0 for the rest
-static int load(int fd, void *p, long at) {
+static int load1(int fd, void *p, long at) {
 	ssize_t n = pread(fd, p, PAGE, (off_t)at * PAGE);
 	if (n < 0) return -1;
 	memset((char *)p + n, 0, PAGE - n);
 	return 0;
 }
-static int save(int fd, const void *p, long at) { return pwrite(fd, p, PAGE, (off_t)at * PAGE) == PAGE ? 0 : -1; }
+static int load(int fd, void *p, long at) { WHOLE(int, load1(fd, p, at)); }
+static int save(int fd, const void *p, long at) { WHOLE(int, pwrite(fd, p, PAGE, (off_t)at * PAGE) == PAGE ? 0 : -1); }
 
 static char *bytes(Page *p) { return (char *)p->s; }
 static int sound(Page *p) {
@@ -138,7 +140,7 @@ static int room(DBM *b, unsigned h, size_t need, long bit, unsigned mask) {
 	return fits(&b->p, need) ? 0 : fail(b);
 }
 
-DBM *dbm_open(const char *file, int fl, mode_t mode) {
+static DBM *dbm_open1(const char *file, int fl, mode_t mode) {
 	size_t n = strlen(file);
 	char *name = malloc(n + 5);
 	DBM *b = calloc(1, sizeof *b);
@@ -155,8 +157,8 @@ DBM *dbm_open(const char *file, int fl, mode_t mode) {
 	b->dir = open(name, fl, mode);
 	if (b->dir < 0 || fstat(b->dir, &st)) {
 		int e = errno;
-		if (b->dir >= 0) close(b->dir);
-		close(b->pag);
+		if (b->dir >= 0) __close(b->dir);
+		__close(b->pag);
 		if (fl & O_CREAT && fl & O_EXCL) { strcpy(name + n, ".pag"); unlink(name); }
 		errno = e;
 		goto bad;
@@ -169,9 +171,10 @@ bad:
 	free(b);
 	return NULL;
 }
+DBM *dbm_open(const char *file, int fl, mode_t mode) { WHOLE(DBM *, dbm_open1(file, fl, mode)); }
 void dbm_close(DBM *b) {
-	close(b->dir);
-	close(b->pag);
+	__close(b->dir);
+	__close(b->pag);
 	free(b);
 }
 int dbm_error(DBM *b) { return b->err; }

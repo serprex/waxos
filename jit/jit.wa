@@ -3,7 +3,7 @@
 # `room n` gives where to put a module of n bytes, then `compile m n base` checks it & makes its code.
 # base is where in the code area the code will be. What it gives is the address of OUT, see there.
 # A bad module ends in `stop`, with bad = 1 & err the address of why. bad = 2 is for what isn't done yet:
-# threads, 64 bit addresses, more than one memory.
+# waiting for & waking threads, 64 bit addresses, more than one memory.
 #
 # One pass: a func is checked & its code written as it's read. k0 has to be able to build this, so it has no GC types or floats.
 
@@ -20,7 +20,7 @@ export extra
 # Reasons to leave
 enum 1 { RETURN HOST TICK STACK MEMORY TRAP }
 # Traps
-enum { T_UNREACHABLE T_ZERO T_OVERFLOW T_CONVERT T_MEMORY T_TABLE T_ARRAY T_UNDEFINED T_UNINIT T_SIGNATURE T_NULL T_NULLI31 T_CAST NTRAPS }
+enum { T_UNREACHABLE T_ZERO T_OVERFLOW T_CONVERT T_MEMORY T_TABLE T_ARRAY T_UNDEFINED T_UNINIT T_SIGNATURE T_NULL T_NULLI31 T_CAST T_UNALIGNED NTRAPS }
 # What m_help asks the runtime to do.
 enum { MEMINIT DATADROP MEMCOPY MEMFILL TABINIT ELEMDROP TABCOPY TABSIZE TABFILL ARRNEW ARRZERO ARRFIXED ARRDATA ARRELEM ARRFILL ARRCOPY INITDATA INITELEM
 	NEWSTRUCT THROW THROWREF TABGROW }
@@ -110,7 +110,8 @@ const O_TYPES 8	# see T_NP
 const O_IMPORTS 16	# module: address & length, name: the same, kind, index
 const O_FUNCS 24	# type, start, then what's only for us: calls to it, whether ref.func can have it
 const O_TABLES 32	# type, min, whether there's a max, max
-const O_MEMS 40	# min, whether there's a max, max
+const O_MEMS 40	# min, 1 if there's a max + SHAREDMEM, max
+const SHAREDMEM 2
 const O_GLOBALS 48	# type, whether it can be set, its init
 const O_EXPORTS 56	# name: address & length, kind, index
 const O_ELEMS 64	# 0 active 1 passive 2 declared, table, offset, how many, whether they're inits, where they are, type
@@ -171,6 +172,7 @@ data e_utf8 "malformed UTF-8 encoding\0"
 data e_malformed "malformed type, limits, kind or flags\0"
 data e_unknown "unknown type, func, table, memory, global, local, label or segment\0"
 data e_limit "size minimum must not be greater than maximum\0"
+data e_shared "shared memory must have maximum\0"
 data e_pages "memory size must be at most 65536 pages (4GiB)\0"
 data e_twice "duplicate export name\0"
 data e_start "start function\0"
@@ -182,6 +184,7 @@ data e_empty "type mismatch: nothing on the stack\0"
 data e_const "constant expression required\0"
 data e_fixed "global is immutable\0"
 data e_align "alignment must not be larger than natural\0"
+data e_atomic "atomic alignment must be natural\0"
 data e_offset "offset out of range\0"
 data e_locals "too many locals\0"
 data e_deep "too many values or blocks\0"
@@ -1087,7 +1090,12 @@ func havemem i:i32
 	O_MEMS i 12 item drop
 	i if todo end
 end
-# an op's alignment & offset
+# whether memory 0 is shared. Its address & length are where I_SHARED says then, as another thread can have it grow
+func sharedmem:i32
+	O_MEMS 0 12 item i32.load offset=4 SHAREDMEM &
+end
+# an op's alignment, which goes in aligns, & its offset
+global aligns:i32
 func memarg:i64 log:i32
 	local a:i32 m:i32 v:i64
 	num =a
@@ -1096,6 +1104,7 @@ func memarg:i64 log:i32
 	64 0 leb =v
 	m havemem
 	a log >u check e_align
+	a =aligns
 	v i64.const 32 i64.shr_u i64.eqz ! check e_offset
 	v
 end
@@ -1150,6 +1159,48 @@ func memsize
 	grab =r
 	r m_size
 	I32 r pushr
+end
+
+# Atomics, which come after 0xfe. From 16 on there are 7 for each op: for i32 & i64, then their parts as in atomloads.
+# The CPU's funcs do them so that no other core comes in between, & all cores see them in one order. They trap when the address is no multiple of the size
+
+# the plain loads & stores that are the same otherwise
+data atomloads 0x28 0x29 0x2d 0x2f 0x31 0x33 0x35
+data atomstores 0x36 0x37 0x3a 0x3b 0x3c 0x3d 0x3e
+enum { A_LOAD A_STORE A_ADD A_SUB A_AND A_OR A_XOR A_XCHG A_CMPXCHG }
+global seventh:i32	# which of the 7
+func atomic
+	local k:i32 c:i32 log:i32 n:i32 t:i32 e:i32 x:i32 v:i32 r:i32 off:i64
+	num =k
+	k 3 == if byte check e_malformed m_fence return end
+	k 3 <u if todo end
+	k 16 - =k
+	k (7 9 *) >=u check e_op
+	k 7 %u =seventh
+	k 7 /u =k
+	atomloads seventh + i32.load8_u =c
+	c 0x28 - 1 << loads + =t
+	t i32.load8_u =log
+	t i32.load8_u offset=1 =t
+	1 log << =n
+	log memarg =off
+	aligns log != check e_atomic
+	k A_LOAD != if t pop =v end
+	k A_CMPXCHG == if t pop =x end
+	I32 pop =e
+	k A_LOAD ==
+	if
+		e dst =r
+		c r e off n m_aload
+	else k A_STORE != then
+		# not one of theirs, so it can have the address
+		grab =r
+		k c r e x v off n m_rmw
+	else atomstores seventh + i32.load8_u e v off n m_astore end
+	e free
+	x if x free end
+	v if v free end
+	k A_STORE != if t r pushr end
 end
 
 # Calls
@@ -1545,7 +1596,7 @@ func op1 c:i32
 		else reffunc end
 	else c 0xfc == then prefixed
 	else c 0xfd == then vector
-	else c 0xfe == then todo
+	else c 0xfe == then atomic
 	else
 		c 0xfb != c 0x08 != & c 0x0a != & c 0x1f != & c 0x12 <u c 0x15 >u | & c 0xd3 <u c 0xd6 >u | & check e_op
 		oneof c { 0x08 0x0a 0x1f } if:i32 EXN else GC end gated
@@ -1672,14 +1723,14 @@ end
 
 # Sections
 
-# limits, as min, whether there's a max, & max
-func limits a:i32
+# limits, as min, 1 if there's a max + SHAREDMEM, & max. The first byte is most at most
+func limits a:i32 most_:i32
 	local c:i32 min:i32 max:i32
 	byte =c
 	c 7 >u check e_malformed
-	c 1 >u if todo end
+	c most_ >u if todo end
 	num =min
-	c if num =max min max >u check e_limit end
+	c 1 & if num =max min max >u check e_limit end
 	a min i32.store
 	a c i32.store offset=4
 	a max i32.store offset=8
@@ -1687,7 +1738,8 @@ end
 func memtype
 	local m:i32
 	O_MEMS 12 add =m
-	m limits
+	m 3 limits
+	m i32.load offset=4 SHAREDMEM == check e_shared
 	m i32.load 65536 >u m i32.load offset=8 65536 >u | check e_pages
 end
 func tabtype:i32
@@ -1695,7 +1747,7 @@ func tabtype:i32
 	reftype =c
 	O_TABLES 16 add =t
 	t c i32.store
-	t 4 + limits
+	t 4 + 1 limits
 	c
 end
 func table_

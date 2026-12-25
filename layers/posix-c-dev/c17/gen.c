@@ -81,6 +81,7 @@ Symb *newsym(Var *v, int kind) {
 	if (kind != S_UNDEF) s->kind = kind;
 	s->local = v->stat;
 	s->weak = v->weak;
+	s->tls = v->tls;
 	return s;
 }
 
@@ -189,9 +190,33 @@ static void memarg(int size, int off) {
 	uleb(out, off);
 }
 
+// Atomics are only for whole numbers with no sign, so a float is moved to one with its bits, & back
+enum { A_LOAD = 0x10, A_STORE = 0x17, A_ADD = 0x1e, A_SUB = 0x25, A_AND = 0x2c, A_OR = 0x33, A_XOR = 0x3a, A_SWAP = 0x41, A_CAS = 0x48 };
+static void atom(int c, int n, int off) {
+	op(0xfe);
+	op(c + (n == 8 ? 1 : n == 4 ? 0 : n + 1));
+	memarg(n, off);
+}
+static Type *rawtype(Type *t) {
+	int n = size(t);
+	return n == 8 ? &tullong : n == 4 ? &tuint : n == 2 ? &tushort : &tuchar;
+}
+static void tobits(Type *t) { if (isflo(t)) op(size(t) == 4 ? 0xbc : 0xbd); }
+
+static void conv(Type *f, Type *t);
+static void frombits(Type *t) {
+	if (isflo(t)) op(size(t) == 4 ? 0xbe : 0xbf);
+	else conv(rawtype(t), t);
+}
+
 static void load(Type *t, int off) {
 	static const unsigned char s[] = { 0x2c, 0x2e }, u[] = { 0x2d, 0x2f };
 	int n = size(t);
+	if (t->q & Q_ATOMIC) {
+		atom(A_LOAD, n, off);
+		frombits(t);
+		return;
+	}
 	if (isflo(t)) op(n == 4 ? 0x2a : 0x2b);
 	else if (n == 8) op(0x29);
 	else if (n == 4) op(0x28);
@@ -200,6 +225,11 @@ static void load(Type *t, int off) {
 }
 static void store(Type *t, int off) {
 	int n = size(t);
+	if (t->q & Q_ATOMIC) {
+		tobits(t);
+		atom(A_STORE, n, off);
+		return;
+	}
 	if (isflo(t)) op(n == 4 ? 0x38 : 0x39);
 	else op(n == 8 ? 0x37 : n == 4 ? 0x36 : n == 2 ? 0x3b : 0x3a);
 	memarg(n, off);
@@ -413,10 +443,97 @@ static void genassign(Node *n, bool want) {
 	if (want) {
 		int t = newloc(wt(n->ty));
 		tee(t);
-		store(n->ty, off);
+		store(l->ty, off);
 		get(t);
 		freel(t);
-	} else store(n->ty, off);
+	} else store(l->ty, off);
+}
+
+// The same for something atomic: one op, or if there's none, a loop till nothing else came in between
+static void genatomic(Node *n, bool want) {
+	Type *ty = n->ty, *raw = rawtype(ty), *u = size(ty) == 8 ? &tullong : &tuint;
+	int k = n->op, sz = size(ty), off = addr(n->a);
+	int c = k == N_ASSIGN ? A_SWAP : isflo(n->opty) || ty->kind == TY_BOOL ? 0
+		: k == N_ADD ? A_ADD : k == N_SUB ? A_SUB : k == N_AND ? A_AND : k == N_OR ? A_OR : k == N_XOR ? A_XOR : 0;
+	if (c) {
+		bool again = want && !n->post;
+		int b = 0;
+		gen(n->b, true);
+		if (k == N_ASSIGN) tobits(ty);
+		else conv(n->opty, u);
+		if (again) tee(b = newloc(wt(u)));
+		atom(c, sz, off);
+		if (!want) op(0x1a);
+		else if (again) {
+			get(b);
+			arith(k, u);
+			conv(u, ty);
+			freel(b);
+		} else frombits(ty);
+		return;
+	}
+	int a = newloc('i'), b = newloc(wt(n->opty)), old = newloc(wt(raw)), new = newloc(wt(ty));
+	set(a);
+	gen(n->b, true);
+	set(b);
+	open(0x03, 0x40);
+	get(a);
+	get(a);
+	atom(A_LOAD, sz, off);
+	tee(old);
+	get(old);
+	frombits(ty);
+	conv(ty, n->opty);
+	get(b);
+	arith(k, n->opty);
+	conv(n->opty, ty);
+	tee(new);
+	tobits(ty);
+	atom(A_CAS, sz, off);
+	get(old);
+	arith(N_NE, raw);
+	op2(0x0d, 0);
+	close();
+	if (want) {
+		get(n->post ? old : new);
+		if (n->post) frombits(ty);
+	}
+	freel(a);
+	freel(b);
+	freel(old);
+	freel(new);
+}
+
+// a gets c if it's *b, else *b gets a. Gives whether it was
+static void gencas(Node *n, bool want) {
+	Type *ty = n->c->ty, *raw = rawtype(ty);
+	int sz = size(ty), off = addr(n->a);
+	int at = newloc('i'), was = newloc(wt(raw)), v = newloc(wt(raw)), ok = newloc('i');
+	gen(n->b, true);
+	set(at);
+	gen(n->c, true);
+	tobits(ty);
+	set(v);
+	get(at);
+	load(raw, 0);
+	tee(was);
+	get(v);
+	atom(A_CAS, sz, off);
+	tee(v);
+	get(was);
+	arith(N_EQ, raw);
+	tee(ok);
+	op(0x45);
+	open(0x04, 0x40);
+	get(at);
+	get(v);
+	store(raw, 0);
+	close();
+	if (want) get(ok);
+	freel(at);
+	freel(was);
+	freel(v);
+	freel(ok);
 }
 
 static void genopassign(Node *n, bool want) {
@@ -434,6 +551,7 @@ static void genopassign(Node *n, bool want) {
 		else set(v);
 		return;
 	}
+	if (l->ty->q & Q_ATOMIC) { genatomic(n, want); return; }
 	Mem *m = l->k == N_MEMBER && l->mem->bit ? l->mem : NULL;
 	int a = newloc('i'), r = want ? newloc(wt(ty)) : 0;
 	int off = addr(l);
@@ -528,7 +646,7 @@ static void gen(Node *n, bool want) {
 		else constant(ty, n->v);
 		return;
 	case N_VAR: case N_DEREF: case N_MEMBER: {
-		if (!want && !(ty->q & Q_VOLATILE)) {
+		if (!want && !(ty->q & (Q_VOLATILE | Q_ATOMIC))) {
 			if (n->k != N_VAR) gen(n->a, false);
 			return;
 		}
@@ -594,6 +712,7 @@ static void gen(Node *n, bool want) {
 		return;
 	case N_ASSIGN: genassign(n, want); return;
 	case N_OPASSIGN: genopassign(n, want); return;
+	case N_CAS: gencas(n, want); return;
 	case N_CALL: gencall(n, want); return;
 	case N_ASM:
 		for (Node *a = n->b; a; a = a->next) gen(a->a, true);

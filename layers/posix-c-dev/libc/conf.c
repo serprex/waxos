@@ -1,4 +1,4 @@
-// What a program can ask about the system. The values are getconf's too, in layers/posix/user
+// What a program can ask about the system. getconf has the same values, in etc/waxos/conf of each layer
 #include "wax.h"
 #include <limits.h>
 #include <pwd.h>
@@ -6,6 +6,8 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+WAX(cores)(void);
 
 long sysconf(int n) {
 	switch (n) {
@@ -25,25 +27,38 @@ long sysconf(int n) {
 	case _SC_LINE_MAX: return LINE_MAX;
 	case _SC_LOGIN_NAME_MAX: return LOGIN_NAME_MAX;
 	case _SC_NGROUPS_MAX: return NGROUPS_MAX;
-	case _SC_NPROCESSORS_CONF: case _SC_NPROCESSORS_ONLN: return 1;
+	case _SC_NPROCESSORS_CONF: case _SC_NPROCESSORS_ONLN: return __wax_cores();
 	case _SC_NSIG: return NSIG_MAX;
 	case _SC_OPEN_MAX: return OPEN_MAX;
 	case _SC_PAGESIZE: return PAGESIZE;
 	case _SC_RE_DUP_MAX: return RE_DUP_MAX;
+	case _SC_SEM_VALUE_MAX: return SEM_VALUE_MAX;
 	case _SC_STREAM_MAX: return STREAM_MAX;
 	case _SC_SYMLOOP_MAX: return SYMLOOP_MAX;
+	case _SC_THREAD_DESTRUCTOR_ITERATIONS: return PTHREAD_DESTRUCTOR_ITERATIONS;
+	case _SC_THREAD_KEYS_MAX: return PTHREAD_KEYS_MAX;
+	case _SC_THREAD_STACK_MIN: return PTHREAD_STACK_MIN;
 	case _SC_TIMER_MAX: return TIMER_MAX;
 	case _SC_DELAYTIMER_MAX: return DELAYTIMER_MAX;
 	case _SC_TTY_NAME_MAX: return TTY_NAME_MAX;
 	case _SC_TZNAME_MAX: return TZNAME_MAX;
+	case _SC_BARRIERS: return _POSIX_BARRIERS;
+	case _SC_CLOCK_SELECTION: return _POSIX_CLOCK_SELECTION;
 	case _SC_CPUTIME: return _POSIX_CPUTIME;
 	case _SC_FSYNC: return _POSIX_FSYNC;
 	case _SC_JOB_CONTROL: return _POSIX_JOB_CONTROL;
 	case _SC_MONOTONIC_CLOCK: return _POSIX_MONOTONIC_CLOCK;
+	case _SC_READER_WRITER_LOCKS: return _POSIX_READER_WRITER_LOCKS;
 	case _SC_REGEXP: return _POSIX_REGEXP;
 	case _SC_SAVED_IDS: return _POSIX_SAVED_IDS;
 	case _SC_SHELL: return _POSIX_SHELL;
 	case _SC_SPAWN: return _POSIX_SPAWN;
+	case _SC_SPIN_LOCKS: return _POSIX_SPIN_LOCKS;
+	case _SC_THREADS: return _POSIX_THREADS;
+	case _SC_THREAD_ATTR_STACKADDR: return _POSIX_THREAD_ATTR_STACKADDR;
+	case _SC_THREAD_ATTR_STACKSIZE: return _POSIX_THREAD_ATTR_STACKSIZE;
+	case _SC_THREAD_SAFE_FUNCTIONS: return _POSIX_THREAD_SAFE_FUNCTIONS;
+	case _SC_TIMEOUTS: return _POSIX_TIMEOUTS;
 	case _SC_TIMERS: return _POSIX_TIMERS;
 	case _SC_VERSION: return _POSIX_VERSION;
 	case _SC_V8_ILP32_OFFBIG: case _SC_V7_ILP32_OFFBIG: return 1;

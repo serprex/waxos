@@ -1,6 +1,7 @@
 #ifndef _ERRNO_H
 #define _ERRNO_H
-extern int errno;
+extern _Thread_local int errno;
+#define errno errno
 #define E2BIG 1
 #define EACCES 2
 #define EADDRINUSE 3

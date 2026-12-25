@@ -290,10 +290,11 @@ static Node *addrof(Node *n, Type *ty) {
 }
 
 // n as a value: arrays & functions become pointers
+static Node *lockedcopy(Node *n);
 static Node *rval(Node *n) {
 	if (isarr(n->ty)) return addrof(n, ptrto(n->ty->base));
 	if (n->ty->kind == TY_FUNC) return addrof(n, ptrto(n->ty));
-	return n;
+	return isagg(n->ty) && n->ty->q & Q_ATOMIC ? lockedcopy(n) : n;
 }
 
 static bool islval(Node *n) {
@@ -395,10 +396,11 @@ static Node *convert(Node *n, Type *ty, Tok *at) {
 	if (f->kind == TY_VOID || ty->kind == TY_VOID) die(at, "void has no value");
 	if (isptr(ty) && isptr(f)) {
 		Type *a = ty->base, *b = f->base;
+		bool atomic = (a->q ^ b->q) & Q_ATOMIC;
 		if (isnull(n)) ;
-		else if (!same(a, b, true) && a->kind != TY_VOID && b->kind != TY_VOID) {
+		else if ((atomic || !same(a, b, true)) && a->kind != TY_VOID && b->kind != TY_VOID) {
 			// char & unsigned char are mixed a lot, so only others are told of
-			if (a->kind != TY_CHAR || b->kind != TY_CHAR) warn(at, "pointer to a different type");
+			if (atomic || a->kind != TY_CHAR || b->kind != TY_CHAR) warn(at, "pointer to a different type");
 		} else if (b->q & ~a->q & (Q_CONST | Q_VOLATILE)) warn(at, "this drops const or volatile");
 	} else if (isptr(ty)) {
 		if (isflo(f)) die(at, "a float can't be a pointer");
@@ -416,11 +418,57 @@ static Node *scalar(Node *n) {
 	return n;
 }
 
-static Node *assign(Node *l, Node *r, Tok *t) {
+static Node *plainassign(Node *l, Node *r, Tok *t) {
 	Node *n = node(N_ASSIGN, qual(l->ty, 0), t);
 	n->a = l;
 	n->b = r;
 	return n;
+}
+
+// What's done to an atomic struct or union is done by libc's atomic.c, with a lock. a, b & c are what its func gets the
+// addresses of. c can be NULL
+static Var *lockedfuncs;
+static Node *locked(char *func, Type *ret, Node *a, Node *b, Node *c, Tok *t) {
+	Var *f = lockedfuncs;
+	while (f && strcmp(f->sym, func)) f = f->lnext;
+	if (!f) {
+		Type *ty = newtype(TY_FUNC, ret);
+		for (int i = c ? 4 : 3; i--;) {
+			Var *p = newvar(NULL, i ? ptrto(&tvoid) : &tint, V_LOCAL);
+			p->pnext = ty->params;
+			ty->params = p;
+		}
+		f = newvar(NULL, ty, V_FUNC);
+		f->sym = func;
+		f->lnext = lockedfuncs;
+		lockedfuncs = f;
+	}
+	Node *n = node(N_CALL, ret, t), **end = &n->b;
+	n->a = rval(varnode(f, t));
+	Node *args[] = { num(size(a->ty), &tint, t), addrof(a, ptrto(&tvoid)), addrof(b, ptrto(&tvoid)), c ? addrof(c, ptrto(&tvoid)) : NULL };
+	for (int i = 0; i < 4 && args[i]; i++) {
+		*end = node(N_CAST, args[i]->ty, t);
+		(*end)->a = args[i];
+		end = &(*end)->next;
+	}
+	return n;
+}
+static Node *lockedcopy(Node *n) {
+	Var *v = newlocal(NULL, qual(n->ty, 0));
+	return comma(locked("__atomic_copy", &tvoid, varnode(v, n->tok), n, NULL, n->tok), varnode(v, n->tok));
+}
+// A new local with r's value, set in *set
+static Var *kept(Node *r, Node **set) {
+	Var *v = newlocal(NULL, qual(r->ty, 0));
+	*set = tovoid(plainassign(varnode(v, r->tok), r, r->tok));
+	return v;
+}
+
+static Node *assign(Node *l, Node *r, Tok *t) {
+	if (!isagg(l->ty) || !(l->ty->q & Q_ATOMIC)) return plainassign(l, r, t);
+	Node *set;
+	Var *v = kept(r, &set);
+	return comma(comma(set, locked("__atomic_copy", &tvoid, l, varnode(v, t), NULL, t)), varnode(v, t));
 }
 
 static bool hasconst(Type *t) {
@@ -444,6 +492,11 @@ static Node *opassign(int k, Node *l, Node *r, Tok *t, bool post) {
 	n->op = k;
 	n->a = l;
 	n->post = post;
+	if (k == N_ASSIGN) {
+		n->opty = n->ty;
+		n->b = convert(r, l->ty, t);
+		return n;
+	}
 	if (isptr(l->ty)) {
 		if ((k != N_ADD && k != N_SUB) || !isint(r->ty)) badop(t);
 		Node *x = ptradd(num(0, l->ty, t), r, k);
@@ -574,6 +627,7 @@ static Mem *findmem(Type *t, Name *n) {
 
 static Node *member(Node *n, Tok *name, Tok *t) {
 	if (!isagg(n->ty)) die(t, "this isn't a struct or union");
+	if (n->ty->q & Q_ATOMIC) die(t, "an atomic struct can only be used as a whole");
 	size(n->ty);
 	for (;;) {
 		Mem *m = findmem(n->ty, name->name);
@@ -639,11 +693,55 @@ static Node *asmexpr(Type *ty, Tok *text, Node *args, Tok *t) {
 	return small ? cast(n, ty) : n;
 }
 
+// What <stdatomic.h> has as macros. args are the address of something atomic & the rest
+static Node *atomic(char *s, Node *args, Tok *t) {
+	static const struct { char *s; int op; } ops[] = {
+		{ "add", N_ADD }, { "sub", N_SUB }, { "or", N_OR }, { "xor", N_XOR }, { "and", N_AND }, { "swap", N_ASSIGN }
+	};
+	Node *l = deref(rval(args->a), t);
+	bool agg = isagg(l->ty);
+	if (!strcmp(s, "lockfree")) return num(!agg, &tbool, t);
+	canset(l, t);
+	if (!args->next) die(t, "too few args");
+	Node *b = args->next->a, *set;
+	if (!strcmp(s, "cas")) {
+		if (!args->next->next) die(t, "too few args");
+		Type *ty = qual(l->ty, 0);
+		b = convert(b, ptrto(ty), t);
+		Node *c = convert(args->next->next->a, ty, t);
+		if (agg) {
+			Var *v = kept(c, &set);
+			return comma(set, cast(locked("__atomic_cas", &tint, l, deref(b, t), varnode(v, t), t), &tbool));
+		}
+		Node *n = node(N_CAS, &tbool, t);
+		n->a = l;
+		n->b = b;
+		n->c = c;
+		return n;
+	}
+	for (int i = 0; i < (int)(sizeof ops / sizeof *ops); i++) {
+		if (strcmp(s, ops[i].s)) continue;
+		if (ops[i].op != N_ASSIGN) {
+			if (!isint(l->ty) && !isptr(l->ty)) badop(t);
+			return opassign(ops[i].op, l, b, t, true);
+		}
+		if (!agg) return opassign(N_ASSIGN, l, b, t, true);
+		Var *v = kept(convert(b, l->ty, t), &set);
+		return comma(comma(set, locked("__atomic_swap", &tvoid, l, varnode(v, t), NULL, t)), varnode(v, t));
+	}
+	die(t, "%s isn't there", t->s);
+}
+
 static Node *builtin(Tok *t, Node *args) {
 	char *s = t->s + 10;
 	Node *a = done(args), *n;
 	if (!strcmp(s, "nan") || !strcmp(s, "inf")) return flo(strtod(s, NULL), &tfloat, t);
 	if (!a) die(t, "too few args");
+	if (!strncmp(s, "atomic_", 7)) {
+		Type *p = rval(a->a)->ty;
+		if (!isptr(p) || !(p->base->q & Q_ATOMIC)) die(t, "this needs the address of something _Atomic");
+		return atomic(s + 7, a, t);
+	}
 	if (!strcmp(s, "va_start")) {
 		if (!curfn || !curfn->ty->va) die(t, "va_start needs a function with ...");
 		canset(a->a, t);
@@ -779,7 +877,7 @@ static Node *choose(Node *c, Node *a, Node *b, Tok *t) {
 // Declarations
 
 struct Spec {
-	bool tdef, stat, ext, inl;
+	bool tdef, stat, ext, inl, tls;
 	int c, q, align;
 	char *mod, *field;
 	Type *ty;
@@ -788,7 +886,15 @@ struct Spec {
 	Node *code;  // what sets them
 };
 
-static Type *base(Spec *sp) { return sp->q ? qual(sp->ty, sp->ty->q | sp->q) : sp->ty; }
+static Type *base(Spec *sp) {
+	if (sp->q & Q_ATOMIC && (isarr(sp->ty) || sp->ty->kind == TY_FUNC)) die(tok, "an array or function can't be _Atomic");
+	return sp->q ? qual(sp->ty, sp->ty->q | sp->q) : sp->ty;
+}
+// _Atomic(ty)
+static Type *atomictype(Type *ty, Tok *t) {
+	if (isarr(ty) || ty->kind == TY_FUNC || ty->q) die(t, "this type can't be in _Atomic()");
+	return qual(ty, Q_ATOMIC);
+}
 
 enum { VOID = 1, BOOL = 4, CHAR = 16, SHORT = 64, INT = 256, LONG = 1024, FLOAT = 4096, DOUBLE = 1 << 14, SIGNED = 1 << 16, UNSIGNED = 1 << 18, OTHER = 1 << 20 };
 
@@ -834,6 +940,7 @@ static Spec *addspec(Spec *sp, Tok *t) {
 	else if (!strcmp(t->s, "static")) sp->stat = true;
 	else if (t->s[0] == 'e') sp->ext = true;
 	else if (t->s[0] == 'i') sp->inl = true;
+	else if (!strcmp(t->s, "_Thread_local")) sp->tls = true;
 	else sp->q |= t->v;
 	return sp;
 }
@@ -887,12 +994,13 @@ static Type *arraytype(int q, Node *n) {
 }
 
 static Type *typename(Spec *sp, Var *v) {
-	if ((v && v->name) || sp->tdef || sp->stat || sp->ext) die(tok, "only a type can be here");
+	if ((v && v->name) || sp->tdef || sp->stat || sp->ext || sp->tls) die(tok, "only a type can be here");
 	return fill(v ? v->ty : NULL, base(sp));
 }
 
 static Var *param(Spec *sp, Var *v) {
 	if (!v) v = declarator(NULL, NULL);
+	if (sp->tls) die(v->tok, "a parameter can't be _Thread_local");
 	Type *p = fill(v->ty, base(sp));
 	if (isarr(p)) p = qual(ptrto(p->base), p->q);
 	else if (p->kind == TY_FUNC) p = ptrto(p);
@@ -952,6 +1060,7 @@ static void addmem(Spec *sp, Var *v, Node *width) {
 	m->name = v ? v->name : NULL;
 	Tok *t = v ? v->tok : tok;
 	if (!m->name && !width && !isagg(m->ty)) die(t, "member name expected");
+	if (sp->tls) die(t, "a member can't be _Thread_local");
 	if (m->name && findmem(sp->in, m->name)) die(t, "there are two members %s", m->name->s);
 	if (b->flex) die(t, "an array with no length must be last");
 	if (m->ty->kind == TY_ARRAY && m->ty->len < 0) {
@@ -963,6 +1072,7 @@ static void addmem(Spec *sp, Var *v, Node *width) {
 	i64 bits = uni ? 0 : b->bits;
 	if (width) {
 		if (!isint(m->ty)) die(t, "a bit-field must be a whole number");
+		if (m->ty->q & Q_ATOMIC) die(t, "a bit-field can't be _Atomic");
 		m->bit = true;
 		m->width = constant(width);
 		if (m->width < 0 || m->width > (m->ty->kind == TY_BOOL ? 1 : n * 8) || (!m->width && m->name)) die(t, "bad bit-field width");
@@ -1132,7 +1242,7 @@ static void init(Init *in) {
 			vals = rest;
 		} else {
 			// a whole struct, or else the value of its first member
-			if (isagg(ty) && isagg(v->a->ty) && v->a->ty->body == ty->body) { in->e = v->a; return; }
+			if (isagg(ty) && isagg(v->a->ty) && v->a->ty->body == ty->body) { in->e = rval(v->a); return; }
 			vals = v;
 			if (nkids(ty)) parts(in, false, 0);
 		}
@@ -1156,6 +1266,8 @@ static Init *initfor(Type *ty, Node *v) {
 
 // Code that sets to from in. The rest of it is 0 already
 static Node *initcode(Init *in, Node *to, Node *before, Tok *t) {
+	// nothing else can use it yet
+	if (to->ty->q & Q_ATOMIC) to->ty = qual(to->ty, to->ty->q & ~Q_ATOMIC);
 	if (in->e) {
 		Node *n;
 		if (in->ty->kind == TY_ARRAY) {
@@ -1223,7 +1335,7 @@ static bool address(Node *n, Var **v, i64 *add) {
 			return true;
 		}
 		while (n->k == N_COMMA && n->v) n = n->b;
-		if (n->k != N_VAR || n->var->kind == V_LOCAL) return false;
+		if (n->k != N_VAR || n->var->kind == V_LOCAL || n->var->tls) return false;
 		*v = n->var;
 		*add = a;
 		return true;
@@ -1351,6 +1463,7 @@ static Var *global(Name *n, Type *ty, Spec *sp, Tok *t) {
 	if (v && (v->kind == V_GLOBAL || v->kind == V_FUNC) && !(v->depth == 0 && v->sym && v->sym[0] == '.')) {
 		if (!same(v->ty, ty, false)) die(t, "%s was declared with another type", n->s);
 		if (sp->stat && !v->stat) die(t, "%s wasn't static before", n->s);
+		if (sp->tls != v->tls) die(t, "%s is only _Thread_local in one place", n->s);
 		// keep what's most complete
 		if ((v->ty->kind == TY_ARRAY && v->ty->len < 0) || (fn && v->ty->old && !ty->old)) v->ty = ty;
 		if (!sp->inl || sp->ext) v->weak = v->weak && sp->inl;
@@ -1361,6 +1474,7 @@ static Var *global(Name *n, Type *ty, Spec *sp, Tok *t) {
 	v = newvar(n, ty, fn ? V_FUNC : V_GLOBAL);
 	v->sym = n->s;
 	v->stat = sp->stat;
+	v->tls = sp->tls;
 	v->weak = sp->inl && !sp->stat && !sp->ext;
 	bind(v);
 	imported(v, sp);
@@ -1374,6 +1488,7 @@ static Spec *declare(Spec *sp, Var *v) {
 	Type *ty = v->ty = fill(v->ty, base(sp));
 	sp->v = NULL;
 	if (!n) die(t, "name expected");
+	if (sp->tls && (sp->tdef || ty->kind == TY_FUNC || (depth && !sp->stat && !sp->ext))) die(t, "%s can't be _Thread_local", n->s);
 	bool twice = n->var && n->var->depth == depth;
 	if (sp->tdef) {
 		if (twice && (n->var->kind != V_TYPEDEF || !same(n->var->ty, ty, false))) die(t, "%s is declared twice", n->s);
@@ -1396,6 +1511,7 @@ static Spec *declare(Spec *sp, Var *v) {
 	if (sp->stat) {
 		v->kind = V_GLOBAL;
 		v->stat = true;
+		v->tls = sp->tls;
 		v->sym = fmt("%s.%d", n->s, nanon++);
 	} else {
 		sp->code = add(sp->code, exprstmt(vlasizes(ty), t));
@@ -1676,7 +1792,7 @@ tag: struct '}' { $$ = closetag($1); }
 	| enums '}' { $$ = &tint; }
 	| enums ',' '}' { $$ = &tint; }
 	| ENUM name { $$ = enumtag($2); }
-	| ATOMIC '(' typename ')' { $$ = $3; } ;
+	| ATOMIC '(' typename ')' { $$ = atomictype($3, $1); } ;
 // once there's a type, a typedef's name is what's declared
 specs: WORD { $$ = addtype(NULL, $1, NULL); }
 	| TYPE { $$ = addtype(NULL, $1, $1->name->var->ty); }
@@ -1795,7 +1911,9 @@ static const struct { char *s; int op, v; } words[] = {
 	{ "long", WORD, LONG }, { "float", WORD, FLOAT }, { "double", WORD, DOUBLE }, { "signed", WORD, SIGNED }, { "unsigned", WORD, UNSIGNED },
 	{ "struct", SU }, { "union", SU }, { "enum", ENUM }, { "typedef", SPEC }, { "static", SPEC }, { "extern", SPEC }, { "register", SPEC },
 	{ "auto", SPEC }, { "inline", SPEC }, { "_Noreturn", SPEC }, { "_Thread_local", SPEC }, { "const", SPEC, Q_CONST },
-	{ "volatile", SPEC, Q_VOLATILE }, { "restrict", SPEC, Q_RESTRICT }, { "_Atomic", SPEC }, { "_Alignas", ALIGNAS }, { "_Import", IMPORT },
+	{ "volatile", SPEC, Q_VOLATILE }, { "restrict", SPEC, Q_RESTRICT }, { "_Atomic", SPEC, Q_ATOMIC }, { "_Alignas", ALIGNAS }, { "_Import", IMPORT },
+	{ "__builtin_atomic_add", BUILTIN }, { "__builtin_atomic_sub", BUILTIN }, { "__builtin_atomic_or", BUILTIN }, { "__builtin_atomic_xor", BUILTIN },
+	{ "__builtin_atomic_and", BUILTIN }, { "__builtin_atomic_swap", BUILTIN }, { "__builtin_atomic_cas", BUILTIN }, { "__builtin_atomic_lockfree", BUILTIN },
 	{ "_Static_assert", STATIC_ASSERT }
 };
 
@@ -1855,5 +1973,5 @@ void parse(Tok *t, Unit *u) {
 	// the next file starts clean
 	for (; scope; scope = scope->snext) scope->name->var = NULL;
 	for (; tags; tags = tags->next) tags->name->tag = NULL;
-	tentative = strings = NULL;
+	tentative = strings = lockedfuncs = NULL;
 }

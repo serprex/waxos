@@ -1,5 +1,6 @@
 #ifndef _SIGNAL_H
 #define _SIGNAL_H
+#include <sys/types.h>
 #include <time.h>
 typedef int sig_atomic_t;
 typedef unsigned long long sigset_t;
@@ -75,11 +76,11 @@ typedef unsigned long long sigset_t;
 #define CLD_CONTINUED 6
 union sigval { int sival_int; void *sival_ptr; };
 typedef struct { int si_signo, si_code, si_errno; pid_t si_pid; uid_t si_uid; void *si_addr; int si_status; union sigval si_value; } siginfo_t;
-// there are no threads, so timer_create has no SIGEV_THREAD
+// SIGEV_THREAD: each time is a new thread, with all signals held
 #define SIGEV_SIGNAL 0
 #define SIGEV_NONE 1
 #define SIGEV_THREAD 2
-struct sigevent { int sigev_notify, sigev_signo; union sigval sigev_value; void (*sigev_notify_function)(union sigval); void *sigev_notify_attributes; };
+struct sigevent { int sigev_notify, sigev_signo; union sigval sigev_value; void (*sigev_notify_function)(union sigval); pthread_attr_t *sigev_notify_attributes; };
 struct sigaction {
 	union { void (*sa_handler)(int); void (*sa_sigaction)(int, siginfo_t *, void *); };
 	sigset_t sa_mask;
@@ -92,6 +93,7 @@ int kill(pid_t, int);
 int sigaction(int, const struct sigaction *restrict, struct sigaction *restrict);
 int sigemptyset(sigset_t *), sigfillset(sigset_t *), sigaddset(sigset_t *, int), sigdelset(sigset_t *, int), sigismember(const sigset_t *, int);
 int sigprocmask(int, const sigset_t *restrict, sigset_t *restrict);
+int pthread_sigmask(int, const sigset_t *restrict, sigset_t *restrict), pthread_kill(pthread_t, int);
 int sigpending(sigset_t *);
 int sigsuspend(const sigset_t *), sigwait(const sigset_t *restrict, int *restrict), sigwaitinfo(const sigset_t *restrict, siginfo_t *restrict);
 int sigtimedwait(const sigset_t *restrict, siginfo_t *restrict, const struct timespec *restrict);

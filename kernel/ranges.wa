@@ -4,10 +4,10 @@
 #
 # One that's dropped keeps its RAM, up to ranges_most pages in all, as getting that is slow. So what the next one gets isn't 0, up to R_DIRTY
 # Who includes this has
-#   far_move & far_zero, in its ops.wa
+#   far_move, far_zero & far_word, in its ops.wa
 #   RANGEHEAP                 whether that RAM is from the heap. This & NRANGES, how many there are, are set before this is included
 #   ranges_map:i32            makes the addresses usable, for all cores. Gives how many pages of 64 KiB there may be in all, more or less
-#   range_more:i32 a have n   the range at a has have pages. Gives it more, all 0, so that it has n. Gives how many it has now, less when there's no RAM
+#   range_more:i32 a have n   the range at a has have pages. Gives it more, all 0, so that it has n. Gives how many it has now: n, or have when there's no RAM
 #   range_less:i32 a have n   takes all from page n on. Gives how many it has now, which can be less than n
 #   tables_forget             this core forgets what page tables said
 
@@ -18,7 +18,8 @@ global nranges:i32 = NRANGES end	# ranges_map can make this less
 const MAXPAGES 0xffff	# so that a length has 32 bits. jit.wa's `beyond` counts on this
 const KEEPMOST 2048
 global ranges_most:i32
-# for each of them, at range_list: the next free one + 1, how many pages it has, & how many of them may not be 0
+# for each of them, at range_list: the next free one + 1, or whether threads share it; how many pages it has, & how many of them may not be 0
+const R_SHARED 0
 const R_HAVE 4
 const R_DIRTY 6
 const RSZ 8
@@ -26,6 +27,7 @@ const RSZ 8
 # as far_copy, but it doesn't look whether a range was emptied
 func far_move to:i64 from:i64 n:i32 end
 func far_zero to:i64 n:i32 end
+func far_word:i32 a:i64 0 end
 # A range that's used again has other RAM than before. So a core does this before it uses one
 global ranges_seen:i32
 func range_sync
@@ -35,6 +37,10 @@ func far_copy to:i64 from:i64 n:i32
 	range_sync
 	to from n far_move
 end
+func far_load:i32 a:i64
+	range_sync
+	a far_word
+end
 
 func range_at:i64 i:i32
 	i i64.extend_i32_u i64.const RANGEBITS i64.shl i64.const (RANGES) i64.add
@@ -43,11 +49,21 @@ end
 func range_of:i32 a:i64
 	a i64.const (RANGES) i64.sub i64.const RANGEBITS i64.shr_u i32.wrap_i64 RSZ * range_list +
 end
-# whether a fault of code at pc, at address a, only means that a program went past the end of its memory. Else it's a bug
+# What a fault of code at pc, at address a, is: 1 if a program went past the end of its memory, 2 if another thread has just made it that long,
+# so the same can be done again, & 0 if it's a bug. x86 & Linux use this. ARM64 & RISC-V do the same in ops/
+const MOSTAGAIN 1000000
+global again_pc:i64
+global again_at:i64
+global again_n:i32	# how often that was the same in a row
 func past:i32 pc:i64 a:i64
-	pc CODEAT phys i64.sub i64.const CODESZ i64.ge_u if 0 return end
 	a i64.const (RANGES) i64.sub i64.const (RANGESZ) i64.ge_u if 0 return end
-	a i64.const (1 RANGEBITS << 1 -) i64.and i64.const 16 i64.shr_u a range_of i64.load16_u offset=(R_HAVE) i64.ge_u
+	a i64.const (1 RANGEBITS << 1 -) i64.and i64.const 16 i64.shr_u a range_of i64.load16_u offset=(R_HAVE) i64.lt_u
+	if
+		pc again_pc i64.ne a again_at i64.ne | if 0 =again_n pc =again_pc a =again_at end
+		again_n 1 + =again_n
+		again_n MOSTAGAIN <u if:i32 2 else 0 end return
+	end
+	pc CODEAT phys i64.sub i64.const CODESZ i64.lt_u
 end
 # what compiled code leaves with then, & the place. It could be anywhere in a func, so this is no place that has a scope
 const PASTWHY (T_MEMORY 8 << TRAP |)
@@ -60,7 +76,7 @@ func ranges_init
 	ranges_map 4 >>u =ranges_most
 	ranges_most KEEPMOST >u if KEEPMOST =ranges_most end
 end
-func range_new:i64
+func range_new:i64 shared:i32
 	local i:i32
 	RANGELOCK lock_
 	ranges_free i32.load =i
@@ -75,7 +91,9 @@ func range_new:i64
 		ranges_used i 1 + i32.store
 	else -1 =i end
 	RANGELOCK unlock_
-	i -1 == if:i64 i64.const 0 else i range_at end
+	i -1 == if i64.const 0 return end
+	i RSZ * range_list + shared i32.store offset=(R_SHARED)
+	i range_at
 end
 # takes the RAM of free ones, & gives how many pages that was
 func ranges_trim:i32
@@ -100,17 +118,15 @@ func ranges_trim:i32
 end
 # the one at a has n pages from now on, no more & no less. Gives 0 when there's not enough RAM, & then it has no more than before
 func range_has:i32 a:i64 n:i32
-	local r:i32 have:i32 was_:i32
+	local r:i32 have:i32
 	a range_of =r
 	r i32.load16_u offset=(R_HAVE) =have
 	have n >u if a have n range_less =have end
-	have =was_
 	r i32.load16_u offset=(R_DIRTY) have >u if r have i32.store16 offset=(R_DIRTY) end
 	loop $again
 		have n <u if a have n range_more =have end
 		have n <u if ranges_trim br_if $again end
 	end
-	have n != if a have was_ range_less =have end
 	r have i32.store16 offset=(R_HAVE)
 	have n ==
 end
@@ -125,7 +141,7 @@ func room_to:i32 m:i32 x:i32 len:i32
 	local a:i64 new_:i32 old:i32 had:i32 r:i32
 	m i64.load =a
 	a i64.eqz =new_
-	new_ if range_new =a a i64.eqz if 0 return end end
+	new_ if x i32.load SHAREDMEM & range_new =a a i64.eqz if 0 return end end
 	a len 16 >>u range_has ! if new_ if a room_drop end 0 return end
 	a range_of =r
 	m i32.load offset=8 =old
@@ -139,7 +155,7 @@ end
 func room_copy:i32 m:i32 x:i32
 	local a:i64 len:i32
 	m i32.load offset=8 =len
-	range_new =a
+	x i32.load SHAREDMEM & range_new =a
 	a i64.eqz if 0 return end
 	a len 16 >>u range_has ! if a room_drop 0 return end
 	a m i64.load len far_copy

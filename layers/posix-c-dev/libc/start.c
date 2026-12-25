@@ -3,9 +3,16 @@
 #include <stdlib.h>
 
 char **environ;
-int errno;
+_Thread_local int errno;
 void (*__flushall)(void), (*__atexits)(void);
 int (*__came)(int, int);
+int (*__cancel)(int);
+void (*__atfork)(int);
+_Thread_local int __nocancel;
+int (*__take)(Lock *, int);
+void (*__give)(Lock *);
+Lock __locks[LOCKS];
+_Atomic int __threads = 1;
 int __main(int, char **);
 
 static char **strings(int n, int bytes, int args) {
@@ -28,6 +35,10 @@ void _start(void) {
 _Noreturn void _Exit(int c) { __wasi_proc_exit(c & 255); __asm__(void, "unreachable"); }
 _Noreturn void _exit(int c) { _Exit(c); }
 _Noreturn void exit(int c) {
+	// only for the first thread to get here. Others wait till it's over
+	static Lock over;
+	__nocancel++;
+	TAKE(&over);
 	if (__atexits) __atexits();
 	if (__flushall) __flushall();
 	_Exit(c);
@@ -35,6 +46,7 @@ _Noreturn void exit(int c) {
 
 int __ret(int e) {
 	if (!e) return 0;
+	if (e == ECANCELED && __cancel) __cancel(1);
 	errno = e;
 	return -1;
 }

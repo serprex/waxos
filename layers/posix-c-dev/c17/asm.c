@@ -3,7 +3,7 @@
 //   __asm__(double, "f64.sqrt", x)      __asm__(int, "i32.load offset=4", p)      __asm__(void, "memory.copy", a, b, n)
 // The text is instructions with spaces between, as many as wanted. What's on the stack is checked, & nothing is converted:
 // a double wants a cast to be an f32. int, long & pointers are i32, long long is i64.
-// Left out: blocks, branches, calls, locals, globals, SIMD & atomics
+// Left out: blocks, branches, calls, locals, globals, SIMD & all atomics but the fence, as _Atomic has those
 #include "c17.h"
 
 // Each row is instructions with codes that follow on from each other, & what they take & leave, of i l f d
@@ -46,6 +46,7 @@ static const struct { int op; const char *sig, *names; } ops[] = {
 	{ 0xfc00, "f>i", "i32.trunc_sat_f32_s i32.trunc_sat_f32_u" }, { 0xfc02, "d>i", "i32.trunc_sat_f64_s i32.trunc_sat_f64_u" },
 	{ 0xfc04, "f>l", "i64.trunc_sat_f32_s i64.trunc_sat_f32_u" }, { 0xfc06, "d>l", "i64.trunc_sat_f64_s i64.trunc_sat_f64_u" },
 	{ 0xfc0a, "iii>", "memory.copy memory.fill" },
+	{ 0xfe03, ">", "atomic.fence" },
 	{ 0 }
 };
 
@@ -163,7 +164,7 @@ void assemble(Tok *t, const char *s, const char *args, int want, Buf *b) {
 					sleb(b, (int)v);
 				} else sleb(b, v);
 			}
-		} else if (c == 0x3f || c == 0x40 || c == 0xfc0b) put1(b, 0);
+		} else if (c == 0x3f || c == 0x40 || c == 0xfc0b || c == 0xfe03) put1(b, 0);
 		else if (c == 0xfc0a) { put1(b, 0); put1(b, 0); }
 		if (c == 0 || c == 8) {
 			dead = true;

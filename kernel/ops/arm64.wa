@@ -46,6 +46,7 @@ data s_timer_off "timer_off\0"
 data s_on_start "on_start\0"
 data s_far_move "far_move\0"
 data s_far_zero "far_zero\0"
+data s_far_word "far_word\0"
 data s_tables_forget "tables_forget\0"
 data s_tables_forget_all "tables_forget_all\0"
 data s_tables_on "tables_on\0"
@@ -53,13 +54,15 @@ data s_tables_on "tables_on\0"
 const BORNAT (RAM 0x2ff000 + 3072 -)	# as in kernel/pages.wa
 const CODE (RAM 0x3220000 +)	# as CODEAT & CODESZ in kernel/base.wa & main.wa
 const CODESZ 0x1000000
+const HAVES (RAM 0x3214000 + 4 +)	# as range_list & R_HAVE in kernel/base.wa & ranges.wa
 
 # semihosting's exit, with the address of its reason & status in A1. Without it, it's a fault
 macro blo l { 0x54000003 @l to 0x7ffff & 5 << | word }
 macro bz2 l { 0xb4000002 @l to 0x7ffff & 5 << | word }	# if x2 is 0
 macro tlbi { 0xd508871f word }
-macro bnz0 l { 0xb5000000 @l to 0x7ffff & 5 << | word }	# if x0 isn't 0
 macro bhs l { 0x54000002 @l to 0x7ffff & 5 << | word }
+macro bnz1 l { 0xb5000001 @l to 0x7ffff & 5 << | word }	# if x1 isn't 0
+macro bne_ l { 0x54000001 @l to 0x7ffff & 5 << | word }
 macro leave_ { li A0 0x18 0xd45e0000 word }
 
 include "risc.wa"
@@ -155,6 +158,8 @@ func machine
 	j b3
 	label 4
 	endfn
+	# the word at an address, all at once
+	fn far_word popx T0 lw T0 T0 0 pushx T0 endfn
 	fn tables_forget settle_ tlbi settle_ endfn
 	# on all cores
 	fn tables_forget_all settle_ 0xd508831f word settle_ endfn
@@ -217,13 +222,34 @@ func machine
 	jr T2
 	enddata
 	# If compiled code went past the end of its memory, it goes on where it leaves, with why in A0 & the place in A1, see `past` in ranges.wa.
-	# tpidr has the address of ticked, where faults_on puts those. Else this ends QEMU with 255. It has room for 32 instructions
+	# tpidr has the address of ticked, where faults_on puts those. If another core has just made it longer it tries again. Else this ends QEMU with 255
 	s_on_fault dbegin
+	0xa9bf07e0 word	# stp x0 x1 [sp -16]!
+	0xa9bf0fe2 word	# stp x2 x3 [sp -16]!
+	mrs 0xd5385200 A0	# esr: is it a load or store with no page?
+	0x531a7c01 word	# lsr w1 w0 26
+	0x7100943f word	# cmp w1 0x25
+	bne_ f3
+	0x121e0c00 word	# and w0 w0 0x3c
+	0x7100101f word	# cmp w0 4
+	bne_ f3
 	mrs 0xd5386000 A0	# far
 	0xd2c20001 word	# mov x1 RANGES
 	0xcb010000 word	# sub x0 x0 x1
-	0xd36dfc00 word	# lsr x0 x0 45
-	bnz0 f3
+	0xd36dfc01 word	# lsr x1 x0 45
+	bnz1 f3
+	# how many pages this memory has, & which one that was
+	0xd361fc01 word	# lsr x1 x0 33
+	li A2 HAVES
+	0x8b010c41 word	# add x1 x2 x1 << 3
+	lh A1 A1 0
+	0xd3508000 word	# ubfx x0 x0 16 17
+	0xeb01001f word	# cmp x0 x1
+	0xa8c10fe2 word	# ldp x2 x3 [sp] 16
+	0xa8c107e0 word	# ldp x0 x1 [sp] 16
+	bhs f4
+	0xd69f03e0 word	# eret
+	label 4
 	mrs 0xd5384020 A0	# elr
 	li A1 CODE
 	0xcb010000 word

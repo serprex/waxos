@@ -1,0 +1,319 @@
+# threads: test.sh runs this in the kernel. thread-test MODE, see `_start`
+include "link-types.wa"
+import func thread_new:i32 "waxos" "thread_new" f:funcref x:i32 sp:i32 low:i32 tls:i32 res:i32
+import func thread_exit:i32 "waxos" "thread_exit" a:i32
+import func thread_self:i32 "waxos" "thread_self"
+import func thread_wait:i32 "waxos" "thread_wait" a:i32 v:i32 until:i64
+import func thread_wake:i32 "waxos" "thread_wake" a:i32 n:i32
+import func fork:i32 "waxos" "fork" res:i32
+import func wait:i32 "waxos" "wait" pid:i32 how:i32 res:i32
+import func getpid:i32 "waxos" "getpid"
+import func kill:i32 "waxos" "kill" pid:i32 n:i32
+import func signal:i32 "waxos" "signal" n:i32 how:i32
+import func sigtake:i32 "waxos" "sigtake"
+import func exec:i32 "waxos" "exec" argv:i32 n:i32 env:i32 envz:i32 list:i32 pairs:i32
+import func proc_exit "wasi_snapshot_preview1" "proc_exit" code:i32
+import func clock_time_get:i32 "wasi_snapshot_preview1" "clock_time_get" id:i32 prec:i64 res:i32
+import func args_get:i32 "wasi_snapshot_preview1" "args_get" av:i32 buf:i32
+dataspan 0x1000 0x8000
+memory ram 1 0x80 shared
+export ram "memory"
+global sp:i32
+export sp "__stack_pointer"
+global tls:i32
+export tls "__tls_base"
+export _start
+reserve res 16
+reserve time 8
+reserve av 64
+reserve argbuf 256
+reserve lock 4
+reserve ups 4	# added to with atomics,
+reserve locked 4	# with the lock,
+reserve bare 4	# & with neither
+reserve ball 4
+reserve bad 4	# how much went wrong
+reserve turns 4
+reserve lives 64	# a word for each thread, which thread_exit makes 0
+reserve ids 64
+reserve page 4	# the last page that grower got
+reserve owners 0x400	# who got which page
+data a_done "/bin/thread-test\0done\0"
+const SIGUSR1 30
+const SIGKILL 9
+const NOBODY 15
+
+func wrong
+	bad 1 i32.atomic.rmw.add drop
+end
+func live:i32 i:i32
+	i 2 << lives +
+end
+# starts thread i, at f. It gets i, a stack pointer & a tls that only it has
+func begins:i32 i:i32 f:funcref
+	i live 1 i32.atomic.store
+	f i i 0x1000 * 0 i 77 + ids i 2 << + thread_new
+end
+func starts i:i32 f:funcref
+	i f begins if 9000 say 1 proc_exit end
+end
+func ended i:i32
+	i live =i
+	while i i32.atomic.load do i 1 i64.const 0 thread_wait drop end
+end
+# doesn't come back
+func done i:i32
+	i live thread_exit drop
+	wrong
+end
+func own i:i32
+	sp i 0x1000 * != tls i 77 + != | if wrong end
+	thread_self getpid == if wrong end
+end
+
+# 0 free, 1 taken, 2 taken & others wait
+func take
+	local v:i32
+	lock 0 1 i32.atomic.rmw.cmpxchg =v
+	while v do
+		lock 2 i32.atomic.rmw.xchg =v
+		v if lock 2 i64.const 0 thread_wait drop end
+	end
+end
+func give
+	lock 0 i32.atomic.rmw.xchg 2 == if lock 1 thread_wake drop end
+end
+const ADDS 20000
+func adder i:i32
+	local n:i32
+	i own
+	for n ADDS do
+		ups 1 i32.atomic.rmw.add drop
+		bare bare i32.load 1 + i32.store
+		n 7 & ! if take locked locked i32.load 1 + i32.store give end
+	end
+	i own
+	i done
+end
+func count
+	local i:i32
+	0 =i
+	for i 4 do i ref.func adder starts end
+	0 =i
+	for i 4 do i ended end
+	ups i32.load say
+	locked i32.load say
+end
+# With many cores this says 1 nearly always, so test.sh does not run it
+func race
+	count
+	bare i32.load ups i32.load != say
+end
+
+# two threads that wake each other in turn
+const TURNS 2000
+func player i:i32
+	local n:i32 v:i32
+	for n TURNS do
+		loop $l
+			ball i32.atomic.load =v
+			v 1 & i !=
+			if
+				ball v i64.const 0 thread_wait drop
+				br $l
+			end
+		end
+		ball v 1 + i32.atomic.store
+		ball 1 thread_wake drop
+	end
+	i done
+end
+func wakes
+	local i:i32
+	0 =i
+	for i 2 do i ref.func player starts end
+	0 =i
+	for i 2 do i ended end
+	ball i32.load say
+end
+
+# Threads that end at once. The next has the same word, & is there before the last one is gone from k1
+func short i:i32
+	i own
+	i done
+end
+# its func returns, so nothing says when it's gone
+func falls i:i32
+	turns 1 i32.atomic.rmw.add drop
+	turns 1 thread_wake drop
+end
+func joins
+	local i:i32 k:i32
+	for k 200 do
+		0 =i
+		for i 3 do i ref.func short starts end
+		0 =i
+		for i 3 do i ended end
+	end
+	0 =k
+	for k 100 do
+		3 ref.func falls starts
+		while turns i32.atomic.load k <=s do turns k i64.const 0 thread_wait drop end
+	end
+	turns i32.load say
+end
+
+# Memory grows from 2 threads at once, while 2 others use its last page
+const GROWS 40
+func grower i:i32
+	local n:i32 p:i32
+	for n GROWS do
+		1 memory.grow =p
+		p 0 <s if wrong i done end
+		# nobody else got it, & it's 0
+		owners p 2 << + 1 i32.atomic.rmw.add if wrong end
+		p 16 << i32.load p 16 << 0xfffc + i32.load | if wrong end
+		p 16 << 0xfffc + p i32.store
+		page p i32.atomic.store
+	end
+	i done
+end
+func user i:i32
+	local p:i32
+	while 0 live i32.atomic.load 1 live i32.atomic.load | do
+		page i32.atomic.load =p
+		p
+		if
+			p 16 << 0xfffc + i32.load p != if wrong end
+			p 16 << i 8 * + p i32.store offset=16
+			p 16 << i 8 * + i32.load offset=16 p != if wrong end
+			memory.size p <=u if wrong end
+		end
+	end
+	i done
+end
+func grows
+	local i:i32
+	0 =i
+	for i 4 do i i 2 <s if:funcref ref.func grower else ref.func user end starts end
+	0 =i
+	for i 4 do i ended end
+	memory.size say
+end
+
+# How all of them end: some compute, wait, grow or start others meanwhile
+func busy i:i32
+	loop $l turns 1 i32.atomic.rmw.add drop br $l end
+end
+func waits i:i32
+	loop $l ball ball i32.load i64.const 0 thread_wait drop br $l end
+end
+func grown i:i32
+	while 1 memory.grow 0 >=s do end
+	i busy
+end
+func leaves i:i32
+	i live thread_exit drop
+end
+func makes i:i32
+	loop $l
+		NOBODY ref.func leaves begins ! if NOBODY ended end
+		br $l
+	end
+end
+func ends_ how:i32
+	how ! if 3 proc_exit end
+	how 1 == if unreachable end
+	how 2 == if a_done 22 0 -1 0 0 exec say end
+	loop $l turns 1 i32.atomic.rmw.add drop br $l end
+end
+func ender i:i32
+	while turns i32.atomic.load 1000 <u do end
+	i 8 - ends_
+end
+func all_end how:i32 who:i32
+	local pid:i32 k:i32 i:i32
+	for k 3 do
+		res fork if 9001 say end
+		res i32.load =pid
+		pid !
+		if
+			0 ref.func waits starts
+			1 ref.func busy starts
+			2 ref.func grown starts
+			3 ref.func makes starts
+			who if 8 how + =i i ref.func ender starts 0 waits end
+			while turns i32.atomic.load 1000 <u do end
+			how ends_
+		end
+		how 3 == if pid SIGKILL kill if 9002 say end end
+		pid 0 res wait if 9003 say end
+		res i32.load offset=4 say
+	end
+end
+func others
+	local pid:i32 i:i32
+	# the first thread goes. Once the other is done too, the program ends with 0
+	res fork drop
+	res i32.load =pid
+	pid ! if 5 live 1 i32.store 6 ref.func leaves_last starts 5 live thread_exit drop 9 proc_exit end
+	pid 0 res wait drop
+	res i32.load offset=4 say
+	# only the thread that forks is in the copy
+	7 ref.func forks starts
+	7 ended
+	turns i32.load say
+	# it doesn't wait if it isn't that, or till a time that's over
+	ball 1 i32.store
+	ball 0 i64.const 0 thread_wait say
+	ball 1 i64.const 1 thread_wait say
+	1 i64.const 0 time clock_time_get drop
+	ball 1 time i64.load i64.const 3000000 i64.add thread_wait say
+	# signals are for the first
+	SIGUSR1 2 signal drop
+	8 ref.func waits starts
+	9 ref.func sends starts
+	# it may have come before the first wait
+	while sigtake :=i ! do ball 1 i64.const 0 thread_wait 27 != if wrong end end
+	i say
+	while ball 5 thread_wake ! do end
+	# not a func that a thread can start with
+	ref.null func 0 0 0 0 res thread_new say
+	ref.func pair 0 0 0 0 res thread_new say
+end
+func pair a:i32 b:i32 end
+func leaves_last i:i32
+	5 ended
+end
+func forks i:i32
+	local pid:i32
+	res fork drop
+	res i32.load =pid
+	pid ! if return end
+	pid 0 res wait drop
+	turns res i32.load offset=4 40 + i32.store
+	i done
+end
+func sends i:i32
+	getpid SIGUSR1 kill drop
+	i done
+end
+
+func _start
+	local c:i32
+	av argbuf args_get drop
+	av i32.load offset=4 i32.load8_u =c
+	switch $s c
+	case 'c' count br $s
+	case 'r' race br $s
+	case 'w' wakes br $s
+	case 'j' joins br $s
+	case 'g' grows br $s
+	case 'o' others br $s
+	case 'e'
+		av i32.load offset=8 i32.load8_u '0' - av i32.load offset=12 0 != all_end
+		br $s
+	case 'd' 5 proc_exit
+	end
+	bad i32.load say
+end

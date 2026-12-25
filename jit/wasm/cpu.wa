@@ -55,6 +55,7 @@ const I_TYPES 24
 const I_FUNCS 32
 const I_TABLES 40
 const I_MEMS 48
+const I_SHARED 112
 const I_GSLOT 56
 const I_GLOBALS 72
 
@@ -473,8 +474,15 @@ end
 
 func needmem
 	memok if return end
-	getl INS ld32 I_MEM setl LMEM
-	getl INS 0x29 I_LEN mem setl LLEN
+	sharedmem
+	if
+		getl INS ld32 I_SHARED setl LT
+		getl LT ld32 0 setl LMEM
+		getl LT 0x29 8 mem setl LLEN
+	else
+		getl INS ld32 I_MEM setl LMEM
+		getl INS 0x29 I_LEN mem setl LLEN
+	end
 	dead ! =memok
 end
 # puts the address of e on wasm's stack, but for off, when size bytes at e + off are in memory
@@ -552,6 +560,66 @@ func m_size r:i32
 	wop 0x88
 	setl r
 end
+
+# Atomics. There's one core, & a func is only left at a place, so nothing comes in between plain loads & stores
+
+func aligned e:i32 off:i64 n:i32
+	n 1 == if return end
+	e I32 value
+	off i32.wrap_i64 n 1 - & ci
+	wop 0x6a
+	n 1 - ci
+	wop 0x71
+	T_UNALIGNED trapif
+end
+func m_aload c:i32 r:i32 e:i32 off:i64 n:i32
+	e off n aligned
+	c r e off n m_read
+end
+func m_astore c:i32 e:i32 v:i32 off:i64 n:i32
+	e off n aligned
+	c e v off n m_write
+end
+# puts register r on wasm's stack as a t, an int
+func regval r:i32 t:i32
+	getl r
+	t I32 == if wop 0xa7 end
+end
+data atomops 0x6a 0x6b 0x71 0x72 0x73 0x7c 0x7d 0x83 0x84 0x85
+# r = what was there. v, or what op k makes of both, goes there. For A_CMPXCHG only if x was there
+func m_rmw k:i32 c:i32 r:i32 e:i32 x:i32 v:i32 off:i64 n:i32
+	local t:i32
+	c loadtype =t
+	e off n aligned
+	e off n address
+	setl LT
+	getl LT
+	c db 0 db off uleb
+	r t result
+	getl LT
+	k A_CMPXCHG ==
+	if
+		v t value
+		r t regval
+		r t regval
+		x t value
+		# only as many bytes of it count
+		n 1 t wide 2 + << !=
+		if
+			t wide if i64.const 1 n 8 * i64.extend_i32_u i64.shl i64.const 1 i64.sub cl wop 0x83
+			else 1 n 8 * << 1 - ci wop 0x71 end
+		end
+		t wide if:i32 0x51 else 0x46 end db
+		wop 0x1b
+	else k A_XCHG == then v t value
+	else
+		r t regval
+		v t value
+		atomops k A_ADD - + t wide 5 * + i32.load8_u db
+	end
+	atomstores seventh + i32.load8_u db 0 db off uleb
+end
+func m_fence end
 
 # Calls
 
@@ -922,14 +990,28 @@ func catches:i32 i:i32
 	end
 	cpos pe <u if:i32 n else -1 end
 end
+# how many labels the br_table has whose op is before i, or -1 when that can't be one. At most opens blocks are around it
+func labels_in:i32 i:i32 opens:i32
+	local n:i32 k:i32
+	i =cpos
+	cnum :=n
+	pe i - >=u if -1 return end
+	while k n <=u do
+		cpos pe >=u if -1 return end
+		cnum opens >u if -1 return end
+		k 1 + =k
+	end
+	n
+end
 # How many segments there can be: a byte of each op that makes one, wherever such a byte is
 func count_segs
-	local i:i32 c:i32 n:i32 s:i32
+	local i:i32 c:i32 n:i32 opens:i32
 	2 =bound
 	pc =i
 	while i pe <u do
 		i i32.load8_u =c
 		i 1 + =i
+		oneof c { 0x02 0x03 0x04 0x1f } if opens 1 + =opens end
 		oneof c { 0x03 0x05 0x0b 0x0d 0x0e 0x10 0x11 0x40 } if bound 1 + =bound end
 		oneof c { 0x14 0xd5 0xd6 } if bound 1 + =bound end
 		oneof c { 0x08 0x0a 0x12 0x13 0x15 } if bound 2 + =bound end
@@ -950,19 +1032,8 @@ func count_segs
 		end
 		c 0x0e ==
 		if
-			0 =n
-			0 =s
-			loop $l
-				i s + pe <u s 4 <u &
-				if
-					i s + i32.load8_u =c
-					n c 0x7f & s 7 * << + =n
-					s 1 + =s
-					c 0x7f >u br_if $l
-				end
-			end
-			n pe i - >u if pe i - =n end
-			bound n + 1 + =bound
+			i opens labels_in =n
+			n 0 >=s if bound n + 1 + =bound end
 		end
 	end
 	# it's in 16 bits
