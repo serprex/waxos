@@ -7,7 +7,7 @@ bad 1 '' getconf NOSUCH
 ok 0 '2048\n' getconf -v POSIX_V7_ILP32_OFF32 LINE_MAX
 bad 2 '' getconf -x LINE_MAX
 ok 0 '/bin\n' getconf PATH
-ok 0 'undefined\n' getconf _POSIX_SEMAPHORES
+ok 0 'undefined\n' getconf _POSIX_ASYNCHRONOUS_IO
 ok 0 '64\n' getconf _POSIX_THREAD_THREADS_MAX
 ok 0 '99\n' getconf POSIX2_BC_BASE_MAX
 # as each layer has it

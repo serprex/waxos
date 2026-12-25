@@ -1,0 +1,105 @@
+# See ../maps.wa. All pages of segments are in one file, which all cores have mapped as a whole. Page p is number p - 1 of it.
+# But each core is a process, so what a program's pages are has to be changed in each: one that sees that a range had a new turn maps it all again
+
+const S_MADVISE_REMOVE 9
+const SEGSAT 0x140000000000	# after the ranges
+const SEGSZ 0x4000000000
+global segs_fd:i32
+reserve turns_seen (NRANGES 4 *)
+reserve page_link 4
+
+func pages_map
+	S_MEMFD s_memory GUEST + 1 0 0 0 0 sys =segs_fd
+	S_MMAP i64.const (SEGSAT) i64.const (SEGSZ) 3 0x4011 segs_fd 0 sys64 if 125 quit end
+end
+func page_phys:i64 p:i32
+	p 1 - i64.extend_i32_u i64.const 16 i64.shl i64.const (SEGSAT) i64.add
+end
+func page_new:i32
+	local p:i32
+	RANGELOCK lock_
+	ranges_left i32.load 0 >s
+	if
+		page_spare i32.load =p
+		p
+		if
+			page_spare p page_phys far_word i32.store
+			p page_phys 4 far_zero
+		else
+			page_last i32.load 1 + =p
+			S_FTRUNCATE segs_fd i64.extend_i32_u p i64.extend_i32_u i64.const 16 i64.shl 0 0 0 0 sys64
+			if 0 =p else page_last p i32.store end
+		end
+		p if ranges_left ranges_left i32.load 1 - i32.store end
+	end
+	RANGELOCK unlock_
+	p
+end
+func page_drop p:i32
+	# Linux has its RAM back, but for what the next one's number takes
+	S_MADVISE p page_phys i64.const 0x10000 S_MADVISE_REMOVE 0 0 0 sys64 drop
+	RANGELOCK lock_
+	page_link page_spare i32.load i32.store
+	p page_phys page_link phys 4 far_move
+	page_spare p i32.store
+	ranges_left ranges_left i32.load 1 + i32.store
+	RANGELOCK unlock_
+end
+func page_ready:i32 b:i32 i:i32
+	1
+end
+func range_num:i32 a:i64
+	a range_of range_list - RSZ /u
+end
+func pages_own b:i32
+	b i64.load offset=(BK_BASE) range_num 2 << range_turns + 1 add_at drop
+end
+func page_put b:i32 i:i32
+	b pages_own
+end
+func page_of:i64 b:i32 i:i32
+	b i64.load offset=(BK_BASE) i i64.extend_i32_u i64.const 16 i64.shl i64.add
+end
+func page_own:i64 b:i32 i:i32
+	local r:i32
+	b i64.load offset=(BK_BASE) range_num 2 << =r
+	S_MPROTECT b i page_of i64.const 0x10000 3 0 0 0 sys64 if 125 quit end
+	turns_seen r + r range_turns + i32.load 1 - i32.store
+	b i page_of
+end
+# maps range i again, & what its book says
+func range_again i:i32
+	local a:i64 b:i32 e:i32 k:i32 how:i32 prot:i32 bad:i32
+	i range_at =a
+	S_MMAP a i64.const (1 RANGEBITS <<) 3 0x4011 i 2 << range_fds + i32.load 0 sys64 =bad
+	a book_of =b
+	b
+	if
+		for k b i32.load offset=(BK_N) do
+			b k entry_at =e
+			e page_how =how
+			how NOUSE & if:i32 0 else how NOWRITE & if:i32 1 else 3 end end =prot
+			prot 0 != e i32.load 0 != &
+			if
+				S_MMAP b k page_of i64.const 0x10000 prot i64.extend_i32_u i64.const 0x4011 segs_fd i64.extend_i32_u
+				e i32.load e i32.load offset=(PE_AT) seg_page 1 - i64.extend_i32_u i64.const 16 i64.shl sys_all
+				b k page_of i32.wrap_i64 != bad | =bad
+			else prot 3 !=
+			then S_MPROTECT b k page_of i64.const 0x10000 prot 0 0 0 sys64 bad | =bad end
+		end
+	end
+	bad if 125 quit end
+end
+func tables_forget
+	local i:i32 r:i32
+	for i nranges do
+		i 2 << =r
+		r range_turns + i32.load r turns_seen + i32.load !=
+		if
+			MAPLOCK lock_
+			turns_seen r + r range_turns + i32.load i32.store
+			i range_again
+			MAPLOCK unlock_
+		end
+	end
+end

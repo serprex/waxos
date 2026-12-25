@@ -2,7 +2,6 @@
 #include "wax.h"
 #include <limits.h>
 #include <pthread.h>
-#include <semaphore.h>
 #include <signal.h>
 #include <stdatomic.h>
 #include <stdlib.h>
@@ -10,6 +9,7 @@
 
 WAX(thread_exit)(_Atomic int *);
 WAX(thread_self)(void);
+int __time_of(clockid_t c, const struct timespec *t, long long *at); // in sem.c
 int __thread_new(void (*f)(void *), void *x, void *sp, void *low, void *tls, int *id);
 extern char __tls_image[], __tls_filled[], __tls_size[], __tls_align[];
 
@@ -41,20 +41,6 @@ static int await(_Atomic int *a, int v, long long until) {
 	int e;
 	WAIT(e, 1, __wax_thread_wait(a, v, until));
 	return e;
-}
-// The same, but gives ECANCELED when the thread is to end
-static int point(_Atomic int *a, int v, long long until) {
-	int e;
-	POINT(e, 1, __wax_thread_wait(a, v, until));
-	return e;
-}
-// t by clock c as await wants it. Gives an errno
-static int time_of(clockid_t c, const struct timespec *t, long long *at) {
-	if ((c != CLOCK_REALTIME && c != CLOCK_MONOTONIC) || t->tv_nsec < 0 || t->tv_nsec > 999999999) return EINVAL;
-	*at = t->tv_sec < 0 ? 0 : t->tv_sec > 4000000000 ? 4000000000000000000 : t->tv_sec * 1000000000 + t->tv_nsec;
-	if (c == CLOCK_REALTIME) *at += __now(CLOCK_MONOTONIC) - __now(CLOCK_REALTIME);
-	if (*at <= 0) *at = 1;
-	return 0;
 }
 
 // Threads
@@ -132,7 +118,7 @@ int pthread_join(pthread_t t, void **result) {
 	if (t == pthread_self()) return EDEADLK;
 	if (t->detached) return EINVAL;
 	pthread_testcancel();
-	while (t->live) if (point(&t->live, 1, 0) == ECANCELED) pthread_testcancel();
+	while (t->live) if (__point(&t->live, 1, 0) == ECANCELED) pthread_testcancel();
 	if (result) *result = t->result;
 	free(t->mem);
 	return 0;
@@ -356,7 +342,7 @@ int pthread_mutex_clocklock(pthread_mutex_t *restrict m, clockid_t c, const stru
 	long long at;
 	// a time that makes no sense only matters if it has to wait
 	if (e != EBUSY) return e;
-	if (have(m, &e) || (e = time_of(c, t, &at)) || (e = lock(m, at))) return e;
+	if (have(m, &e) || (e = __time_of(c, t, &at)) || (e = lock(m, at))) return e;
 	return got(m);
 }
 int pthread_mutex_timedlock(pthread_mutex_t *restrict m, const struct timespec *restrict t) { return pthread_mutex_clocklock(m, CLOCK_REALTIME, t); }
@@ -405,7 +391,7 @@ int pthread_mutexattr_setrobust(pthread_mutexattr_t *a, int r) {
 static int cond(pthread_cond_t *c, pthread_mutex_t *m, long long until) {
 	c->__waits++;
 	int turn = c->__turn, e = pthread_mutex_unlock(m);
-	if (!e) e = point(&c->__turn, turn, until);
+	if (!e) e = __point(&c->__turn, turn, until);
 	// after this it may be gone
 	c->__waits--;
 	if (e == EPERM) return e;
@@ -416,7 +402,7 @@ static int cond(pthread_cond_t *c, pthread_mutex_t *m, long long until) {
 int pthread_cond_wait(pthread_cond_t *restrict c, pthread_mutex_t *restrict m) { return cond(c, m, 0); }
 int pthread_cond_clockwait(pthread_cond_t *restrict c, pthread_mutex_t *restrict m, clockid_t clock, const struct timespec *restrict t) {
 	long long at;
-	int e = time_of(clock, t, &at);
+	int e = __time_of(clock, t, &at);
 	return e ? e : cond(c, m, at);
 }
 int pthread_cond_timedwait(pthread_cond_t *restrict c, pthread_mutex_t *restrict m, const struct timespec *restrict t) { return pthread_cond_clockwait(c, m, c->__clock, t); }
@@ -459,7 +445,7 @@ static int rw(pthread_rwlock_t *l, int write, clockid_t c, const struct timespec
 	int e = tryrw(l, write), s;
 	long long at = 0;
 	if (e != EBUSY) return e;
-	if (t && (e = time_of(c, t, &at))) return e;
+	if (t && (e = __time_of(c, t, &at))) return e;
 	l->__waits++;
 	while ((e = tryrw(l, write)) == EBUSY)
 		if ((s = l->__state) && (write || s < 0) && await(&l->__state, s, at) == ETIMEDOUT) { e = ETIMEDOUT; break; }
@@ -529,46 +515,3 @@ int pthread_spin_lock(pthread_spinlock_t *l) {
 	return 0;
 }
 int pthread_spin_unlock(pthread_spinlock_t *l) { *l = 0; return 0; }
-
-// Semaphores
-
-int sem_init(sem_t *s, int shared, unsigned n) {
-	if (n > SEM_VALUE_MAX) { errno = EINVAL; return -1; }
-	if (shared) { errno = ENOSYS; return -1; }
-	*s = (sem_t){ n };
-	return 0;
-}
-int sem_destroy(sem_t *s) { return 0; }
-int sem_getvalue(sem_t *restrict s, int *restrict n) { *n = s->__n; return 0; }
-int sem_trywait(sem_t *s) {
-	int n = s->__n;
-	while (n) if (atomic_compare_exchange_weak(&s->__n, &n, n - 1)) return 0;
-	errno = EAGAIN;
-	return -1;
-}
-int sem_clockwait(sem_t *restrict s, clockid_t c, const struct timespec *restrict t) {
-	long long at = 0;
-	int e = 0, was = errno;
-	pthread_testcancel();
-	if (!sem_trywait(s)) return 0;
-	if (t && (e = time_of(c, t, &at))) return __ret(e);
-	s->__waits++;
-	while (sem_trywait(s)) {
-		e = point(&s->__n, 0, at);
-		if (e == ETIMEDOUT || e == EINTR || e == ECANCELED) break;
-		e = 0;
-	}
-	s->__waits--;
-	errno = was;
-	return __ret(e);
-}
-int sem_timedwait(sem_t *restrict s, const struct timespec *restrict t) { return sem_clockwait(s, CLOCK_REALTIME, t); }
-int sem_wait(sem_t *s) { return sem_clockwait(s, 0, NULL); }
-// A signal's handler can call this
-int sem_post(sem_t *s) {
-	int n = s->__n;
-	do if (n == SEM_VALUE_MAX) { errno = EOVERFLOW; return -1; }
-	while (!atomic_compare_exchange_weak(&s->__n, &n, n + 1));
-	if (s->__waits) __wax_thread_wake(&s->__n, 1);
-	return 0;
-}

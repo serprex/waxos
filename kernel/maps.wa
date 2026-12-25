@@ -1,0 +1,419 @@
+# Pages of programs' memories that aren't as usual: what mmap shares, & what mprotect takes away. A page is 64 KiB, as wasm has them.
+# blocks.wa says what of this others call. On wasm there's none of it.
+#
+# A segment is a list of pages that several memories can have. os has one for each file that's mapped, see os/maps.wa.
+# A memory with such pages has a book, which says what each page is. Its own page stays under a shared one, so unmapping can't fail.
+# MAPLOCK is for all books & segments. Who has a memory's lock can take it, & under it the heap's.
+#
+# x86, ARM64 & RISC-V have these in tables.wa, & Linux in its cpu.wa:
+#   page_new:i32          a page for a segment, all 0, or 0 when there's no RAM. page_drop p frees it
+#   page_phys:i64 p       the CPU's address of it
+#   page_ready:i32 b i    makes what page_put needs for page i of book b's memory. Gives 0 when there's no RAM
+#   page_put b i          page i is from now on as its entry says. For all cores, once they've done range_sync
+#   page_own:i64 b i      where this core can read the memory's own page i. If that needs a change, it's undone by the next range_sync
+#   pages_own b           all pages of the memory are its own again, as the book goes
+
+const SG_NEXT 0
+const SG_ID 4
+const SG_REFS 8	# os, the program that asked os for it till it has its pages, & each entry that has one
+const SG_N 12
+const SG_PAGES 16	# where the list of its pages is
+const SGSZ 32
+
+const BK_NEXT 0
+const BK_N 4	# how many entries it has
+const BK_BASE 8	# where the memory is
+const BKSZ 16
+# An entry
+const PE_SEG 0	# or 0 for its own page
+const PE_AT 4	# which page of that. It can be past the end, & then it can't be used
+const PE_HOW 8
+const PE_OWN 12	# for page_put
+const PESZ 16
+
+func entry_at:i32 b:i32 i:i32
+	b i PESZ * + BKSZ +
+end
+func book_of:i32 a:i64
+	local b:i32
+	books i32.load =b
+	while b if:i32 a b i64.load offset=(BK_BASE) i64.sub b i64.load32_u offset=(BK_N) i64.const 16 i64.shl i64.ge_u else 0 end do b i32.load =b end
+	b
+end
+func has_book:i32 a:i64
+	books i32.load ! if 0 return end
+	MAPLOCK lock_
+	a book_of
+	MAPLOCK unlock_
+end
+# the page that a is in
+func page_at:i32 b:i32 a:i64
+	a b i64.load offset=(BK_BASE) i64.sub i64.const 16 i64.shr_u i32.wrap_i64
+end
+# how entry e can be used
+func page_how:i32 e:i32
+	local s:i32
+	e i32.load =s
+	s if s i32.load offset=(SG_N) e i32.load offset=(PE_AT) <=u if NOUSE return end end
+	e i32.load offset=(PE_HOW)
+end
+# whether none of n bytes at a have one of the bits of how. For who has MAPLOCK
+func pages_ok:i32 a:i64 n:i32 how:i32
+	local b:i32 i:i32 end_:i32
+	n ! if 1 return end
+	a book_of =b
+	b ! if 1 return end
+	b a page_at =i
+	b a n i64.extend_i32_u i64.add i64.const 1 i64.sub page_at =end_
+	while i end_ <=u i b i32.load offset=(BK_N) <u & do
+		b i entry_at page_how how & if 0 return end
+		i 1 + =i
+	end
+	1
+end
+func maps_ok:i32 a:i64 n:i32 how:i32
+	books i32.load ! if 1 return end
+	MAPLOCK lock_
+	a n how pages_ok
+	MAPLOCK unlock_
+end
+# far_copy when there are books. Another thread may have taken the pages away since the call was looked at, & then nothing is copied
+func maps_copy to:i64 from:i64 n:i32
+	loop $again
+		range_sync
+		MAPLOCK lock_
+		RANGESYNC i32.load ranges_seen != if MAPLOCK unlock_ br $again end
+	end
+	to n (NOWRITE NOUSE |) pages_ok from n NOUSE pages_ok & if to from n far_move end
+	MAPLOCK unlock_
+end
+# this core has forgotten what was there before
+func maps_synced
+	core core_at C_SYNCED + ranges_seen swap drop
+end
+# Waits till no core knows what was there before the last change. For who has no lock
+func maps_wait
+	local k:i32 v:i32 c:i32 woke_:i32
+	RANGESYNC i32.load =v
+	range_sync
+	for k NCORES i32.load do
+		k core_at =c
+		0 =woke_
+		while k core != c i32.load offset=(C_SYNCED) v - 0 <s & do
+			# again after a while, as it could be about to sleep
+			woke_ 0xffff & ! if c i32.load offset=(C_ID) core_wake end
+			woke_ 1 + =woke_
+			# it may wait for us
+			range_sync
+			relax
+		end
+	end
+end
+
+# Segments
+
+func seg_find:i32 id:i32
+	local s:i32
+	segs i32.load =s
+	while s if:i32 s i32.load offset=(SG_ID) id != else 0 end do s i32.load =s end
+	s
+end
+func seg_page:i32 s:i32 i:i32
+	s i32.load offset=(SG_PAGES) i 2 << + i32.load
+end
+# s, or a new one if that's 0, has n pages, if it has fewer. Gives 0 when there's no RAM
+func seg_to:i32 s:i32 n:i32
+	local a:i32 old:i32 i:i32 have:i32 b:i32 e:i32 k:i32
+	s i32.load offset=(SG_N) =have
+	n have <=u if 1 return end
+	n 2 << heap_new =a
+	a ! if 0 return end
+	have =i
+	while i n <u do
+		page_new =k
+		k !
+		if
+			while i have >u do i 1 - =i a i 2 << + i32.load page_drop end
+			a heap_drop
+			0 return
+		end
+		a i 2 << + k i32.store
+		i 1 + =i
+	end
+	MAPLOCK lock_
+	s i32.load offset=(SG_PAGES) =old
+	old if a old have 2 << memory.copy end
+	s a i32.store offset=(SG_PAGES)
+	s n i32.store offset=(SG_N)
+	s have n seg_puts
+	MAPLOCK unlock_
+	old if old heap_drop end
+	1
+end
+# the entries that have pages from to to of s are put again, as those came or went
+func seg_puts s:i32 from:i32 to:i32
+	local b:i32 e:i32 i:i32
+	books i32.load =b
+	while b do
+		0 =i
+		for i b i32.load offset=(BK_N) do
+			b i entry_at =e
+			e i32.load s == e i32.load offset=(PE_AT) from - to from - <u & if b i page_put end
+		end
+		b i32.load =b
+	end
+	RANGESYNC 1 add_at drop
+end
+# s has only n pages
+func seg_cut s:i32 n:i32
+	local have:i32
+	MAPLOCK lock_
+	s i32.load offset=(SG_N) =have
+	s n i32.store offset=(SG_N)
+	s n have seg_puts
+	MAPLOCK unlock_
+	maps_wait
+	while n have <u do s n seg_page page_drop n 1 + =n end
+end
+# a segment of n pages, or 0
+func seg_new:i32 n:i32
+	local s:i32
+	SGSZ heap_new =s
+	s ! if 0 return end
+	s 1 i32.store offset=(SG_REFS)
+	s n seg_to ! if s heap_drop 0 return end
+	MAPLOCK lock_
+	segs_last segs_last i32.load 1 + i32.store
+	s segs_last i32.load i32.store offset=(SG_ID)
+	s segs i32.load i32.store
+	segs s i32.store
+	MAPLOCK unlock_
+	s
+end
+# those that nothing has any more. They're freed once no lock is held
+global segs_dead:i32
+# one user less. For who has MAPLOCK
+func seg_less s:i32
+	local p:i32
+	s s i32.load offset=(SG_REFS) 1 - i32.store offset=(SG_REFS)
+	s i32.load offset=(SG_REFS) if return end
+	segs =p
+	while p i32.load s != do p i32.load =p end
+	p s i32.load i32.store
+	s segs_dead i32.store
+	s =segs_dead
+end
+func segs_free
+	local s:i32 i:i32
+	while segs_dead do
+		segs_dead =s
+		s i32.load =segs_dead
+		0 =i
+		for i s i32.load offset=(SG_N) do s i seg_page page_drop end
+		s i32.load offset=(SG_PAGES) =i
+		i if i heap_drop end
+		s heap_drop
+	end
+end
+# the hold of who has segment id is over
+func seg_unhold id:i32
+	MAPLOCK lock_
+	id seg_find seg_less
+	MAPLOCK unlock_
+	segs_free
+end
+# What os asks for, see SG_NEW in layout.wa. a is one of our addresses
+func host_seg:i32 op:i32 id:i32 at_:i32 a:i32 n:i32
+	local s:i32 k:i32 p:i64
+	op SG_NEW ==
+	if
+		n seg_new =s
+		s if:i32 s i32.load offset=(SG_ID) else (0 ENOMEM -) end return
+	end
+	MAPLOCK lock_
+	id seg_find =s
+	MAPLOCK unlock_
+	s ! if (0 EINVAL -) return end
+	op SG_DROP == if id seg_unhold 0 return end
+	op SG_USERS == if s i32.load offset=(SG_REFS) return end
+	op SG_SIZE ==
+	if
+		n s i32.load offset=(SG_N) <u if s n seg_cut end
+		s n seg_to if:i32 0 else (0 ENOMEM -) end return
+	end
+	op SG_HOLD == if MAPLOCK lock_ s s i32.load offset=(SG_REFS) 1 + i32.store offset=(SG_REFS) MAPLOCK unlock_ 0 return end
+	while n 0 != at_ 16 >>u s i32.load offset=(SG_N) <u & do
+		0x10000 at_ 0xffff & - =k
+		k n >u if n =k end
+		s at_ 16 >>u seg_page page_phys at_ 0xffff & i64.extend_i32_u i64.add =p
+		op SG_GET == if a phys p k far_move else p a phys k far_move end
+		a k + =a
+		at_ k + =at_
+		n k - =n
+	end
+	0
+end
+
+# Books
+
+# the memory at base has a book with n entries at least. Gives 0 when there's no RAM
+func book_to:i32 base_:i64 n:i32
+	local a:i32 b:i32 p:i32
+	base_ has_book =b
+	b if:i32 b i32.load offset=(BK_N) n >=u else 0 end if 1 return end
+	n PESZ * BKSZ + heap_new =a
+	a ! if 0 return end
+	MAPLOCK lock_
+	books =p
+	while p i32.load =b b if:i32 b i64.load offset=(BK_BASE) base_ i64.ne else 0 end do b =p end
+	b
+	if
+		a b b i32.load offset=(BK_N) PESZ * BKSZ + memory.copy
+		p b i32.load i32.store
+	end
+	a base_ i64.store offset=(BK_BASE)
+	a n i32.store offset=(BK_N)
+	a books i32.load i32.store
+	books a i32.store
+	RANGESYNC 1 add_at drop
+	MAPLOCK unlock_
+	b if b heap_drop end
+	1
+end
+enum { MP_KEEP MP_SET }	# what pages_set does
+# Pages i to i + n of the program's memory can be used as how says. With MP_SET they're those of s from page at_ on, or its own if that's 0.
+# Gives an errno
+func pages_set:i32 i:i32 n:i32 kind:i32 s:i32 at_:i32 how:i32
+	local base_:i64 b:i32 e:i32 old:i32 k:i32 r:i32 threads:i32
+	our_mem i64.load =base_
+	0 I_MEMS 0 numbered mem_rec =r
+	r if r i32.load offset=(MR_USERS) 1 >u =threads end
+	base_ i n + book_to ! if ENOMEM return end
+	# from here on others see that there's a book
+	threads if maps_wait end
+	0 =r
+	0 I_MEMS 0 numbered mem_lock
+	MAPLOCK lock_
+	base_ book_of =b
+	for k n do
+		b i k + page_ready ! if ENOMEM =r end
+		kind MP_KEEP == how NOWRITE & ! & if b i k + entry_at i32.load offset=(PE_HOW) NEVERWRITE & if EACCES =r end end
+	end
+	0 =k
+	r !
+	if
+		for k n do
+			b i k + entry_at =e
+			kind MP_KEEP ==
+			if e how e i32.load offset=(PE_HOW) NEVERWRITE & | i32.store offset=(PE_HOW)
+			else
+				e i32.load =old
+				s if s s i32.load offset=(SG_REFS) 1 + i32.store offset=(SG_REFS) end
+				e s i32.store
+				e at_ k + i32.store offset=(PE_AT)
+				e how i32.store offset=(PE_HOW)
+				old if old seg_less end
+			end
+			b i k + page_put
+		end
+		RANGESYNC 1 add_at drop
+	end
+	MAPLOCK unlock_
+	0 I_MEMS 0 numbered mem_unlock
+	threads if maps_wait end
+	segs_free
+	r
+end
+# the memory at a goes. No program has it any more
+func maps_drop a:i64
+	local b:i32 p:i32 i:i32 s:i32
+	a has_book ! if return end
+	MAPLOCK lock_
+	a book_of =b
+	for i b i32.load offset=(BK_N) do b i entry_at i32.load =s s if s seg_less end end
+	b pages_own
+	books =p
+	while p i32.load b != do p i32.load =p end
+	p b i32.load i32.store
+	RANGESYNC 1 add_at drop
+	MAPLOCK unlock_
+	b heap_drop
+	segs_free
+end
+# A fork's memory at to gets what the one at from has: len bytes. What's shared stays so. Gives 0 when there's no RAM
+func maps_fork:i32 to:i64 from:i64 len:i32
+	local b:i32 c:i32 n:i32 i:i32 e:i32 f:i32 ok:i32 at_:i64
+	from has_book =b
+	b ! if to from len far_copy 1 return end
+	b i32.load offset=(BK_N) =n
+	to n book_to ! if 0 return end
+	range_sync
+	1 =ok
+	MAPLOCK lock_
+	from book_of =b
+	to book_of =c
+	for i n do
+		b i entry_at =e
+		c i entry_at =f
+		i i64.extend_i32_u i64.const 16 i64.shl =at_
+		# its own page is seen again when that's unmapped
+		e i32.load if to at_ i64.add 0x10000 far_zero else to at_ i64.add b i page_own 0x10000 far_move end
+		e i32.load e i32.load offset=(PE_HOW) |
+		if
+			c i page_ready ! if 0 =ok else
+				f e (PE_OWN) memory.copy
+				f i32.load =e
+				e if e e i32.load offset=(SG_REFS) 1 + i32.store offset=(SG_REFS) end
+				c i page_put
+			end
+		end
+	end
+	RANGESYNC 1 add_at drop
+	MAPLOCK unlock_
+	n 16 << =n
+	n len <u if to n i64.extend_i32_u i64.add from n i64.extend_i32_u i64.add len n - far_copy end
+	ok
+end
+# What thread_wait & thread_wake know the word at a by, if it's in a shared page: the segment & where in it. Else 0
+func maps_key:i64 a:i64
+	local b:i32 e:i32 s:i32 k:i64
+	books i32.load ! if i64.const 0 return end
+	MAPLOCK lock_
+	a book_of =b
+	b if b b a page_at entry_at =e e i32.load =s end
+	s if s i64.load32_u offset=(SG_ID) i64.const 32 i64.shl e i64.load32_u offset=(PE_AT) i64.const 16 i64.shl i64.or a i64.const 0xffff i64.and i64.or =k end
+	MAPLOCK unlock_
+	k
+end
+
+# mmap, munmap & mprotect, see OP_MMAP in os.wa. Gives what do_sys does
+func sys_map:i32 slot:i32
+	local a:i32 n:i32 how:i32 fd:i32 s:i32 id:i32 e:i32
+	arg 0 16 >>u =a
+	arg 1 16 >>u =n
+	arg 2 =how
+	arg 3 =fd
+	arg 0 arg 1 | 0xffff & arg 0 arg 1 in_mem ! | how (NOWRITE NOUSE |) >u | if EINVAL =e end
+	e !
+	if
+		fd 0 >=s
+		if
+			OP_MMAP slot sys_os if 1 return end
+			os_said =e
+			e ASTRAY == if t_memory return end
+			pr i32.load offset=(PR_SEG) =id
+		end
+		fd MAP_NEW == if n seg_new =s s if:i32 s i32.load offset=(SG_ID) =id 0 else ENOMEM end =e end
+	end
+	e !
+	if
+		# what os gave has a bit for one that was only opened to read
+		fd 0 >=s if id 1 & if how NEVERWRITE | =how end id 1 >>u =id end
+		id if MAPLOCK lock_ id seg_find =s MAPLOCK unlock_ end
+		a n fd MAP_KEEP == if:i32 MP_KEEP else MP_SET end s fd 0 >=s if:i32 slot 4 + slot_at i64.load i64.const 16 i64.shr_u i32.wrap_i64 else 0 end how pages_set =e
+		id if id seg_unhold end
+		pr 0 i32.store offset=(PR_SEG)
+	end
+	slot slot_at e i64.extend_i32_u i64.store
+	0
+end

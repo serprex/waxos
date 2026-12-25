@@ -24,8 +24,10 @@ reserve iovs 0x800
 global clock_:i64
 func now:i64
 	clock_ i64.const 1 i64.add =clock_
-	clock_
+	clock_ i64.const 86400000000000 i64.add
 end
+# the wall's clock is a day ahead of this one
+func mono:i64 clock_ end
 func random:i32 p:i32 n:i32
 	p 7 n memory.fill
 	1
@@ -60,6 +62,7 @@ end
 global limited:i32
 func host_limit h:i32 nice:i32 mem:i64 stack:i64 h =limited end
 func host_real:i32 op:i32 h:i32 p:i32 n:i32 q:i32 r:i32 s:i32 at_:i64 -52 end
+func host_seg:i32 op:i32 id:i32 at_:i32 a:i32 n:i32 (0 ENOTSUP -) end
 # A disk, when dk_size isn't 0. It fails once dk_left writes are done, as if the power went
 global dk_size:i32
 global dk_left:i32
@@ -469,7 +472,7 @@ data b_out "/out\0"
 data b_up "..\0"
 data b_rel "f\0"
 data b_null "/dev/null\0"
-data b_gone "/bx/dev/null\0/bx/dev/zero\0/bx/dev/full\0/bx/dev/random\0/bx/dev/urandom\0/bx/dev/tty\0/bx/dev/console\0/bx/dev/stdin\0/bx/dev/stdout\0/bx/dev/stderr\0/bx/dev/fd\0/bx/dev\0/bx/work\0/bx\0/out\0/work/f\0/work\0\0"
+data b_gone "/bx/dev/null\0/bx/dev/zero\0/bx/dev/full\0/bx/dev/random\0/bx/dev/urandom\0/bx/dev/tty\0/bx/dev/console\0/bx/dev/stdin\0/bx/dev/stdout\0/bx/dev/stderr\0/bx/dev/fd\0/bx/dev/shm\0/bx/dev\0/bx/work\0/bx\0/out\0/work/f\0/work\0\0"
 func dir_op:i32 pid:i32 op:i32 p:i32
 	3 a p s
 	pid op does
@@ -548,7 +551,7 @@ func test_box
 	# the one in it made /dev in /work
 	b_gone =p
 	0 =fd
-	for fd 12 do
+	for fd 13 do
 		buf b_work 5 memory.copy
 		buf 5 + p 3 + p text_n 2 - memory.copy
 		3 a buf s
@@ -751,6 +754,20 @@ func test_timers
 	os_enter
 	os_tick drop
 	105 woke 1 == woke_r ! & res i32.load 1 == & check
+	# till a time on the wall's clock. It can be past already
+	buf 0 48 memory.fill
+	buf now i64.const 2000000 i64.add i64.store offset=24
+	buf 1 i32.store16 offset=40
+	buf a (buf 48 +) a 1 a res a
+	1 OP_POLL does drop
+	1180 state OS_WAIT == check
+	0 =woke
+	clock_ i64.const 3000000 i64.add =clock_
+	os_enter
+	os_tick drop
+	1181 woke 1 == woke_r ! & res i32.load 1 == & check
+	buf a (buf 48 +) a 1 a res a
+	1182 1 OP_POLL does ! res i32.load 1 == & check
 	events
 end
 

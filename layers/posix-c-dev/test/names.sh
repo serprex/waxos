@@ -85,7 +85,7 @@ int main(void) {
 	T(!strcmp(v6("1:2"), "no") && !strcmp(v6(":1::"), "no") && !strcmp(v6("1::2::3"), "no") && !strcmp(v6("1:2:3:4:5:6:7:8:9"), "no") && !strcmp(v6("1:"), "no") && !strcmp(v6(":::"), "no") && !strcmp(v6("12345::"), "no") && !strcmp(v6(""), "no") && !strcmp(v6("1:2:3:4:5:6:7::8"), "no"));
 
 	errno = 0;
-	T(sysconf(_SC_SEMAPHORES) == -1 && !errno && sysconf(9999) == -1 && errno == EINVAL && sysconf(_SC_VERSION) == _POSIX_VERSION && sysconf(_SC_NSIG) == NSIG_MAX);
+	T(sysconf(_SC_ASYNCHRONOUS_IO) == -1 && !errno && sysconf(9999) == -1 && errno == EINVAL && sysconf(_SC_VERSION) == _POSIX_VERSION && sysconf(_SC_NSIG) == NSIG_MAX);
 	T(confstr(_CS_PATH, b, 99) == 5 && !strcmp(b, "/bin") && confstr(_CS_PATH, b, 3) == 5 && !strcmp(b, "/b") && !confstr(9999, NULL, 0) && errno == EINVAL);
 	errno = 0;
 	T(pathconf("/", _PC_ASYNC_IO) == -1 && !errno && pathconf("/", 999) == -1 && errno == EINVAL && pathconf("nosuch", _PC_NAME_MAX) == -1 && errno == ENOENT && fpathconf(99, _PC_NAME_MAX) == -1 && errno == EBADF);

@@ -428,10 +428,12 @@ pid_t _Fork(void) {
 }
 pid_t fork(void) {
 	if (__atfork) __atfork(0);
+	if (__attached) __attached(0);
 	for (int i = 0; i < LOCKS; i++) LOCK(i);
 	pid_t p = _Fork();
 	for (int i = LOCKS; i--; ) UNLOCK(i);
 	int e = errno;
+	if (__attached) __attached(p ? 1 : 2);
 	if (__atfork) __atfork(p ? 1 : 2);
 	errno = e;
 	return p;
@@ -677,8 +679,11 @@ int posix_spawn_file_actions_addfchdir(posix_spawn_file_actions_t *a, int fd) { 
 
 extern char **environ;
 static int exec(const char *p, int find, char *const *argv, char *const *env) {
+	if (__attached) __attached(3);
 	// what stdio holds is lost, as POSIX has it
-	return __ret(run(NULL, p, find, NULL, NULL, argv, env));
+	int e = run(NULL, p, find, NULL, NULL, argv, env);
+	if (__attached) __attached(4);
+	return __ret(e);
 }
 int execve(const char *p, char *const *argv, char *const *env) { return exec(p, 0, argv, env); }
 int execv(const char *p, char *const *argv) { return exec(p, 0, argv, environ); }

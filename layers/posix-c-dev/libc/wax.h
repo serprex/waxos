@@ -115,7 +115,7 @@ extern void (*__give)(Lock *);
 // libc's own, in the order they're taken in. fork takes all of these. None is held while a program's function runs, but for a signal's.
 // A lock can be static in its file instead if no other is taken under it, & a forked child may hang on it
 // A FILE starts with one too. L_FILES is for their list, & who has that never waits for a FILE's
-enum { L_EXITS, L_TEXTS, L_IDS, L_FILES, L_FDS, L_SIGNALS, L_HEAP, LOCKS };
+enum { L_EXITS, L_TEXTS, L_IDS, L_FILES, L_FDS, L_SIGNALS, L_MAPS, L_HEAP, LOCKS };
 extern Lock __locks[];
 extern _Atomic int __threads;       // how many there are. With the last one the program ends
 #define LOCK(n) TAKE(&__locks[n])
@@ -124,6 +124,8 @@ extern _Atomic int __threads;       // how many there are. With the last one the
 extern void (*__flushall)(void);   // stdio's, once it's used
 extern void (*__atexits)(void);
 extern void (*__atfork)(int when);  // pthread_atfork's: 0 before, 1 after in the parent, 2 in the child
+// posix-xsi's, once shmat was called. As __atfork, but also 3 before exec, & 4 once that failed
+extern void (*__attached)(int when);
 // Runs the handlers of signals that came, once there are any. e is what a call that can wait gave. Gives whether to make
 // it again. again: SA_RESTART counts for this call
 extern int (*__came)(int e, int again);
@@ -138,6 +140,7 @@ extern _Thread_local int __nocancel; // how many reasons there are not to: locks
 // ppoll's & pselect's mask. Gives whether a handler ran, so there's no wait
 int __sigmasked(const unsigned long long *m, unsigned long long *old);
 int __ret(int e);                  // 0, or -1 with errno set. See POINT too
+int __point(_Atomic int *a, int v, long long until);  // thread_wait, see sem.c
 int __fd(int fd);                  // the host's number for fd, or -1
 int __newfd(int host, int from, int flags); // ours for a new host fd
 int __cwd(void);                   // the fd paths are from

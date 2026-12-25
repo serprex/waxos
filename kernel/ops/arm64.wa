@@ -53,6 +53,7 @@ data s_tables_on "tables_on\0"
 
 const BORNAT (RAM 0x2ff000 + 3072 -)	# as in kernel/pages.wa
 const HAVES (RAM 0x3214000 + 4 +)	# as range_list & R_HAVE in kernel/base.wa & ranges.wa
+const BOOKS (RAM 0x321c180 +)	# as books in kernel/base.wa
 
 # semihosting's exit, with the address of its reason & status in A1. Without it, it's a fault
 macro blo l { 0x54000003 @l to 0x7ffff & 5 << | word }
@@ -194,6 +195,8 @@ func machine
 	ldx A1 A0 0
 	0x91000400 A1 A1 0 ins	# add 1
 	sdx A1 A0 0
+	li A1 0
+	sdx A1 A0 32
 	ldx A1 A0 8
 	msr 0xd51be300 A1
 	li A0 0x08010000
@@ -220,16 +223,18 @@ func machine
 	jr T2
 	enddata
 	# If compiled code went past the end of its memory, it goes on where it leaves, with why in A0 & the place in A1, see `past` in ranges.wa.
-	# tpidr has the address of ticked, where faults_on puts those. If another core has just made it longer it tries again. Else this ends QEMU with 255
+	# tpidr has the address of ticked, where faults_on puts those. If another core has just made it longer it tries again. If a program has used mmap that's 1000 times between 2 ticks.
+	# Then it's a page that can't be used, see maps.wa. Else this ends QEMU with 255
 	s_on_fault dbegin
 	0xa9bf07e0 word	# stp x0 x1 [sp -16]!
 	0xa9bf0fe2 word	# stp x2 x3 [sp -16]!
-	mrs 0xd5385200 A0	# esr: is it a load or store with no page?
+	mrs 0xd5385200 A0	# esr: is it a load or store with no page, or one it may not use?
 	0x531a7c01 word	# lsr w1 w0 26
 	0x7100943f word	# cmp w1 0x25
 	bne_ f3
-	0x121e0c00 word	# and w0 w0 0x3c
-	0x7100101f word	# cmp w0 4
+	0x53021400 word	# ubfx w0 w0 2 4
+	0x321f0000 word	# orr w0 w0 2
+	0x71000c1f word	# cmp w0 3
 	bne_ f3
 	mrs 0xd5386000 A0	# far
 	0xd2c20001 word	# mov x1 RANGES
@@ -243,6 +248,16 @@ func machine
 	lh A1 A1 0
 	0xd3508000 word	# ubfx x0 x0 16 17
 	0xeb01001f word	# cmp x0 x1
+	bhs f5
+	mrs 0xd538d080 A0
+	ldx A1 A0 32
+	li A2 BOOKS
+	0xb9400042 word	# ldr w2 [x2]
+	0x7100005f word	# cmp w2 0
+	0x9a810421 word	# cinc x1 x1 ne
+	sdx A1 A0 32
+	0xf10fa03f word	# cmp x1 1000
+	label 5
 	0xa8c10fe2 word	# ldp x2 x3 [sp] 16
 	0xa8c107e0 word	# ldp x0 x1 [sp] 16
 	bhs f4

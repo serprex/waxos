@@ -125,10 +125,14 @@ end
 
 const ASTRAY 0x80000001	# what a call gives when one isn't, which ends the program
 # Programs give addresses in the first instance's memory, whichever one calls. Whether n bytes at a are all in it
-func has:i32 a:i32 n:i32
+func in_mem:i32 a:i32 n:i32
 	local len:i32
 	our_mem i32.load offset=8 =len
 	n len <=u if:i32 a len n - <=u else 0 end
+end
+# & whether it may use them
+func has:i32 a:i32 n:i32
+	a n in_mem if:i32 a user_at n NOUSE maps_ok else 0 end
 end
 # our address for one of os's, or of wa's while that makes os: their memory is in the heap. Not for a program's, see user_at
 func user:i32 a:i32
@@ -362,7 +366,7 @@ end
 #   C_OUT      copies back what os wrote
 # What os may write is copied in too, but for a b's, so that what it leaves alone stays as it was
 func sys_args:i32 kinds:i32 how:i32 at_:i32
-	local c:i32 a:i32 to:i32 p:i32 n:i32 len:i32 start_:i32
+	local c:i32 a:i32 to:i32 p:i32 n:i32 len:i32 start_:i32 key:i64
 	argsat =a
 	at_ =start_
 	pr (PR_MSG MS_ARGS +) + =to
@@ -377,7 +381,14 @@ func sys_args:i32 kinds:i32 how:i32 at_:i32
 		case 'a'
 			# core 0 looks at the word, see mail_word
 			p 4 has p 3 & ! & ! if -1 return end
-			how C_IN == if to p i64.extend_i32_u i64.store pr our_mem i64.load i64.store offset=(PR_BASE) end
+			# host.wa adds the low half to PR_BASE
+			how C_IN ==
+			if
+				p user_at maps_key =key
+				key i64.eqz if p i64.extend_i32_u =key end
+				to key i64.store
+				pr p user_at key i64.const 0xffffffff i64.and i64.sub i64.store offset=(PR_BASE)
+			end
 			br $s
 		case 'i' case 'I' case 'F'
 			how C_IN == if to a i64.load i64.store end
@@ -406,7 +417,7 @@ func sys_args:i32 kinds:i32 how:i32 at_:i32
 			end
 			c 'r' == c 'w' == | how C_IN == &
 			if
-				p n at_ sys_list ! if -1 return end
+				p n at_ c 'r' == sys_list ! if -1 return end
 				to list_size i32.store
 				pr at_ i32.store offset=(PR_PARTS)
 				pr our_mem i64.load i64.store offset=(PR_BASE)
@@ -445,7 +456,10 @@ func sys_args:i32 kinds:i32 how:i32 at_:i32
 			n 2 << =len
 			how C_IN == if to at_ start_ sys_point end
 			how C_OUT == if c '<' != if p at_ len sys_back end
-			else p len at_ 0 how sys_bring ! if -1 return end end
+			else
+				p len at_ 0 how sys_bring ! if -1 return end
+				c '<' != if p user_at len NOWRITE maps_ok ! if -1 return end end
+			end
 			br $s
 		end
 		oneof c { 'i' 'I' 'a' 'F' } ! if at_ len + 7 + -8 & =at_ end
@@ -461,7 +475,7 @@ func sys_point to:i32 at_:i32 start_:i32
 end
 # checks that n bytes at p are the program's, & copies them to at_, unless it's only to be room
 func sys_bring:i32 p:i32 n:i32 at_:i32 room:i32 how:i32
-	how C_CHECK == if p n has return end
+	how C_CHECK == if p n has if:i32 room if:i32 p user_at n NOWRITE maps_ok else 1 end else 0 end return end
 	room n ! | ! if at_ phys p user_at n far_copy end
 	1
 end
@@ -469,14 +483,15 @@ func sys_back p:i32 at_:i32 n:i32
 	n if p user_at at_ phys n far_copy end
 end
 global list_size:i32
-# puts a copy of a list of n addresses & lengths at to, & how many bytes that is, or the most os takes, in list_size. Gives 0 when one isn't in memory
-func sys_list:i32 from:i32 n:i32 to:i32
+# puts a copy of a list of n addresses & lengths at to, & how many bytes that is, or the most os takes, in list_size. Gives 0 when one isn't in memory, or can't be written to if that's needed
+func sys_list:i32 from:i32 n:i32 to:i32 writes:i32
 	local i:i32 p:i32 len:i32 all:i32
 	n if to phys from user_at n 3 << far_copy end
 	while i n <u do
 		to i 3 << + =p
 		p i32.load offset=4 =len
 		p i32.load len has ! if 0 return end
+		writes if p i32.load user_at len NOWRITE maps_ok ! if 0 return end end
 		len 0x7fffffff all - >u if 0x7fffffff =all else all len + =all end
 		i 1 + =i
 	end
@@ -508,6 +523,7 @@ func do_sys:i32 n:i32 slot:i32
 		n (OSCALLS OP_FORK +) == if slot sys_fork return end
 		n (OSCALLS OP_THREAD +) == if slot sys_thread return end
 		n (OSCALLS OP_TEXIT +) == if slot sys_texit return end
+		n (OSCALLS OP_MMAP +) == if slot sys_map return end
 		n OSCALLS - slot sys_os if 1 return end
 		os_said ASTRAY == if t_memory return end
 		slot slot_at os_said i64.extend_i32_u i64.store
@@ -542,7 +558,7 @@ func do_sys:i32 n:i32 slot:i32
 	case 12
 		arg 0 3 >u if EINVAL =r br $s end
 		arg 2 8 has ! if ASTRAY =r br $s end
-		arg 2 user_at now far_put8
+		arg 2 user_at arg 0 if:i64 mono else now end far_put8
 		br $s
 	case 13
 		arg 0 3 >u if EINVAL =r br $s end

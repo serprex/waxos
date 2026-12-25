@@ -71,8 +71,10 @@ const trap = new WebAssembly.Instance(
 // ms as ns, to the microsecond
 const ns = (ms) => BigInt(Math.round(ms * 1000)) * 1000n;
 
+// when the kernel started, in ms since 1970. All clocks but 0 count from there, as os's does
+let origin;
 const clock = (id) =>
-  (id === 0 ? performance.timeOrigin : 0) + performance.now();
+  performance.timeOrigin - (id === 0 ? 0 : origin) + performance.now();
 
 // ---- enough of the wasm format to make a func of a given type
 
@@ -177,9 +179,6 @@ const MAXWRITE = 1 << 28;
 const SMALL = 1 << 16;
 const KEEP = MAXREAD + SMALL;
 
-// ns since 1970 of clock 1's start in this thread
-const origin = BigInt(Math.round(performance.timeOrigin * 1000)) * 1000n;
-
 let post, ctl, calls;
 // CPU time of the program before this one, when that ended with exec
 let spent;
@@ -201,14 +200,14 @@ function grow(n, at) {
   if (n === KEEP) kept = b8.buffer;
 }
 
-// Gets messages from the kernel: first ctl & os's calls, then a program for each run
+// Gets messages from the kernel: first ctl, os's calls & origin, then a program for each run
 export function message(m, send) {
   if (!m.ctl) {
     run(m);
     return;
   }
   post = send;
-  ({ ctl, calls } = m);
+  ({ ctl, calls, origin } = m);
   kept = new SharedArrayBuffer(SMALL);
 }
 
@@ -365,20 +364,6 @@ function run({ module, wasm, args, env, pid, exec }) {
             if (!count || count > MAXREAD / 48) return EINVAL;
             within(p, count * 48);
             const subs = bring(p, count * 48, room(count * 48));
-            const v = new DataView(b8.buffer, subs, count * 48);
-            // os has another clock 1
-            for (let j = 0; j < count * 48; j += 48) {
-              if (
-                !v.getUint8(j + 8) &&
-                v.getInt32(j + 16, true) > 0 &&
-                v.getUint16(j + 40, true) & 1
-              )
-                v.setBigUint64(
-                  j + 24,
-                  v.getBigUint64(j + 24, true) + origin,
-                  true,
-                );
-            }
             ptr(i++, subs);
             ptr(i++, last(count * 32));
             set(i++, count);
@@ -516,12 +501,6 @@ function run({ module, wasm, args, env, pid, exec }) {
     getpid: () => pid,
     cores: () => navigator.hardwareConcurrency,
     sigtake: () => (Atomics.load(ctl, SIG) ? os.x.sigtake() : 0),
-    // as with timer
-    sigwait: (set, until, res) =>
-      os.x.sigwait(set, until > 0n ? until + origin : until, res),
-    // os has another clock 1
-    timer: (id, n, at, every, res) =>
-      os.x.timer(id, n, at > 0n ? at + origin : at, every, res),
     module_new: (p, n) => {
       const b = get(p, n);
       try {

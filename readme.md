@@ -24,6 +24,8 @@ CPU=linux ./run.sh -g FILE -a FILE   what programs show goes to a PPM file, & wh
 
 `^C` goes to waxos. `^A x` stops QEMU.
 
+`-d` needs QEMU's virtio-gpu, a window, & sound. In Arch: `qemu-hw-display-virtio-gpu-pci` (without `-pci` for ARM64 & RISC-V), `qemu-ui-sdl`, & `qemu-audio-pipewire`.
+
 With `run.sh` files are gone when waxos ends. `seed.sh` makes a dir with a waxos whose files last, & which needs nothing of this repo:
 
 ```
@@ -37,30 +39,18 @@ With waxwing or a candle, `fetch` is there too, so `wick build` works in it. A s
 ## Layers
 
 What you get at the prompt comes from a layer picked at build time: a dir in `layers/` with a `layer.sh`, which `build.sh` reads & describes.
-Layers in `needs` go in the image too. Layers in `tools` are what it's built with: they get a root of their own & stay out of the image.
-Each layer's `root/` goes in as is, `user/*.wa` are built with `wa` to `/bin`, scripts with `#!` go as they are, & source lands in `/src/<layer>` so waxos can rebuild the tools.
 
-- base: shared includes (`wasi.wa`, regexes in `re.wa`, ..), `/tmp`, `/etc/waxos/`
-- wawk: needs base. [awk](layers/wawk/readme.md), as `wawk` & `awk`, & `wa`, the assembler for `.wa`
-- wash: the shell, `/bin/wash` & `/bin/sh`
-- posix: needs base wash wawk. POSIX.1-2024 minus the optional groups. Regexes are in a plugin, `/lib/re.wasm`, which `grep`, `sed` & others load when they need one
-- posix-upe: needs posix. `vi` & `ex`, `mailx`, `crontab`, `man`, `more` & `talk`. A plugin for sh, `/lib/sh/upe.wasm`, has `fc`, `jobs`, `fg` & `bg`, history, `set -o vi` & word of new mail.
-  A file in `/lib/sh` is a builtin sh finds in the plugin it names. `sh layers/posix-upe/test/term` tests what needs a terminal
-- posix-sw-dev: needs posix. `ar`, `make`, `nm` & `strip`, POSIX's Software Development option
-- posix-c-dev: needs posix-sw-dev. `c17`, a C compiler & linker that builds itself, `yacc`, `lex`, `ctags` & a C library with sockets: `AF_UNIX`, TCP & UDP.
-  127.0.0.1 is waxos itself, not the computer it runs on. All else is reached through that computer, with `CPU=linux`, `CPU=wasm` & in QEMU, where waxos has its own TCP/IP; the page has no network yet.
-  What listens on 0.0.0.0 can be reached from outside too. Names are looked up in `/etc/hosts`, then by DNS, see `/etc/resolv.conf`.
-  `sh kernel/tests/net.sh` tests it on Linux, in node & in QEMU
-- posix-xsi: needs posix-upe posix-c-dev. What XSI adds: `cal`, `compress`, `fuser`, `ipcs` & `ipcrm`, `link` & `unlink`, `nl`, its C functions, & an `echo` that knows `\n` & replaces posix's
-- posix-xsi-dev: needs posix-xsi. SCCS (`admin`, `get`, `delta`, `sccs` & the rest), `cflow` & `cxref`
-- waxwing: needs posix-xsi. Where waxos ends & a distro starts: `wick`, which builds & installs [candles](candles/readme.md), programs that aren't part of waxos, & `box`, which each of them runs in.
-  In a box `/` is another dir, & files, processes & the network outside it can't be reached. `./run.sh -l sqlite` goes straight to SQLite, as `wick run sqlite` does, & with `-- sh` to sh. `lua`, `luwa`, Lua with a JIT, & `doom` are candles too.
-  `./run.sh -l fetch` has `fetch` in it, which gets a file over https when its SHA-256 is known. `wick build` gets sources with it.
-  Its C library has a screen, keys, a mouse, gamepads & sound too: `<waxos/screen.h>` & `<waxos/sound.h>`. They work in the page, & with `./run.sh -d` in QEMU. With `-g` & `-a` there's only the picture & sound. `doom` is a candle that uses them.
-  `sh kernel/tests/dev.sh` tests them. For `-d` QEMU needs its virtio-gpu, a window, SDL's or GTK's, & something for sound, as PipeWire's. In Arch these are
-  `qemu-hw-display-virtio-gpu-pci` (or for ARM64 & RISC-V without `-pci`), `qemu-ui-sdl` & `qemu-audio-pipewire`. GTK's window can't hold the mouse on Wayland
-- self: needs posix. What `build.sh` needs to build the layers inside waxos: this repo's source in `/src/waxos`, & a `waxrun` script that runs the tools it's told to.
-  `layers/self/test/run.sh` checks that waxos builds luwa, & all it's built with, to the same bytes in node, in QEMU & on Linux
+- base: includes & dirs that all layers share
+- wawk: [awk](layers/wawk/readme.md), & `wa`, the assembler for `.wa`
+- wash: the shell, as `wash` & `sh`
+- posix: POSIX.1-2024 minus the optional groups
+- posix-upe: User Portability Utilities, as `vi`, `mailx`, `man`, & job control & history in sh
+- posix-sw-dev: `ar`, `make`, `nm`, & `strip`
+- posix-c-dev: `c17`, `yacc`, `lex`, `ctags`, & a C library
+- posix-xsi: XSI's utilities & C functions
+- posix-xsi-dev: SCCS, `cflow`, & `cxref`
+- waxwing: the distro. `wick` builds & installs [candles](candles/readme.md), programs that aren't part of waxos, & `box` runs them
+- self: what it takes to build the layers inside waxos
 
 ## From nothing
 

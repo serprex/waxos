@@ -24,7 +24,7 @@ global runs:i32	# programs that can go on, & the last of them
 global runs_last:i32
 global went:i64	# when the program that runs went on, or that was added to its PR_SLICE
 global asked:i32	# the last program that ran waits for an answer
-global tick_at:i64	# when to call os_tick next
+global tick_at:i64	# when to call os_tick next, by mono
 global halted:i32	# the first process ended, & how
 global halt_status:i32
 
@@ -268,11 +268,13 @@ func mail_do m:i32
 	kind MS_SAY == if pid m i32.load offset=(MS_OP) m i32.load offset=(MS_N) user sys_ os_say p OS_DONE answer return end
 	kind MS_ONLY == if pid p i32.load offset=(PR_NUM) os_only p OS_DONE answer return end
 	kind MS_CALL == if p mail_word end
-	kind MS_EXIT == if:i32 pid m i32.load offset=(MS_OP) user sys_ p i32.load offset=(PR_NUM) os_exit else p user sys_ os_call end =r
+	kind MS_EXIT == if:i32 m i32.load offset=(MS_N) pid m i32.load offset=(MS_OP) user sys_ p i32.load offset=(PR_NUM) os_ends else p user sys_ os_call end =r
 	r ! kind MS_CALL == &
 	if
 		m os_r i32.store offset=(MS_RES)
 		m os_n i32.store offset=(MS_N)
+		# what it's given is held for it, so it goes with the program if that ends now
+		m i32.load offset=(MS_OP) OP_MMAP == os_r ! & if p os_n i32.store offset=(PR_SEG) end
 	end
 	asking_woke if OS_DONE =r end
 	p i32.load offset=(PR_DEAD) if OS_GONE =r end
@@ -557,7 +559,7 @@ func core_run:i32 args:i32 n:i32 env:i32 envz:i32 cwd:i32 cwdn:i32
 			os_net
 			dev_poll
 			events
-			now =t
+			mono =t
 			t tick_at i64.ge_u
 			if
 				i64.const -1 =tick_at
@@ -587,8 +589,9 @@ func core_run:i32 args:i32 n:i32 env:i32 envz:i32 cwd:i32 cwdn:i32
 		end
 		0 =rested
 		HALTS core_state
-		0 core_at i32.load ! if tick_at now i64.sub dev_sleep idle end
+		0 core_at i32.load ! if tick_at mono i64.sub dev_sleep idle end
 		LOOKS core_state
+		range_sync
 		br $l
 	end
 	0

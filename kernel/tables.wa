@@ -1,4 +1,4 @@
-# RAM for programs' memories through page tables, for a CPU with no OS under it. cores.wa in x86/, arm64/ & riscv/ include this, after pages.wa.
+# RAM for programs' memories through page tables, for a CPU with no OS under it. cores.wa in x86/, arm64/ & riscv/ include this, after pages.wa & maps.wa.
 # See ranges.wa for what it's for. The tables for ranges are the same for all cores: each core's top table points to them.
 #
 # A memory's first 2 MiB come in parts of 64 KiB, so small programs don't need much, & each 2 MiB after that is one page of a real 2 MiB.
@@ -9,6 +9,7 @@
 #   TOP             where in our tables the top one is, whose entries are 512 GiB each
 #   TABLEBITS       what's in an entry for a table besides the address, & in one of 4 KiB
 #   SMALLBITS
+#   READBITS        the same, if it can only be read
 #   pte_leaf:i32 v  whether an entry of 2 MiB is for a page, not a table. v is its low half
 #   pte_put e v     changes the entry at e, which has something already
 #   top_init        makes the top table, if there's none yet
@@ -219,7 +220,7 @@ func range_more:i32 a:i64 have:i32 n:i32
 					i 1 + =i
 				end
 				# It's all there, so one entry does. But when other threads use the memory their cores may just be going through the table
-				k FRAMEPARTS == a range_of i32.load offset=(R_SHARED) ! &
+				k FRAMEPARTS == a range_of i32.load offset=(R_SHARED) ! & a has_book ! &
 				if
 					e i32.load pte_at =t
 					store_sync
@@ -276,15 +277,22 @@ func range_less:i32 a:i64 have:i32 n:i32
 	while tables do tables =p p i32.load =tables p table_drop end
 	n
 end
-# Of the frame that the entry at e is for, only the parts before page n stay. Gives 0 when there's no room for the table that takes
-func frame_cut:i32 e:i32 n:i32
-	local t:i32 p:i32 k:i32
-	n (FRAMEPARTS 1 -) & =n
-	e i32.load pte_leaf !
+# the memory's own page n, which has parts, in the table that the entry at e points to
+func part_own:i32 a:i64 n:i32 e:i32
+	local b:i32 p:i32
+	books i32.load
 	if
-		while n FRAMEPARTS <u do e n 0 part_map n 1 + =n end
-		1 return
+		MAPLOCK lock_
+		a book_of =b
+		b if:i32 n b i32.load offset=(BK_N) <u else 0 end if b n entry_at i32.load offset=(PE_OWN) =p end
+		MAPLOCK unlock_
+		p if p return end
 	end
+	e n part_entry i32.load pte_at
+end
+# Instead of one of 2 MiB the entry at e has a table, with its first n parts. Gives 0 when there's no RAM
+func frame_table:i32 e:i32 n:i32
+	local t:i32 p:i32 k:i32
 	table_new =t
 	t ! if 0 return end
 	e i32.load pte_at =p
@@ -294,4 +302,70 @@ func frame_cut:i32 e:i32 n:i32
 	store_sync
 	e t pte i64.const (TABLEBITS) i64.or pte_put
 	1
+end
+# Of the frame that the entry at e is for, only the parts before page n stay. Gives 0 when there's no room for the table that takes
+func frame_cut:i32 e:i32 n:i32
+	n (FRAMEPARTS 1 -) & =n
+	e i32.load pte_leaf !
+	if
+		while n FRAMEPARTS <u do e n 0 part_map n 1 + =n end
+		1 return
+	end
+	e n frame_table
+end
+
+# see maps.wa
+
+func page_new:i32
+	local p:i32
+	loop $again
+		part_get =p
+		p ! if ranges_trim br_if $again 0 return end
+	end
+	p 0 PART memory.fill
+	p
+end
+func page_drop p:i32
+	p part_drop
+end
+func page_phys:i64 p:i32
+	p phys
+end
+func page_ready:i32 b:i32 i:i32
+	local e:i32
+	b i64.load offset=(BK_BASE) i big_entry =e
+	e i32.load pte_leaf ! if 1 return end
+	e FRAMEPARTS frame_table
+end
+func page_put b:i32 i:i32
+	local e:i32 p:i32 how:i32 v:i64 k:i32
+	b i entry_at =e
+	e page_how =how
+	b i64.load offset=(BK_BASE) i big_entry i part_entry =k
+	e i32.load offset=(PE_OWN) ! if e k i32.load pte_at i32.store offset=(PE_OWN) end
+	e i32.load offset=(PE_OWN) =p
+	e i32.load 0 != how NOUSE & ! & if e i32.load e i32.load offset=(PE_AT) seg_page =p end
+	store_sync
+	k how p page_entries
+end
+# the 16 entries from e on are for the page at p, as how says
+func page_entries e:i32 how:i32 p:i32
+	local i:i32
+	for i 16 do
+		e i 3 << + how NOUSE & if:i64 i64.const 0
+		else p i 12 << + pte how NOWRITE & if:i64 i64.const (READBITS) else i64.const (SMALLBITS) end i64.or end pte_put
+	end
+	store_sync
+end
+func page_own:i64 b:i32 i:i32
+	local p:i32
+	b i entry_at i32.load offset=(PE_OWN) =p
+	p if:i64 p phys else b i64.load offset=(BK_BASE) i i64.extend_i32_u i64.const 16 i64.shl i64.add end
+end
+func pages_own b:i32
+	local i:i32 p:i32
+	for i b i32.load offset=(BK_N) do
+		b i entry_at i32.load offset=(PE_OWN) =p
+		p if b i64.load offset=(BK_BASE) i big_entry i part_entry 0 p page_entries end
+	end
 end

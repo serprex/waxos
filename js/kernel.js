@@ -28,6 +28,7 @@ const FULL = 1 << 18;
 const ns = (t) => BigInt(Math.round(t));
 const INT = 2;
 const ENODEV = 43;
+const ENOTSUP = 58;
 const ENOMEM = 48;
 const ENOSYS = 52;
 // a worker keeps this much of os's memory for its calls. One that needs more gives it back
@@ -66,6 +67,7 @@ export class Kernel {
           BigInt(
             Math.round((performance.timeOrigin + performance.now()) * 1000),
           ) * 1000n,
+        mono: () => BigInt(Math.round(performance.now() * 1000)) * 1000n,
         random: (p, n) => (random(this.u8.subarray(p, p + n)), 1),
         answer: (n, ...a) => this.answer(this.workers.get(n), ...a),
         copy_in: (n, at, p, len) => this.u8.set(this.data(n, at, len), p),
@@ -86,6 +88,8 @@ export class Kernel {
         net: (...a) => this.host.net?.(this.u8, ...a) ?? -ENOSYS,
         // there's no disk, screen, sound or card
         disk: () => -ENODEV,
+        // memories can't share pages, so there's no mmap that does
+        segment: () => -ENOTSUP,
         screen: () => -ENODEV,
         sound: () => -ENODEV,
         packet_put: () => 0,
@@ -205,9 +209,7 @@ export class Kernel {
   }
 
   tick() {
-    const ms =
-      Number(this.os.tick()) / 1e6 -
-      (performance.timeOrigin + performance.now());
+    const ms = Number(this.os.tick()) / 1e6 - performance.now();
     clearTimeout(this.timer);
     // a longer time than setTimeout takes is waited for in parts
     if (ms < 2 ** 42)
@@ -246,7 +248,7 @@ export class Kernel {
     };
     Object.assign(w, this.host.worker(on, bad));
     this.workers.set(w.n, w);
-    w.post({ ctl: w.ctl, calls: this.calls });
+    w.post({ ctl: w.ctl, calls: this.calls, origin: performance.timeOrigin });
     return w;
   }
 

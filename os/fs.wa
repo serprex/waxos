@@ -20,12 +20,18 @@ reserve fs_ino 4	# the last number given
 reserve fs_count 4
 reserve fs_used 8	# bytes in files
 
-# the time, the same all through a call
+# the time, the same all through a call: os_now is for files & what programs are shown, & os_mono for all that waits
 global os_time:i64
 global os_timed:i32
+global os_monot:i64
+global os_monod:i32
 func os_now:i64
 	os_timed ! if now =os_time 1 =os_timed end
 	os_time
+end
+func os_mono:i64
+	os_monod ! if mono =os_monot 1 =os_monod end
+	os_monot
 end
 
 # -1, 0 or 1 as text a is before, the same as or after b
@@ -528,9 +534,10 @@ func in_room:i32 i:i32 n:i32
 	1
 end
 func in_resize:i32 i:i32 to:i64
-	local n:i32
+	local n:i32 had:i32
 	to i64.const 0xffffffff i64.gt_u if EFBIG return end
 	to i32.wrap_i64 =n
+	i ld IN_SIZE =had
 	n i ld IN_HAVE <u
 	if
 		i ld IN_STARTS if i in_part ! if os_err return end end
@@ -547,7 +554,7 @@ func in_resize:i32 i:i32 to:i64
 	i n st IN_SIZE
 	i in_changed
 	i in_touch
-	0
+	i had map_sized
 end
 # puts n bytes at at_, see bring
 func in_write:i32 i:i32 at_:i64 own:i32 n:i32
@@ -723,6 +730,7 @@ data d_devnos 3 1 5 1 7 1 8 1 8 1 0 5 1 5
 data d_links "stdin\0stdout\0stderr\0\0"
 data d_fds "/dev/fd/0/dev/fd/1/dev/fd/2"
 data t_fd "fd"
+data t_shm "shm"
 # makes a name in /dev, or gives 0 if it's there
 func dev_put:i32 s:i32 n:i32 kind:i32 mode:i32
 	path_buf t_dev 5 memory.copy
@@ -753,6 +761,8 @@ func fs_devs
 	end
 	t_fd 2 S_DIR 0x16d dev_put =i
 	i if i 1 st IN_HAVE end
+	# for shm_open
+	t_shm 3 S_DIR 0x3ff dev_put drop
 	d_links =s
 	0 =k
 	while s i32.load8_u do

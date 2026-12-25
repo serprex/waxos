@@ -1,0 +1,143 @@
+# Files that programs have mapped, with mmap's MAP_SHARED. The host keeps a copy of such a file, a segment, whose pages it puts in programs' memories.
+# What programs write there is copied to the file once it's read, saved or run, or when nobody has it mapped any more. What's written to
+# the file goes to the copy at once. Only our own files can be mapped so, not the host's real ones
+
+const MF_NEXT 0
+const MF_IN 4
+const MF_ID 8
+const MF_SZ 12
+const MFPAGE 0x10000
+reserve mapped 4
+reserve mf_page 4	# room for a page, once it's needed
+
+func map_of:i32 i:i32
+	local m:i32
+	mapped i32.load =m
+	while m if:i32 m ld MF_IN i != else 0 end do m ld MF_NEXT =m end
+	m
+end
+# how many pages n bytes take
+func mf_pages:i32 n:i32
+	n 0xffff & 0 != n 16 >>u +
+end
+# puts n bytes of the file from at_ on in mf_page, with 0s after its data
+func mf_read i:i32 at_:i32 n:i32
+	local k:i32
+	i ld IN_HAVE at_ >u if i ld IN_HAVE at_ - =k end
+	k n >u if n =k end
+	k if mf_page i32.load i ld IN_BUF at_ + k memory.copy end
+	mf_page i32.load k + 0 n k - memory.fill
+end
+# whether the file has n bytes as those at p, from at_ on
+func mf_same:i32 i:i32 at_:i32 p:i32 n:i32
+	local k:i32 c:i32
+	while k n <u do
+		at_ k + i ld IN_HAVE <u if:i32 i ld IN_BUF at_ + k + i32.load8_u else 0 end =c
+		p k + i32.load8_u c != if 0 return end
+		k 1 + =k
+	end
+	1
+end
+# The file gets what programs wrote in n bytes from at_ on. Gives an errno
+func map_pull:i32 i:i32 at_:i64 n:i32
+	local m:i32 a:i32 end_:i32 k:i32 e:i32
+	i map_of =m
+	m ! at_ i i64.load32_u offset=(IN_SIZE) i64.ge_u | if 0 return end
+	at_ i32.wrap_i64 =a
+	i ld IN_SIZE =end_
+	n end_ a - <u if a n + =end_ end
+	while a end_ <u do
+		MFPAGE a (MFPAGE 1 -) & - =k
+		k end_ a - >u if end_ a - =k end
+		SG_GET m ld MF_ID a mf_page i32.load k host_seg drop
+		i a mf_page i32.load k mf_same !
+		if
+			i a i64.extend_i32_u mf_page i32.load k in_write =e
+			e if e return end
+		end
+		a k + =a
+	end
+	0
+end
+# n bytes from at_ on were written to the file, so programs see them
+func map_push i:i32 at_:i32 n:i32
+	local m:i32 k:i32
+	i map_of =m
+	m ! if return end
+	while n do
+		MFPAGE at_ (MFPAGE 1 -) & - =k
+		k n >u if n =k end
+		i at_ k mf_read
+		SG_PUT m ld MF_ID at_ mf_page i32.load k host_seg drop
+		at_ k + =at_
+		n k - =n
+	end
+end
+# The file was had bytes long. If there's more now, what programs wrote past the end isn't in it. Gives an errno
+func map_sized:i32 i:i32 had:i32
+	local m:i32 end_:i32
+	i map_of =m
+	m ! if 0 return end
+	SG_SIZE m ld MF_ID 0 0 i ld IN_SIZE mf_pages host_seg if ENOMEM return end
+	had mf_pages 16 << =end_
+	end_ i ld IN_SIZE >u end_ ! | if i ld IN_SIZE =end_ end
+	end_ had >u if i had end_ had - map_push end
+	0
+end
+func maps_pull:i32
+	local m:i32 e:i32
+	mapped i32.load =m
+	while m do
+		m ld MF_IN i64.const 0 -1 map_pull e | =e
+		m ld MF_NEXT =m
+	end
+	e if:i32 EIO else 0 end
+end
+# those that no program has any more
+func maps_sweep
+	local at_:i32 m:i32 i:i32
+	mapped =at_
+	while at_ i32.load =m m do
+		SG_USERS m ld MF_ID 0 0 0 host_seg 1 ==
+		if
+			m ld MF_IN =i
+			i i64.const 0 -1 map_pull drop
+			SG_DROP m ld MF_ID 0 0 0 host_seg drop
+			at_ m ld MF_NEXT i32.store
+			m heap_drop
+			i in_drop
+		else m =at_ end
+	end
+end
+# mmap: fd's file gets a segment, if it has none. os_used says which, * 2, + 1 when it can't be written to. That's held for who asked.
+# The rest is for the host to do. Without an fd one that asks us can't do any of it
+func op_mmap:i32 how:i32 fd:i32 at_:i64
+	local f:i32 i:i32 m:i32 id:i32
+	fd 0 <s if how fd MAP_NEW == | if:i32 ENOTSUP else 0 end return end
+	os_me fd fd_get =f
+	f ! if os_err return end
+	f ld OF_T OF_FILE != if ENODEV return end
+	f ld OF_IN =i
+	i ld IN_KIND S_REG != i ld IN_H | if ENODEV return end
+	f ld OF_R ! if EACCES return end
+	how (NOWRITE NOUSE |) & f ld OF_W | ! if EACCES return end
+	i map_of =m
+	m !
+	if
+		mf_page i32.load ! if mf_page MFPAGE heap_new i32.store end
+		mf_page i32.load ! if ENOMEM return end
+		SG_NEW 0 0 0 i ld IN_SIZE mf_pages host_seg =id
+		id 0 <s if 0 id - return end
+		MF_SZ heap_new =m
+		m ! if SG_DROP id 0 0 0 host_seg drop ENOMEM return end
+		m mapped i32.load st MF_NEXT
+		m i st MF_IN
+		m id st MF_ID
+		mapped m i32.store
+		i in_hold
+		i 0 i ld IN_HAVE map_push
+	end
+	SG_HOLD m ld MF_ID 0 0 0 host_seg drop
+	m ld MF_ID 1 << f ld OF_W ! | =os_used
+	0
+end

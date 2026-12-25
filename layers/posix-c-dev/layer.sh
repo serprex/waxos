@@ -22,7 +22,7 @@ build() {
 	c() {
 		o=$1
 		shift
-		for f in $d/libc/*.c; do case $f in */regex.c | */atomic.c | */thread.c | */pthread.c | */timer.c) ;; *) set -- "$@" "$f" ;; esac; done
+		for f in $d/libc/*.c; do case $f in */regex.c | */atomic.c | */thread.c | */pthread.c | */sem.c | */semopen.c | */timer.c) ;; *) set -- "$@" "$f" ;; esac; done
 		awk -f $d/c17/c.awk $d/root/usr/include "$@" >"$o.wa"
 		wa "$o.wa" "$o"
 	}

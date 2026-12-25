@@ -12,6 +12,7 @@ const C_MAIL 0
 const C_STATE 4	# one of the below. Who sends mail interrupts it if it's needed
 const C_ID 8	# for the interrupt
 const C_ASLEEP 12	# what its programs that wait for os weigh, see PR_WEIGHT. Only a hint
+const C_SYNCED 16	# RANGESYNC when it last did range_sync
 const C_PROGS 64	# what all it has weigh. It has a cache line to itself, as core 0 writes it too
 const CSZ 128
 enum { RUNS LOOKS HALTS }	# it runs a program; it looks at its mail; it only wakes up for an interrupt
@@ -105,6 +106,8 @@ func core_rest
 	HALTS core_state
 	core core_at i32.load ! if core_halt end
 	LOOKS core_state
+	# another may wait for that
+	range_sync
 end
 
 # What core 0 tells another core of a program, a bit each. The answer has to be at PR_MSG before that
@@ -116,16 +119,21 @@ const TO_STOP 16
 const TO_CONT 32
 const TO_SIG 64
 const TO_NOSIG 128
+const TO_URGENT (TO_GONE TO_STOP | TO_ANSWER | TO_WOKE |)
 # Sets these bits, & clears those. The program can be gone right after, unless it waits for more
 func tell p:i32 bits:i32 clear:i32
-	local old:i32
-	p i32.load offset=(PR_CORE) core == if p bits told return end
+	local old:i32 k:i32
+	p i32.load offset=(PR_CORE) =k
+	k core == if p bits told return end
 	loop $l
 		p i32.load offset=(PR_TOLD) =old
 		p PR_TOLD + old old clear -1 ^ & bits | cas old != br_if $l
 	end
 	# with bits there already, it's in the mail. A core that runs another program is interrupted, so that who has an answer goes on at once
-	old ! if p i32.load offset=(PR_CORE) p PR_LINK + bits (TO_GONE TO_STOP | TO_ANSWER | TO_WOKE |) & 0 != mail_add end
+	old ! if p i32.load offset=(PR_CORE) p PR_LINK + bits (TO_URGENT) & 0 != mail_add return end
+	# nobody was interrupted for what's there if none of it was urgent. p can be gone by now, so this only looks at its core
+	bits (TO_URGENT) & 0 != old (TO_URGENT) & ! &
+	if k core_at i32.load offset=(C_STATE) RUNS == if k core_at i32.load offset=(C_ID) core_wake end end
 end
 # on the program's own core
 func told p:i32 bits:i32

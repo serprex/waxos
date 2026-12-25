@@ -61,6 +61,7 @@ int main(void) {
 	umask(077);
 	T((f = open("priv", O_WRONLY | O_CREAT, 0666)) >= 0 && mode("priv") == 0600 && umask(022) == 077);
 
+	T((f = open("d", O_RDONLY)) >= 0 && read(f, b, 9) == -1 && errno == EISDIR && pread(f, b, 9, 0) == -1 && errno == EISDIR && !close(f));
 	int dir = open("d", O_SEARCH | O_DIRECTORY);
 	T(dir >= 0 && read(dir, b, 9) == -1 && errno == EBADF);
 	T((f = openat(dir, "f", O_RDWR | O_CREAT | O_EXCL, 0600)) >= 0 && write(f, "hey", 3) == 3 && !stat("d/f", &s) && s.st_size == 3 && mode("d/f") == 0600 && !close(f));

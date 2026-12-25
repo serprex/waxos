@@ -31,9 +31,15 @@ func far_word:i32 a:i64 0 end
 # A range that's used again has other RAM than before. So a core does this before it uses one
 global ranges_seen:i32
 func range_sync
-	RANGESYNC i32.load ranges_seen != if RANGESYNC i32.load =ranges_seen tables_forget end
+	RANGESYNC i32.load ranges_seen !=
+	if
+		RANGESYNC i32.load =ranges_seen
+		tables_forget
+		maps_synced
+	end
 end
 func far_copy to:i64 from:i64 n:i32
+	books i32.load if to from n maps_copy return end
 	range_sync
 	to from n far_move
 end
@@ -50,8 +56,9 @@ func range_of:i32 a:i64
 	a i64.const (RANGES) i64.sub i64.const RANGEBITS i64.shr_u i32.wrap_i64 RSZ * range_list +
 end
 # What a fault of code at pc, at address a, is: 1 if a program went past the end of its memory, 2 if another thread has just made it that long,
-# so the same can be done again, & 0 if it's a bug. x86 & Linux use this. ARM64 & RISC-V do the same in ops/
+# so the same can be done again, & 0 if it's a bug. A page it may not use is only known by that not helping. x86 & Linux use this. ARM64 & RISC-V do the same in ops/
 const MOSTAGAIN 1000000
+const MAPSAGAIN 1000	# once a program has used mmap
 global again_pc:i64
 global again_at:i64
 global again_n:i32	# how often that was the same in a row
@@ -61,7 +68,10 @@ func past:i32 pc:i64 a:i64
 	if
 		pc again_pc i64.ne a again_at i64.ne | if 0 =again_n pc =again_pc a =again_at end
 		again_n 1 + =again_n
-		again_n MOSTAGAIN <u if:i32 2 else 0 end return
+		again_n books i32.load if:i32 MAPSAGAIN else MOSTAGAIN end <u if 2 return end
+		# it's a page that mprotect took away, or one past the end of a mapped file
+		books i32.load ! if 0 return end
+		0 =again_n
 	end
 	# k1's own code is before our memory
 	pc 0 phys i64.sub i64.const 0x80000000 i64.lt_u
@@ -159,8 +169,8 @@ func room_copy:i32 m:i32 x:i32
 	x i32.load SHAREDMEM & range_new =a
 	a i64.eqz if 0 return end
 	a len 16 >>u range_has ! if a room_drop 0 return end
-	a m i64.load len far_copy
 	a range_of len 16 >>u range_dirty
+	a m i64.load len maps_fork ! if a room_drop 0 return end
 	m a i64.store
 	1
 end
@@ -168,6 +178,7 @@ func room_drop a:i64
 	local r:i32 n:i32
 	# wa's while it makes os is in the heap, see os_mem_to
 	a i64.const (RANGES) i64.lt_u if a i32.wrap_i64 GUEST - heap_drop return end
+	a maps_drop
 	a range_of =r
 	r i32.load16_u offset=(R_HAVE) =n
 	n ranges_kept i32.load + ranges_most >u

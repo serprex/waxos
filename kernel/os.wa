@@ -13,9 +13,9 @@ global os_spare:i32	# how much of the heap os leaves for programs
 
 # the exports k1 uses, by number
 data os_exports "new\0drop\0init\0left\0card\0turn\0tar\0real\0redirect\0boot\0name\0call\0exit\0say\0event\0program\0compiled\0bind\0net\0only\0"
-	"console\0typed\0room\0keyed\0eof\0key\0resized\0tick\0modes\0device\0save\0\0"
+	"console\0typed\0room\0keyed\0eof\0key\0resized\0tick\0modes\0device\0save\0killed\0\0"
 enum { OX_NEW OX_DROP OX_INIT OX_LEFT OX_CARD OX_TURN OX_TAR OX_REAL OX_REDIRECT OX_BOOT OX_NAME OX_CALL OX_EXIT OX_SAY OX_EVENT OX_PROGRAM OX_COMPILED OX_BIND OX_NET OX_ONLY
-	OX_CONSOLE OX_TYPED OX_ROOM OX_KEYED OX_EOF OX_KEY OX_RESIZED OX_TICK OX_MODES OX_DEVICE OX_SAVE OXN }
+	OX_CONSOLE OX_TYPED OX_ROOM OX_KEYED OX_EOF OX_KEY OX_RESIZED OX_TICK OX_MODES OX_DEVICE OX_SAVE OX_KILLED OXN }
 reserve os_funcs (OXN 8 *)	# func, name
 data s_os "k1: os: \0"
 data s_in " in \0"
@@ -135,8 +135,11 @@ func os_say pid:i32 p:i32 n:i32 user:i64 sys_:i64
 end
 # h is the thread that ended, or 0 when there was none yet
 func os_exit:i32 pid:i32 status:i32 user:i64 sys_:i64 h:i32
-	0 pid os_arg 1 status os_arg 2 user os_arg8 3 sys_ os_arg8 4 h os_arg
-	OX_EXIT os_run
+	0 pid status user sys_ h os_ends
+end
+func os_ends:i32 killed:i32 pid:i32 how:i32 user:i64 sys_:i64 h:i32
+	0 pid os_arg 1 how os_arg 2 user os_arg8 3 sys_ os_arg8 4 h os_arg
+	OX_KILLED OX_EXIT killed select os_run
 end
 global ev_a:i32
 func os_event:i32
@@ -331,7 +334,7 @@ end
 
 data hostnames "hnow :I\0" "hrandom ii:i\0" "hanswer iiii:\0" "hcopy_in iiii:\0" "hcopy_out iiii:\0" "hsignaled ii:\0" "hstopped ii:\0" "hlimits iiII:\0"
 	"hforked ii:i\0" "hout iii:\0" "hfull :i\0" "hreal iiiiiiiI:i\0" "hnet iiiiii:i\0" "hpacket_put ii:i\0" "hpacket_take ii:i\0"
-	"hscreen iiiiiii:i\0" "hsound iiiii:i\0" "hdisk iiiI:i\0" "\0"
+	"hscreen iiiiiii:i\0" "hsound iiiii:i\0" "hdisk iiiI:i\0" "hsegment iiiii:i\0" "hmono :I\0" "\0"
 macro arg8 n { argsat i64.load offset=(@n 8 *) }
 # how many bytes RL_ & NT_ use at p, by number: 255 is n, & 254 is 16 KiB
 data real_bytes "\x00\xff\xff\x00\x50\xff\xff\xfe\x00\xff\xff\x00\x00\xff\xff\xff\xff\x00\x00\x10\x30"
@@ -391,6 +394,12 @@ func os_import k:i32
 		arg 2 =b
 		arg 0 DK_SIZE == if 8 =b end
 		arg 0 arg 1 b os_at arg 2 arg8 3 host_disk =r
+		br $s
+	case 18
+		arg 0 SG_GET == arg 0 SG_PUT == | if arg 3 arg 4 os_at =a end
+		arg 0 arg 1 arg 2 a arg 4 host_seg =r
+		br $s
+	case 19 argsat mono i64.store return
 	end
 	r give
 end

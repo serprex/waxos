@@ -7,7 +7,7 @@ _Thread_local int errno;
 void (*__flushall)(void), (*__atexits)(void);
 int (*__came)(int, int);
 int (*__cancel)(int);
-void (*__atfork)(int);
+void (*__atfork)(int), (*__attached)(int);
 _Thread_local int __nocancel;
 int (*__take)(Lock *, int);
 void (*__give)(Lock *);
