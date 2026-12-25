@@ -24,6 +24,16 @@ CPU=linux ./run.sh -g FILE -a FILE   what programs show goes to a PPM file, & wh
 
 `^C` goes to waxos. `^A x` stops QEMU.
 
+With `run.sh` files are gone when waxos ends. `seed.sh` makes a dir with a waxos whose files last, & which needs nothing of this repo:
+
+```
+CPU=linux ./seed.sh ~/wax         ~/wax/run.sh starts it. Its files are in ~/wax/root, so ~/wax/root/bin/sh is its /bin/sh
+./seed.sh -l sqlite ~/wax         the same in QEMU, with a layer or candle. Its files are in ~/wax/volume, a disk image
+~/wax/run.sh ls -l /              runs one command, & exits with its status
+```
+
+With waxwing or a candle, `fetch` is there too, so `wick build` works in it. A second `seed.sh` for the same dir gives it a new kernel, & leaves `root` or `volume` as it is. `sh kernel/tests/last.sh` tests this.
+
 ## Layers
 
 What you get at the prompt comes from a layer picked at build time: a dir in `layers/` with a `layer.sh`, which `build.sh` reads & describes.

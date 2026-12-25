@@ -1,4 +1,5 @@
 # What run.sh & k1.sh both need to start waxos: . boot/tape.sh, from the top dir
+. boot/host.sh
 
 # seed_of CPU: writes the seed. hex could, but a shell can do it too, & then nothing has to be there before
 seed_of() {
@@ -11,12 +12,6 @@ texts_of() {
 	[ $2 = js ] || { cat boot/seed/k0.w0 boot/seed/$2/k0.w0; printf '\0\0'; }
 	cat boot/wa.w0
 	printf '\0src/waxos/kernel/%s/main.wa\0' $1
-}
-# word TEXT: as a word of the kernel's commands
-word() { printf '%s' "$1" | sed 's/[^A-Za-z0-9_./-]/\\&/g'; }
-# quoted ARG ..: as one command
-quoted() {
-	for a in "$@"; do printf '%s\n' "$a" | sed "s/'/'\\\\''/g; 1s/^/'/; \$s/\$/' /" | awk 'NR > 1 { print "" } { printf "%s", $0 }'; done
 }
 # kernel_in DIR: copies the kernel's source there, which the seed builds it from
 kernel_in() {

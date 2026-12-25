@@ -1,0 +1,61 @@
+# QEMU's disk, virtio's, for os/vol.wa: DK_ in os/layout.wa says what each op does. After virtio.wa. Only core 0 does this, & it waits for the
+# disk, which writes to & reads from os's own memory. The other cores go on meanwhile
+
+const VIO_DISK 2
+const VF_FLUSH 0x200	# it can be told to have what was written last
+const DISKNS 60000000000	# how long one thing may take
+
+reserve disk_dev (V_SZ)
+global disk_looked:i32
+global disk_q:i32	# 0 when there's none
+
+func disk_init
+	1 =disk_looked
+	disk_dev VIO_DISK 0 vio_find ! if return end
+	disk_dev VF_FLUSH vio_start ! if return end
+	# as those we write to, it doesn't interrupt
+	disk_dev 0 Q_OUT q_new =disk_q
+	disk_q if disk_dev vio_go else disk_dev vio_failed drop end
+end
+# part i of what it's asked: n bytes at p, which it writes if in is 1. next_ is the part after it, or 0
+func disk_part i:i32 p:i32 n:i32 in:i32 next_:i32
+	disk_q i 4 << + =i
+	i p phys i64.store
+	i n i32.store offset=8
+	i in 1 << next_ 0 != | i32.store16 offset=12
+	i next_ i32.store16 offset=14
+end
+func disk_ask:i32 kind:i32 p:i32 n:i32 at_:i64
+	local head:i32 late:i64
+	disk_q 0 q_buf =head
+	head kind i32.store
+	head 0 i32.store offset=4
+	head at_ i64.const 9 i64.shr_u i64.store offset=8
+	head 255 i32.store8 offset=16
+	0 head 16 0 1 2 n select disk_part
+	n if 1 p n kind ! 2 disk_part end
+	2 head 16 + 1 1 0 disk_part
+	disk_q 0 16 q_lend
+	disk_q q_bell
+	now i64.const DISKNS i64.add =late
+	while disk_q q_back ! do
+		now late i64.gt_u if disk_dev vio_failed drop 0 =disk_q -29 return end
+		relax
+	end
+	disk_q q_next
+	-29 0 head i32.load8_u offset=16 select
+end
+func host_disk:i32 op:i32 p:i32 n:i32 at_:i64
+	disk_looked ! if disk_init end
+	disk_q ! if -43 return end
+	switch op
+	case DK_SIZE
+		disk_dev i32.load offset=(V_CONFIG) =n
+		p n i64.load32_u n i64.load32_u offset=4 i64.const 32 i64.shl i64.or i64.const 9 i64.shl i64.store
+		0 return
+	case DK_READ 0 p n at_ disk_ask return
+	case DK_WRITE 1 p n at_ disk_ask return
+	case DK_FLUSH 4 0 0 i64.const 0 disk_ask return
+	end
+	-52
+end

@@ -1,0 +1,542 @@
+# Files that last, on a disk the host has. They're all in memory still, & what changed is written to the disk, the volume: when a program asks
+# for that with fsync, some seconds after a change, & at the end. Each time that's one batch, which counts as a whole or not at all, so what's
+# there is always all files as they were at one time.
+#
+# A volume is two halves, & only one is in use. That has a batch with all files, then those with what changed after it. When it's full, or most
+# of it is out of date, all files go to the other half, which is in use once that's written.
+# A batch is its head, in 512 bytes, then its records, with 0s up to a multiple of 512. A head has
+#   0 VB_MAGIC   8 which half this is, counted from the first on   16 its number in there, from 0   24 how many bytes follow, & 32 their sum
+#   40 the last inode number given   48 the root's   56 the sum of what's before
+# A record is what an inode is now: RC_, then its data. For a file that's only the part that changed, & for a dir all its entries: inode, name's
+# length, both 4 bytes, & the name. How many names an inode has isn't written, but counted
+#
+# host_disk op p n at_ is the host's, see DK_
+
+const VB_MAGIC 0x6c6f76786177	# "waxvol"
+const VBUF 0x10000
+const VOLWAIT 5000000000	# ns a change waits at most, if nobody asks
+const VOLLOG 0x1000000	# what comes after all files can be this long, or twice what they are
+const RC_INO 0
+const RC_KIND 4	# with the mode
+const RC_UID 8
+const RC_GID 12
+const RC_SIZE 16
+const RC_HAVE 20	# as IN_HAVE. For a device its number
+const RC_LO 24	# where in the file the data goes
+const RC_N 28	# how long it is
+const RC_ATIME 32
+const RC_MTIME 40
+const RC_CTIME 48
+const RC_SZ 56
+
+reserve vol_first 4	# the list of what's to be written
+reserve vol_last 4
+reserve vol_head 512
+reserve vol_rec (RC_SZ)
+global vol_on:i32
+global vol_buf:i32
+global vol_n:i32	# how much is in it
+global vol_got:i32	# & how much of that was read
+global vol_at:i64	# where on the disk the next of it is
+global vol_end:i64	# & where that has to stop
+global vol_sum:i64
+global vol_err:i32
+global vol_half:i64	# how long a half is
+global vol_gen:i64	# the batch after the last one: the half's number, its own, & where it goes
+global vol_seq:i64
+global vol_next:i64
+global vol_due:i64
+global vol_told:i32	# whether it said that it can't write
+
+# ---- what changed
+
+func in_dirty i:i32
+	vol_on ! if return end
+	i ld IN_H i ld IN_DPREV 0 != | i vol_first i32.load == | if return end
+	vol_first i32.load !
+	if
+		vol_first i i32.store
+		os_now i64.const VOLWAIT i64.add =vol_due
+		vol_due os_due
+	else
+		vol_last i32.load i st IN_DNEXT
+		i vol_last i32.load st IN_DPREV
+	end
+	vol_last i i32.store
+end
+# it's no longer in the list
+func in_clean i:i32
+	local p:i32 n:i32
+	i ld IN_DPREV ! i vol_first i32.load != & if return end
+	i ld IN_DPREV =p
+	i ld IN_DNEXT =n
+	p if p n st IN_DNEXT else vol_first n i32.store end
+	n if n p st IN_DPREV else vol_last p i32.store end
+	i 0 st IN_DPREV
+	i 0 st IN_DNEXT
+end
+# its data isn't as it was from byte from up to to
+func in_span i:i32 from:i32 to:i32
+	from i ld IN_LO <u if i from st IN_LO end
+	to i ld IN_HI >u if i to st IN_HI end
+end
+# all of it is written
+func in_same i:i32
+	i -1 st IN_LO
+	i 0 st IN_HI
+end
+
+# ---- writing
+
+func vol_mix:i64 h:i64 p:i32 n:i32
+	local e:i32
+	p n + =e
+	while p e <u do
+		h p i64.load i64.xor i64.const 0x2545f4914f6cdd1d i64.mul =h
+		h h i64.const 29 i64.shr_u i64.xor =h
+		p 8 + =p
+	end
+	h
+end
+# what the host says as an errno
+func vol_disk:i32 op:i32 p:i32 n:i32 at_:i64
+	0 op p n at_ host_disk - =n
+	n 0 n 0 >s select
+end
+# writes what's in the buffer, with 0s up to a multiple of 512
+func vol_out
+	local n:i32
+	vol_n 511 + -512 & =n
+	n ! vol_err | if return end
+	vol_buf vol_n + 0 n vol_n - memory.fill
+	0 =vol_n
+	vol_at n i64.extend_i32_u i64.add vol_end i64.gt_u if ENOSPC =vol_err return end
+	vol_sum vol_buf n vol_mix =vol_sum
+	DK_WRITE vol_buf n vol_at vol_disk =vol_err
+	vol_at n i64.extend_i32_u i64.add =vol_at
+end
+func vol_put p:i32 n:i32
+	local k:i32
+	while n do
+		(VBUF) vol_n - =k
+		k n k n <u select =k
+		vol_buf vol_n + p k memory.copy
+		vol_n k + =vol_n
+		p k + =p
+		n k - =n
+		vol_n VBUF == if vol_out end
+	end
+end
+# puts i's record, with all its data or what changed
+func vol_inode i:i32 whole:i32
+	local kind:i32 lo:i32 n:i32 e:i32 end_:i32
+	i ld IN_KIND =kind
+	vol_rec i ld IN_INO st RC_INO
+	vol_rec kind i ld IN_MODE | st RC_KIND
+	vol_rec i ld IN_UID st RC_UID
+	vol_rec i ld IN_GID st RC_GID
+	vol_rec i ld IN_SIZE st RC_SIZE
+	vol_rec i ld IN_HAVE st RC_HAVE
+	vol_rec i ld8 IN_ATIME st8 RC_ATIME
+	vol_rec i ld8 IN_MTIME st8 RC_MTIME
+	vol_rec i ld8 IN_CTIME st8 RC_CTIME
+	kind S_REG ==
+	if
+		i ld IN_HAVE =n
+		whole !
+		if
+			i ld IN_LO =lo
+			n i ld IN_HI n i ld IN_HI <u select =n
+			n lo n lo >u select lo - =n
+		end
+		n ! if 0 =lo end
+	end
+	kind S_LNK == if i ld IN_SIZE =n end
+	kind S_CHR == if vol_rec i ld IN_BUF st RC_HAVE end
+	i ld IN_BUF =e
+	e i ld IN_SIZE DE_SZ * + =end_
+	kind S_DIR ==
+	if
+		while e end_ != do
+			n e ld DE_NAME i32.load + 8 + =n
+			e DE_SZ + =e
+		end
+	end
+	vol_rec lo st RC_LO
+	vol_rec n st RC_N
+	vol_rec RC_SZ vol_put
+	kind S_DIR != if i ld IN_BUF lo + n vol_put return end
+	i ld IN_BUF =e
+	while e end_ != do
+		e ld DE_IN 4 vol_put
+		e ld DE_NAME e ld DE_NAME i32.load 4 + vol_put
+		e DE_SZ + =e
+	end
+end
+# Writes a batch: what's in the list, or all there is, to the other half. Gives an errno. What it couldn't write stays in the list
+func vol_batch:i32 whole:i32
+	local i:i32 e:i32 end_:i32 at_:i64 len:i64
+	vol_next =at_
+	whole
+	if
+		vol_gen i64.const 1 i64.add =vol_gen
+		i64.const 0 =vol_seq
+		vol_gen i64.const 1 i64.and vol_half i64.mul =at_
+		fs_root i32.load in_dirty
+	end
+	0 =vol_n
+	0 =vol_err
+	i64.const 0 =vol_sum
+	at_ i64.const 512 i64.add =vol_at
+	vol_gen i64.const 1 i64.and i64.const 1 i64.add vol_half i64.mul =vol_end
+	vol_first i32.load =i
+	while i 0 != vol_err ! & do
+		whole i ld IN_KIND S_DIR == &
+		if
+			# they come after it in the list
+			i ld IN_BUF =e
+			e i ld IN_SIZE DE_SZ * + =end_
+			while e end_ != do e ld DE_IN in_dirty e DE_SZ + =e end
+		end
+		# one with no name is gone at the next start
+		i ld IN_NLINK if i whole vol_inode end
+		i ld IN_DNEXT =i
+	end
+	vol_out
+	vol_at at_ i64.sub i64.const 512 i64.sub =len
+	vol_head 0 512 memory.fill
+	vol_head i64.const VB_MAGIC i64.store
+	vol_head vol_gen i64.store offset=8
+	vol_head vol_seq i64.store offset=16
+	vol_head len i64.store offset=24
+	vol_head vol_sum i64.store offset=32
+	vol_head fs_ino i64.load32_u i64.store offset=40
+	vol_head fs_root i32.load i64.load32_u offset=(IN_INO) i64.store offset=48
+	vol_head i64.const 0 vol_head 56 vol_mix i64.store offset=56
+	vol_err ! if DK_WRITE vol_head 512 at_ vol_disk =vol_err end
+	vol_err ! if DK_FLUSH 0 0 i64.const 0 vol_disk =vol_err end
+	vol_err if vol_err return end
+	vol_at =vol_next
+	vol_seq i64.const 1 i64.add =vol_seq
+	while vol_first i32.load :=i do i in_same i in_clean end
+	0
+end
+# Writes what changed. Gives an errno
+func vol_save:i32
+	local start:i64 most:i64 e:i32
+	vol_on ! vol_first i32.load ! | if 0 return end
+	vol_whole !
+	if
+		vol_gen i64.const 1 i64.and vol_half i64.mul =start
+		fs_used i64.load i64.const 1 i64.shl i64.const VOLLOG i64.add =most
+		vol_next start i64.sub fs_used i64.load i64.sub most i64.lt_u
+		if
+			0 vol_batch =e
+			e ENOSPC != if e return end
+		end
+	end
+	# till that's done the last half is the one that counts, so a try that fails has to be done again as a whole
+	1 =vol_whole
+	1 vol_batch =e
+	e if vol_gen i64.const 1 i64.sub =vol_gen else 0 =vol_whole end
+	e
+end
+global vol_whole:i32
+data t_unsaved "waxos: can't write to the volume\n"
+# looks if it's time, for os_tick
+func vol_tick t:i64
+	vol_first i32.load ! if return end
+	t vol_due i64.ge_u
+	if
+		vol_save
+		if
+			t i64.const VOLWAIT i64.add =vol_due
+			vol_told ! if 2 t_unsaved 33 con_out end
+			1 =vol_told
+		else 0 =vol_told end
+	end
+	vol_first i32.load if vol_due os_due end
+end
+
+# ---- reading
+
+# puts the next n bytes of a batch at p
+func vol_get p:i32 n:i32
+	local k:i32
+	while n 0 != vol_err ! & do
+		vol_got vol_n == if vol_in end
+		vol_n vol_got - =k
+		k n k n <u select =k
+		p vol_buf vol_got + k memory.copy
+		vol_got k + =vol_got
+		p k + =p
+		n k - =n
+	end
+end
+# fills the buffer
+func vol_in
+	local n:i64
+	0 =vol_got
+	0 =vol_n
+	vol_end vol_at i64.sub =n
+	n i64.eqz if EIO =vol_err return end
+	n i64.const VBUF i64.gt_u if i64.const VBUF =n end
+	DK_READ vol_buf n i32.wrap_i64 vol_at vol_disk =vol_err
+	vol_at n i64.add =vol_at
+	n i32.wrap_i64 =vol_n
+end
+# has vol_get start with the records of the batch at at_, whose head is in vol_head
+func vol_seek at_:i64
+	at_ i64.const 512 i64.add =vol_at
+	vol_at vol_head i64.load offset=24 i64.add =vol_end
+	0 =vol_n
+	0 =vol_got
+end
+# whether there's a whole batch at at_, as gen & seq say it should be
+func vol_good:i32 at_:i64 gen:i64 seq:i64
+	local sum:i64 stop_:i64
+	gen i64.const 1 i64.and i64.const 1 i64.add vol_half i64.mul =stop_
+	at_ i64.const 512 i64.add stop_ i64.gt_u if 0 return end
+	DK_READ vol_head 512 at_ vol_disk if EIO =vol_err 0 return end
+	vol_head i64.load i64.const VB_MAGIC i64.ne if 0 return end
+	i64.const 0 vol_head 56 vol_mix vol_head i64.load offset=56 i64.ne if 0 return end
+	vol_head i64.load offset=8 gen i64.ne vol_head i64.load offset=16 seq i64.ne | if 0 return end
+	vol_head i64.load offset=24 stop_ at_ i64.sub i64.const 512 i64.sub i64.gt_u if 0 return end
+	at_ vol_seek
+	while vol_at vol_end i64.lt_u vol_err ! & do
+		vol_in
+		vol_err ! if sum vol_buf vol_n vol_mix =sum end
+	end
+	vol_err if 0 return end
+	sum vol_head i64.load offset=32 i64.eq
+end
+
+# While files are read each inode is in a list by its number, with IN_DNEXT, & a dir's entries have numbers for inodes
+const VOLHASH 0x10000
+global vol_hash:i32
+func vol_find:i32 ino:i32
+	local i:i32
+	vol_hash ino (VOLHASH 1 -) & 2 << + i32.load =i
+	while i do
+		i ld IN_INO ino == if i return end
+		i ld IN_DNEXT =i
+	end
+	0
+end
+# frees a dir's entries
+func vol_names i:i32
+	local e:i32 end_:i32
+	i ld IN_BUF =e
+	e i ld IN_SIZE DE_SZ * + =end_
+	while e end_ != do e ld DE_NAME heap_drop e DE_SZ + =e end
+	i ld IN_CAP if i ld IN_BUF heap_drop end
+	i 0 st IN_BUF
+	i 0 st IN_CAP
+	i 0 st IN_SIZE
+end
+reserve vol_entry 8	# an entry's inode & name's length
+# does what the next record says. Gives 0 at the end
+func vol_take:i32
+	local i:i32 kind:i32 n:i32 have:i32 k:i32 p:i32 e:i32
+	# fewer bytes than a record has are the 0s after the last
+	vol_end vol_at i64.sub vol_n vol_got - i64.extend_i32_u i64.add i64.const RC_SZ i64.lt_u if 0 return end
+	vol_rec 4 vol_get
+	vol_err if 0 return end
+	# only 0s are left
+	vol_rec ld RC_INO ! if 0 return end
+	vol_rec 4 + (RC_SZ 4 -) vol_get
+	vol_err if 0 return end
+	vol_rec ld RC_KIND 0xf000 & =kind
+	vol_rec ld RC_N =n
+	vol_rec ld RC_HAVE =have
+	vol_rec ld RC_INO vol_find =i
+	i !
+	if
+		kind 0 in_new =i
+		i ! if ENOMEM =vol_err 0 return end
+		i vol_rec ld RC_INO st IN_INO
+		vol_hash i ld IN_INO (VOLHASH 1 -) & 2 << + =p
+		i p i32.load st IN_DNEXT
+		p i i32.store
+		i 0 st IN_NLINK
+	end
+	i vol_rec ld RC_KIND 0xfff & st IN_MODE
+	i vol_rec ld RC_UID st IN_UID
+	i vol_rec ld RC_GID st IN_GID
+	i vol_rec ld8 RC_ATIME st8 IN_ATIME
+	i vol_rec ld8 RC_MTIME st8 IN_MTIME
+	i vol_rec ld8 RC_CTIME st8 IN_CTIME
+	kind S_REG ==
+	if
+		vol_rec ld RC_LO =k
+		k have >u if:i32 1 else n have k - >u end if EIO =vol_err 0 return end
+		have if i have in_room ! if ENOMEM =vol_err 0 return end end
+		have i ld IN_HAVE <u if i ld IN_BUF have + 0 i ld IN_HAVE have - memory.fill end
+		i have in_have
+		i ld IN_BUF k + n vol_get
+		i vol_rec ld RC_SIZE st IN_SIZE
+	end
+	kind S_LNK == n 0 != &
+	if
+		i ld IN_CAP if i ld IN_BUF heap_drop end
+		i n heap_new st IN_BUF
+		i ld IN_BUF ! if i 0 st IN_CAP ENOMEM =vol_err 0 return end
+		i n st IN_CAP
+		i n st IN_SIZE
+		i ld IN_BUF n vol_get
+	end
+	kind S_CHR == if i have st IN_BUF end
+	kind S_FIFO == i ld IN_BUF ! &
+	if
+		i PI_SZ heap_new st IN_BUF
+		i ld IN_BUF ! if ENOMEM =vol_err 0 return end
+		i 1 st IN_CAP
+	end
+	kind S_DIR ==
+	if
+		i vol_names
+		i have st IN_HAVE
+		vol_rec ld RC_SIZE =n
+		n
+		if
+			i n DE_SZ * heap_new st IN_BUF
+			i ld IN_BUF ! if ENOMEM =vol_err 0 return end
+			i n st IN_CAP
+		end
+		0 =k
+		for k n do
+			vol_entry 8 vol_get
+			vol_err if 0 return end
+			vol_entry i32.load offset=4 NAMEMAX >u if EIO =vol_err 0 return end
+			vol_entry i32.load offset=4 4 + heap_new =p
+			p ! if ENOMEM =vol_err 0 return end
+			i ld IN_BUF k DE_SZ * + =e
+			e p st DE_NAME
+			e vol_entry i32.load st DE_IN
+			i k 1 + st IN_SIZE
+			p vol_entry i32.load offset=4 i32.store
+			p 4 + vol_entry i32.load offset=4 vol_get
+		end
+	end
+	vol_err !
+end
+# All records were read. Has entries lead to inodes, counts names, & frees what has none: it was removed. Gives an errno
+func vol_tree:i32 root:i32
+	local i:i32 q:i32 e:i32 end_:i32 k:i32 next_:i32
+	root vol_find =root
+	root ! if EIO return end
+	root ld IN_KIND S_DIR != if EIO return end
+	root 1 st IN_NLINK
+	root root st IN_PARENT
+	# those that are still to be done are in a list, with IN_DPREV
+	root =q
+	while q do
+		q =i
+		i ld IN_DPREV =q
+		i ld IN_BUF =e
+		e i ld IN_SIZE DE_SZ * + =end_
+		while e end_ != do
+			e ld DE_IN vol_find =k
+			k ! if EIO return end
+			e k st DE_IN
+			k k ld IN_NLINK 1 + st IN_NLINK
+			k ld IN_KIND S_DIR ==
+			if
+				# a dir has one name
+				k ld IN_NLINK 1 != if EIO return end
+				k i st IN_PARENT
+				k q st IN_DPREV
+				k =q
+			end
+			e DE_SZ + =e
+		end
+	end
+	0 =k
+	for k VOLHASH do
+		vol_hash k 2 << + i32.load =i
+		while i do
+			i ld IN_DNEXT =next_
+			i 0 st IN_DNEXT
+			i 0 st IN_DPREV
+			i in_same
+			i ld IN_NLINK !
+			if
+				i ld IN_KIND S_DIR == if i vol_names end
+				i in_free
+			end
+			next_ =i
+		end
+	end
+	fs_root i32.load heap_drop
+	fs_count fs_count i32.load 1 - i32.store
+	fs_root root i32.store
+	0
+end
+# reads the half whose number is gen, & where it goes on. Gives 0 if it isn't there, & vol_err is why if something else is wrong
+func vol_load:i32 gen:i64
+	local at_:i64 ino:i32 root:i32
+	gen i64.const 1 i64.and vol_half i64.mul =at_
+	at_ gen i64.const 0 vol_good ! if 0 return end
+	gen =vol_gen
+	i64.const 0 =vol_seq
+	(VOLHASH 4 *) heap_new =vol_hash
+	vol_hash ! if ENOMEM =vol_err 0 return end
+	loop $batch
+		vol_head i32.load offset=40 =ino
+		vol_head i32.load offset=48 =root
+		at_ vol_seek
+		while vol_take do end
+		vol_err if 0 return end
+		vol_end =at_
+		vol_seq i64.const 1 i64.add =vol_seq
+		at_ gen vol_seq vol_good br_if $batch
+	end
+	vol_err if 0 return end
+	at_ =vol_next
+	root vol_tree =vol_err
+	vol_hash heap_drop
+	vol_err if 0 return end
+	fs_ino ino i32.store
+	1
+end
+# Looks for a volume, before there are files. Gives 1 if they come from it, 0 if there's none, or it's new, & less than 0 for an error: a disk
+# that has something else isn't written to
+func vol_open:i32
+	local k:i32 w:i32 used:i32 g:i64 gens:i64 other:i64
+	DK_SIZE vol_head 8 i64.const 0 host_disk 0 <s if 0 return end
+	vol_head i64.load i64.const 10 i64.shr_u i64.const 9 i64.shl =vol_half
+	vol_half i64.const VBUF i64.lt_u if (0 ENOSPC -) return end
+	(VBUF) heap_new =vol_buf
+	vol_buf ! if (0 ENOMEM -) return end
+	for k 2 do
+		DK_READ vol_head 512 k i64.extend_i32_u vol_half i64.mul vol_disk if (0 EIO -) return end
+		vol_head i64.load i64.const VB_MAGIC i64.eq
+		if
+			vol_head i64.load offset=8 =g
+			g gens i64.gt_u if gens =other g =gens else g =other end
+			1 =used
+		else
+			0 =w
+			while w 512 <u do
+				vol_head w + i64.load i64.eqz ! if (0 EIO -) return end
+				w 8 + =w
+			end
+		end
+	end
+	0 =vol_err
+	used if:i32 gens vol_load else 0 end if 1 return end
+	vol_err if 0 vol_err - return end
+	other i64.eqz ! if other vol_load if 1 return end end
+	vol_err if 0 vol_err - return end
+	used if (0 EIO -) return end
+	0
+end
+# From here on what changes is kept. A new volume gets all there is. Gives an errno
+func vol_start:i32 loaded:i32
+	vol_buf ! if 0 return end
+	1 =vol_on
+	loaded if 0 return end
+	fs_root i32.load in_dirty
+	1 =vol_whole
+	vol_save
+end

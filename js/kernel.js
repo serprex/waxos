@@ -84,7 +84,8 @@ export class Kernel {
         full: () => +(this.held ||= this.unshown() > FULL),
         real: (...a) => this.host.real?.(this.u8, ...a) ?? -ENOSYS,
         net: (...a) => this.host.net?.(this.u8, ...a) ?? -ENOSYS,
-        // there's no screen, sound or card
+        // there's no disk, screen, sound or card
+        disk: () => -ENODEV,
         screen: () => -ENODEV,
         sound: () => -ENODEV,
         packet_put: () => 0,

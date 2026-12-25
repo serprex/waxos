@@ -10,7 +10,7 @@ bad 2 '' man
 bad 2 '' man -z
 ok 0 'bc [-l] [file..]: a calculator\n' man -k CALCULATOR
 bad 1 '' man -k nosuchword
-# each command in /bin has something
-ok 0 '' sh -c 'for f in "${WAXBIN:-/bin}"/*; do case ${f##*/} in wash|wawk) ;; *) man "${f##*/}" >man.txt || echo "${f##*/}"; [ -s man.txt ] || echo "$f";; esac; done'
+# each command in /bin has something, but for those of candles
+ok 0 '' sh -c 'for f in "${WAXBIN:-/bin}"/*; do case ${f##*/} in wash|wawk) continue ;; esac; case $(sed -n 2p "$f" 2>/dev/null) in "# made by wick for "*) ;; *) man "${f##*/}" >man.txt || echo "${f##*/}"; [ -s man.txt ] || echo "$f";; esac; done'
 bad 1 '' talk someone
 bad 2 '' talk

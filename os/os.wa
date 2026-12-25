@@ -6,6 +6,7 @@
 #   heap_left:i32           how much is free, & heap_more:i32 n:i32, as heap.wa wants it. It can set fs_spare, see fs.wa
 #   file_changed num:i32    the file for whose module the host gave os_compiled this number changed, so that's out of date
 #   con_out fd:i32 p:i32 n:i32, & con_full:i32, whether the console has too much to show yet. It calls os_wrote once it hasn't
+#   host_disk op p n at_    a disk for files that last, see vol.wa & DK_ in layout.wa. It can do nothing but give less than 0
 # & these, which only note it, & don't call os. h is a number the host gave a process's program, see os_bind. It can be out of date, or 0
 # when there's none yet, & then they do nothing:
 #   host_woke h:i32 r:i32 n:i32     its call that waited is done & gives r, with n bytes in a buffer it gave
@@ -32,6 +33,7 @@
 include "layout.wa"
 include "fs.wa"
 include "real.wa"
+include "vol.wa"
 include "fd.wa"
 include "sock.wa"
 include "net.wa"
@@ -694,7 +696,7 @@ func op_mode:i32 i:i32 mode:i32
 	i ! if os_err return end
 	i ld IN_H if RL_MODE i real_h 0 0 mode 0xfff & 0 0 i64.const 0 host_real real_e return end
 	i mode 0xfff & st IN_MODE
-	i os_now st8 IN_CTIME
+	i in_changes
 	0
 end
 func op_owner:i32 i:i32 uid:i32 gid:i32
@@ -703,7 +705,7 @@ func op_owner:i32 i:i32 uid:i32 gid:i32
 	i ld IN_H if RL_OWNER i real_h 0 0 uid gid 0 i64.const 0 host_real real_e return end
 	uid 0 >=s if i uid st IN_UID end
 	gid 0 >=s if i gid st IN_GID end
-	i os_now st8 IN_CTIME
+	i in_changes
 	0
 end
 # WASI's fstflags: 1 at_ is given, 2 it's now, 4 mt is given, 8 it's now
@@ -718,7 +720,7 @@ func op_times:i32 i:i32 at_:i64 mt:i64 how:i32
 	end
 	how 3 & if i os_now at_ how 2 & select st8 IN_ATIME end
 	how 12 & if i os_now mt how 8 & select st8 IN_MTIME end
-	i os_now st8 IN_CTIME
+	i in_changes
 	0
 end
 # puts the path of dir i at p, for getcwd & fdpath
@@ -983,7 +985,6 @@ func op_box:i32 p:i32 n:i32 q:i32 m:i32 may:i32
 	os_me ld PC_CWD p n 1 fs_look =r
 	r ! if os_err return end
 	r ld IN_KIND S_DIR != if ENOTDIR return end
-	r ld IN_H if ENOTSUP return end
 	m
 	if
 		os_me ld PC_CWD q m 1 fs_look =d
@@ -1332,7 +1333,8 @@ func os_do:i32 op:i32
 		r ld OF_SND if r snd_sync return end
 		r ld OF_H if RL_SYNC r ld OF_H 1 - 0 0 real_do real_e return end
 		r ld OF_T =r
-		0 EINVAL r OF_FILE == r OF_DIR == | select return
+		r OF_FILE == r OF_DIR == | ! if EINVAL return end
+		vol_save return
 	case OP_RENUMBER 0 os_a 1 os_a op_renumber return
 	case OP_CLOSE
 		p 0 os_a fd_get ! if EBADF return end
@@ -1725,6 +1727,7 @@ func start_first:i32 args:i32 n:i32 cwd:i32
 	n !
 	if
 		fs_root i32.load t_init 15 1 fs_look =i
+		i if i in_text =i end
 		i
 		if
 			# its words
@@ -1734,6 +1737,8 @@ func start_first:i32 args:i32 n:i32 cwd:i32
 				if n if args n + 1 - i32.load8_u if args n + 0 i32.store8 n 1 + =n end end
 				else args n + args k + i32.load8_u i32.store8 n 1 + =n end
 			end
+			# from here on it's only whether args is ours
+			i in_free
 		end
 	end
 	n if args n cwd args_for =a end
@@ -1947,6 +1952,7 @@ func os_tick:i64
 		end
 		p ld PC_NEXT =p
 	end
+	t0 vol_tick
 	0 =os_ticking
 	os_settle
 	os_next i64.load

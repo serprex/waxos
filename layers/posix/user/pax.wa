@@ -145,6 +145,8 @@ global e_rdev:i64
 # the times in ns; the access time is -1 when the archive has none
 global e_mns:i64
 global e_ans:i64
+# the dirs that were made, last first. What an entry has is in later
+global dirs:i32
 # the header of the member being read, 0 for cpio
 global e_head:i32
 # its kind, as ustar's type: '0' file, '1' hard link, '2' symlink, '3' & '4' devices, '5' dir, '6' fifo
@@ -779,13 +781,42 @@ func finish p:i32 isdir:i32 islink:i32
 	fst if p e_ans e_mns fst islink ! utimes drop end
 end
 
+# dir p gets its mode, owner & times at the end: making files in it changes its times, & its mode may not allow that
+func later p:i32
+	local d:i32
+	48 alloc =d
+	d dirs i32.store
+	d p i32.store offset=4
+	d e_mode i32.store offset=8
+	d e_uid i32.store offset=12
+	d e_gid i32.store offset=16
+	d e_uname i32.store offset=20
+	d e_gname i32.store offset=24
+	d e_mns i64.store offset=32
+	d e_ans i64.store offset=40
+	d =dirs
+end
+func finishdirs
+	while dirs do
+		dirs i32.load offset=8 =e_mode
+		dirs i32.load offset=12 =e_uid
+		dirs i32.load offset=16 =e_gid
+		dirs i32.load offset=20 =e_uname
+		dirs i32.load offset=24 =e_gname
+		dirs i64.load offset=32 =e_mns
+		dirs i64.load offset=40 =e_ans
+		dirs i32.load offset=4 1 0 finish
+		dirs i32.load =dirs
+	end
+end
+
 # makes e_* at p, the data from n bytes at data, or copied from file src when it's not 0
 func make:i32 p:i32 src:i32
 	local e:i32 fd:i32 sz:i32
 	vflag if flush 2 p puts 2 newline end
 	e_type '5' == if
 		p dirp ! if p mkdirs :=e if p e ffail 0 return end end
-		p 1 0 finish
+		p later
 		1 return
 	end
 	p e_mtime keepold if 0 return end
@@ -1377,7 +1408,7 @@ func main
 				end
 			end
 		end
-		todir ! if finisharch end
+		todir if finishdirs else finisharch end
 		done
 	end
 	# list or read
@@ -1400,6 +1431,7 @@ func main
 			br $l
 		end
 	end
+	finishdirs
 	q 0 <s if m_bad 0 1 die end
 	done
 end

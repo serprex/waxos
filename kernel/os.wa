@@ -13,12 +13,14 @@ global os_spare:i32	# how much of the heap os leaves for programs
 
 # the exports k1 uses, by number
 data os_exports "new\0drop\0init\0left\0card\0turn\0tar\0real\0redirect\0boot\0name\0call\0exit\0say\0event\0program\0compiled\0bind\0net\0"
-	"console\0typed\0room\0keyed\0eof\0key\0resized\0tick\0modes\0device\0\0"
+	"console\0typed\0room\0keyed\0eof\0key\0resized\0tick\0modes\0device\0save\0\0"
 enum { OX_NEW OX_DROP OX_INIT OX_LEFT OX_CARD OX_TURN OX_TAR OX_REAL OX_REDIRECT OX_BOOT OX_NAME OX_CALL OX_EXIT OX_SAY OX_EVENT OX_PROGRAM OX_COMPILED OX_BIND OX_NET
-	OX_CONSOLE OX_TYPED OX_ROOM OX_KEYED OX_EOF OX_KEY OX_RESIZED OX_TICK OX_MODES OX_DEVICE OXN }
+	OX_CONSOLE OX_TYPED OX_ROOM OX_KEYED OX_EOF OX_KEY OX_RESIZED OX_TICK OX_MODES OX_DEVICE OX_SAVE OXN }
 reserve os_funcs (OXN 8 *)	# func, name
 data s_os "k1: os: \0"
 data s_in " in \0"
+data s_files "k1: can't read its files: error \0"
+data s_unsaved "k1: can't write to the volume: error \0"
 data w_address "bad address\0"
 data w_export "it has no export\0"
 
@@ -162,6 +164,9 @@ func os_device p:i32
 end
 func os_net
 	OX_NET os_run drop
+end
+func os_save:i32
+	OX_SAVE os_run
 end
 func os_turn:i32
 	OX_TURN os_run
@@ -320,7 +325,7 @@ end
 
 data hostnames "hnow :I\0" "hrandom ii:i\0" "hanswer iiii:\0" "hcopy_in iiii:\0" "hcopy_out iiii:\0" "hsignaled ii:\0" "hstopped ii:\0" "hlimits iiII:\0"
 	"hforked ii:i\0" "hout iii:\0" "hfull :i\0" "hreal iiiiiiiI:i\0" "hnet iiiiii:i\0" "hpacket_put ii:i\0" "hpacket_take ii:i\0"
-	"hscreen iiiiiii:i\0" "hsound iiiii:i\0" "\0"
+	"hscreen iiiiiii:i\0" "hsound iiiii:i\0" "hdisk iiiI:i\0" "\0"
 macro arg8 n { argsat i64.load offset=(@n 8 *) }
 # how many bytes RL_ & NT_ use at p, by number: 255 is n, & 254 is 16 KiB
 data real_bytes "\x00\xff\xff\x00\x50\xff\xff\xfe\x00\xff\xff\x00\x00\xff\xff\xff\xff\x00\x00\x10\x30"
@@ -375,6 +380,11 @@ func os_import k:i32
 		arg 2 =a
 		arg 0 SN_INFO == if a 16 os_at =a end
 		arg 0 arg 1 a arg 3 arg 4 host_sound =r
+		br $s
+	case 17
+		arg 2 =b
+		arg 0 DK_SIZE == if 8 =b end
+		arg 0 arg 1 b os_at arg 2 arg8 3 host_disk =r
 	end
 	r give
 end
@@ -687,7 +697,8 @@ func os_start p:i32 n:i32 bottom:i32 top:i32
 	a if a n os_at p n memory.copy
 	else w_room os_fail end
 	0 a os_arg 1 n os_arg
-	OX_TAR os_run drop
+	OX_TAR os_run =i
+	i if s_files say i saynum s_line say 1 quit end
 	n_compiled 0 i32.store
 	n_found 0 i32.store
 	n_freed 0 i32.store

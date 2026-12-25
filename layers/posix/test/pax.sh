@@ -102,3 +102,19 @@ ok 0 "$d/$f\n" pax -f long.tar
 rm -r "$d"
 ok 0 '' pax -r -f long.tar
 ok 0 'long\n' cat "$d/$f"
+# a dir gets its times & mode after what's in it is made, also when its mode allows nothing in it
+mkdir -p late/s lateout latecopy
+echo hi >late/s/f
+touch -t 200101010000 late/s late
+chmod 500 late/s
+pax -w -f late.tar late
+ok 0 '' sh -c 'cd lateout && pax -r -f ../late.tar'
+ok 0 '' pax -rw late latecopy
+for x in lateout latecopy; do
+	ok 0 'hi\n' cat $x/late/s/f
+	filt='cut -c 1-10' ok 0 'drwxr-xr-x\n' ls -ld $x/late
+	filt='cut -c 1-10' ok 0 'dr-x------\n' ls -ld $x/late/s
+	ok 0 '' sh -c "touch -t 200101010001 ref; [ ! $x/late -nt ref ] && [ ! $x/late/s -nt ref ]"
+	chmod 700 $x/late/s
+done
+chmod 700 late/s

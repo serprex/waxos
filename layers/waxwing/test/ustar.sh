@@ -1,8 +1,9 @@
-# hdr NAME TYPE SIZE LINK: a header as tars had before POSIX
+# hdr NAME TYPE SIZE LINK: a header as tars had before POSIX. A dir needs x, or only root can go in it
 hdr() {
+	case $1 in */) mode=493 ;; *) mode=420 ;; esac
 	{
 		printf '%s' "$1"; head -c $((100 - ${#1})) /dev/zero
-		printf '%06o \0%06o \0%06o \0%011o %011o ' 420 0 0 "$3" 86400
+		printf '%06o \0%06o \0%06o \0%011o %011o ' $mode 0 0 "$3" 86400
 		printf '        %b%s' "$2" "$4"; head -c $((355 - ${#4})) /dev/zero
 	} >h
 	s=$(od -An -v -tu1 h | awk '{ for (i = 1; i <= NF; i++) s += $i } END { print s }')

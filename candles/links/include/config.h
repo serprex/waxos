@@ -3,6 +3,8 @@
 #define PACKAGE "links"
 #define VERSION "2.30"
 #define DEBUGLEVEL 0
+// Its pointer to no bytes is 1, not -1. That is outside memory, where memset traps even for 0 bytes
+#define HAVE_POINTER_COMPARISON_BUG 1
 #define RETSIGTYPE void
 #define STDC_HEADERS 1
 #define TIME_WITH_SYS_TIME 1

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds layers: each one's root dir, with all the files it has in waxos, in out/waxos/LAYER/root. LAYER can be a candle too: a package, see
 # candles/readme.md. Its root is waxwing with it installed, & if its recipe has a run, that's what waxos runs when it's given no command
-#   ./build.sh [LAYER ..]    waxwing if none is given
+#   ./build.sh [LAYER ..]    waxwing if none is given. sqlite+fetch is waxwing with both candles, which starts as sqlite does
 # On Linux that's done in waxos itself, by boot/k1.sh, with nothing built before. There wa, the assembler, & wawk, which is the awk used here, are
 # built from nothing by boot/.
 #   BUILD=node ./build.sh ..    with waxos in node, through boot/js/node.sh. That still works when a change to kernel/ or jit/ breaks k1
@@ -37,6 +37,7 @@ get() { (load "$1"; eval "printf '%s\n' \"\$$2\""); }
 
 # sets order to the layers that go in a root, each after those it needs
 add() {
+	case $1 in *+*) add "${1%%+*}"; add "${1#*+}"; return ;; esac
 	case " $order " in *" $1 "*) return ;; esac
 	[ -f "layers/$1/layer.sh" ] || is_candle "$1" || { echo "build.sh: no layer or candle $1" >&2; exit 1; }
 	if is_candle "$1"; then add waxwing; fi
@@ -172,7 +173,8 @@ for layer in $todo; do
 	if [ $# -gt 0 ]; then
 		tars=$(sh layers/waxwing/user/wick -r "$root" build -c candles -s out/src -o out/candles "$@")
 		sh layers/waxwing/user/wick -r "$root" add $tars
-		[ -z "$(get "$layer" run)" ] || echo "wick run $layer" >"$root/etc/waxos/init"
+		first=${layer%%+*}
+		[ -z "$(get "$first" run)" ] || echo "wick run $first" >"$root/etc/waxos/init"
 	fi
 done
 rm -r "$tmp"

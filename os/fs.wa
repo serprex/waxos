@@ -66,10 +66,11 @@ end
 # frees it when nothing has it
 func in_free i:i32
 	local up:i32
-	i ld IN_H if i ld IN_OPENS ! if real_loose 1 i32.store end return end
 	loop $up
+		i ld IN_H if i ld IN_OPENS ! if real_loose 1 i32.store end return end
 		i ld IN_NLINK i ld IN_OPENS | if return end
 		i in_changed
+		i in_clean
 		i ld IN_KIND S_REG ==
 		if fs_used fs_used i64.load i i64.load32_u offset=(IN_HAVE) i64.sub i64.store end
 		i ld IN_KIND S_FIFO == if i ld IN_BUF ld PI_BUF heap_drop end
@@ -96,7 +97,7 @@ end
 func in_unlink i:i32
 	i ld IN_KIND S_DIR == if i ld IN_PARENT in_hold end
 	i i ld IN_NLINK 1 - st IN_NLINK
-	i os_now st8 IN_CTIME
+	i in_changes
 	i in_free
 end
 # Whatever changes a file's data calls this, so that what's compiled of it isn't used again
@@ -105,7 +106,12 @@ func in_changed i:i32
 end
 func in_touch i:i32
 	i os_now st8 IN_MTIME
+	i in_changes
+end
+# something of it changed. All that does calls this, or in_touch
+func in_changes i:i32
 	i os_now st8 IN_CTIME
+	i in_dirty
 end
 
 # ---- dirs
@@ -149,6 +155,7 @@ func dir_add:i32 d:i32 name:i32 n:i32 i:i32
 	d d ld IN_SIZE 1 + st IN_SIZE
 	i ld IN_KIND S_DIR == if i d st IN_PARENT end
 	d in_touch
+	i in_dirty
 	1
 end
 func dir_del d:i32 name:i32 n:i32
@@ -159,6 +166,17 @@ func dir_del d:i32 name:i32 n:i32
 	d d ld IN_SIZE 1 - st IN_SIZE
 	e e DE_SZ + d ld IN_SIZE de_at - DE_SZ * memory.copy
 	d in_touch
+end
+# removes all that's in dir d
+func fs_empty d:i32
+	local i:i32 e:i32
+	while d ld IN_SIZE do
+		d ld IN_BUF ld DE_IN =i
+		i ld IN_KIND S_DIR == if i fs_empty end
+		d ld IN_BUF ld DE_NAME =e
+		d e 4 + e i32.load dir_del
+		i in_unlink
+	end
 end
 
 # ---- paths
@@ -191,9 +209,39 @@ func fs_up:i32 i:i32
 	ENOENT fs_fail
 end
 
+data t_dev "/dev/"
+# A / that's a real dir has a /dev of ours, in place of what's there. This gives it if that's what name n of dir d is, or 0
+reserve fs_dev 4
+func dev_over:i32 d:i32 name:i32 n:i32
+	d ld IN_H ! d fs_top != | n 3 != | if 0 return end
+	name n t_dev 1 + 3 fs_order if 0 return end
+	box if box ld BX_DEV return end
+	fs_dev i32.load
+end
+# what name n of dir i is, or 0
+func fs_step:i32 i:i32 s:i32 n:i32
+	local next:i32
+	i ld IN_H
+	if
+		i s n dev_over =next
+		next if next return end
+		i s n real_find =next
+		next ! if 0 return end
+	else i ld IN_HAVE then
+		s n fd_named =next
+		next ! if 0 return end
+	else
+		i s n dir_find =next
+		next ! if ENOENT ENAMETOOLONG n NAMEMAX <=u select fs_fail return end
+		next ld DE_IN =next
+	end
+	box if next box ld BX_AT == if box ld BX_DIR =next end end
+	next in_load
+	next
+end
 # Follows a path from dir i. Symlinks on the way are followed, & the last one too with follow or a / after it
 func fs_walk:i32 i:i32 p:i32 n:i32 follow:i32 depth:i32
-	local end_:i32 s:i32 len:i32 e:i32 next:i32
+	local end_:i32 s:i32 len:i32 next:i32
 	n ! if ENOENT fs_fail return end
 	p n + =end_
 	p i32.load8_u '/' == if fs_top =i end
@@ -219,20 +267,8 @@ func fs_walk:i32 i:i32 p:i32 n:i32 follow:i32 depth:i32
 				0 return
 			end
 		end
-		i ld IN_H
-		if
-			i s len real_find =next
-			next ! if 0 return end
-		else i ld IN_HAVE then
-			s len fd_named =next
-			next ! if 0 return end
-		else
-			i s len dir_find =e
-			e ! if ENOENT ENAMETOOLONG len NAMEMAX <=u select fs_fail return end
-			e ld DE_IN =next
-			box if next box ld BX_AT == if box ld BX_DIR =next end end
-			next in_load
-		end
+		i s len fs_step =next
+		next ! if 0 return end
 		next ld IN_KIND S_LNK == follow p end_ != | &
 		if
 			depth 40 >=u if ELOOP fs_fail return end
@@ -280,6 +316,7 @@ func fs_slot:i32 dir:i32 p:i32 n:i32
 	dir p n fs_parent =dir
 	dir ! if 0 return end
 	last_n ! last_dots | if EEXIST fs_fail return end
+	dir last last_n dev_over if EEXIST fs_fail return end
 	dir ld IN_H if dir return end
 	dir last last_n dir_find if EEXIST fs_fail return end
 	last_n NAMEMAX >u if ENAMETOOLONG fs_fail return end
@@ -313,6 +350,7 @@ func fs_remove:i32 dir:i32 p:i32 n:i32 isdir:i32
 	dir ! if os_err return end
 	last_n ! if EBUSY return end
 	last_dots if EINVAL return end
+	dir last last_n dev_over if EBUSY return end
 	dir ld IN_H if RL_REMOVE dir real_h last last_n isdir 0 0 i64.const 0 host_real real_e return end
 	dir last last_n dir_find =e
 	e ! if ENOENT return end
@@ -338,7 +376,7 @@ func fs_link:i32 i:i32 dir:i32 p:i32 n:i32
 	dir ld IN_H if RL_LINK dir real_h last last_n i real_h 0 0 i64.const 0 host_real real_e return end
 	dir last last_n i dir_add ! if os_err return end
 	i i ld IN_NLINK 1 + st IN_NLINK
-	i os_now st8 IN_CTIME
+	i in_changes
 	0
 end
 func fs_rename:i32 d1:i32 p1:i32 n1:i32 d2:i32 p2:i32 n2:i32
@@ -348,6 +386,7 @@ func fs_rename:i32 d1:i32 p1:i32 n1:i32 d2:i32 p2:i32 n2:i32
 	last =p1
 	last_n =n1
 	n1 ! last_dots | if EINVAL return end
+	d1 p1 n1 dev_over if EBUSY return end
 	d1 ld IN_H !
 	if
 		d1 p1 n1 dir_find =e
@@ -358,6 +397,7 @@ func fs_rename:i32 d1:i32 p1:i32 n1:i32 d2:i32 p2:i32 n2:i32
 	d2 ! if os_err return end
 	last_n ! last_dots | if EINVAL return end
 	last_n NAMEMAX >u if ENAMETOOLONG return end
+	d2 last last_n dev_over if EBUSY return end
 	d1 ld IN_H d2 ld IN_H |
 	if
 		d1 ld IN_H ! d2 ld IN_H ! | if EXDEV return end
@@ -390,7 +430,7 @@ func fs_rename:i32 d1:i32 p1:i32 n1:i32 d2:i32 p2:i32 n2:i32
 		i ld IN_KIND S_DIR == if i d2 st IN_PARENT end
 	else d2 last last_n i dir_add ! if os_err return end end
 	d1 p1 n1 dir_del
-	i os_now st8 IN_CTIME
+	i in_changes
 	0
 end
 
@@ -407,23 +447,32 @@ func path_push:i32 s:i32 n:i32
 end
 data t_slash "/"
 func fs_path:i32 i:i32
-	local e:i32 end_:i32
+	local e:i32 up:i32
 	(path_buf PATHMAX +) =path_at
 	0 =path_n
 	i in_load
 	i ld IN_NLINK ! if ENOENT fs_fail return end
-	i ld IN_H if i real_path =i i ! if 0 return end end
-	while i fs_top != do
-		box if i box ld BX_DIR == if box ld BX_AT =i end end
-		# it is outside the box
-		i fs_root i32.load == if ENOENT fs_fail return end
-		# one that was removed has no name
-		i ld IN_NLINK ! if ENOENT fs_fail return end
-		i ld IN_PARENT ld IN_BUF =e
-		while e ld DE_IN i != do e DE_SZ + =e end
-		e ld DE_NAME 4 + e ld DE_NAME i32.load path_push ! if 0 return end
-		t_slash 1 path_push ! if 0 return end
-		i ld IN_PARENT =i
+	loop $up
+		i ld IN_H if i real_path =i i ! if 0 return end end
+		box if:i32 i box ld BX_DIR == else 0 end if box ld BX_AT =i br $up end
+		i fs_top !=
+		if
+			# it is outside the box
+			i fs_root i32.load == if ENOENT fs_fail return end
+			# one that was removed has no name
+			i ld IN_NLINK ! if ENOENT fs_fail return end
+			i ld IN_PARENT =up
+			# of ours only /dev is in a real one
+			up ld IN_H if t_dev 1 + 3 path_push ! if 0 return end
+			else
+				up ld IN_BUF =e
+				while e ld DE_IN i != do e DE_SZ + =e end
+				e ld DE_NAME 4 + e ld DE_NAME i32.load path_push ! if 0 return end
+			end
+			t_slash 1 path_push ! if 0 return end
+			up =i
+			br $up
+		end
 	end
 	path_n ! if t_slash 1 path_push return end
 	1
@@ -492,6 +541,8 @@ func in_resize:i32 i:i32 to:i64
 			i 0 st IN_CAP
 		else i ld IN_CAP then i ld IN_BUF n + 0 i ld IN_HAVE n - memory.fill end
 		i n in_have
+		# from there on it's no more what the volume has
+		i n n in_span
 	end
 	i n st IN_SIZE
 	i in_changed
@@ -500,13 +551,16 @@ func in_resize:i32 i:i32 to:i64
 end
 # puts n bytes at at_, see bring
 func in_write:i32 i:i32 at_:i64 own:i32 n:i32
-	local end_:i64 e:i32
+	local end_:i64 e:i32 from:i32
 	n ! if 0 return end
 	at_ n i64.extend_i32_u i64.add =end_
 	end_ i64.const 0xffffffff i64.gt_u if EFBIG return end
 	end_ i32.wrap_i64 =e
 	i e i ld IN_HAVE e i ld IN_HAVE >u select in_room ! if os_err return end
 	0 own i ld IN_BUF at_ i32.wrap_i64 + n bring
+	# with the 0s before it that are new
+	at_ i32.wrap_i64 =from
+	i from i ld IN_HAVE from i ld IN_HAVE <u select e in_span
 	e i ld IN_HAVE >u if i e in_have end
 	e i ld IN_SIZE >u if i e st IN_SIZE end
 	i in_changed
@@ -570,7 +624,7 @@ end
 # whether dir d has anything but dirs in it, at any depth
 func fs_filled:i32 d:i32
 	local e:i32 end_:i32 i:i32
-	d ld IN_H if 1 return end
+	d ld IN_H if d real_filled return end
 	d ld IN_BUF =e
 	e d ld IN_SIZE DE_SZ * + =end_
 	while e end_ <u do
@@ -582,7 +636,7 @@ func fs_filled:i32 d:i32
 end
 # Makes a path's dirs, & the node at its end if it isn't there
 func fs_put:i32 p:i32 n:i32 kind:i32 mode:i32 mtime:i64
-	local k:i32 s:i32 end_:i32 i:i32 d:i32 e:i32
+	local k:i32 s:i32 end_:i32 i:i32 d:i32
 	p n + =end_
 	fs_top =d
 	loop $part
@@ -593,13 +647,13 @@ func fs_put:i32 p:i32 n:i32 kind:i32 mode:i32 mtime:i64
 			while p end_ <u if:i32 p i32.load8_u '/' != else 0 end do p 1 + =p end
 			p s - =k
 			k 1 == if:i32 s i32.load8_u '.' == else 0 end br_if $part
-			d s k dir_find =e
-			e if e ld DE_IN =i
-			else
+			d s k fs_step =i
+			i !
+			if
+				os_err ENOENT != if 0 return end
 				# is there more?
-				p =e
-				while e end_ <u if:i32 e i32.load8_u '/' == else 0 end do e 1 + =e end
-				d s k kind S_DIR e end_ == select 0x1ed fs_make =i
+				while p end_ <u if:i32 p i32.load8_u '/' == else 0 end do p 1 + =p end
+				d s k kind S_DIR p end_ == select 0x1ed fs_make =i
 				i ! if 0 return end
 			end
 			i =d
@@ -607,6 +661,7 @@ func fs_put:i32 p:i32 n:i32 kind:i32 mode:i32 mtime:i64
 			ENOTDIR fs_fail return
 		end
 	end
+	d ld IN_H if d return end
 	d mode 0xfff & st IN_MODE
 	d mtime st8 IN_ATIME
 	d mtime st8 IN_MTIME
@@ -667,7 +722,6 @@ data d_devs "null\0zero\0full\0random\0urandom\0tty\0console\0\0"
 data d_devnos 3 1 5 1 7 1 8 1 8 1 0 5 1 5
 data d_links "stdin\0stdout\0stderr\0\0"
 data d_fds "/dev/fd/0/dev/fd/1/dev/fd/2"
-data t_dev "/dev/"
 data t_fd "fd"
 # makes a name in /dev, or gives 0 if it's there
 func dev_put:i32 s:i32 n:i32 kind:i32 mode:i32
@@ -676,8 +730,19 @@ func dev_put:i32 s:i32 n:i32 kind:i32 mode:i32
 	fs_top path_buf n 5 + 0 fs_look if 0 return end
 	path_buf n 5 + kind mode os_now fs_put
 end
+# makes /dev
 func fs_devs
 	local s:i32 k:i32 n:i32 i:i32
+	fs_top =s
+	s ld IN_H
+	if
+		# this one is only there so that / lists it
+		RL_MAKE s real_h t_dev 1 + 3 (S_DIR 0x1ed |) 0 0 i64.const 0 host_real drop
+		S_DIR 0x1ed in_new =i
+		i ! if return end
+		i s st IN_PARENT
+		box if box i st BX_DEV else fs_dev i i32.store end
+	end
 	d_devs =s
 	while s i32.load8_u do
 		s 16 tar_len =n

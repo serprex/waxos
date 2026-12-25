@@ -194,5 +194,47 @@ not() {
 }
 not 55 "$t/two:/bin"
 not 54 "$t/two:/bin/sh/x"
-not 10 "$t/two:/"
 echo "ok what can't be a real dir"
+
+# all of / is real, but for /dev. A box can have a real / too
+r="$t/r oot"
+mkdir -p "$r"
+cp -R out/waxos/posix/root/. "$r/"
+cp "$d/bin/box" "$r/bin/"
+mkdir -p "$r/b/bin" "$r/home/x"
+cp "$r/bin/sh" "$r/bin/cat" "$r/bin/ls" "$r/b/bin/"
+cat >"$r/run" <<'E'
+pwd
+ls -d /etc /dev /dev/null
+cd /dev && pwd -P
+ls -d ../etc
+echo x >null
+echo made >/home/made
+rmdir /dev 2>&1
+mv /dev /x 2>&1
+mkdir /dev 2>&1
+cd /home/x
+echo in >f
+for i in 1 2; do
+	box -d . /b sh -c 'pwd; cat f; ls /; ls ../..; ls /home; cd /dev; pwd; : >null; cat /home/made ../run 2>&1; cd ..; pwd' 2>&1
+done
+printf '#!/bin/sh\necho one\n' >/bin/p
+chmod +x /bin/p
+p
+printf '#!/bin/sh\necho two\n' >/bin/p
+p
+sleep 0.1
+p
+p
+printf '#!/bin/sh\necho six\n' >/bin/p
+p
+E
+{
+	printf '%s\n' / /dev /dev/null /etc /dev ../etc 'rmdir: /dev: resource busy' 'mv: /dev: resource busy' 'mkdir: /dev: file exists'
+	for i in 1 2; do printf '%s\n' /home/x in bin dev home bin dev home x /dev 'cat: /home/made: no such file or directory' 'cat: ../run: no such file or directory' /; done
+	printf '%s\n' one two two two six
+} >"$t/want"
+waxos -r "$r:/" -- sh /run >"$t/have" 2>&1 || bad "real /: it ended with $?"
+diff "$t/want" "$t/have" || bad "real /: that's not what it should write"
+[ "$(cat "$r/home/made")" = made ] && [ "$(ls "$r/dev")" = "" ] || bad "real /: its files aren't as they should be"
+echo "ok a real /"

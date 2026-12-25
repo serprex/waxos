@@ -100,6 +100,7 @@ func real_sweep
 end
 
 # Has real dir p seen at a whole path of ours, where there's nothing yet, or an empty dir. Gives an errno
+# At / it's in place of all we had, but for /dev
 func os_real:i32 p:i32 n:i32 at_:i32 an:i32
 	local i:i32 d:i32 up:i32 e:i32
 	os_enter
@@ -112,7 +113,15 @@ func os_real:i32 p:i32 n:i32 at_:i32 an:i32
 	d ! if at_ an S_DIR 0x1ed os_now fs_put =d end
 	d ! if os_err return end
 	d ld IN_KIND S_DIR != if ENOTDIR return end
-	d ld IN_H 0 != d fs_root i32.load == | if EBUSY return end
+	d ld IN_H if EBUSY return end
+	d fs_root i32.load ==
+	if
+		i in_hold
+		i i st IN_PARENT
+		fs_root i i32.store
+		fs_devs
+		0 return
+	end
 	d ld IN_SIZE if ENOTEMPTY return end
 	d ld IN_PARENT =up
 	up ld IN_BUF =e
@@ -131,7 +140,7 @@ func real_path:i32 i:i32
 	real_first i32.load =r
 	while r do
 		# a box can have any real dir
-		r ld IN_PARENT 0 != box if:i32 r box ld BX_DIR == else 0 end |
+		r ld IN_PARENT 0 != box if:i32 r box ld BX_DIR == r box ld BX_ROOT == | else 0 end |
 		if
 			(PATHMAX real_buf +) =k
 			RL_PATH r real_h k PATHMAX real_do =n
@@ -148,11 +157,93 @@ func real_path:i32 i:i32
 	best
 end
 
+# whether real dir d has anything but dirs in it, at any depth
+func real_filled:i32 d:i32
+	local b:i32 r:i32 e:i32 end_:i32 i:i32 at_:i64 res:i32
+	REALSZ heap_new =b
+	b ! if 1 return end
+	loop $more
+		RL_LIST d real_h b REALSZ 0 0 0 at_ host_real =r
+		r 0 <s if 1 =res end
+		r 0 >s
+		if
+			b =e
+			b r + =end_
+			while e end_ != res ! & do
+				e i64.load =at_
+				# WASI's type of a dir
+				e i32.load8_u offset=20 3 != if 1 =res
+				else
+					d e 24 + e i32.load offset=16 real_find =i
+					i if:i32 i real_filled else 1 end =res
+				end
+				e i32.load offset=16 24 + e + =e
+			end
+			res ! br_if $more
+		end
+	end
+	b heap_drop
+	res
+end
+
+# Copies of the last programs that were run, so that they aren't read & compiled each time. The last one used is first
+const TXN 64
+const TXMOST 0x4000000	# bytes they can have in all
+const TX_IN 0	# the copy
+const TX_KEY 8	# whose it is, & as of when: device, inode, size, mtime, ctime
+const TXSZ 48
+reserve txs (TXN TXSZ *)
+reserve tx_new (TXSZ)
+reserve tx_now 40
+global txs_n:i32
+func tx_key p:i32 st_:i32
+	p st_ 16 memory.copy
+	p st_ i64.load offset=32 i64.store offset=16
+	p 24 + st_ 48 + 16 memory.copy
+end
+# the copy for the key in tx_new, or 0
+func tx_find:i32
+	local k:i32 p:i32
+	for k txs_n do
+		k TXSZ * txs + =p
+		p TX_KEY + 40 (tx_new TX_KEY +) 40 fs_order !
+		if
+			tx_new p ld TX_IN st TX_IN
+			(txs TXSZ +) txs k TXSZ * memory.copy
+			txs tx_new TXSZ memory.copy
+			txs ld TX_IN return
+		end
+	end
+	0
+end
+# keeps copy j for that key
+func tx_add j:i32
+	local k:i32 sum:i32
+	txs_n TXN == if tx_last end
+	(txs TXSZ +) txs txs_n TXSZ * memory.copy
+	tx_new j st TX_IN
+	txs tx_new TXSZ memory.copy
+	txs_n 1 + =txs_n
+	j in_hold
+	for k txs_n do sum k TXSZ * txs + ld TX_IN ld IN_HAVE + =sum end
+	while sum TXMOST >u txs_n 1 >u & do
+		sum txs_n 1 - TXSZ * txs + ld TX_IN ld IN_HAVE - =sum
+		tx_last
+	end
+end
+# forgets the one that wasn't used for longest
+func tx_last
+	txs_n 1 - =txs_n
+	txs_n TXSZ * txs + ld TX_IN in_drop
+end
 # A program in a real file, or a script. It's to run as it is now, so this gives a copy, which goes when nothing has it. Ours are given back
 func in_text:i32 i:i32
 	local j:i32 h:i32 n:i32 at_:i32 r:i32
 	i ! if 0 return end
 	i ld IN_H ! if i return end
+	(tx_new TX_KEY +) i IN_ST + tx_key
+	tx_find =j
+	j if j i ld IN_MODE st IN_MODE j return end
 	i i64.load offset=(IN_ST 32 +) i64.const 0x40000000 i64.gt_u if ENOMEM fs_fail return end
 	i i32.load offset=(IN_ST 32 +) =n
 	RL_OPEN i real_h 0 0 1 0 0 i64.const 0 host_real =h
@@ -170,6 +261,16 @@ func in_text:i32 i:i32
 		r 0 <s if r real_e =os_err j in_free 0 =j end
 	else j if j in_free 0 =j ENOMEM =os_err end end
 	RL_DROP h 0 0 real_do drop
+	# Not if it changed just now, as the clock that files' times are from may not have moved since then
+	j if:i32 os_now i i64.load offset=(IN_ST 56 +) i64.sub i64.const 50000000 i64.gt_s else 0 end
+	if
+		# nor if it did while it was read
+		RL_STAT i real_h real_st 0 real_do !
+		if
+			tx_now real_st tx_key
+			tx_now 40 (tx_new TX_KEY +) 40 fs_order ! if j tx_add end
+		end
+	end
 	j
 end
 

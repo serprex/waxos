@@ -59,6 +59,27 @@ end
 global limited:i32
 func host_limit h:i32 nice:i32 mem:i64 stack:i64 h =limited end
 func host_real:i32 op:i32 h:i32 p:i32 n:i32 q:i32 r:i32 s:i32 at_:i64 -52 end
+# A disk, when dk_size isn't 0. It fails once dk_left writes are done, as if the power went
+global dk_size:i32
+global dk_left:i32
+global dk_mem:i32
+func host_disk:i32 op:i32 p:i32 n:i32 at_:i64
+	dk_size ! if (0 ENODEV -) return end
+	at_ i32.wrap_i64 dk_mem + =op_at
+	op DK_SIZE == if p dk_size i64.extend_i32_u i64.store end
+	op DK_READ == if p op_at n memory.copy end
+	op DK_WRITE ==
+	if
+		# the last one is cut short
+		dk_left ! if (0 EIO -) return end
+		dk_left 1 - =dk_left
+		dk_left ! if op_at p n 1 >>u memory.copy (0 EIO -) return end
+		op_at p n memory.copy
+	end
+	0
+end
+global op_at:i32
+
 # A network, when net_on is 1. It has handles 5 on, a peer that's 10.0.0.9 port 9, & what's asked is answered from these
 global net_on:i32
 global net_open:i32	# how many handles aren't closed
@@ -1627,6 +1648,171 @@ func test_sound
 	0 =dev_on
 	events
 end
+# Files on a disk: random changes, written after each step. The power goes at each write in turn, & then all has to be as it was after the last
+# step that was written
+const VSTEPS 240
+reserve v_sums (VSTEPS 8 *)
+reserve v_name 16
+global v_rand:i32
+func v_next:i32 n:i32
+	v_rand 1103515245 * 12345 + =v_rand
+	v_rand 16 >>u n %u
+end
+# one of 3 dirs or 12 names in them & in /, with 0 after it. Gives how long it is
+func v_path:i32
+	local k:i32
+	4 v_next =k
+	v_name '/' i32.store8
+	v_name 'p' k + i32.store8 offset=1
+	3 v_next ! if 2 return end
+	v_name '/' i32.store8 offset=2
+	v_name 'a' 4 v_next + i32.store8 offset=3
+	4
+end
+reserve v_other 16
+func v_change
+	local n:i32 m:i32 k:i32 i:i32 top:i32
+	fs_root i32.load =top
+	v_path =m
+	v_other v_name 16 memory.copy
+	v_path =n
+	10 v_next =k
+	k ! if top v_name n S_DIR 0x1ed fs_make drop return end
+	k 1 == if top v_other m top v_name n fs_rename drop return end
+	k 2 == if top v_other m 0 fs_look top v_name n fs_link drop return end
+	k 3 == if top v_name n 2 v_next fs_remove drop return end
+	k 4 == if top v_name n S_LNK 0x1ff fs_make =i i if i 5 heap_new st IN_BUF i 5 st IN_CAP i 5 st IN_SIZE i ld IN_BUF 'x' 5 memory.fill end return end
+	top v_name n 0 fs_look =i
+	i ! if top v_name n S_REG 0x1a4 fs_make =i end
+	i ! if return end
+	i ld IN_KIND S_REG != if return end
+	k 5 == if i 30000 v_next i64.extend_i32_u in_resize drop return end
+	k 6 == if i 0x100 v_next st IN_MODE i in_changes return end
+	buf v_rand i32.store8
+	buf 1 + 0 0x1fff memory.fill
+	buf 1 + v_rand 7 >>u 3000 memory.fill
+	i 4000 v_next i64.extend_i32_u buf 3000 v_next 1 + in_write drop
+end
+# a sum of all in dir d that should last
+func v_sum:i64 h:i64 d:i32
+	local e:i32 end_:i32 i:i32 k:i32
+	d ld IN_BUF =e
+	e d ld IN_SIZE DE_SZ * + =end_
+	while e end_ != do
+		e ld DE_IN =i
+		while k e ld DE_NAME i32.load 4 + <u do h e ld DE_NAME k + i64.load8_u v_mix =h k 1 + =k end
+		0 =k
+		h i i64.load32_u offset=(IN_INO) v_mix i i64.load32_u offset=(IN_KIND) v_mix i i64.load32_u offset=(IN_MODE) v_mix =h
+		h i i64.load32_u offset=(IN_NLINK) v_mix i i64.load32_u offset=(IN_SIZE) v_mix i ld8 IN_MTIME v_mix i ld8 IN_CTIME v_mix =h
+		i ld IN_KIND S_REG ==
+		if
+			while k i ld IN_HAVE <u do h i ld IN_BUF k + i64.load8_u v_mix =h k 1 + =k end
+			# past that it's 0
+			while k i ld IN_CAP <u do i ld IN_BUF k + i32.load8_u if h i64.const 1 v_mix =h end k 1 + =k end
+			0 =k
+		end
+		i ld IN_KIND S_LNK == if h i ld IN_BUF i64.load32_u v_mix =h end
+		i ld IN_KIND S_DIR == if i ld IN_PARENT d != if i64.const 0 =h end h i v_sum =h end
+		e DE_SZ + =e
+	end
+	h
+end
+func v_mix:i64 h:i64 v:i64
+	h v i64.xor i64.const 0x100000001b3 i64.mul =h
+	h h i64.const 31 i64.shr_u i64.xor
+end
+# as when os starts. Gives what vol_open does
+func v_start:i32
+	local r:i32
+	0 =vol_on
+	0 =vol_whole
+	vol_first 0 i32.store
+	i64.const 0 =vol_gen
+	i64.const 0 =vol_seq
+	fs_init
+	vol_open =r
+	801 r 0 >=s check
+	r vol_start =vol_err
+	r
+end
+# & when the power goes
+func v_stop
+	local i:i32
+	0 =vol_on
+	while vol_first i32.load :=i do i in_clean end
+	fs_root i32.load fs_empty
+	fs_root i32.load ld IN_BUF heap_drop
+	fs_root i32.load heap_drop
+	fs_count fs_count i32.load 1 - i32.store
+	vol_buf heap_drop
+	0 =vol_buf
+end
+# does the steps from k on. Gives the first that wasn't written
+func v_steps:i32 k:i32 first_:i32
+	while k VSTEPS <u do
+		k 77 * 5 + =v_rand
+		k 1000 * i64.extend_i32_u =clock_
+		i64.const 0 =os_time
+		0 =os_timed
+		v_change v_change v_change
+		vol_save if k return end
+		first_
+		if v_sums k 3 << + i64.const 0 fs_root i32.load v_sum i64.store
+		else k VSTEPS 1 - == if 802 v_sums k 3 << + i64.load i64.const 0 fs_root i32.load v_sum i64.eq check end end
+		k 1 + =k
+	end
+	k
+end
+func test_volume
+	local was_:i32 count_:i32 n:i32 k:i32 left:i32 writes:i32 sum:i64
+	fs_root i32.load =was_
+	fs_count i32.load =count_
+	0x30000 heap_new =dk_mem
+	dk_mem 0 0x30000 memory.fill
+	0x30000 =dk_size
+	100000 =dk_left
+	fs_ino was_ ld IN_INO 1000 + i32.store
+	803 v_start ! vol_err ! & check
+	0 1 v_steps drop
+	100000 dk_left - =writes
+	# it has gone to the other half some times
+	804 vol_gen i64.const 2 i64.gt_u writes VSTEPS >u & check
+	v_stop
+	heap_left =left
+	805 v_start 1 == v_sums (VSTEPS 1 - 8 *) + i64.load i64.const 0 fs_root i32.load v_sum i64.eq & check
+	v_stop
+	3 =n
+	while n writes <=u do
+		dk_mem 0 0x30000 memory.fill
+		n =dk_left
+		fs_ino was_ ld IN_INO 1000 + i32.store
+		806 v_start ! check
+		vol_err if:i32 -1 else 0 0 v_steps end =k
+		v_stop
+		100000 =dk_left
+		fs_ino was_ ld IN_INO 1000 + i32.store
+		807 v_start k 0 >=s >=s vol_err ! & check
+		i64.const 0 fs_root i32.load v_sum =sum
+		# what a step wrote can be there though it was cut short, if that was after its end
+		k 0 >=s if:i32 v_sums k 3 << + i64.load sum i64.eq else 0 end if k 1 + =k
+		else 808 k 0 >s if:i64 v_sums k 1 - 3 << + i64.load else i64.const 0 end sum i64.eq check end
+		k 0 <s if 0 =k end
+		k 0 v_steps drop
+		v_stop
+		n 1 + =n
+	end
+	809 heap_left left == check
+	# a disk with something else is left alone
+	dk_mem 0 0x30000 memory.fill
+	dk_mem 300 + 1 i32.store
+	fs_init
+	810 vol_open 0 <s check
+	v_stop
+	0 =dk_size
+	fs_root was_ i32.store
+	fs_count count_ i32.store
+	dk_mem heap_drop
+end
 func all
 	test_paths
 	test_removed
@@ -1695,6 +1881,7 @@ func _start
 	heap_left =left
 	all
 	160 heap_left left == check
+	test_volume
 	0 t_ok i32.store
 	4 3 i32.store
 	2 0 1 8 fd_write drop
