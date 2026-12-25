@@ -17,7 +17,23 @@ one() {
 	have=$(run sh -c 'cd /home/a; cat s; ls -l | sed 1d | cut -c 1-12; ls /bin/true*; ls /dev/null')
 	want=$(printf '%s\n' one two '-rw------- 2' '-rw------- 2' 'prw-r--r-- 1' 'lrwxrwxrwx 1' /bin/true2 /dev/null)
 	[ "$have" = "$want" ] || bad "$cpu: the third time it said $have"
+	# /tmp doesn't last, & is a file system of its own
+	have=$(run sh -c 'cd /tmp; echo a >f; mkdir d; ln f /home/a/t 2>/dev/null || echo no; rmdir /tmp 2>/dev/null || echo no; pwd; mv f /home/a/t; cat /home/a/t; echo b >f')
+	[ "$have" = "$(printf '%s\n' no no /tmp a)" ] || bad "$cpu: with /tmp it said $have"
+	have=$(run sh -c 'ls -A /tmp; cat /home/a/t; ls -d /tmp')
+	[ "$have" = "$(printf '%s\n' a /tmp)" ] || bad "$cpu: the next time /tmp had $have"
+	# jobs of at from before are run, though its lock is there still, with a pid that's another program's now
+	run sh -c 'mkdir -p /var/spool/at; cd /var/spool/at; echo "echo ran >/home/a/ran" >a.1.1; ln -s 1 lock'
+	have=$(run sh /lib/boot.sh sh -c 'n=0; until [ -f /home/a/ran ] || [ $n = 20 ]; do sleep 1; n=$((n + 1)); done; cat /home/a/ran')
+	[ "$have" = ran ] || bad "$cpu: a job from before gave $have"
 	case $cpu in x86 | arm64 | riscv)
+		# a file that's more than what's kept in memory, 64 MB, with changes here & there
+		big='for k in 0 9 50 89; do echo "mark $k" | dd of=big bs=1048576 seek=$k conv=notrunc 2>/dev/null; done; cksum big'
+		have=$(run sh -c "cd /home/a; dd if=/dev/zero of=big bs=1048576 count=90 2>/dev/null; $big")
+		(mkdir "$t/$cpu.d" && cd "$t/$cpu.d" && dd if=/dev/zero of=big bs=1048576 count=90 2>/dev/null && eval "$big" && rm big) >"$t/$cpu.big"
+		[ "$have" = "$(cat "$t/$cpu.big")" ] || bad "$cpu: a big file had $have"
+		have=$(run sh -c 'cd /home/a; cksum big; rm big')
+		[ "$have" = "$(cat "$t/$cpu.big")" ] || bad "$cpu: the next time a big file had $have"
 		# a change is written after 5 s, also when nothing asks
 		QEMUFLAGS="-pidfile $t/$cpu.pid" "$d/run.sh" sh -c 'echo three >/home/a/late; echo ready; sleep 60' </dev/null >"$t/$cpu.2" 2>&1 &
 		n=0

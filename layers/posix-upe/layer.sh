@@ -1,6 +1,6 @@
 # POSIX's User Portability Utilities option: ex & vi, mailx, crontab, man, more, talk, & fc, jobs, fg & bg, which are a plugin for sh
 needs=posix
-init='env MAIL=/var/mail/root sh -i'
+init='env MAIL=/var/mail/root sh /lib/boot.sh sh -i'
 wa='
 layers/posix-upe/plug/sh.wa lib/sh/upe.wasm
 layers/posix-upe/lib/line.wa lib/mailx/line

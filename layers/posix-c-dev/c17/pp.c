@@ -478,12 +478,13 @@ static void define(Tok **tp) {
 	t = t->next;
 	if (is(t, "(") && !t->space && !t->bol) {
 		m->fn = true;
-		m->par = mk(128 * sizeof *m->par);
 		t = t->next;
+		int c = 1;
+		for (Tok *e = t; e->kind != T_EOF && !is(e, ")"); e = e->next) c += is(e, ",");
+		m->par = mk(c * sizeof *m->par);
 		while (!is(t, ")")) {
 			if (m->np && !is(t, ",")) die(t, ", expected");
 			if (m->np) t = t->next;
-			if (m->np == 127) die(t, "too many parameters");
 			if (is(t, "...")) { m->va = true; m->par[m->np++] = name("__VA_ARGS__"); t = t->next; break; }
 			if (t->kind != T_ID || t->bol) die(t, "parameter name expected");
 			m->par[m->np++] = t->name;

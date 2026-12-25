@@ -35,6 +35,7 @@ int main(int argc, char **argv) {
 	P("b a", "%2$s %1$s", "a", "b");
 	char *e, s[40], *m;
 	T(strtod("0x1.8p3", &e) == 12 && !*e && strtod("1e-400", NULL) == 0 && errno == ERANGE);
+	T(strtod("infinit", &e) > 1e308 && !strcmp(e, "init") && strtod("in", &e) == 0 && !strcmp(e, "in") && strtod("-na", &e) == 0 && *e == '-');
 	T(strtod("2.2250738585072011e-308", NULL) == 2.225073858507201e-308 && strtof("16777217", NULL) == 16777216);
 	errno = 0;
 	T(strtol("-0x1f", NULL, 0) == -31 && strtoul("777", NULL, 8) == 511 && !errno && strtol("99999999999", NULL, 10) == 2147483647 && errno == ERANGE);

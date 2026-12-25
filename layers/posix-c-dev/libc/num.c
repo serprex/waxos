@@ -175,6 +175,7 @@ double __readnum(int (*next)(void *), void *p, int max, int flt, int *took, int 
 			if (c == ')') { *took = s.read; rd(&s); }
 		}
 		*read = s.read;
+		if (i < 3) return 0;
 		v = *w == 'i' ? __builtin_inf() : __builtin_nan();
 		return neg ? -v : v;
 	}

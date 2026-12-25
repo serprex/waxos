@@ -71,6 +71,12 @@ bad 1 '' c17 -c badprag.c
 echo '_Pragma' >badprag.c
 bad 1 '' c17 -c badprag.c
 
+# any number of macro parameters. Redis has a macro with more than 127
+awk 'BEGIN { printf "#define LAST("; for (i = 1; i <= 300; i++) printf "a%d%s", i, i < 300 ? "," : ") a300\nLAST("; for (i = 1; i <= 300; i++) printf "%d%s", i, i < 300 ? "," : ")\n" }' >many.c
+filt="sed '/^#/d'"
+ok 0 '300\n' c17 -E many.c
+filt=
+
 # the language: each line is checked by the program itself
 cat >lang.c <<'X'
 #include <stdio.h>

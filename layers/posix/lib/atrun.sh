@@ -1,12 +1,23 @@
-# Runs at's jobs when it's time, & ends once there are none. at starts it, with the dir they're in, & sends it USR1 when there's a new one.
-# A job is a file QUEUE.TIME.NUMBER there, & while it runs it's in run/. lock is a symlink to our pid: who makes it is the one that runs jobs.
+# Runs at's jobs when it's time, & ends once there are none. at starts it when there's a new one, with the dir they're in, & lib/boot.sh does when
+# waxos starts. A job is a file QUEUE.TIME.NUMBER there, & while it runs it's in run/. lock is a symlink to our pid: who makes it is the one that
+# runs jobs, & another that's started only sends it USR1
 #   sh atrun.sh DIR
 lib=$(dirname "$0")
 cd "$1" || exit 1
 # before there's a lock, as whoever sees that may send one
 new=
 trap 'new=1' USR1
-ln -s $$ lock 2>/dev/null || exit 0
+tries=0
+until ln -s $$ lock 2>/dev/null; do
+	tries=$((tries + 1))
+	[ $tries -lt 5 ] || exit 1
+	# it can be from before waxos was stopped. Then its pid is nobody's, or another program's
+	pid=$(readlink lock) || continue
+	case $(ps -o args= -p "$pid" 2>/dev/null) in
+	*atrun.sh*) kill -USR1 "$pid" 2>/dev/null && exit ;;
+	esac
+	rm -f lock
+done
 
 # mails what's in file $2, about job $1
 mail() {

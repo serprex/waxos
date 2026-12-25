@@ -1,4 +1,4 @@
-# Files, all in memory: inodes, dirs & paths. Filled from a ustar archive
+# Files: inodes, dirs & paths. Filled from a ustar archive. All are in memory, but for the data of those on a volume, see pages.wa
 # Those that can fail give 0 & set os_err, or give the errno
 
 
@@ -18,7 +18,7 @@ end
 reserve fs_root 4
 reserve fs_ino 4	# the last number given
 reserve fs_count 4
-reserve fs_used 8	# bytes in files
+reserve fs_used 8	# bytes in files that are in memory
 
 # the time, the same all through a call: os_now is for files & what programs are shown, & os_mono for all that waits
 global os_time:i64
@@ -77,8 +77,13 @@ func in_free i:i32
 		i ld IN_NLINK i ld IN_OPENS | if return end
 		i in_changed
 		i in_clean
-		i ld IN_KIND S_REG ==
-		if fs_used fs_used i64.load i i64.load32_u offset=(IN_HAVE) i64.sub i64.store end
+		i ld IN_KIND S_REG == if i ld IN_PAGED if i pg_free else i 0 in_have end end
+		i ld IN_PAGED
+		if
+			orphans =up
+			while up i32.load i != up i32.load 0 != & do up i32.load IN_ONEXT + =up end
+			up i32.load if up i ld IN_ONEXT i32.store end
+		end
 		i ld IN_KIND S_FIFO == if i ld IN_BUF ld PI_BUF heap_drop end
 		i ld IN_CAP if i ld IN_BUF heap_drop end
 		fs_count fs_count i32.load 1 - i32.store
@@ -99,11 +104,14 @@ func in_drop i:i32
 	i i ld IN_OPENS 1 - st IN_OPENS
 	i in_free
 end
+# files on the volume with no name, that something still has open
+reserve orphans 4
 # one name less
 func in_unlink i:i32
 	i ld IN_KIND S_DIR == if i ld IN_PARENT in_hold end
 	i i ld IN_NLINK 1 - st IN_NLINK
 	i in_changes
+	i ld IN_NLINK ! i ld IN_PAGED i ld IN_OPENS 0 != & & if i orphans i32.load st IN_ONEXT orphans i i32.store end
 	i in_free
 end
 # Whatever changes a file's data calls this, so that what's compiled of it isn't used again
@@ -218,8 +226,10 @@ end
 data t_dev "/dev/"
 # A / that's a real dir has a /dev of ours, in place of what's there. This gives it if that's what name n of dir d is, or 0
 reserve fs_dev 4
+# Our /tmp is in place of what that has too. A box whose / is another real dir has that one's
 func dev_over:i32 d:i32 name:i32 n:i32
 	d ld IN_H ! d fs_top != | n 3 != | if 0 return end
+	name n t_tmp 1 + 3 fs_order ! if d fs_root i32.load == if:i32 fs_tmp i32.load else 0 end return end
 	name n t_dev 1 + 3 fs_order if 0 return end
 	box if box ld BX_DEV return end
 	fs_dev i32.load
@@ -340,6 +350,12 @@ func fs_make:i32 dir:i32 p:i32 n:i32 kind:i32 mode:i32
 	end
 	kind mode in_new =i
 	i ! if 0 return end
+	i dir ld IN_TMP 0 != 2 * st IN_TMP
+	kind S_REG == vol_on 0 != & dir ld IN_TMP ! &
+	if
+		i 1 st IN_PAGED
+		i -1 st IN_CUT
+	end
 	kind S_FIFO ==
 	if
 		i PI_SZ fs_new st IN_BUF
@@ -361,7 +377,7 @@ func fs_remove:i32 dir:i32 p:i32 n:i32 isdir:i32
 	dir last last_n dir_find =e
 	e ! if ENOENT return end
 	e ld DE_IN =i
-	i ld IN_H if EBUSY return end
+	i ld IN_H i ld IN_TMP 1 == | if EBUSY return end
 	i ld IN_KIND S_DIR ==
 	if
 		isdir ! if EISDIR return end
@@ -378,7 +394,7 @@ func fs_link:i32 i:i32 dir:i32 p:i32 n:i32
 	i fd_node == if EXDEV return end
 	dir p n fs_slot =dir
 	dir ! if os_err return end
-	dir ld IN_H 0 != i ld IN_H 0 != != if EXDEV return end
+	dir ld IN_H 0 != i ld IN_H 0 != != dir ld IN_TMP 0 != i ld IN_TMP 0 != != | if EXDEV return end
 	dir ld IN_H if RL_LINK dir real_h last last_n i real_h 0 0 i64.const 0 host_real real_e return end
 	dir last last_n i dir_add ! if os_err return end
 	i i ld IN_NLINK 1 + st IN_NLINK
@@ -409,7 +425,8 @@ func fs_rename:i32 d1:i32 p1:i32 n1:i32 d2:i32 p2:i32 n2:i32
 		d1 ld IN_H ! d2 ld IN_H ! | if EXDEV return end
 		RL_MOVE d1 real_h p1 n1 d2 real_h last last_n i64.const 0 host_real real_e return
 	end
-	i ld IN_H if EBUSY return end
+	i ld IN_H i ld IN_TMP 1 == | if EBUSY return end
+	d2 ld IN_TMP 0 != i ld IN_TMP 0 != != if EXDEV return end
 	i ld IN_KIND S_DIR ==
 	if
 		# a dir can't go inside itself
@@ -424,7 +441,7 @@ func fs_rename:i32 d1:i32 p1:i32 n1:i32 d2:i32 p2:i32 n2:i32
 	if
 		e ld DE_IN =old
 		old i == if 0 return end
-		old ld IN_H if EBUSY return end
+		old ld IN_H old ld IN_TMP 1 == | if EBUSY return end
 		old ld IN_KIND S_DIR ==
 		if
 			i ld IN_KIND S_DIR != if EISDIR return end
@@ -468,8 +485,8 @@ func fs_path:i32 i:i32
 			# one that was removed has no name
 			i ld IN_NLINK ! if ENOENT fs_fail return end
 			i ld IN_PARENT =up
-			# of ours only /dev is in a real one
-			up ld IN_H if t_dev 1 + 3 path_push ! if 0 return end
+			# of ours only /dev & /tmp are in a real one
+			up ld IN_H if t_dev t_tmp i fs_tmp i32.load != select 1 + 3 path_push ! if 0 return end
 			else
 				up ld IN_BUF =e
 				while e ld DE_IN i != do e DE_SZ + =e end
@@ -512,7 +529,7 @@ func in_part:i32 i:i32
 	end
 	1
 end
-# i has n bytes in memory
+# i has n bytes in memory. It isn't in pages
 func in_have i:i32 n:i32
 	fs_used fs_used i64.load n i64.extend_i32_u i64.add i i64.load32_u offset=(IN_HAVE) i64.sub i64.store
 	i n st IN_HAVE
@@ -540,16 +557,18 @@ func in_resize:i32 i:i32 to:i64
 	i ld IN_SIZE =had
 	n i ld IN_HAVE <u
 	if
-		i ld IN_STARTS if i in_part ! if os_err return end end
-		n !
-		if
-			i ld IN_CAP if i ld IN_BUF heap_drop end
-			i 0 st IN_BUF
-			i 0 st IN_CAP
-		else i ld IN_CAP then i ld IN_BUF n + 0 i ld IN_HAVE n - memory.fill end
-		i n in_have
-		# from there on it's no more what the volume has
-		i n n in_span
+		i ld IN_PAGED
+		if i n pg_cut
+		else
+			i ld IN_STARTS if i in_part ! if os_err return end end
+			n !
+			if
+				i ld IN_CAP if i ld IN_BUF heap_drop end
+				i 0 st IN_BUF
+				i 0 st IN_CAP
+			else i ld IN_CAP then i ld IN_BUF n + 0 i ld IN_HAVE n - memory.fill end
+			i n in_have
+		end
 	end
 	i n st IN_SIZE
 	i in_changed
@@ -558,16 +577,19 @@ func in_resize:i32 i:i32 to:i64
 end
 # puts n bytes at at_, see bring
 func in_write:i32 i:i32 at_:i64 own:i32 n:i32
-	local end_:i64 e:i32 from:i32
+	local end_:i64 e:i32
 	n ! if 0 return end
 	at_ n i64.extend_i32_u i64.add =end_
 	end_ i64.const 0xffffffff i64.gt_u if EFBIG return end
 	end_ i32.wrap_i64 =e
+	i ld IN_PAGED
+	if
+		i at_ i32.wrap_i64 own n pg_write =e
+		i in_changed
+		e return
+	end
 	i e i ld IN_HAVE e i ld IN_HAVE >u select in_room ! if os_err return end
 	0 own i ld IN_BUF at_ i32.wrap_i64 + n bring
-	# with the 0s before it that are new
-	at_ i32.wrap_i64 =from
-	i from i ld IN_HAVE from i ld IN_HAVE <u select e in_span
 	e i ld IN_HAVE >u if i e in_have end
 	e i ld IN_SIZE >u if i e st IN_SIZE end
 	i in_changed
@@ -749,7 +771,16 @@ func fs_devs
 		S_DIR 0x1ed in_new =i
 		i ! if return end
 		i s st IN_PARENT
-		box if box i st BX_DEV else fs_dev i i32.store end
+		box if box i st BX_DEV
+		else
+			fs_dev i i32.store
+			RL_MAKE s real_h t_tmp 1 + 3 (S_DIR 0x3ff |) 0 0 i64.const 0 host_real drop
+			S_DIR 0x3ff in_new =i
+			i ! if return end
+			i s st IN_PARENT
+			i 1 st IN_TMP
+			fs_tmp i i32.store
+		end
 	end
 	d_devs =s
 	while s i32.load8_u do

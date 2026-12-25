@@ -32,7 +32,7 @@ func random:i32 p:i32 n:i32
 	p 7 n memory.fill
 	1
 end
-func heap_more:i32 n:i32 0 end
+func heap_more:i32 n:i32 kp_evict end
 global changes:i32
 func file_changed num:i32
 	changes 1 + =changes
@@ -1939,9 +1939,8 @@ func v_sum:i64 h:i64 d:i32
 		h i i64.load32_u offset=(IN_NLINK) v_mix i i64.load32_u offset=(IN_SIZE) v_mix i ld8 IN_MTIME v_mix i ld8 IN_CTIME v_mix =h
 		i ld IN_KIND S_REG ==
 		if
-			while k i ld IN_HAVE <u do h i ld IN_BUF k + i64.load8_u v_mix =h k 1 + =k end
-			# past that it's 0
-			while k i ld IN_CAP <u do i ld IN_BUF k + i32.load8_u if h i64.const 1 v_mix =h end k 1 + =k end
+			811 i 0 buf i ld IN_HAVE in_copy ! check
+			while k i ld IN_HAVE <u do h buf k + i64.load8_u v_mix =h k 1 + =k end
 			0 =k
 		end
 		i ld IN_KIND S_LNK == if h i ld IN_BUF i64.load32_u v_mix =h end
@@ -1955,8 +1954,12 @@ func v_mix:i64 h:i64 v:i64
 	h h i64.const 31 i64.shr_u i64.xor
 end
 # as when os starts. Gives what vol_open does
+global v_new:i64	# the sum of a new one, which has only /tmp & /dev/shm
 func v_start:i32
 	local r:i32
+	i64.const 5000 =clock_
+	i64.const 0 =os_time
+	0 =os_timed
 	0 =vol_on
 	0 =vol_whole
 	vol_first 0 i32.store
@@ -1996,6 +1999,78 @@ func v_steps:i32 k:i32 first_:i32
 	end
 	k
 end
+# writes n bytes of c at at_ in i, & whether all it has then is right
+func v_put i:i32 at_:i32 c:i32 n:i32
+	buf c n memory.fill
+	820 i at_ i64.extend_i32_u buf n in_write ! check
+end
+func v_all:i32 i:i32 at_:i32 c:i32 n:i32
+	local k:i32
+	i at_ buf n in_copy if 0 return end
+	while k n <u do
+		buf k + i32.load8_u c != if 0 return end
+		k 1 + =k
+	end
+	1
+end
+data v_a "/a"
+data v_ta "/tmp/a"
+data v_tb "/tmp/b"
+data v_t "/tmp"
+# what random changes seldom do
+func test_pages
+	local top:i32 i:i32 j:i32 g:i64 k:i32
+	fs_root i32.load =top
+	top v_a 2 S_REG 0x1a4 fs_make =i
+	i in_hold
+	i 0 'a' 0x2000 v_put
+	i 0x2000 'b' 0x1800 v_put
+	821 vol_save ! dirt_n ! & check
+	# what's past an end that moved is 0, in memory & on the disk
+	i i64.const 0x1100 in_resize drop
+	822 vol_save ! check
+	while kp_evict do end
+	i 0x5000 'c' 0x100 v_put
+	823 i 0x1000 'a' 0x100 v_all i 0x1100 0 0x1f00 v_all & i 0x3000 0 0x2000 v_all & i 0x5000 'c' 0x100 v_all & check
+	824 vol_save ! check
+	while kp_evict do end
+	825 kept_n ! i 0x1100 0 0x1f00 v_all & i 0x5000 'c' 0x100 v_all & check
+	# one with no name stays as it was while it's open, also when all goes to the other half
+	826 top v_a 2 0 fs_remove ! check
+	vol_gen =g
+	while vol_gen g i64.const 2 i64.add i64.lt_u do
+		top v_a 2 0 fs_look =j
+		j ! if top v_a 2 S_REG 0x1a4 fs_make =j end
+		j 0 'd' k + 0x2000 v_put
+		827 vol_save ! check
+		k 1 + =k
+	end
+	while kp_evict do end
+	828 i 0 'a' 0x1100 v_all i 0x5000 'c' 0x100 v_all & check
+	i in_drop
+	829 orphans i32.load ! top v_a 2 0 fs_remove ! & vol_save ! & check
+	# more than can wait to be written
+	3 =dirt_most
+	top v_a 2 S_REG 0x1a4 fs_make =i
+	i 0x100 'e' 0x2000 v_put
+	i 0x2100 'f' 0x2000 v_put
+	i 0x4100 'g' 0x2000 v_put
+	830 dirt_n 4 <u i 0x100 'e' 0x2000 v_all & i 0x2100 'f' 0x2000 v_all & i 0x4100 'g' 0x2000 v_all & check
+	0x1000 =dirt_most
+	# there's no more than fits, & a file isn't changed when it doesn't
+	831 i i64.const 0x16000 buf 0x2000 in_write ENOSPC == i ld IN_HAVE 0x6100 == & check
+	# /tmp is another file system, & never goes to the disk
+	832 top v_ta 6 S_REG 0x1a4 fs_make =j j check
+	j 0 'h' 0x2000 v_put
+	833 j ld IN_PAGED ! j ld IN_DPREV ! & j vol_first i32.load != & j in_dev i in_dev != & check
+	834 top v_ta 6 top v_a 2 fs_rename EXDEV == i top v_tb 6 fs_link EXDEV == & top v_t 4 1 fs_remove EBUSY == & check
+	839 vol_save ! check
+	v_stop
+	835 v_start 1 == fs_root i32.load v_ta 6 0 fs_look ! & fs_root i32.load v_t 4 0 fs_look 0 != & check
+	fs_root i32.load v_a 2 0 fs_look =i
+	836 i 0 0 0x100 v_all i 0x100 'e' 0x2000 v_all & i 0x4100 'g' 0x2000 v_all & check
+	v_stop
+end
 func test_volume
 	local was_:i32 count_:i32 n:i32 k:i32 left:i32 writes:i32 sum:i64
 	fs_root i32.load =was_
@@ -2004,8 +2079,10 @@ func test_volume
 	dk_mem 0 0x30000 memory.fill
 	0x30000 =dk_size
 	100000 =dk_left
+	2 =kept_most
 	fs_ino was_ ld IN_INO 1000 + i32.store
 	803 v_start ! vol_err ! & check
+	i64.const 0 fs_root i32.load v_sum =v_new
 	0 1 v_steps drop
 	100000 dk_left - =writes
 	# it has gone to the other half some times
@@ -2028,13 +2105,18 @@ func test_volume
 		i64.const 0 fs_root i32.load v_sum =sum
 		# what a step wrote can be there though it was cut short, if that was after its end
 		k 0 >=s if:i32 v_sums k 3 << + i64.load sum i64.eq else 0 end if k 1 + =k
-		else 808 k 0 >s if:i64 v_sums k 1 - 3 << + i64.load else i64.const 0 end sum i64.eq check end
+		else 808 k 0 >s if:i64 v_sums k 1 - 3 << + i64.load else v_new end sum i64.eq check end
 		k 0 <s if 0 =k end
 		k 0 v_steps drop
 		v_stop
 		n 1 + =n
 	end
-	809 heap_left left == check
+	809 heap_left left == kept_n ! & dirt_n ! & vol_used i64.eqz & orphans i32.load ! & check
+	dk_mem 0 0x30000 memory.fill
+	837 v_start ! check
+	test_pages
+	838 heap_left left == kept_n ! & dirt_n ! & vol_used i64.eqz & check
+	0x4000 =kept_most
 	# a disk with something else is left alone
 	dk_mem 0 0x30000 memory.fill
 	dk_mem 300 + 1 i32.store

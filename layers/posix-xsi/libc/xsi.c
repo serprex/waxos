@@ -61,7 +61,7 @@ ssize_t writev(int fd, const struct iovec *v, int n) {
 	int r;
 	return __ret(bad(v, n) ? EINVAL : __rw(fd, (const Iovec *)v, n, &r, 1, 1)) ? -1 : r;
 }
-// files are in memory, so there's nothing to write
+// does nothing yet. What changed is written some seconds later anyway, & fsync does it at once
 void sync(void) {}
 int mknod(const char *p, mode_t m, dev_t d) {
 	(void)d;

@@ -35,6 +35,7 @@ include "layout.wa"
 include "fs.wa"
 include "real.wa"
 include "vol.wa"
+include "pages.wa"
 include "maps.wa"
 include "fd.wa"
 include "sock.wa"
@@ -200,7 +201,13 @@ func op_read:i32 f:i32 n:i32 at_:i64 seeks:i32 res:i32
 			if
 				i ld IN_HAVE pos i32.wrap_i64 - =have
 				have sum >u if sum =have end
-				0 i ld IN_BUF pos i32.wrap_i64 + have to_call
+				0 =q
+				while q have <u do
+					i pos i32.wrap_i64 q + have q - in_piece =v
+					v ! if os_err return end
+					q v piece_n to_call
+					q piece_n + =q
+				end
 			end
 			have sum have - 0 fill_call =e
 			e if e return end
@@ -649,11 +656,15 @@ func op_symlink:i32 to:i32 len:i32 dir:i32 p:i32 n:i32
 	i len st IN_CAP
 	0
 end
+# the number of the file system that has i: /tmp's isn't the same as that of all else
+func in_dev:i32 i:i32
+	i ld IN_TMP 0 != 1 +
+end
 # WASI's filestat. 0 is the console
 func op_filestat:i32 i:i32 p:i32
 	p 0 64 memory.fill
 	i ! if p 2 i32.store8 offset=16 0 return end
-	p 1 i32.store
+	p i in_dev i32.store
 	p i ld IN_INO i32.store offset=8
 	p i in_type i32.store8 offset=16
 	p i in_links i32.store offset=24
@@ -683,7 +694,7 @@ func op_stat:i32 i:i32 p:i32
 		0 return
 	end
 	i ld IN_H if p i IN_ST + 80 memory.copy 0 return end
-	p 1 i32.store
+	p i in_dev i32.store
 	p i ld IN_INO i32.store offset=8
 	p i ld IN_KIND i ld IN_MODE | i32.store offset=16
 	p i in_links i32.store offset=20
@@ -756,13 +767,20 @@ func op_path:i32 i:i32 p:i32 n:i32 res:i32
 end
 # block size, blocks, free blocks, free blocks for users, inodes, free inodes. Of 1 GB & 2^20 inodes
 const FS_ROOM 0x40000000
-func op_statvfs:i32 p:i32
-	local left:i64
-	i64.const FS_ROOM fs_used i64.load i64.sub =left
+func op_statvfs:i32 i:i32 p:i32
+	local left:i64 all_:i64
+	i64.const FS_ROOM =all_
+	fs_used i64.load =left
+	vol_on 0 != i ld IN_TMP ! &
+	if
+		vol_half vol_half i64.const 4 i64.shr_u i64.sub =all_
+		vol_used =left
+	end
+	all_ left i64.sub =left
 	left i64.const 0 i64.lt_s if i64.const 0 =left end
 	left i64.const 12 i64.shr_u =left
 	p i64.const 4096 i64.store
-	p i64.const (FS_ROOM 12 >>u) i64.store offset=8
+	p all_ i64.const 12 i64.shr_u i64.store offset=8
 	p left i64.store offset=16
 	p left i64.store offset=24
 	p i64.const 0x100000 i64.store offset=32
@@ -1649,7 +1667,7 @@ func os_do:i32 op:i32
 		p ld PC_CWD 0 os_a 1 os_a 1 fs_look =r
 		r ! if os_err return end
 		r ld IN_H if RL_FREE r real_h 2 os_a 0 real_do real_e return end
-		2 os_a op_statvfs return
+		r 2 os_a op_statvfs return
 	case OP_GETPID p ld PC_PID return
 	case OP_FORK 0 os_a op_fork return
 	case OP_SOCK
