@@ -19,7 +19,11 @@ ok 0 "$here/b.work\n" box -d b.work b.root sh -c 'pwd'
 ok 0 'b.work\n' box -d b.work b.root ls ..
 ok 0 '' box -d b.work b.root sh -c 'echo new >g'
 ok 0 'new\n' cat b.work/g
-bad 126 '' box -d / b.root sh
+# / gives it nothing, & it starts in its own
+ok 0 '/\n' box -d / b.root sh -c pwd
+ok 0 '/\n' sh -c 'cd / && box -d . "$1" sh -c pwd' sh "$here/b.root"
+bad 1 '' box -d / b.root cat "$here/secret"
+bad 126 '' box -v / b.root sh
 # nor can it hide the box's own files, but dirs with none are fine
 bad 126 '' sh -c 'cd /bin && box -d . "$1" sh' sh "$here/b.root"
 ok 0 "$here\n" box -d . b.root sh -c 'pwd'
