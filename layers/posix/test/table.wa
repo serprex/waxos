@@ -1,0 +1,129 @@
+# table: tries ops on tables, segments & refs, for test/table.sh, & says which gave something else than they should. Built to /test/table
+# table N does the Nth thing that traps
+import func fd_write:i32 "wasi_snapshot_preview1" "fd_write" fd:i32 iov:i32 n:i32 res:i32
+import func args_sizes_get:i32 "wasi_snapshot_preview1" "args_sizes_get" n:i32 size:i32
+import func args_get:i32 "wasi_snapshot_preview1" "args_get" av:i32 buf:i32
+type gives func:i32
+type box struct { v:i32 }
+type boxes array mut ?box
+type funcs array mut funcref
+memory ram 1
+export ram "memory"
+dataspan 0x1000 0x2000
+export _start
+reserve iov 16
+reserve av 64
+reserve argbuf 256
+reserve num 8
+data some passive "abcdefgh"
+table t:funcref 10 20
+table u:funcref 5
+table boxed:?box 4
+elem three:funcref { one two one }
+elem refs:?box { = 7 struct.new box end = 8 struct.new box end }
+func one:gives 1 end
+func two:gives 2 end
+global tried:i32
+
+# says the number of a check that's wrong
+func check ok:i32
+	tried 1 + =tried
+	ok if return end
+	num tried 10 /u '0' + i32.store8
+	num tried 10 %u '0' + i32.store8 offset=1
+	num 10 i32.store8 offset=2
+	iov num i32.store
+	iov 3 i32.store offset=4
+	1 iov 1 iov 8 + fd_write drop
+end
+# what the func at i gives, or 0 for null
+func at:i32 i:i32
+	i table.get t ref.is_null if 0 return end
+	i call_indirect t gives
+end
+func atu:i32 i:i32
+	i table.get u ref.is_null if 0 return end
+	i call_indirect u gives
+end
+func trap n:i32
+	local a:?funcs b:?box
+	switch n
+	case 1 8 0 3 table.init t three
+	case 2 0 1 3 table.init t three
+	case 3 elem.drop three 0 0 1 table.init t three
+	case 4 8 0 3 table.copy t u
+	case 5 0 3 3 table.copy t u
+	case 6 9 ref.null func 2 table.fill t
+	case 7 10 table.get t drop
+	case 8 10 ref.null func table.set t
+	case 9 10 call_indirect t gives drop
+	case 10 0 call_indirect t gives drop
+	case 11 65535 0 2 memory.init some
+	case 12 data.drop some 0 0 1 memory.init some
+	case 13 2 2 array.new_elem funcs three drop
+	case 14 2 array.new_default funcs =a a 1 0 2 array.init_elem funcs three
+	case 15 2 array.new_default funcs =a a 1 ref.null func 2 array.fill funcs
+	case 16 2 array.new_default funcs =a a 1 a 0 2 array.copy funcs funcs
+	case 17 b struct.get box v drop
+	case 18 b ref.as_non_null drop
+	end
+end
+func _start
+	local i:i32 n:i32 a:?funcs b:?boxes
+	iov iov 4 + args_sizes_get drop
+	iov i32.load 1 >u
+	if
+		av argbuf args_get drop
+		av i32.load offset=4 =i
+		while i i32.load8_u do
+			n 10 * i i32.load8_u + '0' - =n
+			i 1 + =i
+		end
+		n trap
+		return
+	end
+	2 0 3 table.init t three
+	1 at 0 == check
+	2 at 1 == check
+	3 at 2 == check
+	4 at 1 == check
+	5 at 0 == check
+	# one onto itself, both ways
+	3 2 3 table.copy t t
+	2 at 1 == 3 at 1 == & 4 at 2 == & 5 at 1 == & check
+	2 3 3 table.copy t t
+	2 at 1 == 3 at 2 == & 4 at 1 == & 5 at 1 == & check
+	1 2 3 table.copy u t
+	0 atu 0 == 1 atu 1 == & 2 atu 2 == & 3 atu 1 == & 4 atu 0 == & check
+	6 ref.func two 4 table.fill t
+	5 at 1 == 6 at 2 == & 9 at 2 == & check
+	# none is fine, up to the end
+	10 ref.null func 0 table.fill t
+	10 5 0 table.copy t u
+	10 3 0 table.init t three
+	ref.func one 5 table.grow t 10 == check
+	table.size t 15 == check
+	10 at 1 == 14 at 1 == & check
+	ref.null func 6 table.grow t -1 == check
+	table.size t 15 == check
+	0 ref.func two table.set t
+	0 at 2 == check
+	0 0 2 table.init boxed refs
+	1 table.get boxed struct.get box v 8 == check
+	ref.null box 2 table.grow boxed 4 == check
+	0 table.get boxed struct.get box v 7 == check
+	# arrays from the same
+	1 2 array.new_elem funcs three =a
+	a array.len 2 == check
+	a 0 array.get funcs ref.cast &gives call_ref gives 2 == check
+	a 1 0 1 array.init_elem funcs three
+	a 1 array.get funcs ref.cast &gives call_ref gives 1 == check
+	0 2 array.new_elem boxes refs =b
+	b 1 array.get boxes struct.get box v 8 == check
+	elem.drop three
+	0 0 0 table.init t three
+	0 2 4 memory.init some
+	0 i32.load 'cdef' == check
+	data.drop some
+	0 0 0 memory.init some
+end

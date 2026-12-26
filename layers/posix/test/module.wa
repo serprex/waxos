@@ -1,0 +1,73 @@
+# module NAME..: says why k1 takes each NAME.wasm for no module, or that it's fine, for test/module.sh. Built to /test/module
+import func fd_write:i32 "wasi_snapshot_preview1" "fd_write" fd:i32 iov:i32 n:i32 res:i32
+import func fd_read:i32 "wasi_snapshot_preview1" "fd_read" fd:i32 iov:i32 n:i32 res:i32
+import func fd_close:i32 "wasi_snapshot_preview1" "fd_close" fd:i32
+import func path_open:i32 "wasi_snapshot_preview1" "path_open" dir:i32 dirflags:i32 path:i32 len:i32 oflags:i32 rights:i64 inherit:i64 fdflags:i32 res:i32
+import func args_sizes_get:i32 "wasi_snapshot_preview1" "args_sizes_get" n:i32 size:i32
+import func args_get:i32 "wasi_snapshot_preview1" "args_get" av:i32 buf:i32
+import func module_new:i32 "waxos" "module_new" p:i32 n:i32
+import func module_error:i32 "waxos" "module_error" h:i32 p:i32 n:i32
+import func drop_ "waxos" "drop" h:i32
+memory ram 4
+export ram "memory"
+dataspan 0x1000 0x4000
+export _start
+data s_is ": "
+data s_fine "fine"
+data s_wasm ".wasm"
+data nl "\n"
+reserve iov 16
+reserve path 64
+reserve av 1024
+reserve argbuf 4096
+const BUF 0x4000
+const BUFSZ 0x20000
+
+func write a:i32 n:i32
+	iov a i32.store
+	iov n i32.store offset=4
+	1 iov 1 iov 8 + fd_write drop
+end
+func len:i32 s:i32
+	local n:i32
+	while s n + i32.load8_u do n 1 + =n end
+	n
+end
+func one name:i32
+	local n:i32 fd:i32 h:i32
+	name len =n
+	name n write
+	s_is 2 write
+	path name n memory.copy
+	path n + s_wasm 5 memory.copy
+	3 0 path n 5 + 0 i64.const 2 i64.const 0 0 iov path_open if unreachable end
+	iov i32.load =fd
+	0 =n
+	loop $l
+		iov BUF n + i32.store
+		iov BUFSZ n - i32.store offset=4
+		fd iov 1 iov 8 + fd_read if unreachable end
+		iov i32.load offset=8 n + =n
+		iov i32.load offset=8 br_if $l
+	end
+	fd fd_close drop
+	BUF n module_new =h
+	h 0 <s
+	if
+		0 h - BUF 200 module_error =n
+		BUF n 200 <u if:i32 n else 200 end write
+	else s_fine 4 write end
+	h 0 <s if:i32 0 h - else h end drop_
+	nl 1 write
+end
+func _start
+	local n:i32 i:i32
+	iov iov 4 + args_sizes_get drop
+	av argbuf args_get drop
+	iov i32.load =n
+	1 =i
+	while i n <s do
+		av i 2 << + i32.load one
+		i 1 + =i
+	end
+end

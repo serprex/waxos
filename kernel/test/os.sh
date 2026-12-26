@@ -1,6 +1,7 @@
 #!/bin/sh
 # Tests how k1 & os/alone.wa share memory:
 #   - an os that traps, or gives k1 an address it doesn't have, ends all with a message & 125. Each has its own tape, with os/alone.wa changed
+#   - a CPU fault while a program runs ends all with 125, & k1 says what registers had. Only x86 & linux do that
 #   - lists of parts to read & write, with an os whose memory grows as little as it can each time. As is, & with shake, which moves it
 #   ./kernel/test/os.sh [x86 linux wasm ..]     from the top dir
 set -e
@@ -102,12 +103,45 @@ run() {
 	esac
 	echo $st >"$2.st"
 }
+# waits till the program in FILE.serial counts
+ready() {
+	n=0
+	until grep -q ready "$1.serial" 2>/dev/null || [ $n = 300 ]; do sleep 0.1; n=$((n + 1)); done
+}
+# fault CPU: as run, with one core. On Linux a signal that's never a trap of wasm's is the fault, & in QEMU an NMI
+fault() {
+	st=0
+	f=$t/$1-fault
+	case $1 in
+	x86) { ready "$f"; echo nmi; } | timeout 60 qemu-system-x86_64 $accel -smp 1 -m 256M -no-reboot -display none -monitor stdio -serial "file:$f.serial" -kernel "$t/seed-x86" -initrd "$f.tape" $QEMUFLAGS \
+		-device isa-debug-exit,iobase=0xf4,iosize=1 >/dev/null || st=$?
+		st=$((st / 2)) ;;
+	linux) CPUS=1 "$t/seed-linux" "$f.tape" </dev/null >"$f.serial" 2>&1 & p=$!
+		ready "$f"
+		kill -s ILL $p
+		wait $p || st=$? ;;
+	esac
+	echo $st >"$f.st"
+}
+# regs CPU TEXT: whether TEXT is what a fault has k1 say. What registers had differs each time
+regs() {
+	case $1 in
+	x86) names='cr2 r15 r14 r13 r12 r11 r10 r9 r8/rdi rsi rbp rbx rdx rcx rax/fault code rip rsp' ;;
+	linux) names='r8 r9 r10 r11 r12 r13 r14 r15/rdi rsi rbp rbx rdx rax rcx rsp/rip code fault cr2' ;;
+	esac
+	want=$(echo "$names" | sed 's/[a-z0-9]*[a-z0-9]/& [0-9a-f]+/g; s,/, / ,g')
+	echo "$2" | tr '\n' '/' | sed 's,/, / ,g' | tr -s ' ' | grep -Eq "^ready / / k1: CPU fault / $want / *$"
+}
 for a in $cpus; do
 	d=boot/seed/$a
 	[ $a != linux ] || d=boot/seed/x86
 	[ $a = wasm ] || { "$host" h0 <$d/seed.h0 >"$t/seed-$a"; chmod +x "$t/seed-$a"; }
 	while read -r n rest; do tape $a bad "/bin/os-test $n" >"$t/$a-$n.tape"; done <"$t/want"
 	tape $a small "$(printf '/bin/os-test\n/bin/os-test\nshake\n/bin/os-test\n')" >"$t/$a-small.tape"
+	case $a in x86 | linux)
+		tape $a small '/bin/os-test w' >"$t/$a-fault.tape"
+		fault $a & ;;
+	esac
 	# 5 at a time
 	n=0
 	for i in small $(cut -d' ' -f1 "$t/want"); do
@@ -125,6 +159,10 @@ for a in $cpus; do
 	done <"$t/want"
 	have=$(tr -d '\r' <"$t/$a-small.serial" | tr '\n' ' ')
 	[ "$have" = "ok ok ok " ] && [ "$(cat "$t/$a-small.st")" = 0 ] || { echo "$a: lists ended with $(cat "$t/$a-small.st"), & said: $have"; bad=1; }
+	case $a in x86 | linux)
+		have=$(tr -d '\r' <"$t/$a-fault.serial")
+		[ "$(cat "$t/$a-fault.st")" = 125 ] && regs $a "$have" || { echo "$a: a fault ended with $(cat "$t/$a-fault.st"), & said: $have"; bad=1; } ;;
+	esac
 	[ $bad = 1 ] || echo "ok $a os's memory"
 done
 exit $bad

@@ -1,5 +1,5 @@
 # What os.sh runs. os-test N does umask N, which the os made for the test takes for something to do wrong.
-# Without N it reads & writes lists of all kinds, & says ok
+# os-test w says ready, & then only counts, so os.sh can have a fault come. Without either it reads & writes lists of all kinds, & says ok
 import func fd_write:i32 "wasi_snapshot_preview1" "fd_write" fd:i32 iov:i32 n:i32 res:i32
 import func fd_read:i32 "wasi_snapshot_preview1" "fd_read" fd:i32 iov:i32 n:i32 res:i32
 import func fd_pread:i32 "wasi_snapshot_preview1" "fd_pread" fd:i32 iov:i32 n:i32 at_:i64 res:i32
@@ -19,6 +19,7 @@ reserve av 64
 reserve argbuf 256
 reserve fds 8
 data s_ok "ok\n"
+data s_ready "ready\n"
 data s_bad "wrong: 00\n"
 data name_ "list.tmp"
 const LIST 0x20000	# 8 bytes each: address, length
@@ -114,12 +115,19 @@ func lists
 	TO i32.load8_u 0x77 == 24 must
 end
 func _start
-	local p:i32 n:i32
+	local p:i32 n:i32 i:i64
 	res res 4 + args_sizes_get drop
 	av argbuf args_get drop
 	res i32.load 1 >u
 	if
 		av i32.load offset=4 =p
+		p i32.load8_u 'w' ==
+		if
+			s_ready 6 say
+			# it ends some time, in case none comes
+			while i i64.const 20000000000 i64.lt_u do i i64.const 1 i64.add =i end
+			return
+		end
 		while p i32.load8_u do n 10 * p i32.load8_u + '0' - =n p 1 + =p end
 		n umask drop
 		s_ok 3 say
