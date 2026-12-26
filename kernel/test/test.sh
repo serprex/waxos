@@ -7,22 +7,22 @@
 #   - push.wa: many programs at a time, with so little RAM that they push each other's code out
 #   - many programs at a time, fork, threads, link.txt's plugins, awk's tests, math & jit/test/gc.awk's random modules (these need wasm-tools, & SEEDS="FROM TO" picks others)
 #     in the kernel, as is & with all that can move moved whenever a program asks for something
-#   - all that on each CPU, as a program on Linux, & as wasm in node
-#   ./kernel/test/test.sh [x86 linux arm64 riscv wasm]     from the top dir
+#   - all that on each CPU, as a program on Linux, as wasm in node, & as that in waxos on Linux
+#   ./kernel/test/test.sh [x86 linux arm64 riscv wasm waxos]     from the top dir
 #   CPUS=1 ./kernel/test/test.sh ..     how many cores all but wasm have, 4 if not set. arm64 has 8 at most
 set -e
 host=$PWD/boot/js/host.js out=$PWD/out/boot
 . boot/tape.sh
 ./boot/boot.sh "$host" "$out"
-cpus=${*:-x86 linux arm64 riscv wasm}
+cpus=${*:-x86 linux arm64 riscv wasm waxos}
 export LC_ALL=C WAXBIN="$out/bin"
 # in the top dir, as want.sh has to see it
 t=$(mktemp -d "$PWD/out/ktest.XXXXXX")
 trap 'rm -rf "$t"' EXIT
 accel="-accel kvm -cpu host"
 [ -w /dev/kvm ] || accel="-cpu max"
-# on Linux the seed & k0 are x86's
-dir() { [ $1 = linux ] && echo boot/seed/x86 || echo boot/seed/$1; }
+# on Linux the seed & k0 are x86's, also with another waxos in there
+dir() { case $1 in linux | waxos) echo boot/seed/x86 ;; *) echo boot/seed/$1 ;; esac; }
 for a in $cpus; do
 	[ $a != wasm ] || continue
 	"$host" h0 <$(dir $a)/seed.h0 >"$t/seed-$a"
@@ -43,11 +43,16 @@ boot() {
 	linux) (ulimit -Sv 300000; export CPUS=${CPUS:-4}; exec timeout 300 "$t/seed-linux" "$t/$n.tape" </dev/null >"$t/$n.serial" 2>&1) || st=$? ;;
 	riscv) timeout 300 qemu-system-riscv64 -M virt -bios none -smp "${CPUS:-4}" "$@" $QEMUFLAGS || st=$? ;;
 	wasm) MEMORY=256 timeout 300 boot/seed/js/node.js "$t/$n.tape" </dev/null >"$t/$n.serial" 2>&1 || st=$? ;;
+	waxos)
+		MEMORY=256 inner_of "$t/in" "$t/$n.tape" >"$t/$n.outer"
+		CPUS=${CPUS:-4} timeout 300 "$t/seed-waxos" "$t/$n.outer" </dev/null >"$t/$n.serial" 2>&1 || st=$? ;;
 	esac
 	echo $st >"$t/$n.st"
 }
 # texts CPU FILE, as in boot/seed/test.sh: the texts up to what wa is to build
 texts() {
+	# there the seed is given k1 as it is
+	[ $1 != waxos ] || return 0
 	for f in boot/h0.h0 boot/h1.h0 boot/w0.h1; do cat $f; printf '\0'; done
 	# node needs no k0
 	[ $1 = wasm ] || { cat boot/seed/k0.w0 $(dir $1)/k0.w0; printf '\0\0'; }
@@ -55,6 +60,13 @@ texts() {
 	printf '%s\0' "$2"
 }
 
+case " $cpus " in *" waxos "*)
+	mkdir "$t/in"
+	"$host" wa boot/seed/waxos/seed.wa "$t/in/seed"
+	"$host" wa kernel/wasm/main.wa "$t/in/k1.wasm"
+	cp "$out/bin/wa" "$t/in/wa.wasm"
+	chmod +x "$t/in/seed" ;;
+esac
 "$host" wa kernel/test/cache.wa "$t/cache-test"
 # it goes to 2
 [ "$(WAXBIN=$t "$host" cache-test 2>&1 >/dev/null)" = ok ] || { WAXBIN=$t "$host" cache-test >/dev/null; exit 1; }
@@ -292,7 +304,7 @@ awk -v d="$t/push" 'BEGIN {
 for p in "$t"/push/p*.wa; do echo "$p $t/push/bin/$(basename "$p" .wa)"; done | xargs -n 2 -P 8 "$host" wa
 for a in $cpus; do
 	# os can't start with a larger file on Linux, so it runs more of them
-	case $a in linux) mb=54 n=400 ;; wasm) mb=30 n=200 ;; x86) mb=50 n=200 ;; *) mb=60 n=200 ;; esac
+	case $a in linux) mb=54 n=400 ;; wasm | waxos) mb=30 n=200 ;; x86) mb=50 n=200 ;; *) mb=60 n=200 ;; esac
 	case $a in linux | x86) fill='fill >more\n' ;; *) fill= ;; esac
 	head -c ${mb}000000 /dev/zero >"$t/push/bin/pad"
 	{
@@ -304,7 +316,7 @@ done
 mkdir -p "$t/grow"
 tar -cf - kernel/*.wa kernel/*/*.wa jit/*.wa jit/*/*.wa os/*.wa boot/wa.w0 cover/*.wa cover/*/*.wa | tar -xf - -C "$t/grow"
 for a in $cpus; do
-	if [ $a != wasm ]; then
+	if [ $a != wasm ] && [ $a != waxos ]; then
 		mkdir -p "$t/$a/kernel/test" "$t/$a/kernel/wasm"
 		cp kernel/cache.wa "$t/$a/kernel"
 		cp kernel/wasm/area.wa "$t/$a/kernel/wasm"
@@ -327,7 +339,7 @@ done
 boots=
 for a in $cpus; do
 	for m in cache grow push main prog 0 1 2 3; do
-		[ $a$m = wasmcache ] || [ $a$m = wasmgrow ] || { boot $a $m & boots="$boots $!"; }
+		case $a$m in wasmcache | wasmgrow | waxoscache | waxosgrow) ;; *) boot $a $m & boots="$boots $!" ;; esac
 	done
 done
 cat "$t/progs" "$t/again" >"$t/shake"
@@ -395,9 +407,9 @@ prog() {
 }
 bad=0
 for a in $cpus; do
-	if [ $a = wasm ]; then :
+	if [ $a = wasm ] || [ $a = waxos ]; then :
 	elif ended $a cache 0 && [ "$(cat "$t/cache-$a.serial")" = ok ]; then echo "ok $a cache in k0"; else bad=1; fi
-	if [ $a = wasm ]; then :
+	if [ $a = wasm ] || [ $a = waxos ]; then :
 	elif ended $a grow 0 && [ "$(cat "$t/grow-$a.serial")" = ok ]; then echo "ok $a grow"; else tail -c 300 "$t/grow-$a.serial"; bad=1; fi
 	push $a || bad=1
 	main $a || bad=1

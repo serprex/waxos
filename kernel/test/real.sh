@@ -1,7 +1,7 @@
 #!/bin/sh
 # Tests the computer's own files, os/real.wa, with k1 on Linux & real.wa, or in node & js/real.js: what the layers' tests don't reach.
 # Those can use them too, with CPU=linux ./run.sh -l posix/test -r DIR:/tmp -- sh /test/run.sh
-#   ./kernel/test/real.sh [wasm]      from the top dir. It builds the posix layer. wasm has k1 in node
+#   ./kernel/test/real.sh [wasm | waxos]      from the top dir. It builds the posix layer. wasm has k1 in node, & waxos has that in waxos on Linux
 set -e
 export LC_ALL=C
 t=$(mktemp -d)
@@ -186,11 +186,13 @@ diff "$t/want" "$t/have2" || bad "real files: that's not what it should write"
 [ "$(stat -c %a "$d/ro")" = 0 ] || bad "real files: a new file has the wrong mode"
 echo "ok real files"
 
-# not ERRNO DIR:AT: that can't be done, & then nothing runs
+# not ERRNO DIR:AT: that can't be done, & then nothing runs. In waxos in waxos k1 has the dir by another name
 not() {
 	st=0
 	waxos -r "$2" -- echo ran >"$t/have" 2>&1 || st=$?
-	[ "$st $(cat "$t/have")" = "1 k1: real ${2%%:*}: error $1" ] || bad "real files: -r $2 gave $st $(cat "$t/have")"
+	name=${2%%:*}
+	[ $cpu != waxos ] || name=/real1
+	[ "$st $(cat "$t/have")" = "1 k1: real $name: error $1" ] || bad "real files: -r $2 gave $st $(cat "$t/have")"
 }
 not 55 "$t/two:/bin"
 not 54 "$t/two:/bin/sh/x"

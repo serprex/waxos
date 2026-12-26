@@ -23,7 +23,9 @@
 #   CPU=arm64 ./run.sh ..         or riscv, emulated by QEMU. x86 if not set
 #   CPU=linux ./run.sh ..         without QEMU: the x86 seed runs as a program, with all else the same. ^C goes to waxos there too
 #   CPU=wasm ./run.sh ..          in node, where k1 is wasm & so is what it compiles programs to. -r works there too
-# CPU=linux & wasm have this computer's network. What listens on 0.0.0.0 in waxos can be reached from outside.
+#   CPU=waxos ./run.sh ..         in waxos in waxos: the k1 of CPU=wasm is a program in that of CPU=linux. -r, -g & -a work there too
+#   MEMORY=256 ./run.sh ..         how many MiB waxos has with CPU=wasm & waxos, 1024 if not set
+# CPU=linux, wasm & waxos have this computer's network. What listens on 0.0.0.0 in waxos can be reached from outside.
 # x86, arm64 & riscv have the one QEMU makes, where 10.0.2.2 is this computer
 #   HOSTFWD=,hostfwd=tcp::8080-:80 ./run.sh ..   what listens on port 80 there can be reached at 8080 here
 #   CPUS=1 ./run.sh ..             how many cores, all of this computer's if not set. arm64 has 8 at most, & wasm 1 so far
@@ -39,7 +41,8 @@ x86) seed=seed tape=tape ;;
 arm64 | riscv) seed=seed-$cpu tape=tape-$cpu ;;
 linux) seed=seed tape=tape-linux seedcpu=x86 ;;
 wasm) tape=tape-wasm seedcpu=js ;;
-*) echo "run.sh: CPU is x86, linux, arm64, riscv or wasm" >&2; exit 2 ;;
+waxos) seed=seed tape=tape-waxos seedcpu=x86 ;;
+*) echo "run.sh: CPU is x86, linux, arm64, riscv, wasm or waxos" >&2; exit 2 ;;
 esac
 layers=
 build_only=
@@ -47,29 +50,39 @@ quick=
 web=
 profile=
 reals=
+outs= nreal=0	# for CPU=waxos, what the one outside is told
 start=
 display= volume=
 while getopts a:dg:l:npqr:w o; do
 	case $o in
 	a | g)
-		case $cpu in linux | wasm) ;; *) echo "run.sh: -$o is only for CPU=linux & wasm" >&2; exit 2 ;; esac
+		case $cpu in linux | wasm | waxos) ;; *) echo "run.sh: -$o is only for CPU=linux, wasm & waxos" >&2; exit 2 ;; esac
 		case $OPTARG in /*) ;; *) OPTARG=$from/$OPTARG ;; esac
 		case $o in a) name=sound ;; g) name=screen ;; esac
-		reals="$reals$name $(word "$OPTARG")
-" ;;
+		line="$name $(word "$OPTARG")
+"
+		if [ $cpu = waxos ]; then outs=$outs$line; else reals=$reals$line; fi ;;
 	r)
-		case $cpu in linux | wasm) ;; *) echo "run.sh: -r is only for CPU=linux & wasm" >&2; exit 2 ;; esac
+		case $cpu in linux | wasm | waxos) ;; *) echo "run.sh: -r is only for CPU=linux, wasm & waxos" >&2; exit 2 ;; esac
 		case $OPTARG in *:/*) at=${OPTARG##*:} dir=${OPTARG%:*} ;; *) at= dir=$OPTARG ;; esac
 		dir=$(cd "$from" && cd -- "$dir" && pwd -P)
 		[ -n "$at" ] || at=$dir start=$dir
+		if [ $cpu = waxos ]; then
+			nreal=$((nreal + 1))
+			outs="${outs}real $(word "$dir") /real$nreal
+"
+			dir=/real$nreal
+		fi
 		reals="${reals}real $(word "$dir") $(word "$at")
 " ;;
 	d)
-		case $cpu in linux | wasm) echo "run.sh: -d is not for CPU=linux & wasm" >&2; exit 2 ;; esac
+		case $cpu in linux | wasm | waxos) echo "run.sh: -d is not for CPU=linux, wasm & waxos" >&2; exit 2 ;; esac
 		display=1 ;;
 	l) case " $layers " in *" $OPTARG "*) ;; *) layers="$layers $OPTARG" ;; esac ;;
 	n) build_only=1 ;;
-	p) profile=1 ;;
+	p)
+		[ $cpu != waxos ] || { echo "run.sh: -p is not for CPU=waxos" >&2; exit 2; }
+		profile=1 ;;
 	q) quick=1 ;;
 	w) web=1 ;;
 	*) exit 2 ;;
@@ -84,6 +97,12 @@ case $layer in *" "*) echo "run.sh: only -w takes more than one layer" >&2; exit
 out=$PWD/out/waxos/$layer
 if [ -z "$quick" ]; then
 	./build.sh "$layer"
+	if [ $cpu = waxos ]; then
+		# what waxos in waxos is made of: the seed, k1 & what built it
+		mkdir -p out/waxos/in
+		./boot/k1.sh sh -c 'cd out/waxos/in && wa ../../../boot/seed/waxos/seed.wa seed.new && chmod +x seed.new && mv seed.new seed &&
+			wa ../../../kernel/wasm/main.wa k1.new && mv k1.new k1.wasm && cp /bin/wa wa.new && mv wa.new wa.wasm'
+	fi
 	if [ $cpu != wasm ]; then
 		# by a new name first, as one that runs can't be written to
 		seed_of $seedcpu >"$out/$seed.new"
@@ -94,7 +113,7 @@ if [ -z "$quick" ]; then
 fi
 # tape [ARG ..]: what the seed reads. ARG .. is the command
 tape() {
-	texts_of $cpu $seedcpu ${profile:+src/waxos/kernel/profile/$cpu.wa}
+	[ $cpu = waxos ] || texts_of $cpu $seedcpu ${profile:+src/waxos/kernel/profile/$cpu.wa}
 	printf %s "$reals"
 	[ -z "$profile" ] || echo profile
 	[ -z "$start" ] || echo "cd $(word "$start")"
@@ -120,6 +139,13 @@ fi
 st=0
 if [ $cpu = wasm ]; then
 	boot/seed/js/node.js "$tape" || st=$?
+	exit $st
+fi
+if [ $cpu = waxos ]; then
+	t=$(mktemp)
+	trap 'rm -f "$t"; [ "$tape" = "$out/tape-waxos" ] || rm -f "$tape"' EXIT
+	inner_of "$PWD/out/waxos/in" "$tape" "$outs" >"$t"
+	"$out/seed" "$t" || st=$?
 	exit $st
 fi
 if [ $cpu = linux ]; then

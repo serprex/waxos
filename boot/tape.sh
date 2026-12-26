@@ -31,3 +31,16 @@ files_of() {
 	tar --format=ustar -cf "out/waxos/$1/files.tar" -C "$PWD/out/waxos/$1/k1" src -C "$PWD/out/waxos/$1/root" .
 	rm -r "out/waxos/$1/k1"
 }
+# inner_of DIR TAPE [COMMANDS]: the tape of a waxos on Linux whose only program is another, see boot/seed/waxos/seed.wa. TAPE is that one's, with only the
+# commands & the tar. DIR has seed, k1.wasm & wa.wasm. Both are whole paths. COMMANDS are more for the one outside, each with a newline
+inner_of() {
+	texts_of linux x86 "$(main_of linux)"
+	cat <<EOF
+real $(word "$1") /in
+real $(word "$(dirname "$2")") /tape
+${3}terminal
+EOF
+	quoted /in/seed -m "${MEMORY:-1024}" /in/k1.wasm /in/wa.wasm "/tape/${2##*/}"
+	printf '\0'
+	tar --format=ustar -cf - kernel/*.wa kernel/*/*.wa jit/*.wa jit/*/*.wa os/*.wa boot/wa.w0 cover/*.wa cover/*/*.wa
+}

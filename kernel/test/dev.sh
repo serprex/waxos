@@ -1,6 +1,6 @@
 #!/bin/sh
-# Tests the screen & sound with dev.c: on Linux & wasm, where they go to files, & in QEMU, which has devices for them
-#   ./kernel/test/dev.sh [linux wasm x86 arm64 riscv]     from the top dir, after ./run.sh -n, with a CPU each.
+# Tests the screen & sound with dev.c: on Linux, wasm & waxos in waxos, where they go to files, & in QEMU, which has devices for them
+#   ./kernel/test/dev.sh [linux wasm waxos x86 arm64 riscv]     from the top dir, after ./run.sh -n, with a CPU each.
 # In QEMU there's a gamepad too, if /dev/uinput can be written to, which makes one
 set -e
 t=$(mktemp -d)
@@ -142,7 +142,25 @@ qemu() {
 	awk '{ exit !($1 == 9600 && $2 == 9600 && $3 > 5000 && $4 >= 19190 && $4 <= 19210 && $5 > 30000 && !$6) }' "$t/n" || bad "the tones aren't what was played: $(cat "$t/n")"
 	echo "ok $a screen, keys, mouse${made_one:+, gamepad} & sound"
 }
-for a in ${*:-linux wasm x86 arm64 riscv}; do
+# Waxos in waxos has a screen with keys & a mouse too when the one outside has: here headless makes that
+inside() {
+	. boot/tape.sh
+	mkdir "$t/tape"
+	{
+		quoted sh -ec 'cd /tmp; printf %s "$1" >dev.c; c17 -o dev dev.c; set -m; ./dev events & sleep 1; kill -STOP %1; sleep 0.5; kill -CONT %1; wait %1' sh "$(cat kernel/test/dev.c)"
+		printf '\0'
+		cat out/waxos/waxwing/files.tar
+	} >"$t/tape/tape"
+	{ sleep 3; printf '%s\n' 'key 42 1' 'key 42 0' 'text 66' 'move 32 12' 'button 272 1' 'button 272 0' 'wheel 0 120' 'key 35 1' 'key 35 0'; sleep 0.5; printf '%s\n' 'key 16 1' 'key 16 0'; } |
+		CPU=linux timeout 60 ./run.sh -q -r "$PWD/out/waxos/in:/in" -r "$t/tape:/tape" -- headless -g /tape/p.ppm /in/seed /in/k1.wasm /in/wa.wasm /tape/tape >"$t/inside.out" 2>&1 ||
+		{ cat "$t/inside.out"; bad "events inside"; }
+	for e in 'info 64 48 3' 'event 8 0 0' 'event 1 42 1' 'event 1 42 0' 'event 2 0 66' 'event 3 32 12' 'event 5 272 1' 'event 5 272 0' 'event 6 0 120' 'event 9 2 0' 'event 1 16 0'; do
+		tr -d '\r' <"$t/inside.out" | grep -qx "$e" || { cat "$t/inside.out"; bad "it didn't say $e inside"; }
+	done
+	[ "$(head -c 13 "$t/tape/p.ppm" | tr '\n' ' ')" = "P6 64 48 255 " ] || bad "no picture inside"
+	echo "ok waxos screen, keys & mouse"
+}
+for a in ${*:-linux wasm waxos x86 arm64 riscv}; do
 	case $a in x86 | arm64 | riscv) qemu; continue ;; esac
 	run() { CPU=$a ./run.sh -q -g "$t/p.ppm" -a "$t/s.wav" -r "$t/w" -- sh -ec "$1" </dev/null; }
 	run 'c17 -o dev dev.c && ./dev' || bad "no picture"
@@ -162,4 +180,5 @@ for a in ${*:-linux wasm x86 arm64 riscv}; do
 	# without files there's neither
 	! CPU=$a ./run.sh -q -r "$t/w" -- ./dev 2>"$t/e" </dev/null || bad "a screen from nowhere"
 	echo "ok $a screen & sound"
+	[ $a != waxos ] || inside
 done

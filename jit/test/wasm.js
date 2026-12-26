@@ -314,7 +314,7 @@ class Program {
         initial: BASE / 16 + funcs.length,
       });
       new WebAssembly.Instance(new WebAssembly.Module(c.code), {
-        e: { m: this.memory, t: this.table },
+        rt: { memory: this.memory, code: this.table },
       });
     }
     this.linked = performance.now() - t1;

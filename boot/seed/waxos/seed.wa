@@ -1,0 +1,958 @@
+# The seed as a program in waxos: runs k1 made for wasm, see kernel/wasm/, with a tape's commands & tar
+#   seed [-m MIB] K1.wasm WA.wasm TAPE    MIB is how much memory it has, 1024 at most
+# WA.wasm is what built K1.wasm, & builds os in there. TAPE has only the commands, a 0 & the tar.
+# It has what boot/seed/js/seed.js has. Files, sockets, the screen & sound are those of the waxos it runs in, by the calls all programs have.
+# The key that ends who has the screen ends the seed, & all in it
+include "../../../layers/posix/lib/io.wa"
+include "../../../os/layout.wa"
+import func module_new:i32 "waxos" "module_new" p:i32 n:i32
+import func module_error:i32 "waxos" "module_error" h:i32 p:i32 n:i32
+import func instantiate:i32 "waxos" "instantiate" h:i32 rt:i32 base:i32 tbase:i32
+import func export_func:funcref "waxos" "export_func" h:i32 p:i32 n:i32 like:funcref
+import func drop_ "waxos" "drop" h:i32
+import func mem_read:i32 "waxos" "mem_read" h:i32 at_:i32 p:i32 n:i32
+import func mem_write:i32 "waxos" "mem_write" h:i32 at_:i32 p:i32 n:i32
+import func random_get:i32 "wasi_snapshot_preview1" "random_get" p:i32 n:i32
+import func ttyget:i32 "waxos" "ttyget" fd:i32 res:i32
+import func ttyset:i32 "waxos" "ttyset" fd:i32 p:i32
+
+global k1:i32	# its instance
+global wa_at:i32
+global wa_n:i32
+# TAPE, & how much of its text k1 has read
+global tape:i32
+global tape_n:i32
+global tar_at:i32
+global text_at:i32
+global mib:i32
+global ended:i32	# stdin did
+global hungry:i32	# k1 found nothing to read, so it waits for that too
+# as ttyget has them: 3 modes, rows, columns, 1 more & a byte for each character
+reserve modes_was 36
+reserve modes_now 36
+global raw:i32
+reserve num_ 16
+data n_start "_start"
+data w_opts "m:\0"
+data w_usage "[-m MIB] K1.wasm WA.wasm TAPE\0"
+data m_code "can't load code: \0"
+data m_load "can't load k1: \0"
+data m_mem "not enough memory\0"
+
+# n bytes that are used before anything else asks. What's in them is what was there
+func room:i32 n:i32
+	local have:i32
+	memory.size 16 << =have
+	heap n + have >u
+	if
+		heap n + have - 65535 + 16 >>u memory.grow -1 == if m_oom 0 1 die end
+	end
+	heap
+end
+func cook
+	raw if 0 modes_was ttyset drop 0 =raw end
+end
+func why m:i32 h:i32
+	cook
+	m warn
+	256 room =m
+	2 m h m 256 module_error write drop
+	2 newline
+end
+
+# ---- what k1 imports. An address of its is only good for mem_read & mem_write
+
+func s_fd_read:i32 fd:i32 iov:i32 n:i32 res:i32
+	k1 iov num_ 8 mem_read drop
+	num_ i32.load offset=4 =n
+	n tar_at text_at - >u if tar_at text_at - =n end
+	k1 num_ i32.load tape text_at + n mem_write drop
+	text_at n + =text_at
+	num_ n i32.store
+	k1 res num_ 4 mem_write drop
+	0
+end
+# at the end of memory. k1 uses all that's before it
+func s_tar:i32 len:i32
+	local p:i32
+	tape_n tar_at - =len_
+	mib 20 << len_ - -4096 & =p
+	# this makes its memory as long as it is to be
+	num_ 0 i32.store
+	k1 mib 20 << 4 - num_ 4 mem_write if m_mem 0 1 die end
+	k1 p tape tar_at + len_ mem_write drop
+	num_ len_ i32.store
+	k1 len num_ 4 mem_write drop
+	p
+end
+global len_:i32
+func s_maker:i32 p:i32
+	p if k1 p wa_at wa_n mem_write drop end
+	wa_n
+end
+func s_code:i32 p:i32 n:i32
+	local a:i32 m:i32 h:i32
+	n room =a
+	k1 p a n mem_read drop
+	a n module_new =m
+	m =h
+	m 0 >s if m k1 0 0 instantiate =h m drop_ end
+	h 0 <s if m_code h why 0 return end
+	# its funcs are in k1's table now
+	h drop_
+	1
+end
+func ms:f64 id:i32
+	id now f64.convert_i64_u 1000000.0 f64.div
+end
+func s_clock:f64
+	1 ms
+end
+func s_wall:f64
+	0 ms
+end
+func s_random p:i32 n:i32
+	local a:i32
+	n room =a
+	a n random_get drop
+	k1 p a n mem_write drop
+end
+# ---- waiting, for all of it at once
+
+const SUBSZ 48
+const EVSZ 32
+global sub_at:i32
+global sub_n:i32
+# one more thing to wait for: fd id to be read with type 1 & written with 2, or clock id with 0
+func sub id:i32 type_:i32
+	local p:i32
+	sub_at sub_n SUBSZ * + =p
+	p 0 SUBSZ memory.fill
+	p id i32.store
+	p type_ i32.store offset=4
+	p type_ i32.store8 offset=8
+	p id i32.store offset=16
+	inc sub_n
+end
+# waits ns at most. There's room for most subs, & after them for events. Gives how many events there are
+func subs_wait:i32 most:i32 ns:i64
+	sub_at sub_n SUBSZ * + =subs_end
+	1 0 sub
+	subs_end ns i64.store offset=24
+	num_ 0 i32.store
+	sub_at sub_at most SUBSZ * + sub_n num_ poll_oneoff drop
+	num_ i32.load
+end
+global subs_end:i32
+
+# What fd h can do now: 1 it can be read + 2 written + 4 nothing goes either way any more + 8 it has an error. peek_n is how many bytes it can read
+reserve peek_at 240
+global peek_n:i32
+func peek:i32 h:i32
+	local n:i32 e:i32 bits:i32 gone:i32
+	peek_at =sub_at
+	0 =sub_n
+	0 =peek_n
+	h 1 sub
+	h 2 sub
+	3 i64.const 0 subs_wait =n
+	(peek_at 144 +) =e
+	while n do
+		e i32.load offset=4
+		if
+			bits e i32.load offset=4 | =bits
+			e i32.load offset=24 =gone
+			gone 1 == e i32.load offset=4 1 == & if bits 4 | =bits end
+			gone 2 == e i32.load16_u offset=8 0 != | if bits 8 | =bits end
+			e i32.load offset=4 1 == if e i32.load offset=16 =peek_n end
+		end
+		e EVSZ + =e
+		n 1 - =n
+	end
+	bits
+end
+
+# A byte for each fd that's a socket: 1 & 2 while k1 waits for it to be read or written, & 4 when NT_NEXT has to give it.
+# k1 always asks before it waits, so what couldn't be done then is what it waits for. It's told once, as an fd that can be read stays so
+const FDS 0x10000	# more than any fd can be
+global armed:i32
+global armed_end:i32
+global fired_n:i32
+func arm h:i32 bits:i32
+	armed h + armed h + i32.load8_u bits | i32.store8
+	h armed_end >=u if h 1 + =armed_end end
+end
+func fire h:i32 bit:i32
+	local b:i32
+	armed h + i32.load8_u =b
+	b 4 & ! if inc fired_n end
+	armed h + b bit -1 ^ & 4 | i32.store8
+end
+# waits ns at most for what k1 wants to know of
+func look ns:i64
+	local most:i32 i:i32 b:i32 n:i32 e:i32
+	armed_end 2 * 4 + =most
+	most (SUBSZ EVSZ +) * room =sub_at
+	0 =sub_n
+	hungry if 0 1 sub end
+	for i armed_end do
+		armed i + i32.load8_u =b
+		b 1 & if i 1 sub end
+		b 2 & if i 2 sub end
+	end
+	scr_fd 0 >=s
+	if
+		evs_at evs_n == if scr_fd 1 sub end
+		scr_busy if scr_fd 2 sub end
+	end
+	snd_n
+	if
+		# nothing says that all was heard, so k1 looks again
+		ns i64.const 10000000 i64.gt_u if i64.const 10000000 =ns end
+		1 =snd_moved
+	end
+	sub_n ! ns i64.eqz & if return end
+	most ns subs_wait =n
+	sub_at most SUBSZ * + =e
+	while n do
+		e i32.load =i
+		e i32.load offset=4 =b
+		b ! i ! | !
+		if
+			i scr_fd != if i b fire
+			else b 2 == then
+				0 =scr_busy
+				1 =scr_shown
+			else evs_read end
+		end
+		e EVSZ + =e
+		n 1 - =n
+	end
+end
+func s_wait t:f64
+	local ns:i64
+	t 0.0 f64.gt if t 1000000.0 f64.mul i64.trunc_sat_f64_u =ns end
+	# it has yet to hear of these
+	fired_n evs_at evs_n != | scr_shown | if i64.const 0 =ns end
+	ns look
+end
+func s_read:i32 p:i32 n:i32
+	local a:i32
+	0 =hungry
+	ended if -1 return end
+	0 peek 1 & ! if 1 =hungry 0 return end
+	n room =a
+	0 a i32.store
+	4 n i32.store
+	0 0 1 8 fd_read if 1 =ended -1 return end
+	8 i32.load =n
+	n ! if 1 =ended -1 return end
+	k1 p a n mem_write drop
+	n
+end
+func s_write fd:i32 p:i32 n:i32
+	local a:i32
+	n room =a
+	k1 p a n mem_read drop
+	fd a n write drop
+end
+func s_tty:i32
+	0 modes_was ttyget if 0 return end
+	modes_now modes_was 36 memory.copy
+	modes_now 0 12 memory.fill
+	# MIN & TIME
+	modes_now 1 i32.store8 offset=29
+	modes_now 0 i32.store8 offset=34
+	0 modes_now ttyset if 0 return end
+	1 =raw
+	1
+end
+# only for a terminal that does lines
+func s_modes a:i32 b:i32
+end
+func s_size:i32
+	raw ! if 0 return end
+	0 modes_now ttyget drop
+	modes_now i32.load offset=12 16 << modes_now i32.load16_u offset=16 |
+end
+func s_quit v:i32
+	cook
+	v proc_exit
+end
+
+# ---- sockets. A handle is a fd. See NT_ in os/layout.wa
+
+import func w_sock:i32 "waxos" "sock" family:i32 type_:i32 proto:i32 res:i32
+import func w_bind:i32 "waxos" "bind" fd:i32 p:i32 n:i32
+import func w_connect:i32 "waxos" "connect" fd:i32 p:i32 n:i32
+import func w_listen:i32 "waxos" "listen" fd:i32 n:i32
+import func w_accept:i32 "waxos" "accept" fd:i32 flags:i32 res:i32 addr:i32
+import func w_send:i32 "waxos" "send" fd:i32 iov:i32 n:i32 flags:i32 p:i32 len:i32 res:i32
+import func w_recv:i32 "waxos" "recv" fd:i32 iov:i32 n:i32 flags:i32 addr:i32 res:i32
+import func w_shutdown:i32 "waxos" "shutdown" fd:i32 how:i32
+import func w_sockname:i32 "waxos" "sockname" fd:i32 its:i32 res:i32 addr:i32
+import func w_sockget:i32 "waxos" "sockget" fd:i32 opt:i32 res:i32
+import func w_sockset:i32 "waxos" "sockset" fd:i32 opt:i32 v:i32 w:i32
+import func w_names:i32 "waxos" "nameservers" p:i32 n:i32 res:i32
+const SOCK_NB 0x800
+const MSG_NOSIGNAL 0x4000
+const OPT_ERROR 0x10004
+reserve name_ 136	# how long an address is, & the address
+reserve got_ 16
+func neg:i32 e:i32
+	0 e -
+end
+# an iovec at 0, for n bytes at a
+func iov a:i32 n:i32
+	0 a i32.store
+	4 n i32.store
+end
+# the address of n bytes at p, for name_
+func name_in:i32 p:i32 n:i32
+	n 128 >u if 128 =n end
+	name_ 0 NAMESZ memory.fill
+	k1 p name_ 4 + n mem_read drop
+	n
+end
+func name_out p:i32 n:i32
+	name_ n i32.store
+	k1 p name_ NAMESZ mem_write drop
+end
+func s_net:i32 op:i32 h:i32 p:i32 n:i32 q:i32 r:i32
+	local e:i32 a:i32
+	switch op
+	case NT_SOCK
+		n q SOCK_NB | 0 got_ w_sock =e
+		e if e neg return end
+		got_ i32.load return
+	case NT_CLOSE
+		armed h + i32.load8_u 4 & if fired_n 1 - =fired_n end
+		armed h + 0 i32.store8
+		h fd_close neg return
+	case NT_SET h n q r w_sockset neg return
+	case NT_BIND
+		p n name_in =n
+		h name_ 4 + n w_bind neg return
+	case NT_CONNECT
+		# 16 bytes of 0 are for nobody
+		p n name_in =n
+		n ! if 16 =n end
+		h name_ 4 + n w_connect =e
+		e EINPROGRESS == if h 2 arm end
+		e neg return
+	case NT_LISTEN h n w_listen neg return
+	case NT_ACCEPT
+		h SOCK_NB got_ name_ 4 + w_accept =e
+		e EAGAIN == if h 1 arm end
+		e if e neg return end
+		p got_ i32.load offset=4 name_out
+		got_ i32.load return
+	case NT_NAME
+		h q got_ name_ 4 + w_sockname =e
+		e if e neg return end
+		p got_ i32.load name_out
+		0 return
+	case NT_SEND
+		n room =a
+		k1 p a n mem_read drop
+		q if q r name_in =r end
+		a n iov
+		h 0 1 MSG_NOSIGNAL name_ 4 + r -1 q select got_ w_send =e
+		e EAGAIN == if h 2 arm end
+		e if e neg return end
+		got_ i32.load return
+	case NT_RECV
+		n room =a
+		a n iov
+		h 0 1 q 1 << name_ 4 + got_ w_recv =e
+		e EAGAIN == if h 1 arm end
+		e if e neg return end
+		k1 p a got_ i32.load mem_write drop
+		r if r got_ i32.load offset=8 name_out end
+		got_ i32.load return
+	case NT_SHUT h 1 w_shutdown neg return
+	case NT_READY
+		h peek =e
+		h e 3 & 3 ^ arm
+		num_ peek_n i32.store
+		k1 p num_ 4 mem_write drop
+		e return
+	case NT_ERR
+		got_ 0 i32.store
+		h OPT_ERROR got_ w_sockget drop
+		got_ i32.load neg return
+	case NT_NEXT
+		fired_n ! if EAGAIN neg return end
+		for a armed_end do
+			armed a + i32.load8_u =e
+			e 4 &
+			if
+				armed a + e 4 ^ i32.store8
+				fired_n 1 - =fired_n
+				a return
+			end
+		end
+		EAGAIN neg return
+	case NT_NAMES
+		n room =a
+		got_ 0 i32.store
+		a n got_ w_names =e
+		e if e neg return end
+		k1 p a got_ i32.load mem_write drop
+		got_ i32.load return
+	end
+	ENOSYS neg
+end
+
+# ---- files. See RL_ in os/layout.wa. A handle is the number of a slot
+
+import func w_open:i32 "waxos" "open" dir:i32 p:i32 n:i32 oflags:i32 rights:i32 fdflags:i32 mode:i32 res:i32
+import func w_mkdir:i32 "waxos" "mkdir" dir:i32 p:i32 n:i32 mode:i32
+import func w_stat:i32 "waxos" "stat" p:i32 n:i32 follow:i32 res:i32
+import func w_fstat:i32 "waxos" "fstat" fd:i32 res:i32
+import func w_chmod:i32 "waxos" "chmod" p:i32 n:i32 mode:i32
+import func w_fdchmod:i32 "waxos" "fdchmod" fd:i32 mode:i32
+import func w_chown:i32 "waxos" "chown" p:i32 n:i32 uid:i32 gid:i32 follow:i32
+import func w_fdchown:i32 "waxos" "fdchown" fd:i32 uid:i32 gid:i32
+import func w_umask:i32 "waxos" "umask" mask:i32
+import func w_mkfifo:i32 "waxos" "mkfifo" p:i32 n:i32 mode:i32
+import func w_statvfs:i32 "waxos" "statvfs" p:i32 n:i32 res:i32
+import func w_fdpath:i32 "waxos" "fdpath" fd:i32 p:i32 n:i32 res:i32
+import func path_remove_directory:i32 "wasi_snapshot_preview1" "path_remove_directory" dir:i32 p:i32 n:i32
+import func path_unlink_file:i32 "wasi_snapshot_preview1" "path_unlink_file" dir:i32 p:i32 n:i32
+import func path_rename:i32 "wasi_snapshot_preview1" "path_rename" d1:i32 p1:i32 n1:i32 d2:i32 p2:i32 n2:i32
+import func path_link:i32 "wasi_snapshot_preview1" "path_link" d1:i32 flags:i32 p1:i32 n1:i32 d2:i32 p2:i32 n2:i32
+import func path_symlink:i32 "wasi_snapshot_preview1" "path_symlink" p1:i32 n1:i32 d:i32 p2:i32 n2:i32
+import func path_readlink:i32 "wasi_snapshot_preview1" "path_readlink" d:i32 p:i32 n:i32 buf:i32 len:i32 res:i32
+import func path_filestat_set_times:i32 "wasi_snapshot_preview1" "path_filestat_set_times" d:i32 flags:i32 p:i32 n:i32 at:i64 mt:i64 fst:i32
+import func fd_filestat_set_times:i32 "wasi_snapshot_preview1" "fd_filestat_set_times" fd:i32 at:i64 mt:i64 fst:i32
+import func fd_filestat_set_size:i32 "wasi_snapshot_preview1" "fd_filestat_set_size" fd:i32 n:i64
+import func fd_fdstat_set_flags:i32 "wasi_snapshot_preview1" "fd_fdstat_set_flags" fd:i32 flags:i32
+import func fd_datasync:i32 "wasi_snapshot_preview1" "fd_datasync" fd:i32
+import func fd_pread:i32 "wasi_snapshot_preview1" "fd_pread" fd:i32 iov:i32 n:i32 at:i64 res:i32
+import func fd_pwrite:i32 "wasi_snapshot_preview1" "fd_pwrite" fd:i32 iov:i32 n:i32 at:i64 res:i32
+
+# waxos has no fd that only names a file. So a dir's slot has it open, & a file's has it open to be read if that may be, so that it's still
+# the same one with another name, & also the slot of its dir & its name, for what can't be read, symlinks & fifos
+const SL_REFS 0	# 0 when it's free
+const SL_FD 4	# + 1
+const SL_UP 8	# its dir's slot + 1. For a free one the next that is
+const SL_N 12
+const SL_NAME 16
+const NAMEMOST 256
+const SL_SZ (SL_NAME NAMEMOST +)
+global slots:i32
+global slots_n:i32
+global slot_free:i32	# + 1
+global text1:i32
+global text2:i32
+global path_:i32
+global path_n:i32
+reserve st_ 80
+const MOVEMOST 0x100000	# bytes read or written at once
+
+func slot:i32 h:i32
+	slots h SL_SZ * +
+end
+func slot_fd:i32 h:i32
+	h slot ld SL_FD 1 -
+end
+# there are no free ones, so this makes more. Those there are keep their numbers
+func slots_grow
+	local n:i32 a:i32
+	slots_n 2 * 256 + =n
+	n SL_SZ * alloc =a
+	a slots slots_n SL_SZ * memory.copy
+	a =slots
+	while slots_n n != do
+		slots_n slot slot_free st SL_UP
+		inc slots_n
+		slots_n =slot_free
+	end
+end
+# one with fd, or -1 for none. A file's has up, its dir's slot + 1, & its name, which is the n bytes at text1
+func slot_new:i32 fd:i32 up:i32 n:i32
+	local h:i32 a:i32
+	slot_free ! if slots_grow end
+	slot_free 1 - =h
+	h slot =a
+	a ld SL_UP =slot_free
+	a 1 st SL_REFS
+	a fd 1 + st SL_FD
+	a up st SL_UP
+	a n st SL_N
+	a SL_NAME + text1 n memory.copy
+	up if up 1 - slot_hold end
+	h
+end
+func slot_hold h:i32
+	h slot =h
+	h h ld SL_REFS 1 + st SL_REFS
+end
+func slot_drop h:i32
+	local a:i32 up:i32
+	h slot =a
+	a a ld SL_REFS 1 - st SL_REFS
+	a ld SL_REFS if return end
+	a ld SL_FD if h slot_fd fd_close drop end
+	a ld SL_UP =up
+	a slot_free st SL_UP
+	h 1 + =slot_free
+	up if up 1 - slot_drop end
+end
+# n bytes of k1's at p, to a. Gives 0 or an error
+func text_in:i32 a:i32 p:i32 n:i32
+	n PATHMAX >u if ENAMETOOLONG neg return end
+	k1 p a n mem_read drop
+	0
+end
+data w_fds "/dev/fd/"
+# has path_ be that of the n bytes at p in dir fd, for calls that take no dir. With n 0 it's the dir
+func path_of fd:i32 p:i32 n:i32
+	local k:i32
+	path_ w_fds 8 memory.copy
+	fd =k
+	8 =path_n
+	while inc path_n k 10 /u :=k do end
+	path_n =k
+	while k 8 >u do
+		k 1 - =k
+		path_ k + fd 10 %u '0' + i32.store8
+		fd 10 /u =fd
+	end
+	n ! if return end
+	path_ path_n + '/' i32.store8
+	path_ path_n + 1 + p n memory.copy
+	path_n n + 1 + =path_n
+end
+# the same for a slot. Its name is only used when it has nothing open
+func path_slot h:i32
+	local a:i32
+	h slot =a
+	a ld SL_FD if h slot_fd 0 0 path_of return end
+	a ld SL_UP 1 - slot_fd a SL_NAME + a ld SL_N path_of
+end
+
+# file text1, n bytes, in dir h
+func real_look:i32 h:i32 n:i32
+	local d:i32 e:i32 fd:i32 type_:i32
+	n NAMEMOST >u if ENAMETOOLONG neg return end
+	h slot_fd =d
+	d 0 text1 n st_ path_filestat_get =e
+	e if e neg return end
+	st_ i32.load8_u offset=16 =type_
+	-1 =fd
+	type_ 3 ==
+	if
+		d text1 n 2 2 0 0 got_ w_open =e
+		e if e neg return end
+		got_ i32.load 0 0 slot_new return
+	end
+	type_ 4 == if d text1 n 0 2 0 0 got_ w_open ! if got_ i32.load =fd end end
+	fd h 1 + n slot_new
+end
+func real_stat:i32 h:i32 p:i32
+	local e:i32
+	h slot ld SL_FD if h slot_fd st_ w_fstat =e
+	else
+		h path_slot
+		path_ path_n 0 st_ w_stat =e
+	end
+	e if e neg return end
+	k1 p st_ 80 mem_write drop
+	0
+end
+# its whole path, with room for n
+func real_path:i32 h:i32 p:i32 n:i32
+	local s:i32 a:i32 k:i32 e:i32
+	h slot =s
+	s ld SL_UP if s ld SL_UP 1 - =h end
+	(PATHMAX NAMEMOST 1 + +) room =a
+	h slot_fd a PATHMAX got_ w_fdpath =e
+	e if e neg return end
+	got_ i32.load =k
+	s ld SL_UP
+	if
+		k 1 != if a k + '/' i32.store8 inc k end
+		a k + s SL_NAME + s ld SL_N memory.copy
+		k s ld SL_N + =k
+	end
+	k n >u if ERANGE neg return end
+	k1 p a k mem_write drop
+	k
+end
+func real_list:i32 h:i32 p:i32 n:i32 at_:i64
+	local a:i32 e:i32 end_:i32 next:i32
+	n room =a
+	h slot_fd a n at_ got_ fd_readdir =e
+	e if e neg return end
+	a got_ i32.load + =end_
+	# the last can be cut off
+	a =e
+	loop $l
+		e 24 + end_ <=u
+		if
+			e 24 + e i32.load offset=16 + =next
+			next end_ <=u if next =e br $l end
+		end
+	end
+	k1 p a e a - mem_write drop
+	e a -
+end
+# q: 1 to read it + 2 to write it + 4 to empty it first
+func real_open:i32 h:i32 q:i32
+	local s:i32 e:i32
+	h slot =s
+	# reads say where, so they can share one
+	q 1 == s ld SL_FD 0 != & if h slot_hold h return end
+	s ld SL_UP ! if EISDIR neg return end
+	s ld SL_UP 1 - slot_fd s SL_NAME + s ld SL_N q 4 & 1 << q 1 & 1 << q 2 & 5 << | 4 0 got_ w_open =e
+	e if e neg return end
+	# a write that doesn't say where is at the end
+	q 2 & if got_ i32.load 1 fd_fdstat_set_flags drop end
+	got_ i32.load 0 0 slot_new
+end
+func real_move:i32 h:i32 write_:i32 p:i32 n:i32 at_:i64
+	local a:i32 e:i32
+	n MOVEMOST >u if MOVEMOST =n end
+	h slot_fd =h
+	n room =a
+	a n iov
+	write_
+	if
+		k1 p a n mem_read drop
+		at_ i64.const 0 i64.lt_s if h 0 1 8 fd_write =e else h 0 1 at_ 8 fd_pwrite =e end
+		e if e neg return end
+	else
+		h 0 1 at_ 8 fd_pread =e
+		e if e neg return end
+		k1 p a 8 i32.load mem_write drop
+	end
+	8 i32.load
+end
+# makes text1, n bytes, in dir d. A symlink is to text2, to bytes. Gives an errno
+func real_make:i32 d:i32 n:i32 mode:i32 to:i32
+	local e:i32
+	switch $s mode 12 >>u 15 &
+	case 4 d text1 n mode 0xfff & w_mkdir return
+	case 10 text2 to d text1 n path_symlink return
+	case 1
+		d text1 n path_of
+		path_ path_n mode 0xfff & w_mkfifo return
+	case 12
+		# only bind makes one
+		d text1 n path_of
+		path_n 107 >u if ENAMETOOLONG return end
+		name_ 0 NAMESZ memory.fill
+		name_ 1 i32.store16 offset=4
+		name_ 6 + path_ path_n memory.copy
+		1 1 0 got_ w_sock =e
+		e if e return end
+		got_ i32.load name_ 4 + path_n 3 + w_bind =e
+		got_ i32.load fd_close drop
+		e if e return end
+		path_ path_n mode 0xfff & w_chmod return
+	case 8
+		# only if it isn't there
+		d text1 n 5 64 0 mode 0xfff & got_ w_open =e
+		e if e return end
+		got_ i32.load fd_close return
+	end
+	EPERM
+end
+func s_real:i32 op:i32 h:i32 p:i32 n:i32 q:i32 r:i32 s:i32 at_:i64
+	local e:i32 a:i32
+	# those with a name
+	op RL_ROOT == op RL_LOOK == | op RL_REMOVE == | op RL_MOVE == | op RL_LINK == | op RL_MAKE == |
+	if text1 p n text_in =e e if e return end end
+	op RL_MOVE == op RL_MAKE == | if text2 r s text_in =e e if e return end end
+	switch op
+	case RL_ROOT
+		CWD text1 n 2 2 0 0 got_ w_open =e
+		e if e neg return end
+		got_ i32.load 0 0 slot_new return
+	case RL_LOOK h n real_look return
+	case RL_DROP
+		h slot_drop
+		0 return
+	case RL_STAT h p real_stat return
+	case RL_READLINK
+		h slot =s
+		n room =a
+		s ld SL_UP ! if EINVAL neg return end
+		s ld SL_UP 1 - slot_fd s SL_NAME + s ld SL_N a n got_ path_readlink =e
+		e if e neg return end
+		k1 p a got_ i32.load mem_write drop
+		got_ i32.load return
+	case RL_PATH h p n real_path return
+	case RL_LIST h p n at_ real_list return
+	case RL_OPEN h q real_open return
+	case RL_READ h 0 p n at_ real_move return
+	case RL_WRITE h 1 p n at_ real_move return
+	case RL_SIZE h slot_fd at_ fd_filestat_set_size neg return
+	case RL_SYNC h slot_fd fd_datasync neg return
+	case RL_MAKE h slot_fd n q s real_make neg return
+	case RL_REMOVE
+		h slot_fd =h
+		q if h text1 n path_remove_directory neg return end
+		h text1 n path_unlink_file neg return
+	case RL_MOVE h slot_fd text1 n q slot_fd text2 s path_rename neg return
+	case RL_LINK
+		q slot =s
+		s ld SL_UP ! if EPERM neg return end
+		s ld SL_UP 1 - slot_fd 0 s SL_NAME + s ld SL_N h slot_fd text1 n path_link neg return
+	case RL_MODE
+		h slot ld SL_FD if h slot_fd q w_fdchmod neg return end
+		h path_slot
+		path_ path_n q w_chmod neg return
+	case RL_OWNER
+		h slot ld SL_FD if h slot_fd q r w_fdchown neg return end
+		h path_slot
+		path_ path_n q r 0 w_chown neg return
+	case RL_TIMES
+		k1 p st_ 16 mem_read drop
+		h slot =s
+		s ld SL_FD if h slot_fd st_ i64.load st_ i64.load offset=8 q fd_filestat_set_times neg return end
+		s ld SL_UP 1 - slot_fd 0 s SL_NAME + s ld SL_N st_ i64.load st_ i64.load offset=8 q path_filestat_set_times neg return
+	case RL_FREE
+		h slot ld SL_UP if h slot ld SL_UP 1 - =h end
+		h path_slot
+		path_ path_n st_ w_statvfs =e
+		e if e neg return end
+		k1 p st_ 48 mem_write drop
+		0 return
+	end
+	ENOSYS neg
+end
+# a file for the screen or sound, see DF_ in kernel/dev.wa: 0 makes it, 1 writes & 2 closes it
+func s_file:i32 op:i32 h:i32 p:i32 n:i32
+	local a:i32 e:i32
+	op 2 == if h fd_close neg return end
+	op
+	if
+		n room =a
+		k1 p a n mem_read drop
+		h a n write neg return
+	end
+	text1 p n text_in =e
+	e if e return end
+	CWD text1 n 9 64 0 0x1a4 got_ w_open =e
+	e if e neg return end
+	got_ i32.load
+end
+
+# ---- the screen & sound. See SC_ & SN_ in os/layout.wa, & kernel/wasm/dev.wa
+
+import func w_screen:i32 "waxos" "screen" w:i32 h:i32 how:i32 res:i32
+import func w_put:i32 "waxos" "screen_put" fd:i32 iov:i32 n:i32 x:i32 y:i32 w:i32 h:i32 stride:i32
+import func w_scrinfo:i32 "waxos" "screen_info" fd:i32 res:i32
+import func w_mouse:i32 "waxos" "screen_mouse" fd:i32 how:i32
+import func w_sound:i32 "waxos" "sound" rate:i32 chans:i32 room:i32 how:i32 res:i32
+import func w_sndinfo:i32 "waxos" "sound_info" fd:i32 res:i32
+import func w_sndgo:i32 "waxos" "sound_go" fd:i32 on:i32
+global scr_fd:i32 = -1 end
+global scr_w:i32
+global scr_h:i32
+global scr_mouse:i32
+global scr_busy:i32	# it can't take another picture yet
+global scr_shown:i32	# now it can, which k1 doesn't know yet
+# events that k1 didn't take yet
+const EVS 0x1000
+global evs:i32
+global evs_at:i32
+global evs_n:i32
+reserve info_ 32
+
+# what k1 makes of ENODEV is up to it, as it can have a file for this. It knows by an ENOSYS
+func dev_err:i32 e:i32
+	e ENODEV == if ENOSYS =e end
+	e neg
+end
+func scr_open:i32
+	local e:i32
+	scr_w scr_h 4 got_ w_screen =e
+	e if e dev_err return end
+	got_ i32.load =scr_fd
+	0
+end
+func scr_shut
+	scr_fd 0 <s if return end
+	scr_fd fd_close drop
+	-1 =scr_fd
+	0 =evs_at
+	0 =evs_n
+	scr_busy =scr_shown
+	0 =scr_busy
+end
+func evs_read
+	0 =evs_at
+	0 =evs_n
+	evs EVS iov
+	scr_fd 0 1 8 fd_read ! if 8 i32.load =evs_n end
+end
+# w by h pixels at x, y of the frame at a
+func scr_put:i32 a:i32 x:i32 y:i32 w:i32 h:i32
+	local n:i32 b:i32 e:i32
+	scr_fd 0 <s w ! | h ! | if 0 return end
+	h 1 - scr_w * w + 2 << =n
+	n room =b
+	k1 a y scr_w * x + 2 << + b n mem_read drop
+	b n iov
+	scr_fd 0 1 x y w h scr_w 2 << w_put =e
+	e if e neg return end
+	scr_fd peek 2 & ! =scr_busy
+	scr_busy
+end
+func s_screen:i32 op:i32 a:i32 b:i32 c:i32 d:i32 e:i32
+	switch op
+	case SC_OPEN
+		a =scr_w
+		b =scr_h
+		0 =scr_mouse
+		scr_open return
+	case SC_CLOSE
+		scr_shut
+		0 =scr_shown
+		0 return
+	case SC_SHOW
+		# only one that's closed lets the terminal be seen. k1's program is told to draw again after it
+		a ! if scr_shut 0 return end
+		scr_fd 0 <s
+		if
+			scr_open =e
+			e if e return end
+			scr_mouse if scr_fd scr_mouse w_mouse drop end
+		end
+		0 return
+	case SC_PUT a b c d e scr_put return
+	case SC_INFO
+		scr_fd info_ w_scrinfo =e
+		e if e neg return end
+		k1 a info_ 8 + 16 mem_write drop
+		0 return
+	case SC_MOUSE
+		a =scr_mouse
+		scr_fd a w_mouse neg return
+	end
+	ENOSYS neg
+end
+
+# the fd + 1 of each sound, & how many bytes a frame of it has
+reserve snds (SNDS 8 *)
+global snd_n:i32
+global snd_moved:i32	# k1 has yet to hear that more may have been played
+
+func s_sound:i32 op:i32 s:i32 a:i32 b:i32 c:i32
+	local e:i32 fd:i32 left:i32
+	s 3 << snds + =s
+	s i32.load 1 - =fd
+	switch op
+	case SN_OPEN
+		a b c 4 got_ w_sound =e
+		e if e dev_err return end
+		got_ i32.load =fd
+		s fd 1 + i32.store
+		s b 1 << i32.store offset=4
+		inc snd_n
+		fd info_ w_sndinfo drop
+		info_ i32.load offset=8 return
+	case SN_CLOSE
+		fd fd_close drop
+		s 0 i32.store
+		snd_n 1 - =snd_n
+		0 return
+	case SN_GO fd a w_sndgo neg return
+	case SN_PUT
+		c
+		if
+			b room =e
+			k1 a e b mem_read drop
+			fd e b write neg =e
+			e b e select return
+		end
+		# what's held still counts, so that all of it fits
+		fd info_ w_sndinfo drop
+		info_ i32.load offset=8 info_ i32.load offset=12 - info_ i32.load offset=24 - =left
+		left 0 <s if 0 =left end
+		left s i32.load offset=4 * =left
+		b left b left <u select return
+	case SN_INFO
+		fd info_ w_sndinfo neg =e
+		e if e return end
+		k1 a info_ 12 + 16 mem_write drop
+		0 return
+	end
+	ENOSYS neg
+end
+# puts the next thing that happened to those at to, or gives 0
+func s_device:i32 to:i32
+	got_ 0 16 memory.fill
+	scr_shown
+	if
+		0 =scr_shown
+		got_ DV_SHOWN i32.store
+	else evs_at evs_n <u
+	then
+		got_ DV_EVENT i32.store
+		got_ 4 + evs evs_at + 12 memory.copy
+		evs_at 16 + =evs_at
+	else snd_moved
+	then
+		0 =snd_moved
+		got_ DV_SOUND i32.store
+	else 0 return end
+	k1 to got_ 16 mem_write drop
+	1
+end
+
+export s_fd_read "fd_read" export s_tar "tar" export s_maker "maker" export s_code "code" export s_clock "clock" export s_wall "wall"
+export s_random "random" export s_wait "wait" export s_read "read" export s_write "write" export s_tty "tty" export s_modes "modes"
+export s_size "size" export s_quit "quit" export s_real "real" export s_net "net" export s_screen "screen" export s_sound "sound"
+export s_device "device" export s_file "file"
+
+# all of the file at p, at slurped. Gives its length
+func whole:i32 p:i32
+	local fd:i32 n:i32
+	p openin =fd
+	fd -1 == if done end
+	fd slurp =n
+	n 0 <s if p 8 i32.load fail done end
+	fd closein
+	n
+end
+type run func
+func like
+end
+export main "_start"
+func main
+	local n:i32 h:i32 m:i32
+	init
+	1024 =mib
+	0 w_umask drop
+	FDS alloc =armed
+	(PATHMAX 8 +) alloc =text1
+	(PATHMAX 8 +) alloc =text2
+	(PATHMAX 32 +) alloc =path_
+	EVS alloc =evs
+	loop $l
+		w_opts getopt =n
+		n 'm' == if optarg needed i32.wrap_i64 =mib br $l end
+	end
+	# k1's own part is more than 34
+	mib 64 <u mib 1024 >u | if m_badnum 0 2 die end
+	argc optind - 3 != if m_usage w_usage 2 die end
+	optind 1 + arg whole =wa_n
+	slurped =wa_at
+	optind 2 + arg whole =tape_n
+	slurped =tape
+	while tar_at tape_n <u if:i32 tape tar_at + i32.load8_u else 0 end do inc tar_at end
+	tar_at 1 + =tar_at
+	tar_at tape_n >u if tape_n =tar_at end
+	optind arg whole =n
+	slurped n module_new =m
+	m =h
+	m 0 >s if m 0 0 0 instantiate =h m drop_ end
+	h 0 <s if m_load h why 1 proc_exit end
+	h =k1
+	k1 n_start 6 ref.func like export_func ref.cast ?run call_ref run
+end

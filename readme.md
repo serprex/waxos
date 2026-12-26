@@ -14,11 +14,12 @@ POSIX layer's tools are WASI programs, written in [wawk](layers/wawk) (awk) or [
 CPU=arm64 ./run.sh ...            on ARM64, or riscv, emulated by QEMU
 CPU=linux ./run.sh ...            without QEMU, as a program on Linux
 CPU=wasm ./run.sh ...             in node. The kernel is wasm there, & so is what it compiles programs to
-CPU=linux ./run.sh -r DIR ...     the same, in this computer's own DIR. What's changed there changes for real. wasm can do that too
+CPU=waxos ./run.sh ...            in waxos in waxos: that wasm kernel is a program in waxos on Linux
+CPU=linux ./run.sh -r DIR ...     the same, in this computer's own DIR. What's changed there changes for real. wasm & waxos can do that too
 QEMUFLAGS='-s -S' ./run.sh ...    more flags for QEMU
 BUILD=node ./run.sh ...           builds in node, for when a change to the kernel has broken it
 ./run.sh -d -l doom -- doom       with a window, gamepads & sound, in QEMU. ARM64 & RISC-V can do it too, but there Doom is slow
-CPU=linux ./run.sh -g FILE -a FILE   what programs show goes to a PPM file, & what they play to a WAV file. wasm can do that too
+CPU=linux ./run.sh -g FILE -a FILE   what programs show goes to a PPM file, & what they play to a WAV file. wasm & waxos can do that too
 ./run.sh -q ...                   builds nothing, & uses what the last -n left
 ```
 

@@ -12,6 +12,7 @@ WAX(screen_info)(int, void *);
 WAX(screen_mouse)(int, int);
 WAX(sound)(int, int, int, int, int *);
 WAX(sound_info)(int, void *);
+WAX(sound_go)(int, int);
 
 #define FD(h, fd) int h = __fd(fd); if (h < 0) { errno = EBADF; return -1; }
 enum { FLAGS = O_NONBLOCK | O_CLOEXEC | O_CLOFORK };
@@ -54,4 +55,8 @@ int waxos_sound(int rate, int channels, int room, int fl) {
 int waxos_sound_info(int fd, struct waxos_sound_info *in) {
 	FD(f, fd);
 	return __ret(__wax_sound_info(f, in)) ? -1 : 0;
+}
+int waxos_sound_go(int fd, int on) {
+	FD(f, fd);
+	return __ret(__wax_sound_go(f, on)) ? -1 : 0;
 }

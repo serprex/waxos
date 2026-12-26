@@ -8,7 +8,7 @@
 //   modes(modes, chars)  what programs set for one that's 2: [lines, echo, signals], & its characters, see tty_chars in os/tty.wa
 //   size()               its [rows, columns]
 //   quit(status)         k1 ended
-//   memory               how many MiB k1 has, if it isn't to have all of its own
+//   memory               how many MiB k1 has, 1024 at most & if not given
 //   real(u8, op, ..)     the computer's own files, see js/real.js. If it has them
 //   screen(u8, op, ..)   its screen, & sound(u8, op, ..) its sound: see SC_ & SN_ in os/layout.wa, but SC_PUT is
 //                        (frame, x, y, w, h) for part of the whole frame, & SN_PUT (s, at, n, 0) asks how much it can take, & 1 gives it that
@@ -164,12 +164,11 @@ async function program(wasm, text, tar, host, maker) {
   };
 
   const k0 = {
-    // at the end of memory. k1 uses all that's before it
+    fd_read: wasi_snapshot_preview1.fd_read,
+    // at the end of memory, which gets as long as it is to be first. k1 uses all that's before it
     tar(len) {
-      const end = Math.min(
-        x.memory.buffer.byteLength,
-        (host.memory ?? Infinity) * 1048576,
-      );
+      const end = Math.min(host.memory ?? 1024, 1024) * 1048576;
+      x.memory.grow((end - x.memory.buffer.byteLength) / 65536);
       const p = (end - tar.length) & -4096;
       u8().set(tar, p);
       put(len, tar.length);
@@ -184,7 +183,7 @@ async function program(wasm, text, tar, host, maker) {
       try {
         new WebAssembly.Instance(
           new WebAssembly.Module(new Uint8Array(x.memory.buffer, p, n)),
-          { e: { m: x.memory, t: x.code } },
+          { rt: { memory: x.memory, code: x.code } },
         );
         return 1;
       } catch (e) {

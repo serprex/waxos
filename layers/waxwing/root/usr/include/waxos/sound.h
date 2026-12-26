@@ -12,5 +12,7 @@ int waxos_sound(int rate, int channels, int room, int flags);
 // In frames. silent: how many were due when there was nothing. held: how many the host has & didn't play yet
 struct waxos_sound_info { int rate, channels, room; unsigned waiting, played, silent, held; int pad; };
 int waxos_sound_info(int fd, struct waxos_sound_info *);
+// With on 0 it's silent, & goes on where it was with 1
+int waxos_sound_go(int fd, int on);
 
 #endif
