@@ -37,11 +37,11 @@ boot() {
 	a=$1 n=$2-$1
 	set -- -m 256M -no-reboot -display none -monitor none -serial "file:$t/$n.serial" -kernel "$t/seed-$a" -initrd "$t/$n.tape"
 	case $a in
-	x86) timeout 300 qemu-system-x86_64 $accel -smp "${CPUS:-4}" -device isa-debug-exit,iobase=0xf4,iosize=1 "$@" || st=$? ;;
-	arm64) timeout 300 qemu-system-aarch64 -M virt -cpu cortex-a72 -smp "${CPUS:-4}" -semihosting "$@" || st=$? ;;
+	x86) timeout 300 qemu-system-x86_64 $accel -smp "${CPUS:-4}" -device isa-debug-exit,iobase=0xf4,iosize=1 "$@" $QEMUFLAGS || st=$? ;;
+	arm64) timeout 300 qemu-system-aarch64 -M virt -cpu cortex-a72 -smp "${CPUS:-4}" -semihosting "$@" $QEMUFLAGS || st=$? ;;
 	# with as much memory as QEMU has. k1 lifts the soft limit for addresses it only sets aside
 	linux) (ulimit -Sv 300000; export CPUS=${CPUS:-4}; exec timeout 300 "$t/seed-linux" "$t/$n.tape" </dev/null >"$t/$n.serial" 2>&1) || st=$? ;;
-	riscv) timeout 300 qemu-system-riscv64 -M virt -bios none -smp "${CPUS:-4}" "$@" || st=$? ;;
+	riscv) timeout 300 qemu-system-riscv64 -M virt -bios none -smp "${CPUS:-4}" "$@" $QEMUFLAGS || st=$? ;;
 	wasm) MEMORY=256 timeout 300 boot/seed/js/node.js "$t/$n.tape" </dev/null >"$t/$n.serial" 2>&1 || st=$? ;;
 	esac
 	echo $st >"$t/$n.st"
@@ -250,7 +250,7 @@ for m in prog 0 1 2 3; do for a in $cpus; do
 		cat "$t/once" "$t/both"; printf "evict\ncache\n"; cat "$t/both"; printf "evict\ncache\n"
 		echo "awk 'BEGIN { exit 5 }'"
 		printf '\0'
-		tar --format=ustar -cf - kernel/*.wa kernel/*/*.wa jit/*.wa jit/*/*.wa os/*.wa boot/wa.w0 cover/main.wa -C "$t/prog" bin
+		tar --format=ustar -cf - kernel/*.wa kernel/*/*.wa jit/*.wa jit/*/*.wa os/*.wa boot/wa.w0 cover/*.wa cover/*/*.wa -C "$t/prog" bin
 	} >"$t/$m-$a.tape"
 done; done
 # push.wa's programs. Each has code of its own: a sum that has to come to its number + 1. Calls make
@@ -298,11 +298,11 @@ for a in $cpus; do
 	{
 		texts $a $(main_of $a)
 		printf "cd /bin\n${fill}push-test 100 $n\ncache\nevict\ncache\n\0"
-		tar --format=ustar -cf - kernel/*.wa kernel/*/*.wa jit/*.wa jit/*/*.wa os/*.wa boot/wa.w0 cover/main.wa -C "$t/push" bin
+		tar --format=ustar -cf - kernel/*.wa kernel/*/*.wa jit/*.wa jit/*/*.wa os/*.wa boot/wa.w0 cover/*.wa cover/*/*.wa -C "$t/push" bin
 	} >"$t/push-$a.tape"
 done
 mkdir -p "$t/grow"
-tar -cf - kernel/*.wa kernel/*/*.wa jit/*.wa jit/*/*.wa os/*.wa boot/wa.w0 cover/main.wa | tar -xf - -C "$t/grow"
+tar -cf - kernel/*.wa kernel/*/*.wa jit/*.wa jit/*/*.wa os/*.wa boot/wa.w0 cover/*.wa cover/*/*.wa | tar -xf - -C "$t/grow"
 for a in $cpus; do
 	if [ $a != wasm ]; then
 		mkdir -p "$t/$a/kernel/test" "$t/$a/kernel/wasm"
@@ -321,7 +321,7 @@ for a in $cpus; do
 		texts $a $(main_of $a)
 		cat "$t/cmds"
 		printf '\0'
-		tar --format=ustar -cf - kernel/*.wa kernel/*/*.wa jit/*.wa jit/*/*.wa os/*.wa boot/wa.w0 cover/main.wa -C "$t/main" bin
+		tar --format=ustar -cf - kernel/*.wa kernel/*/*.wa jit/*.wa jit/*/*.wa os/*.wa boot/wa.w0 cover/*.wa cover/*/*.wa -C "$t/main" bin
 	} >"$t/main-$a.tape"
 done
 boots=

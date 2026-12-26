@@ -11,7 +11,7 @@ t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT
 : >"$t/names"
 if command -v wasm-tools >/dev/null; then
-	WAXBIN=$out/bin "$host" wa kernel/linux/main.wa "$t/k1"
+	WAXBIN=$out/bin "$host" wa kernel/profile/linux.wa "$t/k1"
 	# imported funcs come first in the text too
 	wasm-tools print "$t/k1" | awk '/^  \((import .*\()?func / { sub(/.*\(func /, ""); sub(/^\$/, ""); sub(/[ )].*/, ""); print n++, $0 }' >"$t/names"
 fi

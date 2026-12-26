@@ -5,10 +5,10 @@
 seed_of() {
 	printf "$(printf '\\%03o' $(tr -cd '0-9:;<=>?' <boot/seed/$1/seed.h0 | tr ':;<=>?' abcdef | sed 's/../0x& /g'))"
 }
-# main_of CPU: the file k1 is built from. COVER=1 has one with marks, for linux: see cover/run.sh
-main_of() { if [ -n "$COVER" ] && [ $1 = linux ]; then echo cover/main.wa; else echo kernel/$1/main.wa; fi; }
-# wa_of CPU: wa's source. With COVER=1 it's a wa that can add marks
-wa_of() { [ -z "$COVER" ] || [ $1 != linux ] || echo 'const COVER 1'; cat boot/wa.w0; }
+# main_of CPU: the file k1 is built from. COVER=CPU has that one with marks: see cover/run.sh
+main_of() { if [ "$COVER" = $1 ]; then echo cover/main/$1.wa; else echo kernel/$1/main.wa; fi; }
+# wa_of CPU: wa's source. With COVER=CPU it's a wa that can add marks
+wa_of() { [ "$COVER" != $1 ] || echo 'const COVER 1'; cat boot/wa.w0; }
 # texts_of CPU SEEDCPU [MAIN]: the tape up to the kernel's commands: each text is for what the one before it made. MAIN is main_of's if not given
 texts_of() {
 	for f in boot/h0.h0 boot/h1.h0 boot/w0.h1; do cat $f; printf '\0'; done
@@ -22,7 +22,7 @@ kernel_in() {
 	mkdir -p "$1/src/waxos/boot" "$1/src/waxos/cover"
 	cp -R kernel jit os "$1/src/waxos/"
 	cp boot/wa.w0 "$1/src/waxos/boot/"
-	cp cover/*.wa "$1/src/waxos/cover/"
+	cp -R cover/*.wa cover/main cover/compiler "$1/src/waxos/cover/"
 }
 # files_of LAYER: out/waxos/LAYER/files.tar, with the kernel's source & the root build.sh made
 files_of() {

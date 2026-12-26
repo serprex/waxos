@@ -30,7 +30,8 @@ far() {
 # fars CPU ..
 fars() {
 	for c in "$@"; do CPU=$c ./run.sh -n -l posix-c-dev; done
-	port=$((20000 + $$ % 4000 * 9))
+	# below 32768, where Linux starts to give ports to what connects
+	port=$((20000 + $$ % 1400 * 9))
 	real=
 	if command -v musl-gcc >/dev/null; then
 		musl-gcc -o "$t/real" "$t/net.c"

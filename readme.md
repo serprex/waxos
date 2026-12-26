@@ -65,7 +65,7 @@ Each step is built by the one before:
 
 `./boot/check.sh` runs `wa`'s tests, has it build itself, & checks that every layer's tools are valid. It needs [wasm-tools](https://github.com/bytecodealliance/wasm-tools).
 
-`./cover/run.sh ./run.sh -l posix/test` runs tests with a kernel that marks what ran, & makes a page of it: `out/cover/coverage.html`.
+`./cover/run.sh ./run.sh -l posix/test` runs tests with a kernel that marks what ran, & makes a page of it: `out/cover/coverage.html`. `./cover/suite.sh` does so with all of the kernel's & layers' tests. That's with `CPU=linux`. `CPU=x86`, `arm64`, `riscv` & `wasm` add what ran in QEMU & node to the same page.
 
 ## In a browser
 

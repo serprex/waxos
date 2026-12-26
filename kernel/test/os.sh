@@ -84,19 +84,19 @@ tape() {
 	[ $1 = wasm ] || { cat boot/seed/k0.w0 $d/k0.w0; printf '\0\0'; }
 	wa_of $1
 	printf '\0%s\0%s\0' $(main_of $1) "$3"
-	tar --format=ustar -cf - -C "$t/$2" kernel jit os boot/wa.w0 cover/main.wa -C "$t" bin
+	tar --format=ustar -cf - -C "$t/$2" kernel jit os boot/wa.w0 cover -C "$t" bin
 }
 # run CPU NAME: how it ended goes to NAME.st
 run() {
 	st=0
 	set -- $1 "$t/$2"
 	case $1 in
-	x86) timeout 60 qemu-system-x86_64 $accel -smp 4 -m 256M -no-reboot -display none -monitor none -serial "file:$2.serial" -kernel "$t/seed-x86" -initrd "$2.tape" \
+	x86) timeout 60 qemu-system-x86_64 $accel -smp 4 -m 256M -no-reboot -display none -monitor none -serial "file:$2.serial" -kernel "$t/seed-x86" -initrd "$2.tape" $QEMUFLAGS \
 		-device isa-debug-exit,iobase=0xf4,iosize=1 || st=$?
 		# QEMU says it so
 		st=$((st / 2)) ;;
-	arm64) timeout 100 qemu-system-aarch64 -M virt -cpu cortex-a72 -smp 4 -semihosting -m 256M -no-reboot -display none -monitor none -serial "file:$2.serial" -kernel "$t/seed-arm64" -initrd "$2.tape" || st=$? ;;
-	riscv) timeout 100 qemu-system-riscv64 -M virt -bios none -m 256M -no-reboot -display none -monitor none -serial "file:$2.serial" -kernel "$t/seed-riscv" -initrd "$2.tape" || st=$? ;;
+	arm64) timeout 100 qemu-system-aarch64 -M virt -cpu cortex-a72 -smp 4 -semihosting -m 256M -no-reboot -display none -monitor none -serial "file:$2.serial" -kernel "$t/seed-arm64" -initrd "$2.tape" $QEMUFLAGS || st=$? ;;
+	riscv) timeout 100 qemu-system-riscv64 -M virt -bios none -m 256M -no-reboot -display none -monitor none -serial "file:$2.serial" -kernel "$t/seed-riscv" -initrd "$2.tape" $QEMUFLAGS || st=$? ;;
 	linux) CPUS=4 timeout 60 "$t/seed-linux" "$2.tape" </dev/null >"$2.serial" 2>&1 || st=$? ;;
 	wasm) MEMORY=256 timeout 60 boot/seed/js/node.js "$2.tape" </dev/null >"$2.serial" 2>&1 || st=$? ;;
 	esac

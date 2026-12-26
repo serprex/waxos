@@ -94,7 +94,7 @@ if [ -z "$quick" ]; then
 fi
 # tape [ARG ..]: what the seed reads. ARG .. is the command
 tape() {
-	texts_of $cpu $seedcpu
+	texts_of $cpu $seedcpu ${profile:+src/waxos/kernel/profile/$cpu.wa}
 	printf %s "$reals"
 	[ -z "$profile" ] || echo profile
 	[ -z "$start" ] || echo "cd $(word "$start")"

@@ -1,16 +1,58 @@
-# awk -v html=FILE -f report.awk OPS LINES -      with the marks on stdin, as od's numbers. From the dir the source is in
-# LINES is what wa writes with the marks, see covsay in boot/wa.w0. All runs' marks are one after another, 128 KiB each
-# OPS is the ops.wa of k1's CPU: k0 puts machine code in place of the funcs it has, so those have no marks & are left out
-BEGIN { SIZE = 131072 }
-FILENAME == "-" {
-	for (i = 1; i <= NF; i++) if ($i) seen[(at + i - 1) % SIZE] = 1
-	at += NF
-	next
+# awk -v html=FILE -f report.awk CPU ..      from the dir the source is in, for the CPUs that have marks in out/cover/CPU/
+# lines & compiler there are what wa writes with the marks of main/ & compiler/, see covsay in boot/wa.w0. marks has all runs' one after another, 128 KiB each
+# The compiler's start at COMPCOVER of those, see kernel/compiler.wa
+# What k1, its compiler & other CPUs' k1s have in the same func, line & place counts once, & ran if it did in any of them
+# ops.wa is for what k1 has as machine code: k0 puts that in place of the funcs, so those have no marks & are left out
+BEGIN {
+	SIZE = 131072; COMPCOVER = 65536; COMPMARKS = 16384
+	marks = 0
+	for (a = 1; a < ARGC && !failed; a++) {
+		cpu = ARGV[a]
+		dir = "out/cover/" cpu "/"
+		split("", raw)
+		split("", machine)
+		at = 0
+		od = "od -An -v -tu1 " dir "marks"
+		while ((od | getline) > 0) {
+			for (i = 1; i <= NF; i++) if ($i) raw[(at + i - 1) % SIZE] = 1
+			at += NF
+		}
+		close(od)
+		if (!at || at % SIZE) stop("a k1 on " cpu " didn't write all its marks")
+		while ((getline <("kernel/" cpu "/ops.wa")) > 0) if ($1 == "export") machine[$2] = 1
+		lines(dir "lines", 0, COMPCOVER)
+		lines(dir "compiler", COMPCOVER, COMPCOVER + COMPMARKS)
+	}
+	exit
 }
-FILENAME ~ /ops\.wa$/ { if ($1 == "export") machine[$2] = 1; next }
-$1 == "F" { skip = $4 in machine }
-skip { next }
-{ kind[++n] = $1; mark[n] = $2; place[n] = $3; what[n] = $4 }
+function stop(s) { print "report.awk: " s >"/dev/stderr"; failed = 1; exit 1 }
+# base: where its marks start, & end is where their room does
+function lines(file, base, end,  m, fn, skip, key, i, id, sw_, swraw) {
+	while ((getline <file) > 0) {
+		m = $2 + base
+		if (m >= end) stop("too many marks for their room in k1")
+		if ($1 == "F") {
+			# only k1 has machine code
+			skip = !base && $4 in machine
+			fn = $3 " " $4
+			split("", nth)
+		}
+		if (skip) continue
+		if ($1 == "C") key = "C " sw_ " " m - swraw
+		else { key = fn " " $1 " " $3 " " ($1 == "O" ? "" : $4); key = key " " ++nth[key] }
+		if (!(key in ids)) {
+			ids[key] = ++n
+			kind[n] = $1; place[n] = $3; what[n] = $4
+			if ($1 == "C") mark[n] = mark[sw_] + m - swraw
+			else { mark[n] = marks; marks += $1 == "B" ? 2 : $1 == "S" ? $4 + 1 : 1 }
+		}
+		id = ids[key]
+		if ($1 == "S") { sw_ = id; swraw = m }
+		if ($1 == "C") continue
+		for (i = $1 == "B" ? 1 : $1 == "S" ? $4 : 0; i >= 0; i--) if ((m + i) in raw) seen[mark[id] + i] = 1
+	}
+	close(file)
+}
 
 function note(s) { notes[p] = notes[p] (notes[p] == "" ? "" : ", ") s }
 function way(m) {
@@ -43,7 +85,7 @@ function row(name, f) {
 }
 
 END {
-	if (!at || at % SIZE) { print "report.awk: a k1 didn't write all its marks" >"/dev/stderr"; exit 1 }
+	if (failed) exit 1
 	for (i = 1; i <= n; i++) {
 		p = f = place[i]
 		sub(/:[0-9]*$/, "", f)
@@ -106,9 +148,9 @@ END {
 	# a link opens its file
 	print "<script>onhashchange=()=>{let d=document.getElementById(decodeURIComponent(location.hash.slice(1)));if(d){d.open=true;d.scrollIntoView()}};onhashchange()</script>" >html
 
-	printf "%-24s %12s %6s %6s\n", "", "instructions", "ways", "funcs"
+	printf "%-26s %12s %6s %6s\n", "", "instructions", "ways", "funcs"
 	for (i = 1; i <= nf + 1; i++) {
 		f = i > nf ? "" : files[i]
-		printf "%-24s %12s %6s %6s\n", (f == "" ? "all" : f), percent(ran[f] + 0, ops[f]), percent(wayseen[f] + 0, ways[f]), percent(called[f] + 0, funcs[f])
+		printf "%-26s %12s %6s %6s\n", (f == "" ? "all" : f), percent(ran[f] + 0, ops[f]), percent(wayseen[f] + 0, ways[f]), percent(called[f] + 0, funcs[f])
 	}
 }
