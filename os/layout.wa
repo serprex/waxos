@@ -75,6 +75,8 @@ const DEV_FULL 0x107
 const DEV_RANDOM 0x108
 const DEV_TTY 0x500
 const DEV_CONSOLE 0x501
+const DEV_PTS 0x8800	# the first pty's,
+const PTSMOST 0x100     # & there are at most this many
 
 # An inode
 const IN_INO 0
@@ -94,7 +96,7 @@ const IN_STARTS 52	# how many STARTs & EXECs the host hasn't taken yet
 const IN_ATIME 56
 const IN_MTIME 64
 const IN_CTIME 72
-const IN_HAVE 80	# how many bytes of IN_SIZE a file has. The rest are 0. For a dir, 1 if it's /dev/fd
+const IN_HAVE 80	# how many bytes of IN_SIZE a file has. The rest are 0. For a dir, 1 if it's /dev/fd & 2 if it's /dev/pts
 const IN_H 84	# the host's handle for a real file, + 1. 0 for ours
 # for vol.wa: what's to be written to the volume is in a list
 const IN_DNEXT 88
@@ -130,10 +132,76 @@ const OF_H 36	# the host's handle for a real file's data, + 1
 const OF_POS 40
 const OF_SO 48	# a socket
 const OF_NOWR 52	# for a fifo that had no writer when it was opened: PI_WOPENS then, + 1
-const OF_SND 56	# which sound it is, + 1
+const OF_SND 56	# which of its AV_SOUNDS it is, + 1
 const OF_RO 60	# the file was found in a dir that's read only
-const OF_SZ 64
-enum 1 { OF_CON OF_FILE OF_ISPIPE OF_DIR OF_SOCK OF_SCREEN OF_SOUND }
+const OF_TTY 64	# the terminal it is, or a pty's that it's the master of
+const OF_AV 68	# the screen & sound it's of, for the last 3 kinds
+const OF_SZ 72
+enum 1 { OF_CON OF_FILE OF_ISPIPE OF_DIR OF_SOCK OF_MASTER OF_SCREEN OF_SOUND OF_HEAD }
+
+# A terminal: the console, which is at con, or a pty
+const TT_NEXT 0	# all are in a list, the console first
+const TT_SESSION 4	# the session that has it, or 0
+const TT_FRONT 8	# the process group keys signal, or 0 for all
+const TT_BY 12	# the pid of who put it there
+const TT_MODES 16	# lines, echo & signals
+const TT_CHARS 28	# a byte for each of EOF, EOL, ERASE, INTR, KILL, MIN, QUIT, START, STOP, SUSP & TIME, 0 when it's off, & one more
+const TT_STOP 40	# whether only the group in front may write
+const TT_ON 44	# whether it is a terminal. The console can be a file or pipe of the host's
+const TT_HOST 48	# rows & columns, as the host says
+const TT_SIZE 56	# as a program says, when TT_SIZED
+const TT_SIZED 64
+const TT_ENDED 68	# no more is typed
+const TT_LAST 72	# when a key was last typed
+const TT_IN 80	# what isn't read yet. A line or keys each: next, length, how much was read, & the text. An empty one is end of file
+const TT_HAVE 84	# how many bytes that is
+const TT_LEN 88	# how much there is of the line that's typed
+# the rest is only a pty's
+const TT_OUT 92	# a pipe with what programs wrote, for the master to read. 0 for the console
+const TT_OPENS 96	# how many open files have it, besides the master
+const TT_MASTER 100	# the master is open
+const TT_N 104	# it's /dev/pts/N
+const TT_NODE 108	# what that path leads to
+const TT_BOX 112	# the box it was made in, or 0
+const TT_LINE 120
+const AHEAD 4096	# how much can be typed before it's read
+const TT_SZ (TT_LINE AHEAD +)
+
+# A screen & sound: the host's, which is at av, or a headless one. For the screen:
+const AV_NEXT 0	# all are in a list, the host's first
+const AV_HEAD 4	# 1 for a headless one
+const AV_OF 8	# the open file that has it, or 0
+const AV_W 12
+const AV_H 16
+const AV_BUSY 20	# the last picture isn't shown yet
+const AV_ON 24	# it's shown. Not while all who have it are stopped
+const AV_N 28	# how many events wait, & where the first is
+const AV_AT 32
+const AV_HELD 36	# how many keys & buttons are down, pads are there, & axes aren't 0. Each will need room to say it's over
+const AV_PADS 40	# a bit for each that's there
+const EVMOST 256	# how many events can wait
+const KEYMOST 768	# keys & buttons have less than this
+const PADS 4
+const AXES 8	# a pad has less
+const DOWNS (KEYMOST PADS 1 + *)
+const AV_EVENTS 48
+const AV_DOWN (AV_EVENTS EVMOST 16 * +)	# a bit for each key & mouse button, then for each pad's buttons
+const AV_AXES (AV_DOWN DOWNS 3 >>u +)
+# each sound that's open
+const AV_SOUNDS (AV_AXES PADS AXES * 4 * +)
+const SD_OF 0	# its open file, or 0
+const SD_RATE 4
+const SD_CHANS 8
+const SD_ROOM 12	# how many frames can wait. A frame is a sample for each channel
+const SD_ON 16	# 0 while all who have it are stopped
+const SD_SZ 20
+# the rest is only a headless one's
+const AV_REFS (AV_SOUNDS SD_SZ 8 * +)	# the processes & open files that have it
+const AV_FRAME (AV_REFS 4 +)	# the last picture, or 0, & its size
+const AV_FRAMEW (AV_REFS 8 +)
+const AV_FRAMEH (AV_REFS 12 +)
+const AV_OUT (AV_REFS 16 +)	# a pipe with what was played
+const AV_MIX (AV_REFS 24 +)	# see mix.wa
 
 # A pipe
 const PI_BUF 0	# a ring, made when it's first written to
@@ -271,7 +339,8 @@ const PC_ARG0 672	# argv[0] for the next program it starts, or 0. Then that has 
 const PC_NICE 676	# -20 to 19
 const PC_LIMITS 680	# for each of LM_, i64s: what it is now, & the most it can be set to. -1 is no limit
 const PC_BOX 776	# or 0
-const PC_SZ 780
+const PC_AV 780	# its screen & sound, if they aren't the host's
+const PC_SZ 784
 
 # A thread of a process, & its call
 const PT_NEXT 0	# the process's next one
@@ -355,12 +424,13 @@ const TM_AT 16
 const TM_EVERY 24
 const TM_SZ 32
 
-# what a call can wait for, besides addresses: a pipe's, a process's for those it started, a socket's & an inode's for its locks
-const K_TTY 1
+# what a call can wait for, besides addresses: a pipe's, a terminal's, a process's for those it started, a socket's & an inode's for its locks
 const K_OUT 2
+# these are added to the address of an AV_ record, which is a multiple of 8
 const K_SCREEN 3	# the last picture was shown
 const K_KEYS 4
 const K_SOUND 5
+const K_HEAD 6	# a headless one was opened, or an event of it was read
 
 # what os_call & others give
 enum { OS_DONE OS_WAIT OS_GONE OS_EXEC }
@@ -480,7 +550,8 @@ enum { OP_READ OP_WRITE OP_PREAD OP_PWRITE OP_SEEK OP_TELL
 	OP_GETPID OP_FORK OP_SOCK OP_SOCKPAIR OP_BIND OP_CONNECT OP_LISTEN OP_ACCEPT
 	OP_SEND OP_RECV OP_SHUTDOWN OP_SOCKNAME OP_SOCKGET OP_SOCKSET OP_NAMES
 	OP_NICE OP_LIMIT OP_BOX OP_SCREEN OP_SCRPUT OP_SCRINFO OP_SCRMOUSE OP_SOUND OP_SNDINFO OP_ARG0
-	OP_THREAD OP_TEXIT OP_TSELF OP_TWAIT OP_TWAKE OP_XOPEN OP_XMKDIR OP_TKILL OP_SIGWAIT OP_SIGPEND OP_MMAP OP_MSYNC OP_TWAIT64 }
+	OP_THREAD OP_TEXIT OP_TSELF OP_TWAIT OP_TWAKE OP_XOPEN OP_XMKDIR OP_TKILL OP_SIGWAIT OP_SIGPEND OP_MMAP OP_MSYNC OP_TWAIT64
+	OP_PTY OP_TTYINFO OP_HEADLESS OP_SHOT }
 
 # ---- mapped files. See maps.wa here & in kernel/
 
@@ -502,7 +573,7 @@ enum { SG_NEW SG_HOLD SG_DROP SG_USERS SG_SIZE SG_GET SG_PUT }
 #   START p    run the program of the process at p
 #   EXEC p     the same, in place of the one that's there
 #   HALT n     the first process ended, with this status
-#   MODES      the terminal's modes changed, see tty_modes
+#   MODES      the terminal's modes changed, see TT_MODES
 #   WANT       a program waits for input
 #   TICK       os_tick is to be called sooner than it said
 # & these are alone.wa's:

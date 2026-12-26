@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <signal.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -105,3 +106,36 @@ long gethostid(void) { return 0x7761786f; }
 // there's only root
 int getresuid(uid_t *restrict a, uid_t *restrict b, uid_t *restrict c) { *a = *b = *c = 0; return 0; }
 int getresgid(gid_t *restrict a, gid_t *restrict b, gid_t *restrict c) { *a = *b = *c = 0; return 0; }
+
+// Ptys: the system makes the other end with the master, & it can be opened at once
+int posix_openpt(int fl) {
+	int h[2], fd;
+	if (fl & ~(O_RDWR | O_NOCTTY | O_CLOEXEC | O_CLOFORK) || (fl & O_ACCMODE) != O_RDWR) { errno = EINVAL; return -1; }
+	__cwd();	// so it knows which fds we were given
+	if (__ret(__wax_pty(0, h))) return -1;
+	__dirat[h[0]] = 0;
+	if ((fd = __newfd(h[0], 0, fl & ~O_NOCTTY)) < 0) __wasi_fd_close(h[0]);
+	return fd;
+}
+// its number. A slave has one too, but only a master isn't a terminal itself
+static int number(int fd) {
+	int h = __fd(fd), i[3];
+	if (h < 0) { errno = EBADF; return -1; }
+	if (__ret(__wax_ttyinfo(h, i))) return -1;
+	if (isatty(fd)) { errno = EINVAL; return -1; }
+	return i[0] - 1;
+}
+int grantpt(int fd) { return number(fd) < 0 ? -1 : 0; }
+int unlockpt(int fd) { return grantpt(fd); }
+int ptsname_r(int fd, char *b, size_t n) {
+	char p[16];
+	int k = number(fd);
+	if (k < 0) return errno;
+	snprintf(p, sizeof p, "/dev/pts/%d", k);
+	return strlcpy(b, p, n) >= n ? ERANGE : 0;
+}
+char *ptsname(int fd) {
+	static char b[16];
+	int e = ptsname_r(fd, b, sizeof b);
+	return e ? errno = e, NULL : b;
+}

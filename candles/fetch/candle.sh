@@ -3,7 +3,7 @@ version=1
 commit=599baf2fed416f9d2acad15eb99b5489c96492ce
 source="https://github.com/h2o/picotls/archive/$commit.tar.gz 9123b3d6e0a058f96c9f7fd9aa19a2429429c4246ddc44843cc8dd1c6472eec4"
 tools=posix-xsi
-wants=net
+wants='net /etc/resolv.conf'
 build() {
 	cd "picotls-$commit"
 	set --

@@ -28,7 +28,7 @@ let running = false;
 const screen = new Term();
 // the terminal's modes: whole lines, echo & signals
 let modes = [1, 1, 1];
-// its characters by number, 0 for one that's off, & their places. They're in the order of tty_chars in os/tty.wa
+// its characters by number, 0 for one that's off, & their places. They're in the order of TT_CHARS in os/layout.wa
 const CHARS = [4, 0, 127, 3, 21, 1, 28, 17, 19, 26, 0];
 let chars = CHARS;
 const [EOF, EOL, ERASE, INTR, KILL, QUIT, SUSP] = [0, 1, 2, 3, 4, 6, 9];

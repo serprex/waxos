@@ -1,12 +1,6 @@
-#!/bin/sh
-# The ii candle talks to server.sh, both in one waxos
-#   sh candles/ii/test/run.sh     after ./run.sh -n -l ii, with the same CPU: linux, or wasm
-set -e
-cd "$(dirname "$0")/../../.."
-tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
-cp candles/ii/test/serve.c candles/ii/test/server.sh "$tmp/"
-CPU=${CPU:-linux} timeout 120 ./run.sh -q -l ii -r "$tmp" -- sh -ec '
+# ii talks to server.sh. posix-c-dev is first, so that /etc/passwd is ii's
+tools="posix-c-dev $tools" source= wants=net
+build() {
 	# until_ CMD ..: waits for it to be true, for 20 s at most
 	until_() {
 		n=0
@@ -33,5 +27,4 @@ CPU=${CPU:-linux} timeout 120 ./run.sh -q -l ii -r "$tmp" -- sh -ec '
 	# it takes its fifos with it
 	[ ! -e $d/in ]
 	[ ! -e "$d/#birds/in" ]
-'
-echo ok
+}

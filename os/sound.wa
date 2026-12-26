@@ -1,118 +1,171 @@
-# Sound. Each open file of it has samples that wait to be played, in a ring the host has. Here it's only known which there are.
-# See SN_ in layout.wa for what the host does
+# Sound. Each open file of it has samples that wait to be played, in a ring the host has, or a headless one. Here it's only known which there are,
+# in AV_SOUNDS. See SN_ in layout.wa for what the host does
 
-const SNDLEAST 256	# the smallest ring, in frames. A frame is a sample for each channel
-reserve snd_of (SNDS 4 *)	# their open files, or 0
-reserve snd_rate (SNDS 4 *)
-reserve snd_chans (SNDS 4 *)
-reserve snd_rooms (SNDS 4 *)
-reserve snd_on (SNDS 4 *)	# 0 while all who have it are stopped
+const SNDLEAST 256	# the smallest ring, in frames
+const HEADWAIT 10000000	# how often a headless one is mixed, in ns
 reserve snd_info 16	# what SN_INFO gave
 
-func snd_seen
+func snd_at:i32 v:i32 s:i32
+	v AV_SOUNDS + s SD_SZ * +
+end
+func snd_seen v:i32
 	local s:i32 a:i32 on:i32
 	for s SNDS do
-		s 2 << =a
-		a i32.load offset=(snd_of)
+		v s snd_at =a
+		a ld SD_OF
 		if
-			a i32.load offset=(snd_of) of_live =on
-			on a i32.load offset=(snd_on) !=
+			a ld SD_OF of_live =on
+			on a ld SD_ON !=
 			if
-				a on i32.store offset=(snd_on)
-				SN_GO s on 0 0 host_sound drop
+				a on st SD_ON
+				v SN_GO s on 0 0 av_sound drop
 			end
 		end
 	end
 end
-func snd_close s:i32
-	SN_CLOSE s 0 0 0 host_sound drop
-	s 2 << 0 i32.store offset=(snd_of)
+func snd_close v:i32 s:i32
+	v SN_CLOSE s 0 0 0 av_sound drop
+	v s snd_at 0 st SD_OF
 end
 # room is how many frames can wait, of what's written & not heard yet. how is as for op_screen
 func op_sound:i32 rate:i32 chans:i32 room:i32 how:i32 res:i32
-	local s:i32 f:i32 e:i32
-	box if box ld BX_MAY MAY_SOUND & ! if EACCES return end end
+	local v:i32 s:i32 a:i32 f:i32 e:i32
+	av_mine =v
+	v ld AV_HEAD ! box 0 != & if box ld BX_MAY MAY_SOUND & ! if EACCES return end end
 	rate 8000 - 40000 >u chans 1 - 1 >u | how -5 & | if EINVAL return end
 	room rate >u if rate =room end
 	room SNDLEAST <u if SNDLEAST =room end
-	while s SNDS <u if:i32 s 2 << i32.load offset=(snd_of) else 0 end do s 1 + =s end
+	while s SNDS <u if:i32 v s snd_at ld SD_OF else 0 end do s 1 + =s end
 	s SNDS == if EBUSY return end
-	OF_SOUND of_new =f
+	v OF_SOUND how av_file =f
 	f ! if os_err return end
-	SN_OPEN s rate chans room host_sound =e
-	e 0 <s if f heap_drop e real_e return end
+	v SN_OPEN s rate chans room av_sound =e
+	e 0 <s if f heap_drop v av_drop e real_e return end
 	f 1 st OF_W
-	f how st OF_NB
 	f s 1 + st OF_SND
-	s 2 << =s
-	s f i32.store offset=(snd_of)
-	s rate i32.store offset=(snd_rate)
-	s chans i32.store offset=(snd_chans)
-	s e i32.store offset=(snd_rooms)
-	s 1 i32.store offset=(snd_on)
+	v s snd_at =a
+	a f st SD_OF
+	a rate st SD_RATE
+	a chans st SD_CHANS
+	a e st SD_ROOM
+	a 1 st SD_ON
 	os_me f fd_add =e
 	e -1 == if os_err return end
 	res e i32.store
 	0
 end
-# how many frames of s wait to be heard, with what the host still holds
-func snd_waits:i32 s:i32
-	SN_INFO s snd_info 0 0 host_sound drop
+# what's known of f's
+func snd_of:i32 f:i32
+	f ld OF_AV f ld OF_SND 1 - snd_at
+end
+# how many frames of it wait to be heard, with what the host still holds
+func snd_waits:i32 f:i32
+	f ld OF_AV SN_INFO f ld OF_SND 1 - snd_info 0 0 av_sound drop
 	snd_info i32.load snd_info i32.load offset=12 +
 end
+func snd_key:i32 f:i32
+	f ld OF_AV K_SOUND +
+end
 func snd_write:i32 f:i32 n:i32 res:i32
-	local s:i32 sum:i32 e:i32
-	f ld OF_SND 1 - =s
-	n s 2 << i32.load offset=(snd_chans) 2 * %u if EINVAL return end
+	local sum:i32 e:i32
+	n f snd_of ld SD_CHANS 2 * %u if EINVAL return end
 	# PT_ST is how much went in so far
 	os_th ld8 PT_ST i32.wrap_i64 =sum
-	SN_PUT s os_th ld PT_HOST sum n sum - host_sound =e
+	f ld OF_AV SN_PUT f ld OF_SND 1 - os_th ld PT_HOST sum n sum - av_sound =e
 	e 0 <s if e real_e return end
 	sum e + =sum
 	sum n == if res sum i32.store 0 return end
-	sum f ld OF_NB K_SOUND res write_waits
+	sum f ld OF_NB f snd_key res write_waits
 end
 # waits till all was heard
 func snd_sync:i32 f:i32
-	f ld OF_SND 1 - snd_waits ! if 0 return end
-	K_SOUND pc_key
+	f snd_waits ! if 0 return end
+	f snd_key pc_key
 	i64.const 0 pc_wait
 end
 # as op_ready, but only once a quarter is free, or a program would wake for each few samples
 func snd_ready:i32 f:i32
-	local s:i32 room:i32 left:i32
-	f ld OF_SND 1 - =s
-	s 2 << i32.load offset=(snd_rooms) =room
-	room s snd_waits - =left
+	local room:i32 left:i32
+	f snd_of ld SD_ROOM =room
+	room f snd_waits - =left
 	left 0 <s if 0 =left end
-	left s 2 << i32.load offset=(snd_chans) * 1 << =ready_n
+	left f snd_of ld SD_CHANS * 1 << =ready_n
 	left 2 << room >=u if 1 return end
-	K_SOUND pc_key
+	f snd_key pc_key
 	0
 end
 # rate, channels & room, then what SN_INFO gives
 func op_sndinfo:i32 f:i32 p:i32
-	local s:i32
+	local a:i32
 	f ! if os_err return end
 	f ld OF_SND ! if EINVAL return end
-	f ld OF_SND 1 - =s
+	f snd_of =a
 	p 0 32 memory.fill
-	SN_INFO s p 12 + 0 0 host_sound real_e =f
-	s 2 << =s
-	p s i32.load offset=(snd_rate) i32.store
-	p s i32.load offset=(snd_chans) i32.store offset=4
-	p s i32.load offset=(snd_rooms) i32.store offset=8
+	f ld OF_AV SN_INFO f ld OF_SND 1 - p 12 + 0 0 av_sound real_e =f
+	p a ld SD_RATE i32.store
+	p a ld SD_CHANS i32.store offset=4
+	p a ld SD_ROOM i32.store offset=8
 	f
+end
+
+# ---- a headless one's. It's mixed by the clock, as k1's is when it goes to a file, so it's heard as fast as a real one would play it
+
+func mix_from h:i32 at_:i32 p:i32 n:i32
+	at_ p n from_call
+end
+# host_sound for v
+func av_sound:i32 v:i32 op:i32 s:i32 a:i32 b:i32 c:i32
+	local m:i32 g:i32
+	v ld AV_HEAD ! if op s a b c host_sound return end
+	v AV_MIX + =m
+	m s ring_at =g
+	switch op
+	case SN_OPEN
+		m s a b c ring_open ! if (0 ENOMEM -) return end
+		m ld MX_OPENS 1 ==
+		if
+			m os_mono st8 MX_AT
+			os_mono i64.const HEADWAIT i64.add os_due
+		end
+		c return
+	case SN_CLOSE m g ring_drop
+	case SN_GO g a st RI_ON
+	case SN_PUT g a b c mix_put return
+	case SN_INFO m g 0 a ring_info
+	end
+	0
+end
+# mixes what's due of all of them, & has os_tick called again while one plays
+func head_tick
+	local v:i32 m:i32 q:i32 n:i32 k:i32
+	av =v
+	while v ld AV_NEXT :=v do
+		v AV_MIX + =m
+		m ld MX_OPENS
+		if
+			v ld AV_OUT =q
+			# what isn't read yet has to have room
+			m os_mono q ld PI_R if:i32 q pipe_room 2 >>u else -1 end mix_due =n
+			while n do
+				n MIXMOST n MIXMOST <u select =k
+				m k mix
+				q ld PI_R if q 0 mix_out k 2 << pipe_put drop end
+				n k - =n
+			end
+			v K_SOUND + pc_wake
+			os_mono i64.const HEADWAIT i64.add os_due
+		end
+	end
 end
 
 # what the host's screen, keys & sound have to say
 func os_device op:i32 a:i32 b:i32 c:i32
 	switch $s op
-	case DV_SHOWN 0 =scr_busy K_SCREEN pc_wake br $s
-	case DV_EVENT a b c scr_event br $s
-	case DV_UPS scr_ups br $s
-	case DV_KILL scr_kill br $s
-	case DV_SOUND K_SOUND pc_wake
+	case DV_SHOWN av 0 st AV_BUSY (av K_SCREEN +) pc_wake br $s
+	case DV_EVENT av a b c scr_event br $s
+	case DV_UPS av scr_ups br $s
+	case DV_KILL av scr_kill br $s
+	case DV_SOUND (av K_SOUND +) pc_wake
 	end
 	os_settle
 end

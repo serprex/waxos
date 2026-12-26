@@ -3,7 +3,7 @@ version=5.42.0
 source='https://www.cpan.org/src/5.0/perl-5.42.0.tar.gz e093ef184d7f9a1b9797e2465296f55510adb6dab8842b0c3ed53329663096dc'
 needs=posix
 tools=posix-xsi
-wants='cwd net'
+wants='cwd net /etc/resolv.conf'
 run='perl -dE0'
 # config is what differs from the config that Perl has for 32 bit ARM
 configure() {

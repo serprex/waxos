@@ -1,19 +1,7 @@
-# The terminal's input, its modes, & who may use it.
+# Terminals: their input, their modes, who may use them, & ptys. TT_ in layout.wa has what one is made of.
 # Lines are edited here, see tty_key, unless the host's terminal does that by itself, as the page: that one gives whole lines
 
-reserve tty_on 4	# whether the console is one
-reserve tty_modes 12	# lines, echo & signals
-reserve tty_chars 12	# a byte for each of EOF, EOL, ERASE, INTR, KILL, MIN, QUIT, START, STOP, SUSP & TIME, 0 when it's off, & one more
-reserve tty_stop 4	# whether only the group in front may write
-reserve tty_front 4	# the process group keys signal, or 0 for all
-reserve tty_by 4	# the pid of who put it there
-reserve tty_host 8	# rows & columns, as the host says
-reserve tty_size 8	# as a program says, when tty_sized
-reserve tty_sized 4
-reserve tty_ended 4
-reserve tty_last 8	# when a key was last typed
-reserve tty_in 4	# what isn't read yet. A line or keys each: next, length, how much was read, & the text. An empty one is end of file
-reserve tty_have 4	# how many bytes that is
+reserve con (TT_SZ)	# the console
 data tty_defaults 4 0 127 3 21 1 28 17 19 26 0 0
 const TTY_MIN 5
 const TTY_TIME 10
@@ -22,149 +10,205 @@ const TI_LEN 4
 const TI_AT 8
 const TI_TEXT 12
 
-func tty_reset
-	tty_modes 1 i32.store
-	tty_modes 1 i32.store offset=4
-	tty_modes 1 i32.store offset=8
-	tty_chars tty_defaults 12 memory.copy
-	tty_stop 0 i32.store
-	tty_front 0 i32.store
-	EV_MODES 0 0 ev_add
+func tty_reset t:i32
+	t 1 st TT_MODES
+	t 1 i32.store offset=(TT_MODES 4 +)
+	t 1 i32.store offset=(TT_MODES 8 +)
+	t TT_CHARS + tty_defaults 12 memory.copy
+	t 0 st TT_STOP
+	t 0 st TT_FRONT
 end
-func tty_add p:i32 n:i32
+func tty_char:i32 t:i32 k:i32
+	t k + i32.load8_u offset=(TT_CHARS)
+end
+func tty_add t:i32 p:i32 n:i32
 	local a:i32 l:i32
 	n TI_TEXT + heap_new =a
 	a ! if return end
 	a n st TI_LEN
 	a TI_TEXT + p n memory.copy
-	tty_in =l
+	t TT_IN + =l
 	while l i32.load do l i32.load =l end
 	l a i32.store
-	tty_have tty_have i32.load n + i32.store
-	tty_last os_mono i64.store
-	K_TTY pc_wake
+	t t ld TT_HAVE n + st TT_HAVE
+	t os_mono st8 TT_LAST
+	t pc_wake
 end
-func tty_next
+func tty_next t:i32
 	local a:i32
-	tty_in i32.load =a
-	tty_have tty_have i32.load a ld TI_LEN a ld TI_AT - - i32.store
-	tty_in a i32.load i32.store
+	t ld TT_IN =a
+	t t ld TT_HAVE a ld TI_LEN a ld TI_AT - - st TT_HAVE
+	t a i32.load st TT_IN
 	a heap_drop
+	# a master may wait to type more
+	t ld TT_OUT if t pc_wake end
 end
-func tty_clear
-	while tty_in i32.load do tty_next end
+func tty_clear t:i32
+	while t ld TT_IN do t tty_next end
+end
+# the terminal of p's session, or 0
+func pc_tty:i32 p:i32
+	local t:i32
+	con =t
+	while t if:i32 t ld TT_SESSION p ld PC_SESSION != else 0 end do t ld TT_NEXT =t end
+	t
+end
+# p's session has t from now on, with p's group in front
+func tty_give t:i32 p:i32
+	t p ld PC_SESSION st TT_SESSION
+	t p ld PC_GROUP st TT_FRONT
+	t p ld PC_PID st TT_BY
 end
 
 # ---- keys: lines, echo, & those that erase & signal
 
-const AHEAD 4096	# how much can be typed before it's read
-reserve tty_line (AHEAD)
-global tty_len:i32	# how much of a line there is
 reserve tty_buf 8
 data t_erase1 "\x08 \x08"
 data t_erase2 "\x08\x08  \x08\x08"
-# where keys are in tty_chars
+# where keys are in TT_CHARS
 enum { T_EOF T_EOL T_ERASE T_INTR T_KILL T_MIN T_QUIT T_START T_STOP T_SUSP }
 
 # whether the host may give os_keyed another key now
 func os_room:i32
-	tty_have i32.load AHEAD <u
+	con ld TT_HAVE AHEAD <u
 end
 # whether c is shown as ^ & a letter
 func caret:i32 c:i32
 	c 0x7f == c ' ' <u c 9 != & c 10 != & |
 end
-func tty_echo c:i32
-	tty_modes i32.load offset=4 ! if return end
-	c caret if tty_buf '^' i32.store8 tty_buf c 0x40 ^ i32.store8 offset=1 1 tty_buf 2 con_out return end
+# Shows what's typed. A pty's master may not read, so this doesn't wait: what there's no room for isn't shown
+func tty_show t:i32 p:i32 n:i32
+	local q:i32
+	t ld TT_OUT =q
+	q ! if 1 p n con_out return end
+	q ld PI_R 0 != q pipe_room n >=u & if q 0 p n pipe_put drop end
+end
+func tty_echo t:i32 c:i32
+	t i32.load offset=(TT_MODES 4 +) ! if return end
+	c caret if tty_buf '^' i32.store8 tty_buf c 0x40 ^ i32.store8 offset=1 t tty_buf 2 tty_show return end
 	tty_buf c i32.store8
-	1 tty_buf 1 con_out
+	t tty_buf 1 tty_show
 end
 # takes back the last byte of the line. Gives 0 when there's none
-func tty_erase:i32
-	tty_len ! if 0 return end
-	tty_len 1 - =tty_len
-	tty_modes i32.load offset=4
-	if tty_line tty_len + i32.load8_u caret if 1 t_erase2 6 con_out else 1 t_erase1 3 con_out end end
+func tty_erase:i32 t:i32
+	local n:i32
+	t ld TT_LEN =n
+	n ! if 0 return end
+	n 1 - =n
+	t n st TT_LEN
+	t i32.load offset=(TT_MODES 4 +)
+	if t n + i32.load8_u offset=(TT_LINE) caret if t t_erase2 6 tty_show else t t_erase1 3 tty_show end end
 	1
 end
-func tty_is:i32 k:i32 c:i32
-	tty_chars k + i32.load8_u c == c 0 != &
+func tty_is:i32 t:i32 k:i32 c:i32
+	t k tty_char c == c 0 != &
+end
+# one more byte of the line
+func tty_put t:i32 c:i32
+	t t ld TT_LEN + c i32.store8 offset=(TT_LINE)
+	t t ld TT_LEN 1 + st TT_LEN
 end
 # hands over the line. With nothing in it, it's end of file
-func tty_done
-	tty_line tty_len tty_add
-	0 =tty_len
+func tty_done t:i32
+	t t TT_LINE + t ld TT_LEN tty_add
+	t 0 st TT_LEN
 end
 # after a change of modes: without lines, what's typed so far can be read without its end
-func tty_unline
-	tty_modes i32.load ! tty_len 0 != & if tty_done end
+func tty_unline t:i32
+	t ld TT_MODES ! t ld TT_LEN 0 != & if t tty_done end
 end
-func tty_key c:i32
+func tty_key t:i32 c:i32
 	local sig:i32
 	c 13 == if 10 =c end
-	tty_modes i32.load offset=8
+	t i32.load offset=(TT_MODES 8 +)
 	if
-		T_INTR c tty_is if 2 =sig end
-		T_QUIT c tty_is if 3 =sig end
-		T_SUSP c tty_is if 20 =sig end
-		sig if c tty_echo 0 =tty_len sig os_key return end
+		t T_INTR c tty_is if 2 =sig end
+		t T_QUIT c tty_is if 3 =sig end
+		t T_SUSP c tty_is if 20 =sig end
+		sig if t c tty_echo t 0 st TT_LEN t sig tty_signal return end
 	end
-	tty_modes i32.load !
+	t ld TT_MODES !
 	if
-		c tty_echo
+		t c tty_echo
 		tty_buf c i32.store8
-		tty_buf 1 tty_add
-	else c 10 == T_EOL c tty_is |
+		t tty_buf 1 tty_add
+	else c 10 == t T_EOL c tty_is |
 	then
-		c tty_echo
-		tty_line tty_len + c i32.store8
-		tty_len 1 + =tty_len
-		tty_done
-	else T_EOF c tty_is
-	then tty_done
-	else T_ERASE c tty_is c 8 == T_ERASE 0x7f tty_is & |
-	then tty_erase drop
-	else T_KILL c tty_is
-	then while tty_erase do end
-	else T_START c tty_is T_STOP c tty_is | ! tty_len (AHEAD 1 -) <u &
+		t c tty_echo
+		t c tty_put
+		t tty_done
+	else t T_EOF c tty_is
+	then t tty_done
+	else t T_ERASE c tty_is c 8 == t T_ERASE 0x7f tty_is & |
+	then t tty_erase drop
+	else t T_KILL c tty_is
+	then while t tty_erase do end
+	else t T_START c tty_is t T_STOP c tty_is | ! t ld TT_LEN (AHEAD 1 -) <u &
 	then
-		tty_line tty_len + c i32.store8
-		tty_len 1 + =tty_len
-		c tty_echo
+		t c tty_put
+		t c tty_echo
+	end
+end
+# signal n for all in group g, or with 0 for all in session s
+func tty_tell:i32 g:i32 s:i32 n:i32 but:i32
+	local p:i32 any_:i32
+	pc_first i32.load =p
+	while p do
+		p ld PC_DEAD ! g if:i32 p ld PC_GROUP g == else p ld PC_SESSION s == p but != & end &
+		if 1 =any_ p n 0 0 0 0 pc_signal end
+		p ld PC_NEXT =p
+	end
+	any_
+end
+# ^C, ^\ or ^Z sends signal n to the group in front. With none ^C goes to all in its session. When that's the console's & the first process doesn't
+# deal with it, that one isn't ended, as there'd be nothing left. If it then doesn't ask for input soon, it's in a loop, &
+# is started again.
+# When all in front have ended, who put them there gets the signal if it catches that: a shell, which is about to start the next
+func tty_signal t:i32 n:i32
+	local p:i32 first_:i32 front:i32
+	t con == if 1 pc_find =first_ first_ ! if return end end
+	t ld TT_FRONT =front
+	front ! n SIG_INT != & if return end
+	t tty_clear
+	first_ if first_ ld PC_IGN first_ ld PC_CAUGHT | 1 SIG_INT << & if 0 =first_ end end
+	front t ld TT_SESSION n first_ tty_tell ! front 0 != &
+	if
+		t ld TT_BY pc_find =p
+		p if:i32 p ld PC_CAUGHT 1 n << & else 0 end if p n 0 0 0 0 pc_signal end
+	end
+	front ! first_ 0 != &
+	if
+		pc_restart os_mono i64.const 500000000 i64.add i64.store
+		pc_restart i64.load os_due
 	end
 end
 
 # ---- reading
 
 # gives me's call up to n bytes of the first input, at_ bytes in
-func tty_take:i32 at_:i32 n:i32
+func tty_take:i32 t:i32 at_:i32 n:i32
 	local a:i32 k:i32
-	tty_in i32.load =a
+	t ld TT_IN =a
 	a ld TI_LEN a ld TI_AT - =k
 	k n >u if n =k end
 	at_ a TI_TEXT + a ld TI_AT + k to_call
 	a a ld TI_AT k + st TI_AT
-	tty_have tty_have i32.load k - i32.store
-	a ld TI_AT a ld TI_LEN == if tty_next end
+	t t ld TT_HAVE k - st TT_HAVE
+	a ld TI_AT a ld TI_LEN == if t tty_next end
 	k
 end
 
-# Whether me may use the terminal now. If it isn't in the group in front, its own group gets signal n: SIG_TTIN to
+# Whether me may use terminal t now. If it's me's & me isn't in the group in front, its own group gets signal n: SIG_TTIN to
 # read it, or SIG_TTOU to change it, & with TOSTOP to write. Gives 0 when it may, an errno, or -1 when it's to be asked again
-func tty_behind:i32 n:i32
-	local b:i32 p:i32
-	tty_front i32.load ! os_me ld PC_GROUP tty_front i32.load == | os_me ld PC_SESSION 1 != | tty_on i32.load ! |
+func tty_behind:i32 t:i32 n:i32
+	local b:i32
+	t ld TT_FRONT ! os_me ld PC_GROUP t ld TT_FRONT == | os_me ld PC_SESSION t ld TT_SESSION != | t ld TT_ON ! |
 	if 0 return end
 	1 n << =b
 	os_me ld PC_IGN os_th ld PT_HELD | b &
 	if n SIG_TTOU == if:i32 0 else EIO end return end
 	os_me ld PC_GROUP pc_orphaned if EIO return end
-	pc_first i32.load =p
-	while p do
-		p ld PC_GROUP os_me ld PC_GROUP == p ld PC_DEAD ! & if p n 0 0 0 0 pc_signal end
-		p ld PC_NEXT =p
-	end
+	os_me ld PC_GROUP 0 n 0 tty_tell drop
 	os_me ld PC_CAUGHT b & if EINTR return end
 	os_me ld PC_STOPPED if os_th PT_RESUME_CALL st PT_RESUME end
 	OS_WAIT =os_state
@@ -173,73 +217,216 @@ end
 
 # When a read of up to n keys, from time since, is to be done: 0 for now & -1 for once there's a key. With no MIN it waits
 # for a key till TIME is up. With one, TIME counts from the last key, once there is one
-func tty_until:i64 n:i32 since:i64
+func tty_until:i64 t:i32 n:i32 since:i64
 	local min:i32 time:i64 have:i32
-	tty_chars i32.load8_u offset=(TTY_MIN) =min
-	tty_chars i64.load8_u offset=(TTY_TIME) i64.const 100000000 i64.mul =time
-	tty_have i32.load =have
+	t TTY_MIN tty_char =min
+	t TTY_TIME tty_char i64.extend_i32_u i64.const 100000000 i64.mul =time
+	t ld TT_HAVE =have
 	min n min n <u select =n
 	have n 1 n 1 >u select >=u if i64.const 0 return end
 	time i64.eqz if i64.const 0 i64.const -1 min ! select return end
 	min
 	if
 		have ! if i64.const -1 return end
-		tty_last i64.load since i64.gt_u if tty_last i64.load =since end
+		t ld8 TT_LAST since i64.gt_u if t ld8 TT_LAST =since end
 	end
 	since time i64.add =since
 	i64.const 0 since since os_mono i64.le_u select
 end
 
+# tells the host that a program waits for the console
+func tty_wants t:i32
+	t con == if EV_WANT 0 0 ev_add end
+end
 # Reads up to n bytes for me: how many it gave is in tty_n
 global tty_n:i32
-func tty_read:i32 n:i32 nb:i32
+func tty_read:i32 t:i32 n:i32 nb:i32
 	local e:i32 until:i64 k:i32
 	0 =tty_n
 	n ! if 0 return end
-	SIG_TTIN tty_behind =e
+	t SIG_TTIN tty_behind =e
 	e if e return end
-	tty_modes i32.load
+	t ld TT_MODES
 	if
-		tty_in i32.load !
+		t ld TT_IN !
 		if
-			tty_ended i32.load if 0 return end
-			EV_WANT 0 0 ev_add
+			t ld TT_ENDED if 0 return end
+			t tty_wants
 			nb if EAGAIN return end
-			K_TTY pc_key
+			t pc_key
 			i64.const 0 pc_wait return
 		end
-		0 n tty_take =tty_n
+		t 0 n tty_take =tty_n
 		0 return
 	end
-	tty_ended i32.load !
+	t ld TT_ENDED !
 	if
 		os_th ld8 PT_ST i64.eqz if os_th os_mono st8 PT_ST end
-		n os_th ld8 PT_ST tty_until =until
-		until i64.eqz ! tty_have i32.load ! | if EV_WANT 0 0 ev_add end
+		t n os_th ld8 PT_ST tty_until =until
+		until i64.eqz ! t ld TT_HAVE ! | if t tty_wants end
 		until i64.eqz !
 		if
 			nb !
 			if
-				K_TTY pc_key
+				t pc_key
 				i64.const 0 until until i64.const -1 i64.eq select pc_wait return
 			end
-			tty_have i32.load ! if EAGAIN return end
+			t ld TT_HAVE ! if EAGAIN return end
 		end
 	end
-	while tty_in i32.load 0 != k n <u & do k n k - tty_take k + =k end
+	while t ld TT_IN 0 != k n <u & do t k n k - tty_take k + =k end
 	k =tty_n
 	0
 end
 
-func tty_winch
-	local p:i32
-	pc_first i32.load =p
-	while p do
-		p ld PC_DEAD !
-		if
-			tty_front i32.load if:i32 p ld PC_GROUP tty_front i32.load == else p ld PC_SESSION 1 == end
-			if p SIG_WINCH 0 0 0 0 pc_signal end
-		end
-		p ld PC_NEXT =p
-	end
+func tty_winch t:i32
+	t ld TT_FRONT t ld TT_SESSION SIG_WINCH 0 tty_tell drop
 end
+
+# ---- ptys. One is a terminal whose keys come from a program, & which that program shows: it has the master, made by op_pty. The others open
+# /dev/pts/N. It's there till the master is closed, but goes only once nobody has it open
+
+# whether the box sees t: it was made in there, or is the one me was started on
+func pty_seen:i32 t:i32
+	local b:i32
+	box ! os_me pc_tty t == | if 1 return end
+	t ld TT_BOX =b
+	while b 0 != b box != & do b ld BX_UP =b end
+	b
+end
+# what name s of /dev/pts leads to
+func pty_named:i32 s:i32 len:i32
+	local t:i32 n:i32 k:i32 c:i32
+	os_me ! len 1 - 3 >=u | s i32.load8_u '0' == len 1 != & | if ENOENT fs_fail return end
+	while k len <u do
+		s k + i32.load8_u '0' - =c
+		c 9 >u if ENOENT fs_fail return end
+		n 10 * c + =n
+		k 1 + =k
+	end
+	con =t
+	while t ld TT_NEXT :=t do
+		t ld TT_N n == t ld TT_MASTER & if:i32 t pty_seen else 0 end if t ld TT_NODE return end
+	end
+	ENOENT fs_fail
+end
+# The terminal that device i is, for me, or 0. ENXIO is for a session with none
+func dev_tty:i32 i:i32
+	local d:i32 t:i32
+	i ld IN_BUF =d
+	d DEV_CONSOLE == if con return end
+	d DEV_TTY == if os_me pc_tty =t
+	else
+		con =t
+		while t ld TT_NEXT :=t if:i32 t ld TT_NODE i != else 0 end do end
+	end
+	t ! if ENXIO fs_fail return end
+	t
+end
+# frees t once nobody has it
+func pty_free t:i32
+	local prev:i32
+	t ld TT_MASTER t ld TT_OPENS | if return end
+	con =prev
+	while prev ld TT_NEXT t != do prev ld TT_NEXT =prev end
+	prev t ld TT_NEXT st TT_NEXT
+	t tty_clear
+	t ld TT_OUT if t ld TT_OUT ld PI_BUF heap_drop t ld TT_OUT heap_drop end
+	t ld TT_NODE if t ld TT_NODE in_unlink end
+	t ld TT_BOX box_drop
+	t heap_drop
+end
+# one more file has t open, or less with n -1. The master reads the end once there's none, but not before there was one
+func tty_opens t:i32 n:i32
+	local q:i32
+	t t ld TT_OPENS n + st TT_OPENS
+	t ld TT_OUT =q
+	q ! if return end
+	q t ld TT_OPENS 0 != st PI_W
+	q pc_wake
+	t pty_free
+end
+# the master is closed
+func pty_shut t:i32
+	t 0 st TT_MASTER
+	t 1 st TT_ENDED
+	t ld TT_OUT
+	if
+		t ld TT_OUT 0 st PI_R
+		t ld TT_OUT pc_wake
+	end
+	t pc_wake
+	t ld TT_SESSION if t SIG_HUP tty_hang end
+	t pty_free
+end
+# signal n for all in t's session, also those that are stopped
+func tty_hang t:i32 n:i32
+	0 t ld TT_SESSION n 0 tty_tell drop
+	0 t ld TT_SESSION SIG_CONT 0 tty_tell drop
+end
+# p, which leads its session, has ended, so that has no terminal any more
+func tty_left p:i32
+	local t:i32
+	p pc_tty =t
+	t ! t con == | if return end
+	t ld TT_FRONT if t ld TT_FRONT 0 SIG_HUP 0 tty_tell drop t ld TT_FRONT 0 SIG_CONT 0 tty_tell drop end
+	t 0 st TT_SESSION
+	t 0 st TT_FRONT
+end
+# Makes one. Gives a fd for the master, & its number. how is as for op_screen
+func op_pty:i32 how:i32 res:i32
+	local t:i32 f:i32 e:i32 n:i32 o:i32
+	how -5 & if EINVAL return end
+	con =o
+	while o ld TT_NEXT :=o do o ld TT_N n == if n 1 + =n con =o end end
+	n PTSMOST == if EAGAIN return end
+	OF_MASTER of_new =f
+	f ! if os_err return end
+	TT_SZ heap_new =t
+	t ! if f heap_drop ENOMEM return end
+	t con ld TT_NEXT st TT_NEXT
+	con t st TT_NEXT
+	t tty_reset
+	t 1 st TT_ON
+	t 1 st TT_SIZED
+	t 1 st TT_MASTER
+	t n st TT_N
+	box if box box ld BX_REFS 1 + st BX_REFS t box st TT_BOX end
+	f t st OF_TTY
+	f 1 st OF_R
+	f 1 st OF_W
+	f how st OF_NB
+	t PI_SZ heap_new st TT_OUT
+	S_CHR 0x190 in_new =e
+	t e st TT_NODE
+	e if e DEV_PTS n + st IN_BUF e 1 st IN_TMP end
+	e ! t ld TT_OUT ! | if f of_hold f of_drop ENOMEM return end
+	t ld TT_OUT 1 st PI_R
+	t ld TT_OUT 1 st PI_W
+	f t ld TT_OUT st OF_PIPE
+	f 1 st OF_REFS
+	os_me f fd_add =e
+	f of_drop
+	e -1 == if os_err return end
+	res e i32.store
+	res n i32.store offset=4
+	0
+end
+# what's written to the master is typed
+func pty_type:i32 f:i32 n:i32 res:i32
+	local t:i32 sum:i32 k:i32 i:i32
+	f ld OF_TTY =t
+	os_th ld8 PT_ST i32.wrap_i64 =sum
+	while sum n <u do
+		t ld TT_HAVE AHEAD >=u if sum f ld OF_NB t res write_waits return end
+		n sum - =k
+		k 64 >u if 64 =k end
+		sum pty_keys k from_call
+		0 =i
+		for i k do t pty_keys i + i32.load8_u tty_key end
+		sum k + =sum
+	end
+	res sum i32.store
+	0
+end
+reserve pty_keys 64

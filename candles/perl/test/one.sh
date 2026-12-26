@@ -1,4 +1,4 @@
-# Runs one of Perl's tests, whose path from the top of the source is $1. Prints ok, skip or bad, & what's wrong. run.sh starts it there.
+# Runs one of Perl's tests, whose path from the top of the source is $1. Prints ok, skip or bad, & what's wrong. candle.sh starts it there.
 # It's given what Perl's t/TEST gives it
 # xargs runs it once for an empty list too
 [ $# -gt 0 ] || exit 0

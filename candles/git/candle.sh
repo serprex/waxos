@@ -8,7 +8,7 @@ https://curl.se/ca/cacert-2026-12-03.pem e356a5219f234da64b8589947e3a6f1ed9fc090
 # hooks, git submodule & such are for sh. vi & more are what it starts to edit & show
 needs=posix-upe
 tools='posix-xsi zlib mbedtls libcurl'
-wants='cwd net keep'
+wants='cwd net keep /etc/resolv.conf'
 programs="daemon http-backend sh-i18n--envsubst"
 scripts="filter-branch merge-octopus merge-one-file merge-resolve quiltimport request-pull submodule sh-i18n sh-setup"
 absent="git-archimport git-cvsexportcommit git-cvsimport git-cvsserver git-difftool git-gui git-http-push git-imap-send git-instaweb git-mergetool

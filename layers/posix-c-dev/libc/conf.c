@@ -109,8 +109,20 @@ static int give(const char *s, char *b, size_t n) { return strlcpy(b, s, n) >= n
 int gethostname(char *b, size_t n) { return __ret(give("waxos", b, n) ? ENAMETOOLONG : 0); }
 char *getlogin(void) { return "root"; }
 int getlogin_r(char *b, size_t n) { return give("root", b, n); }
-// There's one terminal
+// The session's own is /dev/tty if it's the console, as that has no other name for all it can be
 #define TTY "/dev/tty"
-char *ttyname(int fd) { return isatty(fd) ? TTY : NULL; }
-int ttyname_r(int fd, char *b, size_t n) { return isatty(fd) ? give(TTY, b, n) : errno; }
+int ttyname_r(int fd, char *b, size_t n) {
+	int i[3], g[3];
+	char p[16] = TTY;
+	if (!isatty(fd)) return errno;
+	if (__wax_ttyinfo(__fd(fd), i)) return ENOTTY;
+	if (i[0]) snprintf(p, sizeof p, "/dev/pts/%d", i[0] - 1);
+	else if (!__wax_pgrp(0, g) && g[1] != i[1]) strcpy(p, "/dev/console");
+	return give(p, b, n);
+}
+char *ttyname(int fd) {
+	static char b[16];
+	int e = ttyname_r(fd, b, sizeof b);
+	return e ? errno = e, NULL : b;
+}
 char *ctermid(char *b) { return b ? strcpy(b, TTY) : TTY; }

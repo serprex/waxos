@@ -43,7 +43,7 @@ export class Kernel {
   //   want()                      called when a program waits for input
   //   exit(status)                called when the first process ends
   //   modes(modes, chars)         called when a program changes the terminal's: [lines, echo, signals], & its characters,
-  //                               see tty_chars in os/tty.wa
+  //                               see TT_CHARS in os/layout.wa
   //   size()                      the terminal's rows & columns, if it can tell
   //   real(u8, op, ...)           the computer's own files, if it has them, see real.js
   //   net(u8, op, ...)            its network, see net.js. Call net() when something may have happened there

@@ -1,0 +1,106 @@
+# pty [-s ROWSxCOLS] utility [arg ..]: runs utility on a terminal of its own. What's on stdin is typed there, & what's shown comes out on stdout.
+#   -s   the terminal's size, 24x80 if it's not given
+# When stdin ends nothing more is typed, & it goes on till utility ends.
+# Status: the utility's, 126 can't run it, 127 not found
+include "../../posix/lib/io.wa"
+include "../lib/child.wa"
+
+import func wpty:i32 "waxos" "pty" how:i32 res:i32
+import func ttysize:i32 "waxos" "ttysize" fd:i32 rows:i32 cols:i32
+import func group:i32 "waxos" "group" how:i32
+
+data spec "s:\0"
+data m_use "usage: pty [-s ROWSxCOLS] utility [arg ..]\0"
+data m_size "bad size: \0"
+data m_cant "can't make a terminal\0"
+data w_pts "/dev/pts/\0"
+data w_24x80 "24x80\0"
+reserve NAME 16
+reserve PAIRS 40
+const IN BUF
+const INLEN 4096
+const OUT (BUF INLEN +)
+const OUTLEN 16384
+
+global at_:i32
+# the number at at_, 1 to 65535, which ends with end_
+func size:i32 all:i32 end_:i32
+	local v:i32
+	while at_ i32.load8_u '0' - 10 <u v 6553 <u & do
+		v 10 * at_ i32.load8_u '0' - + =v
+		inc at_
+	end
+	v ! at_ i32.load8_u end_ != | if m_size all 2 die end
+	inc at_
+	v
+end
+
+# copies what's shown. Gives 0 when there's no more
+func show:i32 m:i32
+	0 OUT i32.store
+	4 OUTLEN i32.store
+	m 0 1 8 fd_read if 0 return end
+	OUT 8 i32.load putn
+	flush
+	8 i32.load
+end
+
+func main
+	local text:i32 rows:i32 m:i32 s:i32 n:i32 from:i32 e:i32 open_:i32 shown:i32
+	init
+	w_24x80 =text
+	loop $o
+		spec getopt -1 != if optarg =text br $o end
+	end
+	optind argc >=s if m_use 0 2 die end
+	text =at_
+	text 'x' size =rows
+	4 NUMBUF wpty if m_cant 0 126 die end
+	NUMBUF i32.load =m
+	w_pts outs
+	NUMBUF i64.load32_u offset=4 outnum
+	NAME OBUF olen memory.copy
+	0 =olen
+	m rows text 0 size ttysize drop
+	CWD 1 NAME NAME strlen 16 i64.const 66 i64.const 0 0 8 path_open if m_cant 0 126 die end
+	8 i32.load =s
+	# a session of its own, whose terminal that is
+	PAIRS 0 i32.store PAIRS s i32.store offset=4
+	PAIRS 1 i32.store offset=8 PAIRS s i32.store offset=12
+	PAIRS 2 i32.store offset=16 PAIRS s i32.store offset=20
+	PAIRS s i32.store offset=24 PAIRS -1 i32.store offset=28
+	PAIRS m i32.store offset=32 PAIRS -1 i32.store offset=36
+	-4 group drop
+	PAIRS 5 start_child
+	s fd_close drop
+	1 =open_
+	1 =shown
+	loop $l
+		# IN+from IN+n: what's still to be typed
+		n if 2 m want else open_ then 1 0 want end
+		shown if 1 m want end
+		await
+		ended
+		if
+			while m show do end
+			done
+		end
+		shown if 1 m ready if m show =shown end end
+		n
+		if
+			0 IN from + i32.store
+			4 n from - i32.store
+			m 0 1 8 fd_write =e
+			e ! if from 8 i32.load + =from else e 6 != then n =from end
+			from n == if 0 =from 0 =n end
+		else open_ if:i32 1 0 ready else 0 end
+		then
+			0 IN i32.store
+			4 INLEN i32.store
+			0 0 1 8 fd_read =e
+			e if e EINTR != if 0 =open_ end else 8 i32.load =n n ! if 0 =open_ end end
+		end
+		br $l
+	end
+end
+export main "_start"

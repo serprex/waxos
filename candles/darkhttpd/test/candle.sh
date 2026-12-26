@@ -1,12 +1,6 @@
-#!/bin/sh
-# The darkhttpd candle serves files to get.c, both in one waxos
-#   sh candles/darkhttpd/test/run.sh     after ./run.sh -n -l darkhttpd, with the same CPU: linux, or wasm
-set -e
-cd "$(dirname "$0")/../../.."
-tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
-cp candles/darkhttpd/test/get.c "$tmp/"
-CPU=${CPU:-linux} timeout 120 ./run.sh -q -l darkhttpd -r "$tmp" -- sh -ec '
+# darkhttpd serves files to get.c, on this waxos's own 127.0.0.1
+tools="$tools posix-c-dev" source= wants=net
+build() {
 	c17 -D _XOPEN_SOURCE=800 -o get get.c
 	mkdir -p www/sub
 	echo hello >www/a.txt
@@ -48,6 +42,5 @@ CPU=${CPU:-linux} timeout 120 ./run.sh -q -l darkhttpd -r "$tmp" -- sh -ec '
 	grep -q "^Requests: " log
 	is "$(grep -c "GET /big HTTP/1.1\" 200" requests)" 4
 	# those it cannot do say so
-	for x in --syslog --chroot; do ! darkhttpd www --port 0 $x >log 2>&1 || exit 1; done
-'
-echo ok
+	for x in --syslog --chroot; do if darkhttpd www --port 0 $x >log 2>&1; then exit 1; fi; done
+}

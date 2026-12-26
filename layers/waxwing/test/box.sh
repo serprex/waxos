@@ -42,6 +42,42 @@ rm b.more/new
 bad 126 '' box -v b.more:/m -v b.work:/m b.root sh
 bad 126 '' box -v b.work:/m -v b.work/sub:/n b.root sh
 bad 126 '' box -v b.more:/bin b.root sh
+# a plain file too, with its own rights, whatever other names it has in the box
+cp /bin/rm /bin/mv /bin/ln /bin/chmod /bin/touch b.root/bin/
+ok 0 'more\n' box -v b.more/m:/etc/m:ro b.root cat /etc/m
+ok 0 'm\n' box -v b.more/m:/etc/m:ro b.root ls /etc
+ok 0 'more\n' box -v b.more/m:ro b.root cat "$here/b.more/m"
+for c in 'echo x >/etc/m' 'echo x >>/etc/m' 'chmod 600 /etc/m' 'touch /etc/m' 'rm -f /etc/m' 'mv /etc/m /etc/n' 'ln /etc/m /new' 'echo x >/new; mv -f /new /etc/m'; do
+	bad 1 '' box -v b.more/m:/etc/m:ro b.root sh -c "$c"
+done
+ok 0 'x\n' cat b.root/new
+rm b.root/new
+ok 0 'more\n' cat b.more/m
+ok 0 '' box -r -v b.more/m:/etc/m b.root sh -c 'echo rw >/etc/m'
+ok 0 'rw\n' cat b.more/m
+bad 1 '' box -r -v b.more/m:/etc/m b.root rm -f /etc/m
+ln b.more/m b.root/etc/other
+bad 1 '' box -r -v b.more/m:/etc/m b.root sh -c 'echo x >/etc/other'
+ok 0 '' box -v b.more/m:/etc/m:ro b.root sh -c 'echo more >/etc/other'
+ok 0 'more\n' cat b.more/m
+rm b.root/etc/other
+# in a dir that's given it's there already
+ok 0 'more\n' box -v b.more:/a -v b.more/m:/a/m:ro b.root cat /a/m
+# a symlink to one is seen where the symlink is
+ln -s m b.more/l
+ok 0 'more\n' box -v b.more/l:ro b.root cat "$here/b.more/l"
+rm b.more/l
+bad 126 '' box -v b.more/m:/bin/cat b.root sh
+bad 126 '' box -v b.more/m:/bin b.root sh
+bad 126 '' box -v b.more/m:/etc/m -v b.work/f:/etc/m b.root sh
+bad 126 '' box -d b.more/m b.root sh
+bad 126 '' box b.more/m sh
+bad 126 '' box -v b.more/none:/etc/m b.root sh
+# a box in the box can't write to it either
+cp /bin/box b.root/bin/
+bad 1 '' box -v b.more/m:/etc/m:ro b.root box -v /etc/m:/etc/n / sh -c 'echo x >/etc/n'
+ok 0 'more\n' box -v b.more/m:/etc/m:ro b.root box -v /etc/m:/etc/n / cat /etc/n
+rm -r b.root/etc b.root/a "b.root/${here#/}" b.root/bin/rm b.root/bin/mv b.root/bin/ln b.root/bin/chmod b.root/bin/touch b.root/bin/box
 # with -r root is read only, but not /tmp, which is new each time. Another box in it can't write there either
 ok 0 '' box -r b.root sh -c 'echo x >/tmp/x; echo x >/dev/shm/x; echo x >/dev/null'
 ok 0 '' box -r b.root sh -c 'ls /tmp; ls /dev/shm/'
@@ -95,3 +131,28 @@ ok 0 '1 0\n' box -s b.root dev
 ok 0 '0 1\n' box -a b.root dev
 ok 0 '1 1\n' box -as b.root dev
 ok 0 '0 1\n' box -a b.root box -as / dev
+# a headless one isn't the machine's, so any box may have it
+ok 0 '1 1\n' headless box b.root dev
+# of ptys it only sees the one it was started on, & those made in it
+cp /bin/pty /bin/tty b.root/bin/
+ok 0 'hi\n' pty box b.root sh -c 'tty >t; read -r t <t; echo hi >$t'
+ok 0 'hi\n' box b.root pty sh -c 'tty >t; read -r t <t; echo hi >$t'
+ok 0 'hi\n' pty sh -c 'pty sh -c "echo hi >$(tty)"'
+ok 0 'none\n' pty sh -c 'pty box b.root sh -c "echo hi >$(tty)" 2>/dev/null >e.out || echo none'
+# a pty's mode can be changed where / is read only, be it from outside or made in the box. Other devices' can't
+ok 0 'is n\nis y\n' pty box -r / sh -c 'mesg n; mesg; mesg y; mesg'
+ok 0 'is n\nis y\n' box -r / pty sh -c 'mesg n; mesg; mesg y; mesg'
+bad 1 '' box -r / chmod 666 /dev/null
+bad 1 '' box -r / chmod 755 /dev/pts
+# fuser finds who uses a file in the new /tmp
+ok 0 '1\n' box -r / sh -c 'echo >/tmp/f; sleep 2 </tmp/f & sleep .3; fuser /tmp/f 2>/dev/null | wc -w'
+# where / is read only, a device's or fifo's mode can't be changed through an open fd either, but they can be written to
+bad 1 '' box -r / sh -c 'chmod 666 /dev/fd/3 3</dev/null'
+ok 0 '' box -r / sh -c 'echo x >/dev/null'
+ok 1 'is n\n' pty box -r / sh -c 'chmod 600 /dev/fd/3 3<"$(tty)"; mesg'
+mkfifo b.root/fifo
+cp /bin/chmod b.root/bin/
+bad 1 '' box -r b.root sh -c 'exec 3<>/fifo; chmod 600 /dev/fd/3'
+ok 0 'hi\n' box -r b.root sh -c 'exec 3<>/fifo; echo hi >&3; read -r a <&3; echo $a'
+ok 0 '' box b.root sh -c 'exec 3<>/fifo; chmod 600 /dev/fd/3'
+rm b.root/fifo

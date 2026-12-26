@@ -1,4 +1,4 @@
-# The IRC server run.sh talks to. Each line it's sent has to be the one it waits for
+# The IRC server candle.sh talks to. Each line it's sent has to be the one it waits for
 cr=$(printf '\r')
 want() {
 	IFS= read -r l || l='nothing more'

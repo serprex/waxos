@@ -1,4 +1,4 @@
-// The terminal. The host has ICANON, ECHO, ISIG, TOSTOP & c_cc: IEXTEN & IXON go with the first, & all else stays as it is.
+// Terminals. The host has ICANON, ECHO, ISIG, TOSTOP & c_cc: IEXTEN & IXON go with the first, & all else stays as it is.
 // tcsetattr leaves out what can't change, as POSIX has it, so tcgetattr tells what was done
 #include "wax.h"
 #include <poll.h>
@@ -74,10 +74,13 @@ int tcflush(int fd, int which) {
 	while (which != TCOFLUSH && poll(&p, 1, 0) == 1 && p.revents & POLLIN && read(fd, b, sizeof b) > 0) ;
 	return 0;
 }
-// The first session has the terminal. Puts at g our group, session & the group in front
+// Only its own session can ask about a terminal. Puts at g our group, our session, & the group in front
 static int ours(int fd, int *g) {
+	int i[3];
 	if (none(fd, 1)) return -1;
-	return __ret(__wax_pgrp(0, g) || g[1] != 1 ? ENOTTY : 0);
+	if (__wax_ttyinfo(__fd(fd), i) || __wax_pgrp(0, g) || g[1] != i[1]) return __ret(ENOTTY);
+	g[2] = i[2];
+	return 0;
 }
 pid_t tcgetsid(int fd) { int g[3]; return ours(fd, g) ? -1 : g[1]; }
 // With none in front all may read, so it's as if we were

@@ -1,4 +1,5 @@
 # in a waxos of its own, w, with a layer that has sh & cat. mk makes candles as wick build does
+here=$PWD
 mkdir -p w/bin w/etc/waxos/layers
 cp /bin/sh /bin/cat /bin/echo w/bin/
 printf 'needs \nbin/cat\nbin/echo\nbin/sh\n' >w/etc/waxos/layers/tiny
@@ -134,6 +135,75 @@ wants=cwd starts=k
 mk g 1 tiny
 bad 1 '' wick -r w add g.tar
 starts=
+# paths, read only but for those with rw:. One that isn't there is left out, & so is a layer's own file at one
+rm -r p; mkdir -p p/bin
+printf '#!/bin/sh\ncat /etc/conf || echo none\necho x >/etc/conf || echo no\necho "$1" >/srv/f\n' >p/bin/k
+mkdir -p w/etc w/srv
+echo old >w/etc/conf
+printf 'needs tiny\netc/conf\n' >w/etc/waxos/layers/conf
+wants='cwd /etc/conf rw:/srv' starts=
+mk k 3 conf k
+ok 0 'k 3, wants cwd /etc/conf rw:/srv\n' wick -r w add k.tar
+ok 0 'k 3 cwd /etc/conf rw:/srv\n' wick -r w ls
+ok 1 '' test -e w/candles/k/root/etc/conf
+rm w/etc/conf
+echo new >w/etc/conf
+# from work, as a box can't have w/srv at two places
+run() { (cd work && wick -r ../w run "$@"); }
+bad 0 'new\nno\n' run k 1
+ok 0 '1\n' cat w/srv/f
+ok 0 'new\n' cat w/etc/conf
+rm w/etc/conf
+wick -r w add k.tar >/dev/null
+bad 0 'none\nno\n' run k 2
+echo new >w/etc/conf
+ok 0 '[ ! -e /etc/conf ] || case /etc/conf/ in "$(pwd -P)"/*) ;; *) set -- -v/etc/conf:/etc/conf:ro "$@" ;; esac\n' sed -n 4p w/bin/k
+ok 0 'exec box -r -d. "$@"\n' sed -n 6p w/bin/k
+# the script does the same, for paths of the waxos it's in
+echo here >"$here/conf"
+wants="cwd $here/conf $here/none"
+printf "#!/bin/sh\ncat '$here/conf'\necho x >'$here/conf' || echo no\n" >p/bin/k
+mk k 4 tiny k
+ok 0 "k 4, wants $wants\n" wick -r w add k.tar
+sed "s,/candles/k/root,$here/w&," w/bin/k >k.sh
+bad 0 'here\nno\n' sh -c 'cd work && sh ../k.sh'
+# in the current dir it's there already, with that one's rights
+ok 0 'here\n' sh k.sh
+ok 0 'x\n' cat conf
+# those it can't have: not whole, one in another, or where it has files of its own
+for wants in / // /etc/ /etc/../x /./x '/a*' rw: rw:x etc/conf ro:/etc '/etc /etc/conf' '/etc rw:/etc' /bin /bin/k rw:/bin/k; do
+	mk k 5 tiny k
+	bad 1 '' wick -r w add k.tar
+done
+# one it starts can only want those it has
+prog s 'cat /etc/conf /srv/f'
+wants='/etc/conf /srv/f'
+mk s 1 tiny
+prog g 's'
+starts=s
+cp '/bin/[' w/bin/
+for wants in cwd /etc/conf '/etc/conf /srv/ff' '/etc/conf /srv/f/x'; do
+	mk g 1 tiny g
+	bad 1 '' wick -r w add s.tar g.tar
+done
+for wants in '/etc/conf /srv/f' '/etc rw:/srv'; do
+	mk g 1 tiny g
+	ok 0 "s 1, wants /etc/conf /srv/f\ng 1, wants $wants\n" wick -r w add s.tar g.tar
+	ok 0 'new\n2\n' run g
+done
+starts= wants='rw:/etc/conf'
+prog s 'echo'
+mk s 2 tiny
+bad 1 '' wick -r w add s.tar
+ok 0 '' wick -r w rm g s
+rm 'w/bin/['
+rm -r w/srv w/etc/conf w/etc/waxos/layers/conf
+wants=keep
+rm -r p; mkdir -p p/bin
+echo 'echo k' >p/bin/k
+mk k 1 tiny k
+ok 0 'k 1, wants keep\n' wick -r w add k.tar
+wants=cwd
 # its files are links to where they're from
 ok 0 'w/candles/k/root/bin/cat\n' find w/candles/k/root/bin/cat -links +1
 ok 0 '' wick -r w rm k
@@ -259,6 +329,26 @@ bad 0 "" sh -c "wick -r w build ./c/ >tar3"
 ok 0 "" test -f "$(cat tar3)"
 bad 1 "" wick -r w build ./nosuch
 bad 2 '' wick -r w build
+# tests: they start in test/, with c's files as tools, & can see its recipe's dir. They run each time, & only leave a file if they put something in $root
+echo word >"w/var/wick/$sum"
+mv c w/src/candles/
+rm w/src/candles/c/test/run.sh
+echo ran >w/src/candles/c/test/ran
+echo 'build() { case $version in 2) cat ../more /lib/c.txt ran ;; esac; }' >w/src/candles/c/test/candle.sh
+for n in 1 2; do
+	ok 0 '' sh -c 'wick -r w test c 2>said'
+	ok 0 'ran\n' grep -x ran said
+done
+echo 'build() { mkdir "$root/lib"; cat ran >"$root/lib/coverage"; }' >w/src/candles/c/test/candle.sh
+bad 0 '' sh -c 'wick -r w test c >tar5'
+ok 0 'ran\n' sh -c 'inflate "$(cat tar5)" | pax -r; cat lib/coverage'
+echo 'build() { cat nosuch; cat ran; }' >w/src/candles/c/test/candle.sh
+bad 1 '' wick -r w test c
+echo 'wants=cwd; build() { :; }' >w/src/candles/c/test/candle.sh
+bad 1 '' wick -r w test c
+# d has none
+bad 1 '' wick -r w test d
+bad 2 '' wick -r w test
 # a source in a tar from before POSIX, with s-1/f in it
 printf '\037\213\010\000\000\000\000\000\002\003\355\321\101\012\302\060\024\105\321\214\135\105\066\120\064\265\211\353\021\151\147\122\150\350\376\015\016\213\016\043\010\347\114\336\037\377\133\207\164\016\235\135\232\133\316\357\155\216\373\341\316\151\054\041\346\100\157\265\365\137\176\320\277\114\323\367\376\251\034\373\217\351\032\242\072\375\055\333\372\214\367\130\327\175\173\314\047\377\000\000\000\000\000\000\000\000\200\177\362\002\104\001\222\203\000\050\000\000' >s.tar.gz
 sum=$(sha256 <s.tar.gz)

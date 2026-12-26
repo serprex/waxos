@@ -10,6 +10,8 @@
 #   dev_next:i32 to                 puts what it has to tell os at to, 4 words, or gives 0
 #   dev_file:i32 op h p n           a file: DF_
 
+include "../os/mix.wa"
+
 enum { DF_MAKE DF_WRITE DF_CLOSE }	# gives a handle for a new file with name p, which ends in a 0, or writes n bytes at p, or closes it. Less than 0 is an error
 
 global frame:i32
@@ -106,34 +108,18 @@ func frame_out
 	row heap_drop
 end
 
-# Sound for a file. Each open one has a ring, & they're added up at 48000 a second, as much as the clock says would have been played
+# Sound for a file
 
-const MIXRATE 48000
-const MIXMOST 512	# frames at once
-const RI_BUF 0	# or 0 when it's not open
-const RI_ROOM 4	# in frames
-const RI_CHANS 8
-const RI_RATE 12
-const RI_AT 16	# the first that waits, & how many do
-const RI_N 20
-const RI_ON 24
-const RI_PART 28	# how far it is to the next, in 1/48000s
-const RI_PLAYED 32
-const RI_SILENT 36	# counted from its first sample on
-const RI_LAST 40	# what mixed_n was after its last sample
-const RI_SZ 44
-reserve rings (SNDS RI_SZ *)
-global rings_n:i32	# how many are open
+reserve mixer (MX_SZ)
 global snd_file:i32	# + 1
-global mixed_at:i64	# when the last was mixed, less what's left of a frame
-global mixed_n:i32	# how many frames were
-global mix_held:i32	# how many of those dev_play's device didn't play yet
+global mix_held:i32	# how many of the frames that were mixed dev_play's device didn't play yet
 const HELDMOST 1920	# it has no more than that
 global show_at:i64	# when the last picture was seen for long enough, or 0 if the device says so by itself
-reserve mix_sums (MIXMOST 8 *)
-reserve mix_out (MIXMOST 4 *)
 
 data wav_head "RIFF\xff\xff\xff\xffWAVEfmt \x10\0\0\0\x01\0\x02\0\x80\xbb\0\0\x00\xee\x02\0\x04\0\x10\0data\xff\xff\xff\xff"
+func mix_from h:i32 at_:i32 p:i32 n:i32
+	h at_ p n 1 parts_copy
+end
 func host_sound:i32 op:i32 s:i32 a:i32 b:i32 c:i32
 	local g:i32 r:i32 room:i32
 	op SN_PUT !=
@@ -141,10 +127,9 @@ func host_sound:i32 op:i32 s:i32 a:i32 b:i32 c:i32
 		op s a b c dev_sound =r
 		r -52 != if r return end
 	end
-	s RI_SZ * rings + =g
+	mixer s ring_at =g
 	switch op
 	case SN_OPEN
-		0 =room
 		snd_name i32.load8_u !
 		if
 			# we only hear each 10 ms that some was played
@@ -158,145 +143,40 @@ func host_sound:i32 op:i32 s:i32 a:i32 b:i32 c:i32
 			r 1 + =snd_file
 			DF_WRITE r wav_head 44 dev_file drop
 		end
-		g 0 RI_SZ memory.fill
-		g c b * 1 << heap_new i32.store offset=(RI_BUF)
-		g i32.load offset=(RI_BUF) ! if -48 return end
-		g c i32.store offset=(RI_ROOM)
-		g b i32.store offset=(RI_CHANS)
-		g a i32.store offset=(RI_RATE)
-		g 1 i32.store offset=(RI_ON)
-		g mixed_n i32.store offset=(RI_LAST)
-		rings_n !
+		mixer s a b c ring_open ! if -48 return end
+		mixer ld MX_OPENS 1 ==
 		if
-			now =mixed_at
-			room if 1 dev_play ! if g ring_drop -43 return end end
+			mixer now st8 MX_AT
+			room if 1 dev_play ! if mixer g ring_drop -43 return end end
 		end
-		rings_n 1 + =rings_n
 		c room + return
 	case SN_CLOSE
-		g ring_drop
-		rings_n 1 - =rings_n
-		rings_n ! snd_name i32.load8_u ! & if 0 dev_play drop end
+		mixer g ring_drop
+		mixer ld MX_OPENS ! snd_name i32.load8_u ! & if 0 dev_play drop end
 		0 return
 	case SN_GO
-		g a i32.store offset=(RI_ON)
+		g a st RI_ON
 		0 return
 	case SN_PUT
-		g i32.load offset=(RI_BUF) if g a b c ring_put return end
+		g ld RI_BUF if g a b c mix_put return end
 		s a b c dev_put return
 	case SN_INFO
-		a g i32.load offset=(RI_N) i32.store
-		g ring_held =r
-		a g i32.load offset=(RI_PLAYED) r - i32.store offset=4
-		a g i32.load offset=(RI_SILENT) i32.store offset=8
-		a r i32.store offset=12
+		mixer g mix_held a ring_info
 		0 return
 	end
 	-28
 end
-func ring_drop g:i32
-	g i32.load offset=(RI_BUF) heap_drop
-	g 0 i32.store offset=(RI_BUF)
-end
-# how many of its frames are mixed, but not played yet
-func ring_held:i32 g:i32
-	local n:i32 most:i32
-	g i32.load offset=(RI_LAST) mixed_n mix_held - - =n
-	n 0 <=s if 0 return end
-	n g i32.load offset=(RI_RATE) * MIXRATE 1 - + MIXRATE /u =n
-	g i32.load offset=(RI_PLAYED) =most
-	n most n most <u select
-end
-func ring_put:i32 g:i32 h:i32 at_:i32 n:i32
-	local size:i32 all:i32 to:i32 k:i32
-	g i32.load offset=(RI_CHANS) 1 << =size
-	g i32.load offset=(RI_ROOM) size * =all
-	all g i32.load offset=(RI_N) size * - =k
-	n k >u if k =n end
-	g i32.load offset=(RI_AT) g i32.load offset=(RI_N) + size * =to
-	to all >=u if to all - =to end
-	all to - =k
-	k n >u if n =k end
-	h at_ g i32.load offset=(RI_BUF) to + k 1 parts_copy
-	h at_ k + g i32.load offset=(RI_BUF) n k - 1 parts_copy
-	g g i32.load offset=(RI_N) n size /u + i32.store offset=(RI_N)
-	n
-end
-# sample k of ring g, on side c
-func ring_get:i32 g:i32 k:i32 c:i32
-	local chans:i32
-	g i32.load offset=(RI_CHANS) =chans
-	g i32.load offset=(RI_AT) k + =k
-	k g i32.load offset=(RI_ROOM) >=u if k g i32.load offset=(RI_ROOM) - =k end
-	k chans * c chans 1 - & + 1 << g i32.load offset=(RI_BUF) + i32.load16_s
-end
-# adds n frames of ring g to mix_sums. Between two samples it's a straight line
-func ring_mix g:i32 n:i32
-	local i:i32 c:i32 part:i32 a:i32 have:i32 at_:i32 p:i32
-	g i32.load offset=(RI_PART) =part
-	g i32.load offset=(RI_N) =have
-	mix_sums =p
-	for i n do
-		have
-		if
-			g mixed_n i + 1 + i32.store offset=(RI_LAST)
-			0 =c
-			for c 2 do
-				g 0 c ring_get =a
-				part have 1 >u & if a g 1 c ring_get a - part * MIXRATE /s + =a end
-				p p i32.load a + i32.store
-				p 4 + =p
-			end
-		else p 8 + =p end
-		part g i32.load offset=(RI_RATE) + =part
-		part MIXRATE >=u
-		if
-			part MIXRATE - =part
-			have
-			if
-				have 1 - =have
-				g i32.load offset=(RI_AT) 1 + =at_
-				at_ g i32.load offset=(RI_ROOM) == if 0 =at_ end
-				g at_ i32.store offset=(RI_AT)
-				g g i32.load offset=(RI_PLAYED) 1 + i32.store offset=(RI_PLAYED)
-			else g i32.load offset=(RI_PLAYED) then g g i32.load offset=(RI_SILENT) 1 + i32.store offset=(RI_SILENT) end
-		end
-	end
-	g part i32.store offset=(RI_PART)
-	g have i32.store offset=(RI_N)
-end
-# puts the next n frames in mix_out, MIXMOST at most
-func mix n:i32
-	local g:i32 k:i32 v:i32
-	mix_sums 0 n 3 << memory.fill
-	for k SNDS do
-		k RI_SZ * rings + =g
-		g i32.load offset=(RI_BUF) 0 != g i32.load offset=(RI_ON) & if g n ring_mix end
-	end
-	0 =k
-	for k n 1 << do
-		mix_sums k 2 << + i32.load =v
-		v 32767 >s if 32767 =v end
-		v -32768 <s if -32768 =v end
-		mix_out k 1 << + v i32.store16
-	end
-	mixed_n n + =mixed_n
-end
 
 # passes on what happened. Called every few ms
 func dev_poll
-	local due:i64 n:i32 k:i32
+	local n:i32 k:i32
 	while dev_line dev_next do dev_line os_device end
-	rings_n ! snd_file ! | if return end
-	now mixed_at i64.sub i64.const (MIXRATE) i64.mul i64.const 1000000000 i64.div_u =due
-	due i64.eqz if return end
-	# if k1 had no time for longer than this, what's late is left out
-	due i64.const 0xffff i64.gt_u if i64.const 0xffff =due now =mixed_at
-	else mixed_at due i64.const 1000000000 i64.mul i64.const (MIXRATE) i64.div_u i64.add =mixed_at end
-	due i32.wrap_i64 =n
+	mixer ld MX_OPENS ! snd_file ! | if return end
+	mixer now -1 mix_due =n
+	n ! if return end
 	while n do
 		n MIXMOST n MIXMOST <u select =k
-		k mix
+		mixer k mix
 		DF_WRITE snd_file 1 - mix_out k 2 << dev_file drop
 		n k - =n
 	end
@@ -313,7 +193,7 @@ func dev_sleep:i64 ns:i64
 		left i64.const 0 i64.le_s if i64.const 1000000 =left end
 		ns left i64.gt_u if left =ns end
 	end
-	rings_n ! snd_file ! | if ns return end
+	mixer ld MX_OPENS ! snd_file ! | if ns return end
 	# less than 0 is over, but for a time that's never
 	ns i64.const 0 i64.lt_s ns i64.const -1000000000000 i64.gt_s & if ns return end
 	ns i64.const 5000000 i64.gt_u if i64.const 5000000 return end

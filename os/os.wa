@@ -42,6 +42,7 @@ include "sock.wa"
 include "net.wa"
 include "proc.wa"
 include "tty.wa"
+include "mix.wa"
 include "screen.wa"
 include "sound.wa"
 
@@ -79,7 +80,8 @@ data os_names "wfd_read ir>1\0" "wfd_write iw>1\0" "wfd_pread irI>1\0" "wfd_pwri
 	"xscreen iii>1\0" "xscreen_put iwiiiii\0" "xscreen_info i>8\0" "xscreen_mouse ii\0" "xsound iiii>1\0" "xsound_info i>8\0" "xarg0 s\0"
 	"xthread_new Fiiii>1\0" "xthread_exit a\0" "xthread_self \0" "xthread_wait32 aiI\0" "ithread_wake ai\0"
 	"xopen isiiii>1\0" "xmkdir isi\0" "xthread_kill ii\0" "xsigwait iI>5\0" "xsigpending \0"
-	"xmmap iiiiI\0" "xmsync i\0" "xthread_wait64 AII\0" "\0"
+	"xmmap iiiiI\0" "xmsync i\0" "xthread_wait64 AII\0"
+	"xpty i>2\0" "xttyinfo i>3\0" "xheadless >1\0" "xheadless_shot ibi>2\0" "\0"
 
 # whose call it is, where its args are, 8 bytes each, & what became of it
 global os_me:i32
@@ -167,7 +169,7 @@ func op_read:i32 f:i32 n:i32 at_:i64 seeks:i32 res:i32
 	n ! if 0 return end
 	dev
 	if
-		n f ld OF_NB tty_read =e
+		dev n f ld OF_NB tty_read =e
 		os_state if 0 return end
 		e if e return end
 		tty_n =sum
@@ -266,18 +268,28 @@ func sigpipe:i32 e:i32
 	e
 end
 func op_write:i32 f:i32 n:i32 at_:i64 seeks:i32 res:i32
-	local i:i32 v:i32 k:i32 sum:i32 e:i32 pos:i64 most:i64
+	local t:i32 i:i32 v:i32 k:i32 sum:i32 e:i32 pos:i64 most:i64
 	f ! if os_err return end
 	f ld OF_W ! if EBADF return end
 	at_ i64.const 0 i64.lt_s seeks & if EINVAL return end
 	f ld OF_SO if f n 0 0 -1 res op_send return end
 	f ld OF_T OF_SCREEN == if EINVAL return end
+	f ld OF_T OF_MASTER == if f n res pty_type return end
+	f ld OF_T OF_HEAD == if f n res head_write return end
 	f ld OF_SND if f n res snd_write return end
 	f ld OF_PIPE if f ld OF_PIPE n f ld OF_NB 0 res pipe_write sigpipe return end
 	f ld OF_IN =i
-	f of_istty
+	f of_istty =t
+	t
 	if
-		tty_stop i32.load if SIG_TTOU tty_behind =e e if e return end end
+		t ld TT_STOP if t SIG_TTOU tty_behind =e e if e return end end
+		t ld TT_OUT =v
+		v
+		if
+			v n f ld OF_NB 1 res pipe_write =e
+			e EPIPE == if EIO =e end
+			e return
+		end
 		con_full
 		if
 			f ld OF_NB if EAGAIN return end
@@ -338,7 +350,7 @@ end
 global ready_n:i32
 global ready_gone:i32
 func op_ready:i32 fd:i32 write_:i32
-	local f:i32 q:i32 keys_:i32
+	local t:i32 f:i32 q:i32 keys_:i32
 	0 =ready_n
 	0 =ready_gone
 	os_me fd fd_get =f
@@ -346,9 +358,22 @@ func op_ready:i32 fd:i32 write_:i32
 	f ld OF_T OF_DIR == if ENOTSUP =os_err -1 return end
 	f ld OF_SO if f ld OF_SO write_ so_ready return end
 	f ld OF_PIPE =q
-	q 0 != f ld OF_T OF_CON == | f ld OF_T OF_SCREEN >=u |
+	q 0 != f ld OF_T OF_CON == | f ld OF_T OF_MASTER >=u |
 	if write_ if:i32 f ld OF_W else f ld OF_R end ! if EBADF =os_err -1 return end end
-	f ld OF_T OF_SCREEN == if write_ scr_ready return end
+	f ld OF_T OF_SCREEN == if f write_ scr_ready return end
+	f ld OF_T OF_HEAD == write_ &
+	if
+		f ld OF_AV head_room if 1 return end
+		f ld OF_AV K_HEAD + pc_key
+		0 return
+	end
+	f ld OF_T OF_MASTER == write_ &
+	if
+		f ld OF_TTY =t
+		t ld TT_HAVE AHEAD <u if AHEAD t ld TT_HAVE - =ready_n 1 return end
+		t pc_key
+		0 return
+	end
 	f ld OF_SND if f snd_ready return end
 	q
 	if
@@ -360,19 +385,29 @@ func op_ready:i32 fd:i32 write_:i32
 		q pc_key
 		0 return
 	end
-	f of_istty ! if 1 return end
+	f of_istty =t
+	t ! if 1 return end
 	write_
 	if
+		t ld TT_OUT =q
+		q
+		if
+			q pipe_room =ready_n
+			q ld PI_R ! =ready_gone
+			ready_n ready_gone | if 1 return end
+			q pc_key
+			0 return
+		end
 		con_full ! if 1 return end
 		K_OUT pc_key
 		0 return
 	end
 	1 =keys_
-	tty_chars i32.load8_u offset=(TTY_TIME) ! tty_chars i32.load8_u offset=(TTY_MIN) 1 >u & if tty_chars i32.load8_u offset=(TTY_MIN) =keys_ end
-	tty_ended i32.load if 1 return end
-	tty_modes i32.load if:i32 tty_in i32.load 0 != else tty_have i32.load keys_ >=u end if 1 return end
-	EV_WANT 0 0 ev_add
-	K_TTY pc_key
+	t TTY_TIME tty_char ! t TTY_MIN tty_char 1 >u & if t TTY_MIN tty_char =keys_ end
+	t ld TT_ENDED if 1 return end
+	t ld TT_MODES if:i32 t ld TT_IN 0 != else t ld TT_HAVE keys_ >=u end if 1 return end
+	t tty_wants
+	t pc_key
 	0
 end
 
@@ -502,10 +537,10 @@ end
 
 # ---- paths
 
-# oflags: 1 create, 2 directory, 4 excl, 8 trunc. Rights: 2 read, 64 write. fdflags: 1 append, 4 not to wait for a fifo
+# oflags: 1 create, 2 directory, 4 excl, 8 trunc, 16 a terminal opened doesn't become the session's. Rights: 2 read, 64 write. fdflags: 1 append, 4 not to wait for a fifo
 # A new file gets mode, less the umask. WASI has no modes, but waxos's open & mkdir do
 func op_open:i32 dir:i32 p:i32 n:i32 of:i32 rights:i32 flags_:i32 mode:i32 res:i32
-	local i:i32 f:i32 q:i32 r:i32 w:i32 fd:i32 made:i32 ro:i32
+	local t:i32 i:i32 f:i32 q:i32 r:i32 w:i32 fd:i32 made:i32 ro:i32
 	os_th ld PT_ST2
 	if
 		# this waits for the other end of a fifo. PT_ST is how often that was opened
@@ -556,8 +591,10 @@ func op_open:i32 dir:i32 p:i32 n:i32 of:i32 rights:i32 flags_:i32 mode:i32 res:i
 	end
 	i ld IN_KIND S_DIR == if EISDIR return end
 	i ld IN_KIND S_SOCK == if EOPNOTSUPP return end
-	made ! i ld IN_KIND S_REG == & if:i32 fs_in fs_ro else 0 end =ro
-	ro w of 8 & 0 != | & if EROFS return end
+	i ld IN_KIND S_CHR == i ld IN_H ! & i ld IN_BUF dev_term & if i dev_tty =t t ! if os_err return end end
+	made if:i32 0 else i path_ro end =ro
+	# devices & fifos can be written to there, but not changed
+	ro i ld IN_KIND S_REG == & w of 8 & 0 != | & if EROFS return end
 	i ld IN_KIND S_REG == i ld IN_H ! & of 8 & 0 != & if i ld IN_SIZE if i i64.const 0 in_resize drop end end
 	i ld IN_KIND S_FIFO == if i ld IN_BUF =q end
 	flags_ 4 & 0 != r ! & i ld IN_KIND S_FIFO == & if q if:i32 q ld PI_R ! else 1 end if ENXIO return end end
@@ -570,6 +607,13 @@ func op_open:i32 dir:i32 p:i32 n:i32 of:i32 rights:i32 flags_:i32 mode:i32 res:i
 	f flags_ 1 & st OF_APPEND
 	f flags_ 4 & st OF_NB
 	f ro st OF_RO
+	t
+	if
+		f t st OF_TTY
+		t 1 tty_opens
+		# the first one that a session's leader opens is that session's
+		os_me ld PC_PID os_me ld PC_SESSION == t ld TT_SESSION of 16 & | ! & if os_me pc_tty ! if t os_me tty_give end end
+	end
 	i ld IN_H
 	if
 		f i of 8 & 0 != made of_real =fd
@@ -633,7 +677,7 @@ func op_readdir:i32 d:i32 buf:i32 len:i32 at_:i64 res:i32
 end
 # whether it's one of the devices we have
 func dev_ours:i32 d:i32
-	d DEV_NULL == d DEV_ZERO == | d DEV_FULL == | d DEV_RANDOM == | d dev_term |
+	d DEV_NULL == d DEV_ZERO == | d DEV_FULL == | d DEV_RANDOM == | d DEV_TTY == | d DEV_CONSOLE == |
 end
 func op_mknod:i32 p:i32 n:i32 mode:i32 rdev:i64
 	local kind:i32 i:i32 d:i32
@@ -719,11 +763,11 @@ func op_fstat:i32 fd:i32 p:i32
 	local f:i32
 	os_me fd fd_get =f
 	f ! if EBADF return end
-	f ld OF_T OF_ISPIPE == f ld OF_SO 0 != | f ld OF_T OF_SCREEN >=u |
+	f ld OF_T OF_ISPIPE == f ld OF_SO 0 != | f ld OF_T OF_MASTER >=u |
 	if
-		# pipes, sockets, the screen & sound have only a mode & a link
+		# pipes, sockets, screens, sound, & masters have only a mode & a link
 		p 0 80 memory.fill
-		p (S_SOCK 0x1ff |) (S_FIFO 0x180 |) f ld OF_SO select (S_CHR 0x180 |) f ld OF_T OF_SCREEN <u select i32.store offset=16
+		p (S_SOCK 0x1ff |) (S_FIFO 0x180 |) f ld OF_SO select (S_CHR 0x180 |) f ld OF_T OF_MASTER <u select i32.store offset=16
 		p 1 i32.store offset=20
 		0 return
 	end
@@ -797,7 +841,7 @@ func op_fdstat:i32 fd:i32 p:i32
 	local f:i32 t:i32
 	os_me fd fd_get =f
 	f ! if os_err return end
-	f ld OF_T OF_CON == if tty_on i32.load 2 * =t
+	f ld OF_T OF_CON == if con ld TT_ON 2 * =t
 	else f of_istty then 2 =t
 	else f ld OF_T OF_DIR == then 3 =t
 	else f ld OF_SO then 6 =t
@@ -1117,31 +1161,37 @@ func in_below:i32 i:i32 d:i32
 	end
 	0
 end
-# Gives box b, which is the current one, dir d, or a new one with HOW_TMP. It's seen at the path in cm_path
+# Gives box b, which is the current one, dir or file d, or a new dir with HOW_TMP. It's seen at the path in cm_path
 func box_add:i32 b:i32 d:i32 how:i32
-	local at_:i32 e:i32 k:i32 new:i32
+	local at_:i32 e:i32 k:i32 new:i32 kind:i32
+	d if:i32 d ld IN_KIND else S_DIR end =kind
 	b ld BX_N =k
 	b BX_DIRS + k BD_SZ * + =new
 	k !
 	if
 		cm_n 1 != how HOW_TMP & | if EINVAL return end
+		kind S_DIR != if ENOTDIR return end
 	else
 		k BD_MOST == cm_n 1 == | if EINVAL return end
 		fs_top cm_path cm_n 1 fs_look =at_
-		at_ ! if cm_path cm_n S_DIR 0x1ed os_now fs_put =at_ end
+		at_ ! if cm_path cm_n kind 0x1ed 0x1a4 kind S_DIR == select os_now fs_put =at_ end
 		at_ ! if os_err return end
-		at_ ld IN_KIND S_DIR != if ENOTDIR return end
+		at_ ld IN_KIND kind != if ENOTDIR EISDIR kind S_DIR == select return end
 		# it's there already, by one given before
 		at_ d == if 0 return end
 		at_ BD_DIR bx_dir =e
-		how HOW_TMP & !
+		kind S_DIR !=
 		if
+			e if EBUSY return end
+			# as with a dir, below
+			at_ in_size i64.eqz ! if ENOTEMPTY return end
+		else how HOW_TMP & ! then
 			# the box's own files there would be hidden
 			at_ fs_filled if ENOTEMPTY return end
 			# a dir has one place, & one set of rights
 			while k 1 - :=k do
 				b BX_DIRS + k BD_SZ * + =new
-				new ld BD_HOW HOW_TMP & ! if d new ld BD_DIR in_below new ld BD_DIR d in_below | if EBUSY return end end
+				new ld BD_HOW HOW_TMP & ! new ld BD_DIR ld IN_KIND S_DIR == & if d new ld BD_DIR in_below new ld BD_DIR d in_below | if EBUSY return end end
 			end
 			b BX_DIRS + b ld BX_N BD_SZ * + =new
 		end
@@ -1191,6 +1241,19 @@ func box_text:i32
 	p box_n + 1 + =box_at
 	p
 end
+# the path of the file that p leads me to, for cm_path. Its dir's is what it is now, & a symlink at its end isn't followed
+func file_path:i32 p:i32 n:i32
+	os_me ld PC_CWD p n fs_parent =p
+	p ! if os_err return end
+	p fs_path ! if os_err return end
+	path_n 1 == if 0 =path_n end
+	path_n last_n + 1 + PATHMAX >u if ENAMETOOLONG return end
+	cm_path path_at path_n memory.copy
+	cm_path path_n + '/' i32.store8
+	cm_path path_n + 1 + last last_n memory.copy
+	path_n last_n + 1 + =cm_n
+	0
+end
 # the next one is a path in the box, for cm_path
 func box_path:i32
 	local p:i32
@@ -1224,7 +1287,13 @@ func box_fill:i32 b:i32 old:i32
 		w n w_cwd 3 fs_order !
 		if
 			# . is the last dir it was given
-			box_at i32.load16_u align=1 '.' == if box_text drop d =box_cwd br $next end
+			box_at i32.load16_u align=1 '.' ==
+			if
+				box_text drop
+				d if:i32 d ld IN_KIND S_DIR != else 0 end if ENOTDIR return end
+				d =box_cwd
+				br $next
+			end
 			box_path =e
 			e if e return end
 			fs_top cm_path cm_n 1 fs_look =d
@@ -1243,19 +1312,22 @@ func box_fill:i32 b:i32 old:i32
 		w ! if EINVAL return end
 		os_me ld PC_CWD w box_n 1 fs_look =d
 		d ! if os_err return end
-		d ld IN_KIND S_DIR != if ENOTDIR return end
-		box_at =w
+		d ld IN_KIND S_DIR != d ld IN_KIND S_REG != & if ENOTDIR return end
 		0 =box_made
-		d fs_ro how | =how
+		d found_ro how | =how
 		1 =box_made
-		at_ i32.load16_u align=1 '.' ==
+		at_ i32.load16_u align=1 '.' == d ld IN_KIND S_REG == &
 		if
+			w box_n file_path =e
+			e if e return end
+		else at_ i32.load16_u align=1 '.' == then
 			d fs_path ! if os_err return end
 			# it can't be both /
 			path_n 1 == if EINVAL return end
 			cm_path path_at path_n memory.copy
 			path_n =cm_n
 		else
+			box_at =w
 			at_ =box_at
 			box_path =e
 			e if e return end
@@ -1270,13 +1342,14 @@ func box_fill:i32 b:i32 old:i32
 	0
 end
 # From now on me, & all it starts, is in a new box. The list at p says what that has, as texts that each end in a 0:
-#   write AT DIR   DIR, one of ours, is seen at AT, a whole path. With . as AT that's the path it has now. The first has / as AT
+#   write AT DIR   DIR, one of ours, is seen at AT, a whole path. With . as AT that's the path it has now. The first has / as AT.
+#                  But for the first it can be a plain file too
 #   read AT DIR    the same, but it can't be written to
 #   tmp AT         a new dir that's gone when the box is
 #   cwd AT         where me is then. With . it's the last DIR. Without it that's /
 #   net screen sound   it can have that, see MAY_
-# None can hide files of those before it, but a tmp can. Processes outside the box aren't there for it. It can't get out: it has no path to what's
-# outside, & its fds of dirs are closed. Other fds stay. Each box can only take more away, so one in a box can make another
+# None can hide files of those before it, but a tmp can, & a file can be seen in place of an empty one. Processes outside the box aren't there for it.
+# It can't get out: it has no path to what's outside, & its fds of dirs are closed. Other fds stay. Each box can only take more away, so one in a box can make another
 func op_box:i32 p:i32 n:i32
 	local b:i32 old:i32 e:i32 f:i32 k:i32
 	BX_SZ heap_new =b
@@ -1403,7 +1476,8 @@ func op_pgrp:i32 pid:i32 res:i32
 	pid pc_seen ! if ESRCH return end
 	res pid ld PC_GROUP i32.store
 	res pid ld PC_SESSION i32.store offset=4
-	res tty_front i32.load i32.store offset=8
+	pid pc_tty =pid
+	res pid if:i32 pid ld TT_FRONT else 0 end i32.store offset=8
 	0
 end
 func pc_ppid:i32 p:i32
@@ -1446,7 +1520,7 @@ func files_add i:i32 how:i32 fd:i32
 	files_n 24 + 2 os_a <=u
 	if
 		1 os_a files_n + =p
-		p i64.const 1 i64.store
+		p i in_dev i64.extend_i32_u i64.store
 		p i i64.load32_u offset=(IN_INO) i64.store offset=8
 		i ld IN_H if p i IN_ST + 16 memory.copy end
 		p how i32.store offset=16
@@ -1596,53 +1670,74 @@ func op_timer:i32 id:i32 sig:i32 at_:i64 every_:i64 res:i32
 	0
 end
 
-# ---- the terminal
+# ---- terminals
 
-func op_tty:i32 fd:i32
-	os_me fd fd_get =fd
-	fd ! if os_err return end
-	tty_on i32.load ! fd of_istty ! | if ENOTTY return end
-	0
+# the terminal at fd n, a master's too, or 0
+func fd_tty:i32 n:i32
+	os_me n fd_get =n
+	n ! if 0 return end
+	n ld OF_TTY =n
+	n if:i32 n ld TT_ON else 0 end if n return end
+	ENOTTY fs_fail
 end
-# whether me may change it
+# whether me may change terminal t, as tty_behind. A master always can
+func tty_may:i32 t:i32 fd:i32
+	os_me fd fd_get ld OF_T OF_MASTER == if 0 return end
+	t SIG_TTOU tty_behind
+end
 func op_ttymay:i32 fd:i32
-	fd op_tty =fd
-	fd if fd return end
-	SIG_TTOU tty_behind
+	local t:i32
+	fd fd_tty =t
+	t ! if os_err return end
+	t fd tty_may
 end
-func tty_sizes:i32
-	tty_sized i32.load if tty_size return end
-	tty_host
+func tty_sizes:i32 t:i32
+	t TT_SIZE TT_HOST t ld TT_SIZED select +
 end
 func op_ttyget:i32 fd:i32 p:i32
-	fd op_tty =fd
-	fd if fd return end
-	p tty_modes 12 memory.copy
-	p tty_sizes i64.load i64.store offset=12
-	p tty_stop i32.load i32.store offset=20
-	p 24 + tty_chars 12 memory.copy
+	local t:i32
+	fd fd_tty =t
+	t ! if os_err return end
+	p t TT_MODES + 12 memory.copy
+	p t tty_sizes i64.load i64.store offset=12
+	p t ld TT_STOP i32.store offset=20
+	p 24 + t TT_CHARS + 12 memory.copy
 	0
 end
 func op_ttyset:i32 fd:i32 p:i32
-	local i:i32
-	fd op_ttymay =fd
+	local t:i32 i:i32
+	fd fd_tty =t
+	t ! if os_err return end
+	t fd tty_may =fd
 	fd if fd return end
-	for i 3 do tty_modes i 2 << + p i 2 << + i32.load 0 != i32.store end
-	tty_stop p i32.load offset=20 0 != i32.store
-	tty_chars p 24 + 12 memory.copy
-	tty_unline
-	EV_MODES 0 0 ev_add
+	for i 3 do t i 2 << + p i 2 << + i32.load 0 != st TT_MODES end
+	t p i32.load offset=20 0 != st TT_STOP
+	t TT_CHARS + p 24 + 12 memory.copy
+	t tty_unline
+	t con == if EV_MODES 0 0 ev_add end
 	0
 end
 func op_ttysize:i32 fd:i32 rows:i32 cols:i32
-	local old:i64
-	fd op_ttymay =fd
+	local t:i32 old:i64
+	fd fd_tty =t
+	t ! if os_err return end
+	t fd tty_may =fd
 	fd if fd return end
-	tty_sizes i64.load =old
-	tty_size rows 0xffff & i32.store
-	tty_size cols 0xffff & i32.store offset=4
-	tty_sized 1 i32.store
-	old tty_size i64.load i64.ne if tty_winch end
+	t tty_sizes i64.load =old
+	t rows 0xffff & st TT_SIZE
+	t cols 0xffff & i32.store offset=(TT_SIZE 4 +)
+	t 1 st TT_SIZED
+	old t ld8 TT_SIZE i64.ne if t tty_winch end
+	0
+end
+# which one it is: 0 the console, else 1 + its number in /dev/pts, then the session that has it, or 0, & the group in front, or 0
+func op_ttyinfo:i32 fd:i32 res:i32
+	local t:i32
+	fd fd_tty =t
+	t ! if os_err return end
+	res t con == if:i32 0 else t ld TT_N 1 + end i32.store
+	res t ld TT_SESSION i32.store offset=4
+	res t ld TT_FRONT i32.store offset=8
 	0
 end
 
@@ -1764,12 +1859,16 @@ func os_do:i32 op:i32
 	case OP_GETPPID p pc_ppid return
 	case OP_KILL 0 os_a 1 os_a op_kill return
 	case OP_GROUP
-		p 0 os_a -3 0 os_a -3 >s select st PC_KIDGROUP
+		p 0 os_a -4 0 os_a -4 >s select st PC_KIDGROUP
 		p ld PC_GROUP return
 	case OP_FRONT
-		tty_front 0 os_a 0 0 os_a 0 >s select i32.store
-		tty_by os_me ld PC_PID i32.store
-		K_TTY pc_wake
+		p pc_tty =r
+		r
+		if
+			r 0 os_a 0 0 os_a 0 >s select st TT_FRONT
+			r p ld PC_PID st TT_BY
+			r pc_wake
+		end
 		0 return
 	case OP_PGRP 0 os_a 1 os_a op_pgrp return
 	case OP_SETPGID 0 os_a 1 os_a op_setpgid return
@@ -1778,6 +1877,8 @@ func os_do:i32 op:i32
 	case OP_TTYSIZE 0 os_a 1 os_a 2 os_a op_ttysize return
 	case OP_TTYGET 0 os_a 1 os_a op_ttyget return
 	case OP_TTYSET 0 os_a 1 os_a op_ttyset return
+	case OP_PTY 0 os_a 1 os_a op_pty return
+	case OP_TTYINFO 0 os_a 1 os_a op_ttyinfo return
 	case OP_SIGNAL 0 os_a 1 os_a op_signal return
 	case OP_SIGTAKE op_sigtake return
 	case OP_SIGFROM
@@ -1851,6 +1952,8 @@ func os_do:i32 op:i32
 	case OP_SCRMOUSE 0 os_a scr_get 1 os_a op_scrmouse return
 	case OP_SOUND 0 os_a 1 os_a 2 os_a 3 os_a 4 os_a op_sound return
 	case OP_SNDINFO p 0 os_a fd_get 1 os_a op_sndinfo return
+	case OP_HEADLESS 0 os_a op_headless return
+	case OP_SHOT 0 os_a 1 os_a 2 os_a 3 os_a 4 os_a op_shot return
 	case OP_ARG0 0 os_a 1 os_a op_arg0 return
 	case OP_THREAD 5 os_a op_thread return
 	case OP_TEXIT 0 os_a8 op_texit return
@@ -2089,7 +2192,7 @@ end
 
 func os_init tty:i32
 	via_at 0 i32.store
-	tty_on tty i32.store
+	con tty st TT_ON
 	os_next i64.const 0x7fffffffffffffff i64.store
 	fs_init
 end
@@ -2101,7 +2204,8 @@ reserve boot_env 8
 func start_first:i32 args:i32 n:i32 cwd:i32
 	local i:i32 k:i32 j:i32 a:i32 e:i32 fds:i32 f:i32
 	pc_last 0 i32.store
-	tty_reset
+	con tty_reset
+	con 1 st TT_SESSION
 	n !
 	if
 		fs_root i32.load t_init 15 1 fs_look =i
@@ -2143,7 +2247,8 @@ func start_first:i32 args:i32 n:i32 cwd:i32
 			OF_CON of_new =f
 			f ! if 126 return end
 			f k st OF_N
-			f k ! tty_on i32.load | st OF_R
+			f con st OF_TTY
+			f k ! con ld TT_ON | st OF_R
 			f k 0 != st OF_W
 			f of_hold
 		end
@@ -2208,79 +2313,50 @@ end
 
 # n bytes from the console. None is end of file
 func os_typed p:i32 n:i32
-	p n tty_add
+	con p n tty_add
 	os_settle
 end
 # key c, for a host whose terminal gives them as they come. See tty_key
 func os_keyed c:i32
-	c tty_key
+	con c tty_key
 	os_settle
 end
 # there won't be more
 func os_eof
-	tty_len if tty_done end
-	tty_ended 1 i32.store
-	K_TTY pc_wake
+	con ld TT_LEN if con tty_done end
+	con 1 st TT_ENDED
+	con pc_wake
 	os_settle
 end
 # whether the console is a terminal from now on. There's more to come, whatever os_eof said
 func os_console on:i32
-	tty_on on i32.store
-	tty_ended 0 i32.store
+	con on st TT_ON
+	con 0 st TT_ENDED
 end
-# puts tty_modes & then tty_chars at to, for EV_MODES
+# puts the console's TT_MODES & then its TT_CHARS at to, for EV_MODES
 func os_modes to:i32
-	to tty_modes 12 memory.copy
-	to 12 + tty_chars 12 memory.copy
+	to con TT_MODES + 24 memory.copy
 end
 func os_wrote
 	K_OUT pc_wake
 	os_settle
 end
 func os_resized rows:i32 cols:i32
-	tty_host rows i32.store
-	tty_host cols i32.store offset=4
-	tty_sized 0 i32.store
-	tty_winch
+	con rows st TT_HOST
+	con cols i32.store offset=(TT_HOST 4 +)
+	con 0 st TT_SIZED
+	con tty_winch
 	os_settle
 end
-# ^C, ^\ or ^Z sends signal n to the group in front. With none ^C goes to all in its session. When the first process doesn't
-# deal with it, that one isn't ended, as there'd be nothing left. If it then doesn't ask for input soon, it's in a loop, &
-# is started again.
-# When all in front have ended, who put them there gets the signal if it catches that: a shell, which is about to start the next
+# ^C, ^\ or ^Z on the console, see tty_signal
 func os_key n:i32
-	local p:i32 first_:i32 front:i32 any_:i32
-	1 pc_find =first_
-	first_ ! if return end
-	tty_front i32.load =front
-	front ! n SIG_INT != & if return end
-	tty_clear
-	first_ if first_ ld PC_IGN first_ ld PC_CAUGHT | 1 SIG_INT << & if 0 =first_ end end
-	pc_first i32.load =p
-	while p do
-		p ld PC_DEAD !
-		if
-			front if:i32 p ld PC_GROUP front == else p ld PC_SESSION 1 == p first_ != & end
-			if 1 =any_ p n 0 0 0 0 pc_signal end
-		end
-		p ld PC_NEXT =p
-	end
-	front 0 != any_ ! &
-	if
-		tty_by i32.load pc_find =p
-		p if:i32 p ld PC_CAUGHT 1 n << & else 0 end if p n 0 0 0 0 pc_signal end
-	end
-	front ! first_ 0 != &
-	if
-		pc_restart os_mono i64.const 500000000 i64.add i64.store
-		pc_restart i64.load os_due
-	end
+	con n tty_signal
 	os_settle
 end
 func start_again
 	local p:i32 cwd:i32
 	1 pc_find =p
-	p if:i32 p ld PC_THREADS ld PT_WAITS p ld PC_THREADS ld PT_KEYS K_TTY == & else 1 end if pc_restart i64.const 0 i64.store return end
+	p if:i32 p ld PC_THREADS ld PT_WAITS p ld PC_THREADS ld PT_KEYS con == & else 1 end if pc_restart i64.const 0 i64.store return end
 	p ld PC_CWD =cwd
 	cwd ld IN_NLINK ! if fs_root i32.load =cwd end
 	cwd in_hold
@@ -2335,6 +2411,7 @@ func os_tick:i64
 		p ld PC_NEXT =p
 	end
 	t0 vol_tick
+	head_tick
 	0 =os_ticking
 	os_settle
 	os_next i64.load

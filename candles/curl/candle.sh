@@ -6,7 +6,7 @@ version=8.24.0
 source='https://curl.se/download/curl-8.24.0.tar.gz 879678355aba249bff88332d297dae28c606dbd435720faa52d166c2abf15ef4
 https://curl.se/ca/cacert-2026-12-03.pem e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12'
 tools='posix-xsi zlib mbedtls libcurl'
-wants='cwd net'
+wants='cwd net /etc/resolv.conf'
 build() {
 	mkdir -p "$root/etc/ssl"
 	cp cacert-2026-12-03.pem "$root/etc/ssl/cert.pem"

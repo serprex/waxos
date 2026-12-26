@@ -3,7 +3,7 @@
 version=8.12.2
 source='https://download.redis.io/releases/redis-8.12.2.tar.gz 4e8d8d5d9922eff2357a1c091bf1dc88438c3cded5dd1a826b38d0a8dd667c00'
 tools=posix-xsi
-wants='cwd net'
+wants='cwd net /etc/resolv.conf'
 run=redis-server
 # edit FILE SED..
 edit() {

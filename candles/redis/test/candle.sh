@@ -1,11 +1,6 @@
-#!/bin/sh
-# The redis candle's server & redis-cli, both in one waxos: types, scripts, snapshots, threads, & a replica
-#   sh candles/redis/test/run.sh     after ./run.sh -n -l redis, with the same CPU: linux, or wasm
-set -e
-cd "$(dirname "$0")/../../.."
-tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
-CPU=${CPU:-linux} timeout 120 ./run.sh -q -l redis -r "$tmp" -- sh -ec '
+# redis-server & redis-cli: types, scripts, snapshots, threads, & a replica
+tools="$tools posix-xsi" source= wants=net
+build() {
 	is() { [ "$1" = "$2" ] || { echo "wanted $2, got $1"; cat log*; exit 1; }; }
 	# start PORT FLAGS..
 	start() {
@@ -60,7 +55,7 @@ CPU=${CPU:-linux} timeout 120 ./run.sh -q -l redis -r "$tmp" -- sh -ec '
 	is "$(xargs <got)" "q x"
 	# what it cannot do says so
 	r module load /none.so 2>&1 | grep -q "^ERR Error loading"
-	! redis-server --port 7009 --syslog-enabled yes >log.x 2>&1
+	if redis-server --port 7009 --syslog-enabled yes >log.x 2>&1; then exit 1; fi
 
 	# a replica gets a snapshot, which a fork writes, & then what changes
 	start 7002 --save "" --dbfilename two.rdb --replicaof "127.0.0.1 7001"
@@ -95,8 +90,6 @@ CPU=${CPU:-linux} timeout 120 ./run.sh -q -l redis -r "$tmp" -- sh -ec '
 	is "$(r dbsize)" 0
 	r shutdown nosave
 	wait
-	! grep -q "BUG REPORT" log*
-	cat bench | tr "\r" "\n" | grep "per second" >speed
-'
-cat "$tmp/speed"
-echo ok
+	if grep "BUG REPORT" log*; then exit 1; fi
+	tr "\r" "\n" <bench | grep "per second"
+}

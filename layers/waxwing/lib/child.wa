@@ -1,0 +1,57 @@
+# For pty & headless: starts a utility & does what's asked of us till it ends. Comes after posix/lib/io.wa
+include "../../base/signal.wa"
+
+import func spawn:i32 "waxos" "spawn" argv:i32 len:i32 env:i32 envlen:i32 fds:i32 n:i32 res:i32
+import func wait:i32 "waxos" "wait" pid:i32 nohang:i32 res:i32
+import func poll:i32 "waxos" "poll" subs:i32 events:i32 n:i32 res:i32
+
+data notfound ": not found\0"
+# poll's subscriptions, 48 bytes each, then its events & their count
+reserve SUBS 192
+reserve EVS 136
+global subs:i32
+global pid:i32
+
+# Starts what's at arg optind on. n pairs of fds at list say what it gets, as spawn has them
+func start_child list:i32 n:i32
+	local last:i32 e:i32
+	argc 1 - arg =last
+	optind arg last last strlen + 1 + optind arg - 0 -1 list n NUMBUF spawn :=e
+	if
+		e 44 == if optind arg warn 2 notfound puts 2 newline 127 proc_exit end
+		optind arg e fail 126 proc_exit
+	end
+	NUMBUF i32.load =pid
+end
+# whether it ended. If so, status is its status
+func ended:i32
+	pid 1 NUMBUF wait drop
+	NUMBUF i32.load ! if 0 return end
+	NUMBUF i32.load offset=4 =status
+	1
+end
+# waits for the child's end, or what want asked for since the last
+func await
+	3 pid want
+	SUBS EVS subs (EVS 128 +) poll drop
+	0 =subs
+end
+# type_: 1 fd can be read, 2 it can be written
+func want type_:i32 fd:i32
+	local s:i32
+	SUBS subs 48 * + =s
+	s 0 48 memory.fill
+	# so that ready knows it
+	s type_ 16 << fd | i32.store
+	s type_ i32.store8 offset=8
+	s fd i32.store offset=16
+	subs 1 + =subs
+end
+# whether the last await said so of one that was wanted
+func ready:i32 type_:i32 fd:i32
+	local i:i32
+	for i (EVS 128 +) i32.load do
+		i 5 << i32.load offset=(EVS) type_ 16 << fd | == if 1 return end
+	end
+	0
+end

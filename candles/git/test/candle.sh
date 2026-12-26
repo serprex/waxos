@@ -1,9 +1,8 @@
-#!/bin/sh
-# The git candle: history, merges, packs, hooks & submodules, & clones & pushes through a daemon in the same waxos
-#   sh candles/git/test/run.sh     after ./run.sh -n -l git, with the same CPU: linux, or wasm
-set -e
-cd "$(dirname "$0")/../../.."
-CPU=${CPU:-linux} timeout 120 ./run.sh -q -l git -- sh -ec '
+# git: history, merges, packs, hooks & submodules, & clones & pushes through a daemon
+source= wants=net
+build() {
+	export HOME=/tmp/home
+	mkdir /tmp/home
 	is() { [ "$1" = "$2" ] || { echo "wanted $2, got $1"; exit 1; }; }
 	mkdir /tmp/t
 	cd /tmp/t
@@ -101,5 +100,4 @@ CPU=${CPU:-linux} timeout 120 ./run.sh -q -l git -- sh -ec '
 	# what is not here says so, & this has http
 	if git clone -q http://127.0.0.1:1/x no 2>said; then exit 1; fi
 	grep -q "unable to access" said
-' </dev/null
-echo ok
+}

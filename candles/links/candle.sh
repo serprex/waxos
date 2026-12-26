@@ -7,7 +7,7 @@ version=2.30
 source='https://links.twibright.com/download/links-2.30.tar.gz 7f0d54f4f7d1f094c25c9cbd657f98bc998311122563b1d757c9aeb1d3423b9e
 https://curl.se/ca/cacert-2026-12-03.pem e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12'
 tools='waxwing zlib libpng libjpeg mbedtls'
-wants='cwd net screen keep'
+wants='cwd net screen keep /etc/resolv.conf'
 run=links
 build() {
 	cd links-2.30

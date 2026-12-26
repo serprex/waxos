@@ -1,160 +1,153 @@
-# The screen & its keys. One open file has it at a time, & while that's open its pictures are shown in place of the terminal. The host has
-# the pixels: here it's only known who has it, & which keys wait. See SC_ in layout.wa for what the host does, & DV_ for what it tells
+# Screens & their keys. The host has one, & a program can make headless ones for those it starts, see op_headless. One open file has a screen at a
+# time, & while that's open its pictures are shown in place of the terminal. The host has the pixels of its own: here it's only known who has it, &
+# which keys wait. AV_ in layout.wa has what's known of each, SC_ what the host does, & DV_ what it tells
 
 const SCRMOST 0x4000	# of its width & height
 const SCRPIXELS 0x800000	# 32 MiB of them
-const EVMOST 256	# how many events can wait
-const KEYMOST 768	# keys & buttons have less than this
-const PADS 4
-const AXES 8	# a pad has less
 
-global scr_of:i32	# the open file that has it, or 0
-global scr_w:i32
-global scr_h:i32
-global scr_busy:i32	# the last picture isn't shown yet
-global scr_on:i32	# it's shown. Not while all who have it are stopped
-global scr_n:i32	# how many events wait, & where the first is
-global scr_at:i32
-global scr_held:i32	# how many keys & buttons are down, pads are there, & axes aren't 0. Each will need room to say it's over
-global scr_pads:i32	# a bit for each that's there
-reserve scr_events (EVMOST 16 *)
-const DOWNS (KEYMOST PADS 1 + *)
-reserve scr_down (DOWNS 3 >>u)	# a bit for each key & mouse button, then for each pad's buttons
-reserve scr_axes (PADS AXES * 4 *)
+const AV_SZ (AV_MIX MX_SZ +)
+reserve av (AV_MIX)	# the host's
 
-# n more things to say, if there's room for that & for what scr_held counts
-func scr_room:i32 n:i32
-	scr_n scr_held + n + EVMOST <=u
+# n more things to say, if there's room for that & for what AV_HELD counts
+func scr_room:i32 v:i32 n:i32
+	v ld AV_N v ld AV_HELD + n + EVMOST <=u
 end
-func scr_add kind:i32 code:i32 value:i32
+# where event k of those that wait is
+func scr_at:i32 v:i32 k:i32
+	v ld AV_AT k + EVMOST %u 4 << v + AV_EVENTS +
+end
+func scr_add v:i32 kind:i32 code:i32 value:i32
 	local e:i32
-	scr_at scr_n + EVMOST %u 4 << scr_events + =e
-	scr_n 1 + =scr_n
+	v v ld AV_N scr_at =e
+	v v ld AV_N 1 + st AV_N
 	e kind i32.store
 	e code i32.store offset=4
 	e value i32.store offset=8
 	e os_now i64.const 1000000 i64.div_u i32.wrap_i64 i32.store offset=12
-	K_KEYS pc_wake
+	v K_KEYS + pc_wake
 end
-# k is its bit in scr_down
-func scr_press k:i32 kind:i32 code:i32 value:i32
+func scr_hold v:i32 n:i32
+	v v ld AV_HELD n + st AV_HELD
+end
+# k is its bit in AV_DOWN
+func scr_press v:i32 k:i32 kind:i32 code:i32 value:i32
 	local at_:i32 b:i32 was:i32
-	scr_down k 3 >>u + =at_
+	v AV_DOWN + k 3 >>u + =at_
 	1 k 7 & << =b
 	at_ i32.load8_u b & =was
 	value !
 	if
 		was ! if return end
 		at_ at_ i32.load8_u b ^ i32.store8
-		scr_held 1 - =scr_held
+		v -1 scr_hold
 	else was
 	then
 		# only keys are repeated
 		kind SE_KEY != if return end
-		1 scr_room ! if return end
+		v 1 scr_room ! if return end
 		2 =value
 	else
 		# it needs room for its "up" too
-		2 scr_room ! if return end
+		v 2 scr_room ! if return end
 		1 =value
 		at_ at_ i32.load8_u b | i32.store8
-		scr_held 1 + =scr_held
+		v 1 scr_hold
 	end
-	kind code value scr_add
+	v kind code value scr_add
 end
 # the last event, if it still waits & is of that kind, or 0
-func scr_last:i32 kind:i32
+func scr_last:i32 v:i32 kind:i32
 	local e:i32
-	scr_n ! if 0 return end
-	scr_at scr_n + 1 - EVMOST %u 4 << scr_events + =e
+	v ld AV_N ! if 0 return end
+	v v ld AV_N 1 - scr_at =e
 	e 0 e i32.load kind == select
 end
 # an axis only has its last value, so that takes the place of one that waits
-func scr_axis code:i32 value:i32
+func scr_axis v:i32 code:i32 value:i32
 	local at_:i32 was:i32 k:i32 e:i32
-	code 16 >>u AXES * code 0xffff & + 2 << scr_axes + =at_
+	code 16 >>u AXES * code 0xffff & + 2 << v + AV_AXES + =at_
 	at_ i32.load =was
 	value was == if return end
-	while k scr_n <u do
-		scr_at k + EVMOST %u 4 << scr_events + =e
+	while k v ld AV_N <u do
+		v k scr_at =e
 		e i32.load SE_AXIS == e i32.load offset=4 code == &
 		if
 			# it needs no room of its own, but its 0 will
-			was ! if 1 scr_room ! if return end end
+			was ! if v 1 scr_room ! if return end end
 			e value i32.store offset=8
 			at_ value i32.store
-			scr_held value 0 != + was 0 != - =scr_held
+			v value 0 != was 0 != - scr_hold
 			return
 		end
 		k 1 + =k
 	end
-	value if was if:i32 1 else 2 end scr_room ! if return end end
+	value if v was if:i32 1 else 2 end scr_room ! if return end end
 	at_ value i32.store
-	scr_held value 0 != + was 0 != - =scr_held
-	SE_AXIS code value scr_add
+	v value 0 != was 0 != - scr_hold
+	v SE_AXIS code value scr_add
 end
 # nothing of pad n is pressed any more
-func scr_rest n:i32
+func scr_rest v:i32 n:i32
 	local k:i32 end_:i32
 	n 1 + KEYMOST * =k
 	k KEYMOST + =end_
-	while scr_held 0 != k end_ <u & do
-		k SE_PADBUTTON n 16 << k KEYMOST %u | 0 scr_press
+	while v ld AV_HELD 0 != k end_ <u & do
+		v k SE_PADBUTTON n 16 << k KEYMOST %u | 0 scr_press
 		k 1 + =k
 	end
 	0 =k
-	for k AXES do n 16 << k | 0 scr_axis end
+	for k AXES do v n 16 << k | 0 scr_axis end
 end
 # no key or button is down any more
-func scr_ups
+func scr_ups v:i32
 	local k:i32
-	while scr_held 0 != k KEYMOST <u & do
-		k k 0x110 - 8 <u if:i32 SE_BUTTON else SE_KEY end k 0 scr_press
+	while v ld AV_HELD 0 != k KEYMOST <u & do
+		v k k 0x110 - 8 <u if:i32 SE_BUTTON else SE_KEY end k 0 scr_press
 		k 1 + =k
 	end
 	0 =k
-	for k PADS do k scr_rest end
+	for k PADS do v k scr_rest end
 end
-func scr_pad n:i32 on:i32
+func scr_pad v:i32 n:i32 on:i32
 	n PADS >=u if return end
 	on 0 != =on
-	scr_pads n >>u 1 & on == if return end
+	v ld AV_PADS n >>u 1 & on == if return end
 	on
 	if
-		2 scr_room ! if return end
-		scr_held 1 + =scr_held
+		v 2 scr_room ! if return end
+		v 1 scr_hold
 	else
-		n scr_rest
-		scr_held 1 - =scr_held
+		v n scr_rest
+		v -1 scr_hold
 	end
-	scr_pads 1 n << ^ =scr_pads
-	SE_PAD n on scr_add
+	v v ld AV_PADS 1 n << ^ st AV_PADS
+	v SE_PAD n on scr_add
 end
-func scr_event kind:i32 code:i32 value:i32
+func scr_event v:i32 kind:i32 code:i32 value:i32
 	local e:i32 pad:i32
-	scr_of ! if return end
+	v ld AV_OF ! if return end
 	code 16 >>u =pad
 	switch $s kind
 	case SE_KEY
 	case SE_BUTTON
 		code KEYMOST >=u code 0x110 - 8 <u kind SE_BUTTON == != | if return end
-		code kind code value scr_press
+		v code kind code value scr_press
 		return
 	case SE_PADBUTTON
 		pad PADS >=u code 0xffff & KEYMOST >=u | if return end
-		scr_pads pad >>u 1 & ! if return end
-		pad 1 + KEYMOST * code 0xffff & + kind code value scr_press
+		v ld AV_PADS pad >>u 1 & ! if return end
+		v pad 1 + KEYMOST * code 0xffff & + kind code value scr_press
 		return
 	case SE_AXIS
 		pad PADS >=u code 0xffff & AXES >=u | if return end
-		scr_pads pad >>u 1 & if code value scr_axis end
+		v ld AV_PADS pad >>u 1 & if v code value scr_axis end
 		return
-	case SE_PAD code value scr_pad return
+	case SE_PAD v code value scr_pad return
 	# in a row these are one, so a click between two stays at its place
 	case SE_MOVE
 	case SE_TURN
 	case SE_WHEEL
-		kind scr_last =e
+		v kind scr_last =e
 		e
 		if
 			kind SE_MOVE != if code e i32.load offset=4 + =code value e i32.load offset=8 + =value end
@@ -163,7 +156,7 @@ func scr_event kind:i32 code:i32 value:i32
 			return
 		end
 	end
-	1 scr_room if kind code value scr_add end
+	v 1 scr_room if v kind code value scr_add end
 end
 
 # whether one that isn't stopped has open file f
@@ -182,51 +175,70 @@ func of_live:i32 f:i32
 end
 # Some process stopped, went on or ended. One that's stopped shows nothing & is silent
 func of_seen
-	local on:i32
-	snd_seen
-	scr_of ! if return end
-	scr_of of_live =on
-	on scr_on == if return end
-	on =scr_on
-	SC_SHOW 0 on 0 0 0 0 host_screen drop
-	on if SE_DRAW 0 0 scr_event else scr_ups end
+	local v:i32 on:i32
+	av =v
+	while v do
+		v snd_seen
+		v ld AV_OF
+		if
+			v ld AV_OF of_live =on
+			on v ld AV_ON !=
+			if
+				v on st AV_ON
+				v SC_SHOW 0 on 0 0 0 0 av_screen drop
+				on if v SE_DRAW 0 0 scr_event else v scr_ups end
+			end
+		end
+		v ld AV_NEXT =v
+	end
 end
 # the last who had it is gone
-func scr_close
-	SC_CLOSE 0 0 0 0 0 0 host_screen drop
-	0 =scr_of
+func scr_close v:i32
+	v SC_CLOSE 0 0 0 0 0 0 av_screen drop
+	v 0 st AV_OF
+end
+
+# me's screen & sound
+func av_mine:i32
+	os_me ld PC_AV if:i32 os_me ld PC_AV else av end
+end
+# an open file of kind t for v, or 0
+func av_file:i32 v:i32 t:i32 how:i32
+	local f:i32
+	t of_new =f
+	f ! if 0 return end
+	f how st OF_NB
+	f v st OF_AV
+	v av_hold
+	f
 end
 
 # how: 4 not to wait, as in WASI's fdflags
 func op_screen:i32 w:i32 h:i32 how:i32 res:i32
-	local f:i32 e:i32
-	box if box ld BX_MAY MAY_SCREEN & ! if EACCES return end end
+	local v:i32 f:i32 e:i32
+	av_mine =v
+	v ld AV_HEAD ! box 0 != & if box ld BX_MAY MAY_SCREEN & ! if EACCES return end end
 	w 1 - SCRMOST >=u h 1 - SCRMOST >=u | how -5 & | if EINVAL return end
 	w h * SCRPIXELS >u if EINVAL return end
-	scr_of if EBUSY return end
-	OF_SCREEN of_new =f
+	v ld AV_OF if EBUSY return end
+	v OF_SCREEN how av_file =f
 	f ! if os_err return end
-	SC_OPEN 0 w h 0 0 0 host_screen =e
-	e 0 <s if f heap_drop e real_e return end
+	v SC_OPEN 0 w h 0 0 0 av_screen =e
+	e 0 <s if f heap_drop v av_drop e real_e return end
 	f 1 st OF_R
 	f 1 st OF_W
-	f how st OF_NB
-	f =scr_of
-	w =scr_w
-	h =scr_h
-	0 =scr_busy
-	1 =scr_on
-	0 =scr_n
-	0 =scr_held
-	0 =scr_pads
-	scr_down 0 (DOWNS 3 >>u) memory.fill
-	scr_axes 0 (PADS AXES * 4 *) memory.fill
+	v AV_OF + 0 (AV_SOUNDS AV_OF -) memory.fill
+	v f st AV_OF
+	v w st AV_W
+	v h st AV_H
+	v 1 st AV_ON
+	v K_HEAD + pc_wake
 	os_me f fd_add =e
 	e -1 == if os_err return end
 	res e i32.store
 	0
 end
-# fd n as the screen, or 0
+# fd n as a screen, or 0
 func scr_get:i32 n:i32
 	os_me n fd_get =n
 	n ! if 0 return end
@@ -235,80 +247,199 @@ func scr_get:i32 n:i32
 end
 # shows w by h pixels, of the n bytes me gives. There are stride bytes from one row to the next
 func op_scrput:i32 f:i32 n:i32 x:i32 y:i32 w:i32 h:i32 stride:i32
-	local e:i32
+	local v:i32 e:i32
 	f ! if os_err return end
-	w scr_w >u h scr_h >u | if EINVAL return end
-	x scr_w w - >u y scr_h h - >u | if EINVAL return end
+	f ld OF_AV =v
+	w v ld AV_W >u h v ld AV_H >u | if EINVAL return end
+	x v ld AV_W w - >u y v ld AV_H h - >u | if EINVAL return end
 	w ! h ! | if 0 return end
 	h 1 >u stride w 2 << <u & if EINVAL return end
 	stride i64.extend_i32_u h 1 - i64.extend_i32_u i64.mul w 2 << i64.extend_i32_u i64.add n i64.extend_i32_u i64.gt_u if EINVAL return end
-	scr_busy
+	v ld AV_BUSY
 	if
 		f ld OF_NB if EAGAIN return end
-		K_SCREEN pc_key
+		v K_SCREEN + pc_key
 		i64.const 0 pc_wait return
 	end
-	SC_PUT os_th ld PT_HOST x y w h stride host_screen =e
-	e 0 >s =scr_busy
+	v SC_PUT os_th ld PT_HOST x y w h stride av_screen =e
+	v e 0 >s st AV_BUSY
 	e real_e
 end
 # its size, then what the host says, see SC_INFO
 func op_scrinfo:i32 f:i32 p:i32
+	local v:i32
 	f ! if os_err return end
+	f ld OF_AV =v
 	p 0 32 memory.fill
-	SC_INFO 0 p 8 + 0 0 0 0 host_screen real_e =f
-	p scr_w i32.store
-	p scr_h i32.store offset=4
+	v SC_INFO 0 p 8 + 0 0 0 0 av_screen real_e =f
+	p v ld AV_W i32.store
+	p v ld AV_H i32.store offset=4
 	f
 end
 # how: 0 it's seen, 1 so but with no arrow, 2 it's held & only says how far it went. SE_MOUSE says when that's so
 func op_scrmouse:i32 f:i32 how:i32
 	f ! if os_err return end
 	how 2 >u if EINVAL return end
-	SC_MOUSE 0 how 0 0 0 0 host_screen real_e
+	f ld OF_AV SC_MOUSE 0 how 0 0 0 0 av_screen real_e
 end
 # as many whole events as there's room for
 func scr_read:i32 f:i32 n:i32 res:i32
-	local at_:i32
+	local v:i32 at_:i32
 	n 16 <u if EINVAL return end
-	scr_n !
+	f ld OF_AV =v
+	v ld AV_N !
 	if
 		f ld OF_NB if EAGAIN return end
-		K_KEYS pc_key
+		v K_KEYS + pc_key
 		i64.const 0 pc_wait return
 	end
-	while scr_n 0 != at_ 16 + n <=u & do
-		at_ scr_events scr_at 4 << + 16 to_call
-		scr_at 1 + EVMOST %u =scr_at
-		scr_n 1 - =scr_n
+	while v ld AV_N 0 != at_ 16 + n <=u & do
+		at_ v 0 scr_at 16 to_call
+		v v ld AV_AT 1 + EVMOST %u st AV_AT
+		v v ld AV_N 1 - st AV_N
 		at_ 16 + =at_
 	end
+	v K_HEAD + pc_wake
 	res at_ i32.store
 	0
 end
 # as op_ready
-func scr_ready:i32 write_:i32
+func scr_ready:i32 f:i32 write_:i32
+	local v:i32
+	f ld OF_AV =v
 	write_
 	if
-		scr_busy ! if 1 return end
-		K_SCREEN pc_key
+		v ld AV_BUSY ! if 1 return end
+		v K_SCREEN + pc_key
 		0 return
 	end
-	scr_n 4 << =ready_n
-	scr_n if 1 return end
-	K_KEYS pc_key
+	v ld AV_N 4 << =ready_n
+	ready_n if 1 return end
+	v K_KEYS + pc_key
 	0
 end
 # ends all who have it, whatever they do about signals
-func scr_kill
+func scr_kill v:i32
 	local p:i32 k:i32 hit:i32
-	scr_of ! if return end
+	v ld AV_OF ! if return end
 	pc_first i32.load =p
 	while p do
 		0 =hit
 		0 =k
-		for k p ld PC_NFDS do p ld PC_FDS k 2 << + i32.load -2 & scr_of == if 1 =hit end end
+		for k p ld PC_NFDS do p ld PC_FDS k 2 << + i32.load -2 & v ld AV_OF == if 1 =hit end end
 		hit p ld PC_DEAD ! & if p SIG_KILL 0 0 0 0 pc_signal end
 		p ld PC_NEXT =p
 	end
+end
+
+# ---- headless ones. Who makes one, & all it starts, has that screen & sound instead of the host's. It also gets a fd: what's written there are
+# events, & what's read is what was played, as WAV has it: 48000 frames a second of 2 channels, 16 bits each. op_shot gives the last picture
+
+# one more or less has v. The host's stays
+func av_hold v:i32
+	v ld AV_HEAD if v v ld AV_REFS 1 + st AV_REFS end
+end
+func av_drop v:i32
+	local prev:i32
+	v ld AV_HEAD ! if return end
+	v v ld AV_REFS 1 - st AV_REFS
+	v ld AV_REFS if return end
+	av =prev
+	while prev ld AV_NEXT v != do prev ld AV_NEXT =prev end
+	prev v ld AV_NEXT st AV_NEXT
+	v ld AV_FRAME heap_drop
+	v ld AV_OUT if v ld AV_OUT ld PI_BUF heap_drop v ld AV_OUT heap_drop end
+	v heap_drop
+end
+# nobody reads what's played any more
+func head_shut v:i32
+	v ld AV_OUT if v ld AV_OUT 0 st PI_R end
+end
+func op_headless:i32 res:i32
+	local v:i32 f:i32 e:i32
+	AV_SZ heap_new =v
+	v ! if ENOMEM return end
+	v av ld AV_NEXT st AV_NEXT
+	av v st AV_NEXT
+	v 1 st AV_HEAD
+	v PI_SZ heap_new st AV_OUT
+	v OF_HEAD 0 av_file =f
+	f ! v ld AV_OUT ! | if f heap_drop v 1 st AV_REFS v av_drop ENOMEM return end
+	v ld AV_OUT 1 st PI_R
+	v ld AV_OUT 1 st PI_W
+	f v ld AV_OUT st OF_PIPE
+	f 1 st OF_REFS
+	f 1 st OF_R
+	f 1 st OF_W
+	os_me f fd_add =e
+	f of_drop
+	e -1 == if os_err return end
+	os_me ld PC_AV if os_me ld PC_AV av_drop end
+	os_me v st PC_AV
+	v av_hold
+	res e i32.store
+	0
+end
+reserve head_ev 16
+# me's write of events. They wait till a program has the screen, & has room for them
+func head_write:i32 f:i32 n:i32 res:i32
+	local v:i32 sum:i32
+	n 15 & if EINVAL return end
+	f ld OF_AV =v
+	os_th ld8 PT_ST i32.wrap_i64 =sum
+	while sum n <u do
+		v head_room ! if sum f ld OF_NB v K_HEAD + res write_waits return end
+		sum head_ev 16 from_call
+		v head_ev i32.load head_ev i32.load offset=4 head_ev i32.load offset=8 scr_event
+		sum 16 + =sum
+	end
+	res sum i32.store
+	0
+end
+func head_room:i32 v:i32
+	v ld AV_OF 0 != v 2 scr_room &
+end
+# Copies n bytes at most of the last picture, from byte at_ on, to p. Its size goes to res, 0 by 0 before there is one
+func op_shot:i32 fd:i32 p:i32 n:i32 at_:i32 res:i32
+	local v:i32 all:i32
+	os_me fd fd_get =fd
+	fd ! if os_err return end
+	fd ld OF_T OF_HEAD != if EINVAL return end
+	fd ld OF_AV =v
+	res v ld AV_FRAMEW i32.store
+	res v ld AV_FRAMEH i32.store offset=4
+	v ld AV_FRAMEW v ld AV_FRAMEH * 2 << =all
+	at_ all >u if all =at_ end
+	n all at_ - >u if all at_ - =n end
+	p v ld AV_FRAME at_ + n memory.copy
+	n =os_used
+	0
+end
+# host_screen for v
+func av_screen:i32 v:i32 op:i32 h:i32 a:i32 b:i32 c:i32 d:i32 e:i32
+	local i:i32 to:i32
+	v ld AV_HEAD ! if op h a b c d e host_screen return end
+	switch $s op
+	case SC_OPEN
+		a b * 2 << heap_new =to
+		to ! if (0 ENOMEM -) return end
+		v ld AV_FRAME heap_drop
+		v to st AV_FRAME
+		v a st AV_FRAMEW
+		v b st AV_FRAMEH
+		br $s
+	case SC_PUT
+		a b v ld AV_FRAMEW * + 2 << v ld AV_FRAME + =to
+		for i d do
+			i e * to c 2 << from_call
+			to v ld AV_FRAMEW 2 << + =to
+		end
+		br $s
+	# it has keys & a mouse
+	case SC_INFO
+		a 3 i32.store offset=12
+		br $s
+	case SC_MOUSE v SE_MOUSE a 0 scr_event
+	end
+	0
 end

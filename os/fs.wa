@@ -236,9 +236,12 @@ func fs_ro:i32 i:i32
 end
 # the dir that the last path's file was found in. The file can have other names, in dirs with other rights
 global fs_in:i32
+# what the box has at the last path's name, or 0. A file given to it has the rights in that, not those of fs_in
+global fs_given:i32
 # whether i can't be written to, which the last path led to
 func found_ro:i32 i:i32
 	i ld IN_KIND S_DIR == if i fs_ro return end
+	fs_given if box_made if:i32 0 else fs_given ld BD_HOW HOW_READ & end return end
 	fs_in fs_ro
 end
 # what's above dir i, as the box sees it. Nothing is above its /
@@ -267,13 +270,14 @@ end
 # what name n of dir i is, or 0
 func fs_step:i32 i:i32 s:i32 n:i32
 	local next:i32
+	0 =fs_given
 	i ld IN_H
 	if
 		i s n dev_over =next
 		next ! if i s n real_find =next end
 		next ! if 0 return end
 	else i ld IN_HAVE then
-		s n fd_named =next
+		i ld IN_HAVE 2 == if:i32 s n pty_named else s n fd_named end =next
 		next ! if 0 return end
 	else
 		i s n dir_find =next
@@ -284,9 +288,20 @@ func fs_step:i32 i:i32 s:i32 n:i32
 	if
 		next BD_AT bx_dir =i
 		i if i ld BD_DIR =next end
+		i =fs_given
 	end
 	next in_load
 	next
+end
+# whether name n of dir d is where the box sees something it was given, so it has to stay
+func fs_held:i32 d:i32 s:i32 n:i32
+	box ! if 0 return end
+	d ld IN_H if d s n real_find =d
+	else
+		d s n dir_find =d
+		d if d ld DE_IN =d end
+	end
+	d if:i32 d BD_AT bx_dir 0 != else 0 end
 end
 # Follows a path from dir i. Symlinks on the way are followed, & the last one too with follow or a / after it
 func fs_walk:i32 i:i32 p:i32 n:i32 follow:i32 depth:i32
@@ -409,6 +424,7 @@ func fs_remove:i32 dir:i32 p:i32 n:i32 isdir:i32
 	last_dots if EINVAL return end
 	dir last last_n dev_over if EBUSY return end
 	dir fs_ro if dir last last_n fs_step if:i32 EROFS else os_err end return end
+	dir last last_n fs_held if EBUSY return end
 	dir ld IN_H if RL_REMOVE dir real_h last last_n isdir 0 0 i64.const 0 host_real real_e return end
 	dir last last_n dir_find =e
 	e ! if ENOENT return end
@@ -448,6 +464,7 @@ func fs_rename:i32 d1:i32 p1:i32 n1:i32 d2:i32 p2:i32 n2:i32
 	n1 ! last_dots | if EINVAL return end
 	d1 p1 n1 dev_over if EBUSY return end
 	d1 fs_ro if d1 p1 n1 fs_step if:i32 EROFS else os_err end return end
+	d1 p1 n1 fs_held if EBUSY return end
 	d1 ld IN_H !
 	if
 		d1 p1 n1 dir_find =e
@@ -460,6 +477,7 @@ func fs_rename:i32 d1:i32 p1:i32 n1:i32 d2:i32 p2:i32 n2:i32
 	last_n NAMEMAX >u if ENAMETOOLONG return end
 	d2 last last_n dev_over if EBUSY return end
 	d2 fs_ro if EROFS return end
+	d2 last last_n fs_held if EBUSY return end
 	d1 ld IN_H d2 ld IN_H |
 	if
 		d1 ld IN_H ! d2 ld IN_H ! | if EXDEV return end
@@ -796,6 +814,7 @@ data d_devnos 3 1 5 1 7 1 8 1 8 1 0 5 1 5
 data d_links "stdin\0stdout\0stderr\0\0"
 data d_fds "/dev/fd/0/dev/fd/1/dev/fd/2"
 data t_fd "fd"
+data t_pts "pts"
 data t_shm "shm"
 # makes a name in /dev, or gives 0 if it's there
 func dev_put:i32 s:i32 n:i32 kind:i32 mode:i32
@@ -836,6 +855,8 @@ func fs_devs
 	end
 	t_fd 2 S_DIR 0x16d dev_put =i
 	i if i 1 st IN_HAVE end
+	t_pts 3 S_DIR 0x16d dev_put =i
+	i if i 2 st IN_HAVE end
 	# for shm_open
 	t_shm 3 S_DIR 0x3ff dev_put drop
 	d_links =s

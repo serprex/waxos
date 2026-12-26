@@ -68,5 +68,7 @@ long lrand48(void), nrand48(unsigned short *), mrand48(void), jrand48(unsigned s
 void srand48(long), lcong48(unsigned short *);
 unsigned short *seed48(unsigned short *);
 char *initstate(unsigned, char *, size_t), *setstate(char *);
+int posix_openpt(int), grantpt(int), unlockpt(int), ptsname_r(int, char *, size_t);
+char *ptsname(int);
 #endif
 #endif

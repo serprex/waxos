@@ -9,12 +9,14 @@
 #   wick box NAME [PATH]     takes them away from there again
 #   wick run NAME [ARG ..]   starts what its recipe has as run, in its box. From / it starts in /tmp, as a box can't be given /
 #   wick build [-c RECIPES] [-s SOURCES] [-o DIR] NAME ..   builds them from their recipes, & prints their files. NAME can be the path of a recipe too
+#   wick test [-c RECIPES] [-s SOURCES] [-o DIR] NAME ..    builds them, & runs the test each has in its test/
 #   wick -r ROOT ..        does it for the waxos in dir ROOT
 # build has recipes from /src/candles, & puts candles in /var/wick. Their sources are there too, each named by its SHA-256. fetch, if it's added, gets those that aren't
 # A candle runs in a box, with a / that has nothing but its own files & those of the layers & candles it needs. So two candles can't clash, &
 # one that's bad can only harm itself & what it wants: cwd is the dir it's started in & all below, net the network, screen the screen & its keys,
-# sound to play that, & keep a /var of its own, which stays when it's added again. That's its home too. It can't write to the rest of its root, & each
-# run has a new /tmp. Those it starts are seen in there, each in a box of its own, which can't have more than this one.
+# sound to play that, & keep a /var of its own, which stays when it's added again. That's its home too. A whole path, as /etc/resolv.conf, is that
+# file or dir, to read, & with rw: before it to write too. It can't write to the rest of its root, & each run has a new /tmp.
+# Those it starts are seen in there, each in a box of its own, which can't have more than this one.
 # In /candles/NAME:
 #   root       its /. Its files are hard links to those of the layers & candles they're from, if they're in the same file system
 #   keep       its /var
@@ -85,6 +87,22 @@ flags_of() {
 		esac
 	done
 }
+# the paths candle $1 wants, without rw:
+paths_wanted() { get "$(info_of "$1")" wants | tr ' ' '\n' | sed -n 's/^rw://; /^\//p'; }
+# sh that puts the paths candle $1 wants before "$@", as flags for box. Those that aren't there are left out, & with cwd those in the current dir,
+# which are there already. $2 is the text of what goes before the path outside
+give() {
+	wants=$(get "$(info_of "$1")" wants)
+	case " $wants " in *" cwd "*) in=1 ;; *) in= ;; esac
+	for x in $wants; do
+		case $x in
+		rw:*) p=${x#rw:} ro= ;;
+		/*) p=$x ro=:ro ;;
+		*) continue ;;
+		esac
+		echo "[ ! -e $2$p ] ||${in:+ case $p/ in \"\$(pwd -P)\"/*) ;; *)} set -- -v$2$p:$p$ro \"\$@\"${in:+ ;; esac}"
+	done
+}
 # before there's a temporary dir, as exec would leave that behind
 if [ "$do" = run ]; then
 	[ $# -gt 0 ] || usage
@@ -96,6 +114,7 @@ if [ "$do" = run ]; then
 	[ "$(pwd -P)" != / ] || cd /tmp
 	set -- "$c/$n/root" $run "$@"
 	case " $(get "$c/$n/info" wants) " in *" keep "*) export HOME=/var ;; esac
+	eval "$(give "$n" '"$top"')"
 	flags=$(flags_of "$n" "$c")
 	IFS='
 '
@@ -109,6 +128,8 @@ trap 'exit 143' TERM
 
 installed() { [ ! -d "$c" ] || for f in "$c"/*/info; do [ ! -f "$f" ] || (f=${f%/info}; echo "${f##*/}"); done; }
 names_in() { sed -n 's/^file [^ ]* [^ ]* //p' "$1"; }
+# those of the names it reads that aren't path $1 or in it. With -v in_=1 those that are
+outside() { p=$1; shift; awk -v p="${p#/}/" "$@" '(index($0 "/", p) == 1) == in_'; }
 bins_in() { names_in "$1" | sed -n 's,^bin/\([^/]*\)$,\1,p'; }
 
 # "file SHA256 MODE PATH" for each of candle $1's own files, where they are when it's unboxed to $2
@@ -155,13 +176,27 @@ unpack() {
 		$1 == "file" { if (!/^file [0-9a-f]+ (644|755) [^ ]+$/ || length($2) != 64) bad = 1; next }
 		/^name [a-z0-9][a-z0-9._+-]*$/ || /^version [A-Za-z0-9._+-]+$/ || /^key [0-9a-f]+$/ { n[$1]++; next }
 		/^(needs|starts)( [a-z0-9][a-z0-9._+-]*)*$/ { next }
-		$1 == "wants" { for (i = 2; i <= NF; i++) if ($i !~ /^(cwd|net|screen|sound|keep)$/) bad = 1; next }
+		$1 == "wants" {
+			for (i = 2; i <= NF; i++) {
+				if ($i ~ /^(cwd|net|screen|sound|keep)$/) continue
+				p = $i "/"
+				sub(/^rw:/, "", p)
+				if (p !~ /^\/[A-Za-z0-9._+@%=,\/-]+$/ || p ~ /\/\.?\.?\//) bad = 1
+				# none in another
+				for (q in paths) if (index(p, q) == 1 || index(q, p) == 1) bad = 1
+				paths[p]
+			}
+			next
+		}
 		/^run( [A-Za-z0-9._+@%=:,\/-]+)+$/ { n[$1]++; next }
 		{ bad = 1 }
 		END { exit bad || n["name"] != 1 || n["version"] != 1 || n["key"] != 1 || n["run"] > 1 }
 	' "$t/info" || die "$1: its .info is wrong"
 	n=$(get "$t/info" name)
 	[ ! -e "$fresh/$n" ] || die "$n is given twice"
+	for p in $(sed -n 's/^wants //p' "$t/info" | tr ' ' '\n' | sed -n 's/^rw://; /^\//p'); do
+		[ -z "$(names_in "$t/info" | outside "$p" -v in_=1)" ] || die "$n wants $p, but has files of its own there"
+	done
 	{ echo "0 .info"; names_in "$t/info" | sed 's/^/0 /'; } | sort >"$t/want"
 	sort "$t/list" | cmp -s - "$t/want" || die "$1: its files aren't those its .info lists"
 	mv "$one" "$fresh/$n"
@@ -172,6 +207,18 @@ unpack() {
 	new="$new $n"
 }
 
+# whether those that want $1 can have path $2 too, which may have rw: before it
+covers() {
+	for w in $1; do
+		case $w in
+		rw:*) w=${w#rw:} ;;
+		/*) case $2 in rw:*) continue ;; esac ;;
+		*) continue ;;
+		esac
+		case ${2#rw:}/ in "$w"/*) return 0 ;; esac
+	done
+	return 1
+}
 # whether candle $1 can start those it says
 vet() {
 	closure "$1"
@@ -190,20 +237,21 @@ vet() {
 		[ -f "$i" ] || die "$1 starts $s, which isn't here"
 		for x in $(get "$i" wants); do
 			[ "$x" != keep ] || die "$1 starts $s, which wants keep. It can't have that there"
-			case " $wants " in *" $x "*) ;; *) die "$1 starts $s, which wants $x, but $1 doesn't" ;; esac
+			case " $wants " in *" $x "*) ;; *) covers "$wants" "$x" || die "$1 starts $s, which wants $x, but $1 doesn't" ;; esac
 		done
 		closure "$s" 1
 		case " $all " in *" candle:$1 "*) die "$1 starts $s, which leads back to $1" ;; esac
 	done
 }
 
-# puts the files of all in dir $1. pax copies those it can't link, as when $1 is in another file system
+# puts the files of all in dir $1, but for those at the paths in $2. pax copies those it can't link, as when $1 is in another file system
 gather() {
 	for x in $all; do
 		case $x in
 		layer:*) sed 1d "$layers/${x#*:}" >"$t/copy"; from=$top/ ;;
 		*) names_in "$(info_of "${x#*:}")" >"$t/copy"; from=$(files_of "${x#*:}") ;;
 		esac
+		for p in $2; do outside "$p" <"$t/copy" >"$t/copy2"; mv "$t/copy2" "$t/copy"; done
 		[ ! -s "$t/copy" ] || (cd "$from" && pax -r -w -l -p p "$1" <"$t/copy") || die "${x#*:} isn't whole"
 	done
 }
@@ -213,8 +261,11 @@ scripts() {
 	home=
 	case " $(get "$(info_of "$1")" wants) " in *" keep "*) home='export HOME=/var
 ' ;; esac
+	paths=$(give "$1" '')
 	for b in $(bins_in "$(info_of "$1")"); do
-		printf '#!/bin/sh\n# made by wick for %s\n%sexec box %s/candles/%s/root %s "$@"\n' "$1" "$home" "$flags" "$1" "$b" >"$2/$b.new"
+		if [ -z "$paths" ]; then printf '#!/bin/sh\n# made by wick for %s\n%sexec box %s/candles/%s/root %s "$@"\n' "$1" "$home" "$flags" "$1" "$b"
+		else printf '#!/bin/sh\n# made by wick for %s\n%sset -- /candles/%s/root %s "$@"\n%s\nexec box %s"$@"\n' "$1" "$home" "$1" "$b" "$paths" "$flags"
+		fi >"$2/$b.new"
 		chmod 755 "$2/$b.new"
 		mv "$2/$b.new" "$2/$b"
 	done
@@ -225,9 +276,10 @@ fill() {
 	r=$c/.next.$1/root
 	mkdir -p "$r/tmp"
 	closure "$1"
-	gather "$r"
+	gather "$r" "$(paths_wanted "$1")"
 	for s in $(started); do
-		[ -f "$r/bin/box" ] || ln "$top/bin/box" "$r/bin/box"
+		# what its scripts use, as there may be only sh
+		for b in box $([ -z "$(paths_wanted "$s")" ] || echo '['); do [ -f "$r/bin/$b" ] || ln "$top/bin/$b" "$r/bin/$b"; done
 		# they see its /tmp
 		scripts "$s" "$r/bin" '-v/tmp '
 	done
@@ -429,11 +481,15 @@ check() {
 
 # the dir with the recipe of candle $1. One given by its path has that in $t/at
 recipe() { if [ -f "$t/at/$1" ]; then cat "$t/at/$1"; else echo "$recipes/$1"; fi; }
-# one setting of candle $1's recipe
+# one setting of candle $1's recipe. NAME/test is NAME's test. It has NAME's version & source, & NAME as its tools, unless it sets others
 setting() {
 	(
 		version= source= needs= starts= tools= wants= run=
-		. "$(recipe "$1")/candle.sh"
+		. "$(recipe "${1%/test}")/candle.sh"
+		case $1 in */test)
+			needs= starts= tools=${1%/test} wants= run=
+			. "$(recipe "${1%/test}")/test/candle.sh" ;;
+		esac
 		eval "printf '%s\n' \"\$$2\""
 	)
 }
@@ -441,7 +497,9 @@ setting() {
 plan() {
 	case " $2 " in *" $1 "*) die "$1 is needed to build itself:$2" ;; esac
 	case " $todo " in *" $1 "*) return ;; esac
-	[ -f "$(recipe "$1")/candle.sh" ] || die "$1: no $(recipe "$1")/candle.sh"
+	d=$(recipe "${1%/test}")
+	case $1 in */test) d=$d/test ;; esac
+	[ -f "$d/candle.sh" ] || die "$1: no $d/candle.sh"
 	for x in $(setting "$1" tools); do plan_tool "$x" "$2 $1"; done
 	todo="$todo $1"
 }
@@ -467,7 +525,11 @@ get_source() {
 # files of its tools. Not the kernel: after a bug there, remove the file.
 # build() runs in a box with only its tools, what they need, & in /build its sources, unpacked, & its recipe's dir. There's no network, & it can only
 # write to /build, /out & /tmp
+# A test, NAME/test, always runs. It has all of NAME's dir in /build, & starts in /build/test. It can want net, screen, sound, & whole paths, to read.
+# tar is empty if it leaves nothing in /out
 make() {
+	of=${1%/test} test=
+	[ "$of" = "$1" ] || test=1
 	b=$t/box
 	# its root is where the layers are, so that their files can be linked
 	r=$c/.build.$$
@@ -479,50 +541,67 @@ make() {
 		reach "$x"
 	done
 	[ -z "$missing" ] || die "$1 is built with $missing, which isn't here"
-	gather "$r"
+	name=$1
+	set -- -r
+	paths=
+	for x in ${test:+$(setting "$name" wants)}; do
+		case $x in
+		net) set -- "$@" -n ;;
+		screen) set -- "$@" -s ;;
+		sound) set -- "$@" -a ;;
+		/*) paths="$paths $x"; [ ! -e "$x" ] || set -- "$@" -v "$x:$x:ro" ;;
+		*) die "$name can't want $x" ;;
+		esac
+	done
+	gather "$r" "$paths"
 	# with base in tools, .wa files can include ../../layers/base/*.wa, by the path it has in the repo
-	case " $(setting "$1" tools) " in *" base "*)
+	case " $(setting "$name" tools) " in *" base "*)
 		mkdir -p "$r/layers/base"
 		ln "$top"/src/base/*.wa "$r/layers/base/" ;;
 	esac
-	setting "$1" source | sed '/^$/d' >"$b/sources"
-	key=$({ sum_of "$(recipe "$1")" ! -path "./test/*"; cat "$b/sources"; sum_of "$r"; } | sha256)
-	version=$(setting "$1" version)
-	tar=$made/$1-$version-$(echo "$key" | cut -c 1-16).tar.gz
-	if [ -f "$tar" ]; then return; fi
-	echo "wick: building $1 $version" >&2
-	cp -R "$(recipe "$1")/." "$b/build/"
-	rm -rf "${b:?}/build/test"
+	setting "$name" source | sed '/^$/d' >"$b/sources"
+	key=$({ if [ -n "$test" ]; then sum_of "$(recipe "$of")"; else sum_of "$(recipe "$name")" ! -path "./test/*"; fi; cat "$b/sources"; sum_of "$r"; } | sha256)
+	version=$(setting "$name" version)
+	tar=$made/$of${test:+-test}-$version-$(echo "$key" | cut -c 1-16).tar.gz
+	if [ -z "$test" ] && [ -f "$tar" ]; then return; fi
+	echo "wick: $([ -n "$test" ] && echo testing || echo building) $of $version" >&2
+	cp -R "$(recipe "$of")/." "$b/build/"
+	[ -n "$test" ] || rm -rf "${b:?}/build/test"
 	# a box with only pax: it can't write outside the dir it's in, & has no names for uids, so it writes the same file everywhere
 	mkdir -p "$b/pack/bin"
 	cp /bin/pax "$b/pack/bin/"
 	while read -r url sum; do
 		[ -f "$sources/$sum" ] || get_source "$url" "$sum" || {
-			command -v fetch >/dev/null || die "$1: there's no fetch here to get $url. It can be put in $sources/$sum"
-			die "$1: can't get it. $url can be put in $sources/$sum"
+			command -v fetch >/dev/null || die "$name: there's no fetch here to get $url. It can be put in $sources/$sum"
+			die "$name: can't get it. $url can be put in $sources/$sum"
 		}
 		f=$(cd "$sources" && pwd)/$sum
-		[ "$(sha256 <"$f")" = "$sum" ] || die "$1: $url isn't what it was, remove $f"
+		[ "$(sha256 <"$f")" = "$sum" ] || die "$name: $url isn't what it was, remove $f"
 		case $url in
 		*.tar.gz | *.tgz) inflate "$f" | ustar | (cd "$b/build" && box -d . "$b/pack" pax -r) ;;
 		*) cp "$f" "$b/build/${url##*/}" ;;
 		esac
 	done <"$b/sources"
 	env -i PATH=/bin HOME=/ LC_ALL=C SOURCE_DATE_EPOCH=315532800 root=/out \
-		box -r -v "$b/build:/build" -v "$b/out:/out" "$r" sh -ec 'cd /build && . ./candle.sh && build' >&2 || die "$1: can't build it"
+		box "$@" -v "$b/build:/build" -v "$b/out:/out" "$r" sh -ec "cd /build; . ./candle.sh; ${test:+cd test; . ./candle.sh; }build" \
+		>&2 </dev/null || die "$name: $([ -n "$test" ] && echo it failed || echo "can't build it")"
+	[ -z "$test" ] || echo "wick: $name passed" >&2
+	if [ -n "$test" ] && [ -z "$(find "$b/out" ! -type d)" ]; then tar=; return; fi
 	(
 		cd "$b/out"
-		if find . ! -type f ! -type d | grep . >&2; then die "$1: only plain files can be in a candle"; fi
-		if find . -type f | grep '[^A-Za-z0-9._+@%=:,/[-]' >&2; then die "$1: a name that can't be in a candle"; fi
+		if find . ! -type f ! -type d | grep . >&2; then die "$name: only plain files can be in a candle"; fi
+		if find . -type f | grep '[^A-Za-z0-9._+@%=:,/[-]' >&2; then die "$name: a name that can't be in a candle"; fi
 		find . -type f -exec chmod 644 {} +
 		find bin -type f -exec chmod 755 {} +
 		{
-			echo "name $1"
+			echo "name $of${test:+-test}"
 			echo "version $version"
 			echo "key $key"
-			for x in needs starts wants run; do
-				v=$(setting "$1" $x)
-				[ -z "$v" ] || echo "$x" $v
+			# what a test wants is for when it runs
+			for x in needs starts $([ -n "$test" ] || echo wants) run; do
+				v=$(setting "$name" $x)
+				# in one line. A * in it stays as it is
+				[ -z "$v" ] || (set -f; echo "$x" $v)
 			done
 			find . -type f -exec sha256 {} + | sed 's,  \./, ,' | sort -k 2 | while read -r sum f; do
 				case $f in bin/*) m=755 ;; *) m=644 ;; esac
@@ -560,16 +639,16 @@ build() {
 			n=${d##*/}
 			echo "$d" >"$t/at/$n" ;;
 		esac
-		set -- "$@" "$n"
+		set -- "$@" "$n$suffix"
 	done
 	for n in "$@"; do plan "$n" ""; done
 	mkdir -p "$made"
 	: >"$t/tars"
 	for m in $todo; do
 		make "$m"
-		echo "$m $tar" >>"$t/tars"
+		[ -z "$tar" ] || echo "$m $tar" >>"$t/tars"
 	done
-	for n in "$@"; do sed -n "s/^$n //p" "$t/tars"; done
+	for n in "$@"; do sed -n "s,^$n ,,p" "$t/tars"; done
 }
 
 case $do in
@@ -581,7 +660,8 @@ ls)
 		echo "$n $(get "$c/$n/info" version) $(get "$c/$n/info" wants)" | sed 's/ $//'
 		paths_of "$n" | sed 's/^/  unboxed to /'
 	done ;;
-build) build "$@" ;;
+build) suffix=; build "$@" ;;
+test) suffix=/test; build "$@" ;;
 check) check "$@" ;;
 unbox) unbox "$@" ;;
 box) box_again "$@" ;;

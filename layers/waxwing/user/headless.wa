@@ -1,0 +1,214 @@
+# headless [-g FILE] [-a FILE] utility [arg ..]: runs utility with a screen & sound that aren't the machine's, so nobody sees or hears them.
+#   -g   its last picture goes to FILE, as PPM
+#   -a   what it plays goes to FILE, as WAV
+# Lines on stdin are what's done with the keys & mouse. Each waits till a program has the screen:
+#   key CODE VALUE       CODE is Linux's for the key, & VALUE is 1 down, 0 up, or 2 repeated
+#   text CHAR            the number of the character that gives
+#   move X Y             where the mouse is, in pixels
+#   turn X Y             how far it went, while it's held
+#   button CODE VALUE    0x110 is the left one, 272
+#   wheel X Y            120 is a notch
+# When stdin ends it goes on till utility ends. That one's stdin is empty.
+# Status: the utility's, 126 can't run it, 127 not found
+include "../../posix/lib/io.wa"
+include "../lib/child.wa"
+
+import func wheadless:i32 "waxos" "headless" res:i32
+import func shot:i32 "waxos" "headless_shot" fd:i32 buf:i32 len:i32 from:i32 res:i32
+
+data spec "g:a:\0"
+data m_use "usage: headless [-g FILE] [-a FILE] utility [arg ..]\0"
+data m_cant "can't make a screen\0"
+data m_bad "not an event: \0"
+data m_nothing "nothing was shown\0"
+data w_null "/dev/null\0"
+data t_p6 "P6\n\0"
+data t_255 "\n255\n\0"
+# the names, by number as the system has them
+data w_events "key\0text\0move\0turn\0button\0wheel\0\0"
+data wav_head "RIFF\xff\xff\xff\xffWAVEfmt \x10\0\0\0\x01\0\x02\0\x80\xbb\0\0\x00\xee\x02\0\x04\0\x10\0data\xff\xff\xff\xff"
+reserve PAIRS 24
+reserve EVENT 16
+reserve SIZE 8
+const IN BUF	# lines
+const INLEN 4096
+const DATA (BUF INLEN +)
+const DATALEN 49152
+
+global head:i32
+global wav:i32
+# IN+from IN+n is what's not used yet
+global from:i32
+global n:i32
+global open_:i32
+
+# makes the file at p. Gives its fd
+func make:i32 p:i32
+	local e:i32
+	CWD 1 p p strlen 9 i64.const 64 i64.const 0 0 8 path_open =e
+	e if p e fail status proc_exit end
+	8 i32.load
+end
+
+global at_:i32
+# the number at at_, & skips the spaces before it
+func number:i32
+	local v:i32 neg:i32 any_:i32
+	while at_ i32.load8_u ' ' == do inc at_ end
+	at_ i32.load8_u '-' == if 1 =neg inc at_ end
+	while at_ i32.load8_u '0' - 10 <u do
+		v 10 * at_ i32.load8_u '0' - + =v
+		1 =any_
+		inc at_
+	end
+	any_ ! if 0 =good end
+	0 v - v neg select
+end
+global good:i32
+# makes the event that the line at p has
+func event p:i32
+	local w:i32 k:i32
+	1 =good
+	p =at_
+	while at_ i32.load8_u ' ' >u do inc at_ end
+	w_events =w
+	loop $l
+		inc k
+		w strlen at_ p - == if:i32 w p at_ p - same else 0 end !
+		if
+			w w strlen 1 + + =w
+			w i32.load8_u br_if $l
+			0 =good
+		end
+	end
+	EVENT k i32.store
+	k 2 == if EVENT 0 i32.store offset=4
+	else EVENT number i32.store offset=4 end
+	EVENT number i32.store offset=8
+	at_ i32.load8_u if 0 =good end
+	good ! if m_bad p 2 die end
+end
+func same:i32 a:i32 b:i32 k:i32
+	while k do
+		k 1 - =k
+		a k + i32.load8_u b k + i32.load8_u != if 0 return end
+	end
+	1
+end
+# the next event, from the lines so far. Gives 0 when there's none
+func next_event:i32
+	local p:i32 q:i32
+	loop $l
+		IN from + =p
+		p =q
+		while q IN n + <u if:i32 q i32.load8_u '\n' != else 0 end do inc q end
+		q IN n + ==
+		if
+			open_ q p == | if 0 return end
+			# the last line may lack its end
+			n 1 + =n
+		end
+		q 0 i32.store8
+		q 1 + IN - =from
+		q p == br_if $l
+	end
+	p event
+	1
+end
+func more
+	local e:i32
+	IN IN from + n from - memory.copy
+	n from - =n
+	0 =from
+	n INLEN 2 - >=u if m_bad IN 2 die end
+	0 IN n + i32.store
+	4 INLEN 2 - n - i32.store
+	0 0 1 8 fd_read =e
+	e EINTR == if return end
+	e if 0 =open_ return end
+	8 i32.load ! if 0 =open_ end
+	n 8 i32.load + =n
+end
+
+# takes what was played so far
+func heard:i32
+	0 DATA i32.store
+	4 DATALEN i32.store
+	head 0 1 8 fd_read if 0 return end
+	wav if wav DATA 8 i32.load write drop end
+	8 i32.load
+end
+
+func picture name:i32
+	local at_p:i32 k:i32 got:i32 most:i32
+	head DATA 0 0 SIZE shot drop
+	SIZE i32.load ! if m_nothing warn 2 newline status ! if 1 =status end return end
+	name make =ofd
+	t_p6 outs
+	SIZE i64.load32_u outnum
+	' ' putc
+	SIZE i64.load32_u offset=4 outnum
+	t_255 outs
+	SIZE i32.load SIZE i32.load offset=4 * 2 << =most
+	while at_p most <u do
+		head DATA DATALEN at_p SIZE shot drop
+		most at_p - =got
+		got DATALEN >u if DATALEN =got end
+		at_p got + =at_p
+		0 =k
+		while k got <u do
+			DATA k + 3 putn
+			k 4 + =k
+		end
+	end
+	flush
+	1 =ofd
+end
+
+func main
+	local c:i32 ppm:i32 name:i32 waits:i32
+	init
+	loop $o
+		spec getopt :=c
+		-1 != if
+			c 'g' == if optarg =ppm else optarg =name end
+			br $o
+		end
+	end
+	optind argc >=s if m_use 0 2 die end
+	name if name make =wav wav wav_head 44 write drop end
+	NUMBUF wheadless if m_cant 0 126 die end
+	NUMBUF i32.load =head
+	w_null 0 open =c
+	PAIRS c i32.store offset=4
+	PAIRS head i32.store offset=8 PAIRS -1 i32.store offset=12
+	PAIRS wav c wav select i32.store offset=16 PAIRS -1 i32.store offset=20
+	PAIRS 3 start_child
+	1 =open_
+	loop $l
+		waits ! if next_event =waits end
+		waits if 2 head want else open_ then 1 0 want end
+		1 head want
+		await
+		1 head ready if heard drop end
+		ended
+		if
+			# it doesn't wait for what's played next
+			loop $d 1 head want await 1 head ready if:i32 heard else 0 end br_if $d end
+			ppm if ppm picture end
+			done
+		end
+		waits
+		if
+			2 head ready
+			if
+				0 EVENT i32.store
+				4 16 i32.store
+				head 0 1 8 fd_write ! if 0 =waits end
+			end
+		else open_ if:i32 1 0 ready else 0 end
+		then more end
+		br $l
+	end
+end
+export main "_start"

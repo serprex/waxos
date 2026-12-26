@@ -189,7 +189,7 @@ static const char *hostfd(const char *p, char *b) {
 #define HOSTFD(p) char __b[16]; p = hostfd(p, __b)
 static int openfrom(int dir, const char *p, int fl, mode_t m) {
 	int h, e, acc = fl & O_ACCMODE, rd = acc != O_WRONLY, wr = acc == O_WRONLY || acc == O_RDWR;
-	int of = (fl & O_CREAT ? 1 : 0) | (fl & O_DIRECTORY ? 2 : 0) | (fl & O_EXCL ? 4 : 0) | (fl & O_TRUNC ? 8 : 0);
+	int of = (fl & O_CREAT ? 1 : 0) | (fl & O_DIRECTORY ? 2 : 0) | (fl & O_EXCL ? 4 : 0) | (fl & O_TRUNC ? 8 : 0) | (fl & O_NOCTTY ? 16 : 0);
 	FROM(at, dir, p);
 	char b[24];
 	if (fl & O_NOFOLLOW && !__wasi_path_readlink(at, PATH(p), b, 1, &e)) { errno = ELOOP; return -1; }

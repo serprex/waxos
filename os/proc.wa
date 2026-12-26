@@ -286,6 +286,7 @@ func pc_end p:i32 status:i32 sig:i32 by:i32
 	p 1 st PC_DEAD
 	p status st PC_STATUS
 	p sig st PC_ENDSIG
+	p ld PC_PID p ld PC_SESSION == if p tty_left end
 	p ld PC_PARENT =up
 	# those it started
 	pc_first i32.load =o
@@ -309,6 +310,7 @@ func pc_end p:i32 status:i32 sig:i32 by:i32
 	p ld PC_CWD in_drop
 	p ld PC_BOX box_drop
 	p 0 st PC_BOX
+	p ld PC_AV if p ld PC_AV av_drop p 0 st PC_AV end
 	p ld PC_STARTS if p ld PC_PROG p ld PC_PROG ld IN_STARTS p ld PC_STARTS - st IN_STARTS end
 	p ld PC_PROG in_drop
 	up
@@ -736,12 +738,13 @@ func pc_add p:i32
 	while q i32.load do q i32.load =q end
 	q p i32.store
 end
-# p has up's nice value, limits & box, or those of the first process
+# p has up's nice value, limits, box, screen & sound, or those of the first process
 func pc_inherit p:i32 up:i32
 	up
 	if
 		p PC_NICE + up PC_NICE + (PC_SZ PC_NICE -) memory.copy
 		p ld PC_BOX if p ld PC_BOX p ld PC_BOX ld BX_REFS 1 + st BX_REFS end
+		p ld PC_AV if p ld PC_AV av_hold end
 		return
 	end
 	p PC_LIMITS + 0xff (NLIMITS 16 *) memory.fill
@@ -795,8 +798,15 @@ func pc_new:i32 up:i32 env:i32 envz:i32 cwd:i32 umask:i32 fds:i32
 		t os_th ld PT_KIDHELD st PT_KIDHELD
 	end
 	kids 0 >s if p kids st PC_GROUP else kids if p p ld PC_PID st PC_GROUP end end
-	kids -3 == if p p ld PC_PID st PC_SESSION end
-	kids -2 == if tty_front p ld PC_PID i32.store tty_by up ld PC_PID i32.store end
+	kids -3 <=s if p p ld PC_PID st PC_SESSION end
+	# -4 is for one that gets the terminal on its stdin
+	kids -4 ==
+	if
+		p 0 fd_get =k
+		k if:i32 k of_istty else 0 end =k
+		k if:i32 k ld TT_SESSION ! else 0 end if k p tty_give end
+	end
+	kids -2 == up 0 != & if p pc_tty =k k if k p ld PC_PID st TT_FRONT k up ld PC_PID st TT_BY end end
 	p pc_load =k
 	k
 	if

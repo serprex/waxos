@@ -105,6 +105,12 @@ func of_drop f:i32
 	f ld OF_REFS if f ld OF_T OF_SCREEN >=u if of_seen end return end
 	f ld OF_IN =i
 	i if i f lk_free end
+	f ld OF_T OF_MASTER == f ld OF_T OF_HEAD == |
+	if
+		# it only reads the pipe, which goes with the rest
+		f 0 st OF_PIPE
+		f ld OF_T OF_MASTER == if f ld OF_TTY pty_shut else f ld OF_AV head_shut end
+	else f ld OF_TTY then f ld OF_TTY -1 tty_opens end
 	f ld OF_PIPE =q
 	q
 	if
@@ -122,8 +128,9 @@ func of_drop f:i32
 	end
 	f ld OF_H if RL_DROP f ld OF_H 1 - 0 0 real_do drop end
 	f ld OF_SO if f ld OF_SO so_close end
-	f ld OF_T OF_SCREEN == if scr_close end
-	f ld OF_SND if f ld OF_SND 1 - snd_close end
+	f ld OF_T OF_SCREEN == if f ld OF_AV scr_close end
+	f ld OF_SND if f ld OF_AV f ld OF_SND 1 - snd_close end
+	f ld OF_AV if f ld OF_AV av_drop end
 	i in_drop
 	f heap_drop
 end
@@ -192,14 +199,14 @@ func of_in:i32 p:i32 f:i32
 	f in_load
 	f
 end
-# both are the one terminal there is
+# whether device d is a terminal
 func dev_term:i32 d:i32
-	d DEV_TTY == d DEV_CONSOLE == |
+	d DEV_TTY == d DEV_CONSOLE == | d DEV_PTS - PTSMOST <u |
 end
+# the terminal it is, or 0
 func of_istty:i32 f:i32
-	f ld OF_T OF_CON == if 1 return end
-	f ld OF_T OF_FILE != if 0 return end
-	f ld OF_IN ld IN_KIND S_CHR == f ld OF_IN ld IN_BUF dev_term &
+	f ld OF_T OF_MASTER == if 0 return end
+	f ld OF_TTY
 end
 # the inode behind fd n, when it has one to change
 func fd_in:i32 p:i32 n:i32
@@ -218,11 +225,16 @@ func fd_rw:i32 p:i32 n:i32
 	i ld IN_KIND S_DIR == if:i32 i fs_ro else f ld OF_RO end if EROFS fs_fail return end
 	i
 end
+# whether i, which the last path led to, is a file of what's read only. Ptys aren't
+func path_ro:i32 i:i32
+	i ld IN_KIND S_DIR != fs_in ld IN_H ! & fs_in ld IN_HAVE 2 == & if 0 return end
+	i found_ro
+end
 # i, which a path led to, if it can be changed
 func path_rw:i32 i:i32
 	i ! if 0 return end
 	i fd_node == if os_me fd_node ld IN_BUF fd_rw return end
-	i found_ro if EROFS fs_fail return end
+	i path_ro if EROFS fs_fail return end
 	i
 end
 # what a path to /dev/fd/N leads to when that isn't a dir. IN_BUF is N. Opening it is a dup, & the rest is done to what N has open

@@ -69,6 +69,8 @@ WAX(ttyget)(int, void *);
 WAX(ttyset)(int, const void *);
 WAX(ttysize)(int, int, int);
 WAX(ttymay)(int);
+WAX(ttyinfo)(int, int *);
+WAX(pty)(int, int *);
 WAX(getppid)(void);
 WAX(arg0)(const char *, int);
 WAX(spawn)(const char *, int, const char *, int, const int *, int, int *);

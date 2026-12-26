@@ -1,6 +1,5 @@
-# curl asks serve.c, over http & https. This makes no candle, but fails when curl does something wrong
-version=1
-tools='posix-xsi zlib mbedtls libcurl curl'
+# curl asks serve.c, over http & https, by sockets in /build, as there's no network
+tools="posix-xsi zlib mbedtls libcurl $tools" source=
 build() {
 	c17 -o serve serve.c -l mbedtls
 	c17 -o lib lib.c -l curl -l mbedtls -l z

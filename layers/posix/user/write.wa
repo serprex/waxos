@@ -1,9 +1,10 @@
 # write user [terminal]: sends each line of stdin to the user's terminal, till its end or ^C.
-# waxos has one user, root, & one terminal, tty, so they come out where they're typed. mesg n turns this off, for root too.
+# waxos has one user, root. With no terminal given it's the one write is run on. mesg n turns this off, for root too.
 # Characters that can't be shown go as ^X, or \ & 3 octal digits.
 # Exits 1 when the user isn't there or messages are off
 include "../lib/fs.wa"
 include "../lib/strftime.wa"
+include "../lib/ttyname.wa"
 include "../../base/utf8.wa"
 include "../../base/wctype.wa"
 include "../../base/signal.wa"
@@ -11,13 +12,13 @@ include "../../base/signal.wa"
 data spec "\0"
 data m_use "usage: write user [terminal]\0"
 data w_root "root\0"
-data w_tty "tty\0"
-data p_tty "/dev/tty\0"
+data w_dev "/dev/\0"
 data m_who "not logged in: \0"
 data m_where "not logged in there: \0"
 data m_off "messages are off for \0"
-data m_notty "can't write to /dev/tty\0"
-data m_from "Message from root (tty) [\0"
+data m_notty "can't write to \0"
+data m_from "Message from root (\0"
+data m_from1 ") [\0"
 data m_from2 "]...\n\0"
 data f_date "%a %b %e %H:%M:%S UTC %Y\0"
 data m_eot "EOT\n\0"
@@ -67,23 +68,39 @@ func eot
 	done
 end
 
+# the path of the terminal we are on
+func mine:i32
+	local i:i32 p:i32
+	for i 3 do i ttyname :=p if p return end end
+	d_tty
+end
 func main
-	local n:i32 e:i32 got:i32
+	local n:i32 e:i32 got:i32 p:i32
 	init
 	while spec getopt -1 != do end
 	argc optind - 1 - 2 >=u if m_use 0 2 die end
 	optind arg w_root streq ! if m_who optind arg 1 die end
 	inc optind
-	optind argc <s if
-		optind arg w_tty streq optind arg p_tty streq | ! if m_where optind arg 1 die end
+	mine =p
+	optind argc <s
+	if
+		optind arg =p
+		p i32.load8_u '/' !=
+		if
+			p strlen 6 + alloc =p
+			p w_dev 5 memory.copy
+			p 5 + optind arg optind arg strlen 1 + memory.copy
+		end
 	end
-	p_tty 1 stat if m_notty 0 1 die end
+	CWD 1 p p strlen 16 i64.const 64 i64.const 0 0 8 path_open ! if 8 i32.load =ofd end
+	ofd 1 != if:i32 ofd ttyname else 0 end ! if optind argc <s if m_where optind arg 1 die end m_notty p 1 die end
+	p 1 stat if m_notty p 1 die end
 	ST i32.load offset=16 16 & ! if m_off w_root 1 die end
-	CWD 1 p_tty p_tty strlen 0 i64.const 64 i64.const 0 0 8 path_open if m_notty 0 1 die end
-	8 i32.load =ofd
 	# not when whoever ran us ignores it
 	SIGINT SIG_CATCH signal SIG_IGN == if SIGINT SIG_IGN signal drop end
 	m_from outs
+	mine 5 + outs
+	m_from1 outs
 	TM 0 now i64.const 1000000000 i64.div_u settm
 	TEXT TEXT (TEXT 64 +) f_date TM strftimep putn
 	m_from2 outs
