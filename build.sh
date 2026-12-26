@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds layers: each one's root dir, with all the files it has in waxos, in out/waxos/LAYER/root. LAYER can be a candle too: a package, see
-# candles/readme.md. Its root is waxwing with it installed, & if its recipe has a run, that's what waxos runs when it's given no command
+# candles/docs/candle.md. Its root is waxwing with it installed, & if its recipe has a run, that's what waxos runs when it's given no command
 #   ./build.sh [LAYER ..]    waxwing if none is given. sqlite+fetch is waxwing with both candles, which starts as sqlite does
 # On Linux that's done in waxos itself, by boot/k1.sh, with nothing built before. There wa, the assembler, & wawk, which is the awk used here, are
 # built from nothing by boot/.

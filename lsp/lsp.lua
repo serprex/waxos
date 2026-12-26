@@ -132,7 +132,7 @@ local OPERANDS = {
 }
 local WORDS = {
 	["while"] = "while [$label] cond do .. end\nRuns the body while cond is true",
-	["for"] = "for [$label] i bound do .. end\nRuns the body for i from where it is up to bound-1. br $label goes on to the next i",
+	["for"] = "for [$label] i bound do .. end\nRuns the body for i from where it is up to bound-1. br $label goes back without adding 1",
 	["do"] = "Starts the body of a while or for",
 	["then"] = "else cond then\nAn if that's the rest of an else, sharing its end",
 	["switch"] = "switch [$label] value case A .. case B case C .. default .. end\nCases don't fall through, except empty ones",

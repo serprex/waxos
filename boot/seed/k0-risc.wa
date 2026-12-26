@@ -3,6 +3,7 @@
 #
 # The wasm stack is at SP, 8 bytes for each value. T0 T1 T2 A0 to A4 & HOLE are free in any instruction.
 # T0 has the last operand or the result between those that k0 puts together.
+# `popx T0` or `popx T1` come first where they can, & `res` last, as k0 leaves out a push & a pop right after it.
 # A number goes in the 2 instructions of `num`. k0 puts it there when it comes to the letter after them. One of 64 bits is put after
 # what loads it, as in risc.wa
 
@@ -21,10 +22,10 @@ macro framed r { add @r @r FP uxt @r }
 macro one n { inst @n popx T0 }
 macro two n { inst @n popx T1 popx T0 }
 macro two32 n { two @n sxt T0 sxt T1 }
-macro res { pushx T0 ends }
+macro res { letter 'Y' ends }
 # loads & stores
-macro ld n op { inst @n num T1 'M' popx T0 add T1 T1 T0 uxt T1 @op T0 T1 0 res }
-macro st n op { inst @n num T1 'M' popx T2 popx T0 add T1 T1 T0 uxt T1 @op T2 T1 0 ends }
+macro ld n op { inst @n popx T0 num T1 'M' add T1 T1 T0 uxt T1 @op T0 T1 0 res }
+macro st n op { two @n num T2 'M' add T2 T2 T0 uxt T2 @op T1 T2 0 ends }
 # Atomics. storex gives 0, or fails if another core wrote there since loadx. All that's before the first barrier is seen first,
 # & all that's after the second one later
 macro atom { num T1 'M' barrier }
@@ -47,12 +48,12 @@ func seed
 	inst 0x10 letter 'C' ends	# call
 	inst 0x11 popx T0 shli T0 T0 3 num T1 'X' add T0 T0 T1 uxt T0 lw T0 T0 0 lw T0 T0 0 callr T0 ends	# call_indirect
 	inst 0x1a popx T0 ends	# drop
-	inst 0x1b popx T2 popx T1 sxt T2 bne T2 Z f1 sdx T1 SP 0 label 1 ends	# select
+	inst 0x1b popx T1 popx T2 popx T0 sxt T1 bne T1 Z f1 orx T0 T2 Z label 1 res	# select
 	inst 0x20 num T1 'L' framed T1 ldx T0 T1 0 res	# local.get
-	inst 0x21 num T1 'L' framed T1 popx T0 sdx T0 T1 0 ends	# local.set
-	inst 0x22 num T1 'L' framed T1 ldx T0 SP 0 sdx T0 T1 0 ends	# local.tee
+	inst 0x21 popx T0 num T1 'L' framed T1 sdx T0 T1 0 ends	# local.set
+	inst 0x22 popx T0 num T1 'L' framed T1 sdx T0 T1 0 res	# local.tee
 	inst 0x23 num T1 'S' uxt T1 ldx T0 T1 0 res	# global.get
-	inst 0x24 num T1 'S' uxt T1 popx T0 sdx T0 T1 0 ends	# global.set
+	inst 0x24 popx T0 num T1 'S' uxt T1 sdx T0 T1 0 ends	# global.set
 
 	ld 0x28 lw	# i32.load
 	ld 0x29 ldx	# i64.load
@@ -78,7 +79,7 @@ func seed
 	st 0x3d sh	# i64.store16
 	st 0x3e sw	# i64.store32
 	inst 0x3f letter 'Z' num T0 'P' res	# memory.size
-	inst 0x40 letter 'Z' li T0 -1 sdx T0 SP 0 ends	# memory.grow never can
+	inst 0x40 popx T0 letter 'Z' li T0 -1 res	# memory.grow never can
 	inst 0x41 num T0 'I' res	# i32.const
 	inst 0x42 num8 T0 'J' res	# i64.const
 	inst 0x43 num T0 'F' res	# f32.const
@@ -256,6 +257,19 @@ func seed
 	inst 0x20a mv SP FP popx FP popx RA num T1 'Q' add SP SP T1 ends	# LEAVE
 	inst 0x20b ret ends	# RET
 	inst 0x20d num T1 'H' add SP SP T1 ends	# ROOM
+	inst 0x20e popx T1 ends	# POP2
+	inst 0x20f orx T1 T0 Z ends	# MOVE
+	inst 0x210 num T1 'Q' framed T1 lw T1 T1 0 ends	# PLACE
+	inst 0x211 num T1 'Q' framed T1 ldx RA FP 8 ldx FP FP 0 ends	# FRAME
+	inst 0x212 num T2 'Q' add T2 T2 SP uxt T2	# COPY. The first one first, as it goes up
+	label 1
+	addi T2 T2 -8
+	addi T1 T1 -8
+	ldx T0 T2 0
+	sdx T0 T1 0
+	bne T2 SP b1
+	mv SP T1
+	ends
 
 # STUB. We get A0 to A4 from the seed. This copies itself first, as the rest can go where it was
 	inst 0x20c

@@ -579,9 +579,8 @@ data d_dot "."
 data d_colons "::"
 data d_tick "`"
 
-global found:i32	# the number of what find_export found
-# whether instance n has an export with that name & of that kind
-func find_export:i32 n:i32 name:i32 len:i32 kind:i32
+# The number of what instance n exports with that name & of that kind, & whether there is one
+func find_export:i32:i32 n:i32 name:i32 len:i32 kind:i32
 	local info:i32 p:i32 e:i32
 	n inst i32.load offset=(N_INFO) =info
 	info O_EXPORTS list_ =p
@@ -589,13 +588,13 @@ func find_export:i32 n:i32 name:i32 len:i32 kind:i32
 	while p e <u do
 		p i32.load offset=4 len == if:i32 p i32.load name len cache_same else 0 end
 		if
-			p i32.load offset=8 kind != if 0 return end
-			n kind export_lists + i32.load8_u p i32.load offset=12 numbered =found
+			p i32.load offset=8 kind != if 0 0 return end
+			n kind export_lists + i32.load8_u p i32.load offset=12 numbered
 			1 return
 		end
 		p 16 + =p
 	end
-	0
+	0 0
 end
 data export_lists "\x20\x28\x30\x60\x40"	# I_FUNCS I_TABLES I_MEMS N_GLOBALS I_TAGS
 func new_func:i32 ty:i32 n:i32 at_:i32
@@ -654,9 +653,9 @@ func limited:i32 p:i32 now:i32 has_:i32 most_:i32
 	p i32.load offset=4 ! if 1 return end
 	has_ if:i32 most_ p i32.load offset=8 <=u else 0 end
 end
-# Finds import p of instance n: what number it is goes in found. Gives why not
-func find_import:i32 n:i32 p:i32 rt:i32 from:i32 mbase:i32 tbase:i32
-	local info:i32 kind:i32 d:i32 t:i32 g:i32 x:i32 map:i32
+# Finds import p of instance n. Gives what number it is, & 0 or why not
+func find_import:i32:i32 n:i32 p:i32 rt:i32 from:i32 mbase:i32 tbase:i32
+	local info:i32 kind:i32 d:i32 t:i32 g:i32 x:i32 map:i32 f:i32
 	n inst i32.load offset=(N_INFO) =info
 	n inst i32.load offset=(I_TYPES) GUEST - =map
 	p i32.load offset=16 =kind
@@ -665,55 +664,56 @@ func find_import:i32 n:i32 p:i32 rt:i32 from:i32 mbase:i32 tbase:i32
 	p i32.load p i32.load offset=4 system =x
 	x
 	if
-		kind if w_none p import_err return end
+		kind if 0 w_none p import_err return end
 		map d i32.load 2 << + i32.load =t
 		x p i32.load offset=8 p i32.load offset=12 sys_find =x
-		x -1 == if t HK_MISSING p i32.load offset=8 p i32.load offset=12 0 new_host =found 0 return end
-		x t sys_fits if:i32 t -1 x new_func else t HK_OTHER 0 0 0 new_host end =found
+		x -1 == if t HK_MISSING p i32.load offset=8 p i32.load offset=12 0 new_host 0 return end
+		x t sys_fits if:i32 t -1 x new_func else t HK_OTHER 0 0 0 new_host end
 		0 return
 	end
 	p i32.load offset=8 p i32.load offset=12 d_mbase 13 same_text =x
 	x p i32.load offset=8 p i32.load offset=12 d_tbase 12 same_text |
 	if
-		kind 3 != d i32.load I32 != | d i32.load offset=4 | if w_import p import_err return end
+		kind 3 != d i32.load I32 != | d i32.load offset=4 | if 0 w_import p import_err return end
 		V_GSLOTS many_in =g
 		V_GSLOTS 8 add_to x if:i32 mbase else tbase end i32.store
 		V_GLOBALS 12 add_to =t
 		t g i32.store
 		t I32 i32.store offset=4
-		V_GLOBALS many_in 1 - =found
+		V_GLOBALS many_in 1 -
 		0 return
 	end
 	p i32.load p i32.load offset=4 d_rt 2 same_text rt -1 != & if rt =from end
-	from -1 == if:i32 0 else from p i32.load offset=8 p i32.load offset=12 kind find_export end
-	! if w_none p import_err return end
+	from -1 == if:i32:i32 0 0 else from p i32.load offset=8 p i32.load offset=12 kind find_export end
+	! if 0 w_none p import_err return end
+	=f
 	block $bad
 		switch $s kind
 		case 0
-			found map d i32.load 2 << + i32.load as_type =found
+			f map d i32.load 2 << + i32.load as_type =f
 			br $s
 		case 1
-			V_TABX found 16 at_in =x
+			V_TABX f 16 at_in =x
 			x i32.load d i32.load map mapped != br_if $bad
-			d 4 + V_TABLES found 16 at_in i32.load offset=8 x i32.load offset=4 x i32.load offset=8 limited ! br_if $bad
+			d 4 + V_TABLES f 16 at_in i32.load offset=8 x i32.load offset=4 x i32.load offset=8 limited ! br_if $bad
 			br $s
 		case 2
-			V_MEMX found 16 at_in =x
-			d found mem_at i32.load offset=8 16 >>u x i32.load x i32.load offset=4 limited ! br_if $bad
+			V_MEMX f 16 at_in =x
+			d f mem_at i32.load offset=8 16 >>u x i32.load x i32.load offset=4 limited ! br_if $bad
 			d i32.load offset=4 x i32.load ^ SHAREDMEM & br_if $bad
 			br $s
 		case 3
-			V_GLOBALS found 12 at_in =x
+			V_GLOBALS f 12 at_in =x
 			d i32.load map mapped =t
 			x i32.load offset=8 d i32.load offset=4 != br_if $bad
 			x i32.load offset=8 if:i32 x i32.load offset=4 t == else x i32.load offset=4 t isa end ! br_if $bad
 			br $s
 		default
-			V_TAGS found 8 at_in i32.load map d i32.load 2 << + i32.load != br_if $bad
+			V_TAGS f 8 at_in i32.load map d i32.load 2 << + i32.load != br_if $bad
 		end
-		0 return
+		f 0 return
 	end
-	w_import p import_err
+	0 w_import p import_err
 end
 data link_sizes "\x10\x10\x0c\x0c\x04"
 data d_mbase "__memory_base"
@@ -727,7 +727,7 @@ global made:i32	# the number of the instance make_inst made
 # Makes an instance of module m. rt & from are those whose exports it can import, or -1. Gives 0, 1 when it exited, or why it can't
 func make_inst:i32 m:i32 rt:i32 from:i32 mbase:i32 tbase:i32
 	local info:i32 me_:i32 a:i32 b:i32 p:i32 i:i32 n:i32 k:i32 x:i32 why:i32
-	local nt:i32 nf:i32 ntab:i32 nm:i32 ng:i32 ntag:i32 ne:i32 nd:i32 imps:i32
+	local nt:i32 nf:i32 ntab:i32 nm:i32 ng:i32 ntag:i32 ne:i32 nd:i32 imps:i32 f:i32
 	m i32.load offset=(M_INFO) =info
 	info O_TYPES many_ =nt
 	info O_FUNCS many_ =nf
@@ -761,7 +761,7 @@ func make_inst:i32 m:i32 rt:i32 from:i32 mbase:i32 tbase:i32
 	info O_IMPORTS list_ =p
 	info O_IMPORTS many_ =imps
 	while i imps <u do
-		me_ p rt from mbase tbase find_import =why
+		me_ p rt from mbase tbase find_import =why =f
 		why
 		if
 			# nothing has seen it yet, but the lists may have grown
@@ -772,8 +772,8 @@ func make_inst:i32 m:i32 rt:i32 from:i32 mbase:i32 tbase:i32
 			why return
 		end
 		p i32.load offset=16 =k
-		a export_lists k + i32.load8_u + i32.load GUEST - p i32.load offset=20 2 << + found i32.store
-		k 3 == if a i32.load offset=(I_GSLOT) GUEST - p i32.load offset=20 2 << + V_GLOBALS found 12 at_in i32.load i32.store end
+		a export_lists k + i32.load8_u + i32.load GUEST - p i32.load offset=20 2 << + f i32.store
+		k 3 == if a i32.load offset=(I_GSLOT) GUEST - p i32.load offset=20 2 << + V_GLOBALS f 12 at_in i32.load i32.store end
 		p 24 + =p
 		i 1 + =i
 	end

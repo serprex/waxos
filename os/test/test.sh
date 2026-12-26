@@ -22,9 +22,9 @@ echo "ok os"
 echo "ok ip & tcp"
 
 ./boot/seed/k0.sh "$host" "$out"
-"$host" hex <boot/seed/x86/seed.hex >"$t/seed"
+"$host" h0 <boot/seed/x86/seed.h0 >"$t/seed"
 {
-	for f in boot/hex.hex boot/h1.hex boot/w0.h1; do cat $f; printf '\0'; done
+	for f in boot/h0.h0 boot/h1.h0 boot/w0.h1; do cat $f; printf '\0'; done
 	cat boot/seed/k0.w0 boot/seed/x86/k0.w0; printf '\0\0'
 	cat boot/wa.w0; printf '\0'
 	printf 'os/test/test.wa\0'

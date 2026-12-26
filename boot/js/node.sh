@@ -12,7 +12,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 mkdir -p "$t/root/bin" "$t/root/tmp" "$t/root/lib" "$t/root/etc/waxos"
 export WAXBIN="$t/root/bin"
-boot/js/host.js boot/hex.wasm <boot/h1.hex >"$WAXBIN/h1"
+boot/js/host.js boot/h0.wasm <boot/h1.h0 >"$WAXBIN/h1"
 boot/js/host.js h1 <boot/w0.h1 >"$WAXBIN/w0"
 boot/js/host.js w0 <boot/wa.w0 >"$WAXBIN/wa"
 boot/js/host.js wa layers/wash/user/wash.wa "$WAXBIN/wash"

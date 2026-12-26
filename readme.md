@@ -2,7 +2,7 @@
 The kernel compiles wasm to machine code & runs it in ring 0. It's a Linux program too, on x86-64, & that builds the layers, so building takes no Rust.
 It's also wasm itself, which is how it runs in a page & in node. There it compiles programs to other wasm.
 
-POSIX layer's tools are WASI programs, written in [wawk](layers/wawk) (awk) or [`.wa`](boot/readme.md), a macro assembly language for wasm.
+POSIX layer's tools are WASI programs, written in [wawk](layers/wawk) (awk) or [`.wa`](boot/docs/wa.md), a macro assembly language for wasm.
 
 ```
 ./run.sh                          Waxwing, the distro, & its sh
@@ -57,10 +57,10 @@ What you get at the prompt comes from a layer picked at build time: a dir in `la
 Building needs no assembler, awk or C compiler for the layers: `boot/` gets to `wa` & wawk from a 201 byte wasm file & source, & `wa` builds the rest.
 Each step is built by the one before:
 
-- `hex.wasm` turns hex into bytes, & is built from `hex.hex` by itself
-- `h1.hex` adds names & lengths
+- `h0.wasm` turns hex into bytes, & is built from `h0.h0` by itself
+- `h1.h0` adds names & lengths
 - `w0.h1` reads `.w0`, the core of `.wa`, the layers' assembly language: no macros, GC types or `x.f`. It learns its instructions from the source
-- `wa.w0` is `wa`, which reads [all of `.wa`](boot/readme.md). It builds wawk & the layers
+- `wa.w0` is `wa`, which reads [all of `.wa`](boot/docs/wa.md). It builds wawk & the layers
 - `layers/posix-c-dev/c17/c.awk` compiles a part of C to `.wa`. It builds yacc & lex, which write c17's parser & scanner, & then c17, which builds itself again. `layers/posix-c-dev/ld/link.wa` is the linker, in `.wa`: c17 has it in it, & the tool `ld` links the first c17. This is how c17 is always built, so no C compiler is needed
 
 `./boot/check.sh` runs `wa`'s tests, has it build itself, & checks that every layer's tools are valid. It needs [wasm-tools](https://github.com/bytecodealliance/wasm-tools).

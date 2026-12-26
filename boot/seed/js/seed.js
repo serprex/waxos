@@ -22,7 +22,7 @@ const latin = (b) => Array.from(b, (c) => String.fromCharCode(c)).join("");
 
 class Exit extends Error {}
 
-// The first text is hex, with 0-9 & :;<=>? for digits. All else is ignored
+// The first text is h0
 function unhex(text) {
   const d = text.filter((c) => c >= 48 && c < 64);
   return Uint8Array.from(

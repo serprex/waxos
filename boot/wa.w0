@@ -1,5 +1,4 @@
-# wa: turns .wa source into wasm. See readme.md for the language.
-# This file is .w0, the part of .wa that w0.h1 reads.
+# wa: turns .wa source into wasm.
 #   wa FILE      reads FILE & all it includes, writes stdout
 #   wa FILE OUT  writes OUT
 #   wa FILE OUT LINES    & to LINES what each mark is for, when FILE has COVERAT: see covsay. Only with COVER
@@ -2397,9 +2396,9 @@ func place
 	end
 end
 
-# code. Open blocks have 20 bytes: label, 1 if past its else, kind, a for's counter & label. The kinds are
+# code. Open blocks have 16 bytes: label, 1 if past its else, kind, a for's counter. The kinds are
 # t then, w while before its do, l a loop after it, d the if in it, s switch, c its cases, v the one with its value,
-# f for before its do, o the if in it, y the block in that for a label, i if, & 0 for others
+# f for before its do, o the if in it, i if, & 0 for others
 
 func openb label:i32 kind:i32
 	local a:i32
@@ -2411,14 +2410,14 @@ func openb label:i32 kind:i32
 		nlabel 1 + =nlabel
 	end
 	nblock 1 + =nblock
-	d 20 + =d
+	d 16 + =d
 	d m_cases room
 	d label i32.store
 	d 0 i32.store offset=4
 	d kind i32.store offset=8
 end
 func closeb
-	d 20 - =d
+	d 16 - =d
 end
 func inside:i32 kind:i32
 	d i32.load offset=8 kind ==
@@ -2435,9 +2434,9 @@ func label t:i32
 	d =a
 	while a i32.load t != do
 		a m_blocks == if t e_nolabel die end
-		a 20 - =a
+		a 16 - =a
 	end
-	d a - 20 /u uleb
+	d a - 16 /u uleb
 end
 # a block's type, from the types in res: none, one, or a func type, which can be given by name
 func blocktype
@@ -3163,18 +3162,17 @@ func body
 			empty wasleft | !
 			if # br out of the switch
 				d =x
-				while x i32.load offset=8 's' != do x 20 - =x end
+				while x i32.load offset=8 's' != do x 16 - =x end
 				0x0c b
-				d x - 20 /u uleb
+				d x - 16 /u uleb
 			end
 			0x0b b
 			closeb
 		else k 'E' == then # end
 			'w' inside 'f' inside | if 0 e_nodo die end
-			'y' inside if 0x0b b closeb end
 			'o' inside
 			if # of a for: add 1 to the counter & go back
-				d 20 - i32.load offset=12 :=x 0 getset
+				d 16 - i32.load offset=12 :=x 0 getset
 				1 putconst 0x6a b
 				x 1 getset
 			end
@@ -3200,9 +3198,7 @@ func body
 			optlabel 'w' openb
 		else k 'f' == then # for
 			3 b 0x40 b
-			optlabel =x
-			0 'f' openb
-			d x i32.store offset=16
+			optlabel 'f' openb
 			d tk :=x i32.store offset=12
 			x 0 getset
 		else k 'o' == 'f' inside & then # do of a for
@@ -3212,9 +3208,7 @@ func body
 			when 1
 			4 b 0x40 b
 			d 'l' i32.store offset=8
-			d i32.load offset=16 =x
 			0 'o' openb
-			x if 2 b 0x40 b x 'y' openb end
 		else k 'o' == then # do of a while
 			'w' inside ! if 0 e_do die end
 			when COVER

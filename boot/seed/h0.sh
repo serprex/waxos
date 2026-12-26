@@ -1,6 +1,6 @@
 #!/bin/sh
-# Writes the seed.hex of each CPU from its seed.wa, for after a change to those. No other assembler is needed
-#   ./boot/seed/hex.sh HOST OUT      from the top dir, as boot.sh has them
+# Writes the seed.h0 of each CPU from its seed.wa, for after a change to those. No other assembler is needed
+#   ./boot/seed/h0.sh HOST OUT      from the top dir, as boot.sh has them
 set -e
 host=$(cd "$(dirname "$1")" && pwd)/${1##*/}
 out=$(cd "$2" && pwd)
@@ -8,7 +8,7 @@ d=boot/seed
 t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT
 export LC_ALL=C
-cp "$out/bin/wa" "$out/bin/hex" "$t"
+cp "$out/bin/wa" "$out/bin/h0" "$t"
 export WAXBIN="$t"
 
 # puts `N line` before what's on each line of func seed & of macros that take many lines. notes gets each N's label & comment
@@ -22,7 +22,7 @@ numbers() {
 		lab = note = ""
 		if (match($0, /label [a-z_]+( |$)/)) { lab = substr($0, RSTART + 6, RLENGTH - 6); sub(/ $/, "", lab) }
 		if (match($0, /\t#.*/)) { note = substr($0, RSTART + 2); sub(/^ */, "", note) }
-		if (note ~ /[0-9:;<=>?]/) { print "hex.sh: hex would read some of this comment: " note >"/dev/stderr"; exit 1 }
+		if (note ~ /[0-9:;<=>?]/) { print "h0.sh: h0 would read some of this comment: " note >"/dev/stderr"; exit 1 }
 		print n "\t" lab "\t" note >>notes
 		print "\t" n " line " substr($0, 2)
 		next
@@ -40,11 +40,11 @@ for a in x86 arm64 riscv; do
 	mv "$t/n2" "$t/notes"
 	numbers $a/seed.wa 20000
 	"$host" wa "$t/$a/seed.wa" "$t/prog"
-	"$host" prog <boot/hex.hex >"$t/lines"
+	"$host" prog <boot/h0.h0 >"$t/lines"
 	{
 		cat <<'EOF'
-the seed, which boots with nothing under it & runs raw wasm. Made by hex.sh from the .wa of the same name, see there for how it works.
-See ../../hex.hex for how to read this. Names in brackets are labels
+the seed, which boots with nothing under it & runs raw wasm. Made from the .wa of the same name, see there for how it works.
+Names in brackets are labels
 EOF
 		awk '
 		function flush(  i, s) {
@@ -68,10 +68,10 @@ EOF
 			next
 		}
 		END { flush() }' "$t/notes" "$t/lines"
-	} >"$t/$a/seed.hex"
+	} >"$t/$a/seed.h0"
 	# the notes can't have changed a byte
 	WAXBIN="$out/bin" "$host" wa $d/$a/seed.wa "$t/plain"
-	"$host" plain <boot/hex.hex | "$host" hex >"$t/want"
-	"$host" hex <"$t/$a/seed.hex" | cmp - "$t/want"
-	cp "$t/$a/seed.hex" $d/$a/seed.hex
+	"$host" plain <boot/h0.h0 | "$host" h0 >"$t/want"
+	"$host" h0 <"$t/$a/seed.h0" | cmp - "$t/want"
+	cp "$t/$a/seed.h0" $d/$a/seed.h0
 done

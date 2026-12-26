@@ -1,9 +1,9 @@
 # What run.sh & k1.sh both need to start waxos: . boot/tape.sh, from the top dir
 . boot/host.sh
 
-# seed_of CPU: writes the seed. hex could, but a shell can do it too, & then nothing has to be there before
+# seed_of CPU: writes the seed. h0 could, but a shell can do it too, & then nothing has to be there before
 seed_of() {
-	printf "$(printf '\\%03o' $(tr -cd '0-9:;<=>?' <boot/seed/$1/seed.hex | tr ':;<=>?' abcdef | sed 's/../0x& /g'))"
+	printf "$(printf '\\%03o' $(tr -cd '0-9:;<=>?' <boot/seed/$1/seed.h0 | tr ':;<=>?' abcdef | sed 's/../0x& /g'))"
 }
 # main_of CPU: the file k1 is built from. COVER=1 has one with marks, for linux: see cover/run.sh
 main_of() { if [ -n "$COVER" ] && [ $1 = linux ]; then echo cover/main.wa; else echo kernel/$1/main.wa; fi; }
@@ -11,7 +11,7 @@ main_of() { if [ -n "$COVER" ] && [ $1 = linux ]; then echo cover/main.wa; else 
 wa_of() { [ -z "$COVER" ] || [ $1 != linux ] || echo 'const COVER 1'; cat boot/wa.w0; }
 # texts_of CPU SEEDCPU [MAIN]: the tape up to the kernel's commands: each text is for what the one before it made. MAIN is main_of's if not given
 texts_of() {
-	for f in boot/hex.hex boot/h1.hex boot/w0.h1; do cat $f; printf '\0'; done
+	for f in boot/h0.h0 boot/h1.h0 boot/w0.h1; do cat $f; printf '\0'; done
 	# a JS engine runs wasm by itself
 	[ $2 = js ] || { cat boot/seed/k0.w0 boot/seed/$2/k0.w0; printf '\0\0'; }
 	wa_of $1

@@ -278,14 +278,15 @@ end
 
 data n_sp "__stack_pointer"
 data n_tls "__tls_base"
-# Sets the first instance's global of that name. Gives 0 if it has none that's an i32 & can be set, unless v is 0
-func thread_global:i32 name:i32 n:i32 v:i32
-	local g:i32
-	0 name n 3 find_export ! if v ! return end
-	V_GLOBALS found 12 at_in =g
-	g i32.load offset=4 I32 != g i32.load offset=8 ! | if v ! return end
+# Sets the first instance's global of that name. Gives its number, & 0 if it has none that's an i32 & can be set, unless v is 0
+func thread_global:i32:i32 name:i32 n:i32 v:i32
+	local g:i32 i:i32
+	0 name n 3 find_export ! if 0 v ! return end
+	=i
+	V_GLOBALS i 12 at_in =g
+	g i32.load offset=4 I32 != g i32.load offset=8 ! | if i v ! return end
 	V_GSLOTS g i32.load 8 at_in v i64.extend_i32_u i64.store
-	1
+	i 1
 end
 # whether all its memories can be shared, & it has one
 func all_shared:i32
@@ -299,7 +300,7 @@ end
 # A thread of the program that runs, which calls func f with arg x once it's started. sp & tls are for its own two globals. Its stack goes down to low, or 0 if that needn't be looked at.
 # Gives 0 & what went wrong in os_said when it can't be made
 func thread_copy:i32 f:i32 x:i32 sp:i32 low:i32 tls:i32
-	local p:i32 t:i32 ok:i32
+	local p:i32 t:i32 ok:i32 g:i32
 	EINVAL =os_said
 	f ! if 0 return end
 	V_FUNCS f 1 - 12 at_in =t
@@ -324,15 +325,16 @@ func thread_copy:i32 f:i32 x:i32 sp:i32 low:i32 tls:i32
 	0 =sharing
 	ok
 	if
-		n_tls 10 tls thread_global n_sp 15 sp thread_global & =ok
+		n_tls 10 tls thread_global =ok drop
+		n_sp 15 sp thread_global ok & =ok =g
 		ok ! if EINVAL =os_said end
 	end
 	ok
 	if
 		0 slot_at x i64.extend_i32_u i64.store
 		pr low i32.store offset=(PR_SPLOW)
-		# thread_global has just found it. There may be none if sp is 0
-		sp if pr V_GLOBALS found 12 at_in i32.load i32.store offset=(PR_SPAT) end
+		# there may be none if sp is 0
+		sp if pr V_GLOBALS g 12 at_in i32.load i32.store offset=(PR_SPAT) end
 		f 1 - 0 first_func !  =ok
 	end
 	was =pr

@@ -11,7 +11,7 @@ mkdir "$t"
 trap 'rm -rf "$t"' EXIT
 for a in x86 linux arm64 riscv; do
 	WAXBIN="$out/bin" "$host" wa kernel/ops/$a.wa "$t/$a"
-	WAXBIN=$t "$host" $a <boot/hex.hex >"$t/$a.wa"
+	WAXBIN=$t "$host" $a <boot/h0.h0 >"$t/$a.wa"
 	# left as is if it's the same, as another build may be reading it
 	cmp -s "$t/$a.wa" kernel/$a/ops.wa 2>/dev/null || cp "$t/$a.wa" kernel/$a/ops.wa
 done

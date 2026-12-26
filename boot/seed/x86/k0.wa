@@ -2,7 +2,8 @@
 #
 # It runs as a Linux program too, see seed.wa. Then cs has 3 in its low bits. There are no page tables, & the serial port is stderr
 #
-# The CPU's stack is wasm's: ecx has the last operand, eax the one before & the result.
+# The CPU's stack is wasm's: ecx has the last operand, eax the one before & the result, or the only operand.
+# `pop eax` or `pop ecx` come first where they can, & `res` last, as k0 leaves out a push & a pop right after it.
 # A number is the 4 or 8 bytes after an instruction. k0 puts it in place of its letter. What else is in memory, where k0.w0 says nothing is:
 #   0x200000 page tables    0x206000 rsp to exit a program
 include "ins.wa"
@@ -33,7 +34,6 @@ macro at8 r i c { @r @i 3 << 0xc5 | @c alone }
 macro num d c { 0xb8 @d | byte @c 4 hole }
 macro num8 d c { w 0xb8 @d | byte @c 8 hole }
 macro addnum d c { 0x81 @d 0 rr @c 4 hole }
-macro pushnum c { 0x68 byte @c 4 hole }
 macro pushi n { 0x6a byte @n byte }
 macro jmpnum c { 0xe9 byte @c 4 hole }
 # where a label of 0x20c is once that's copied
@@ -55,7 +55,7 @@ macro cmova d s { 0x0f byte 0x47 @s @d rr }
 macro setcc c { 0x0f byte 0x90 @c | eax 0 rr }	# al
 macro movsbr d s { 0x0f byte 0xbe @s @d rr }
 macro movswr d s { 0x0f byte 0xbf @s @d rr }
-macro extend32 { w 0x63 byte eax esp 0 rm w st { esp 0 } eax }	# what is on the stack, in place
+macro extend32 { pop eax w 0x63 eax eax rr }
 macro syscall { 0x0f byte 0x05 byte }
 # floats, with a prefix: 0xf3 for f32, 0xf2 for f64. x is 0 to 7 for xmm0 to xmm7
 macro cvt p x r { @p byte w 0x0f byte 0x2a @r @x rr }	# from an i64
@@ -64,7 +64,7 @@ macro movd r x { 0x66 byte 0x0f byte 0x7e @r @x rr }
 macro movqx r x { 0x66 byte w 0x0f byte 0x7e @r @x rr }
 
 macro two { pop ecx pop eax }
-macro res { push eax ends }
+macro res { letter 'Y' ends }
 macro resc { push ecx ends }
 # loads & stores. op is what comes before the operand. a32 has the address wrap at 4 GiB
 macro a32 { 0x67 byte }
@@ -73,11 +73,11 @@ macro ldn n op { inst @n pop eax a32 @op eax eax 'M' based res }
 macro stn n op { inst @n two @op ecx eax 'M' based ends }
 macro comp n c { inst @n two cmp eax ecx setcc @c movzr eax eax res }
 macro compx n c { inst @n two w cmp eax ecx setcc @c movzr eax eax res }
-# those that work on what's under the last operand in place. sh are shifts, by cl
-macro onst n op { inst @n pop ecx @op byte ecx esp 0 rm ends }
-macro onstx n op { inst @n pop ecx w @op byte ecx esp 0 rm ends }
-macro sh n k { inst @n pop ecx 0xd3 byte @k esp 0 rm ends }
-macro shx n k { inst @n pop ecx w 0xd3 byte @k esp 0 rm ends }
+macro arith n op { inst @n two @op eax ecx rr res }
+macro arithx n op { inst @n two w @op eax ecx rr res }
+# shifts, by cl
+macro sh n k { inst @n two 0xd3 eax @k rr res }
+macro shx n k { inst @n two w 0xd3 eax @k rr res }
 # from 2^63 on it's halved first, keeping a 1 that falls off, & doubled after
 macro tofloat p {
 	pop eax
@@ -102,22 +102,22 @@ func seed
 	inst 0x01 ends	# nop
 	inst 0x02 letter 'B' ends	# block
 	inst 0x03 letter 'K' ends	# loop
-	inst 0x04 pop ecx letter 'T' ends	# if
+	inst 0x04 pop eax letter 'T' ends	# if
 	inst 0x05 letter 'E' ends	# else
 	inst 0x0b letter 'N' ends	# end
 	inst 0x0c letter 'R' ends	# br
-	inst 0x0d pop ecx letter 'O' ends	# br_if
+	inst 0x0d pop eax letter 'O' ends	# br_if
 	inst 0x0e letter 'W' ends	# br_table
 	inst 0x0f letter 'V' ends	# return
 	inst 0x10 letter 'C' ends	# call
 	inst 0x11 pop eax mov eax eax 0x8b byte at8 eax eax 'X' callm { eax 0 } ends	# call_indirect
 	inst 0x1a pop eax ends	# drop
-	inst 0x1b pop ecx pop eax test ecx ecx jne f1 w st { esp 0 } eax label 1 ends	# select
-	inst 0x20 0xff byte 6 ebp 'L' based ends	# local.get
-	inst 0x21 0x8f byte 0 ebp 'L' based ends	# local.set
-	inst 0x22 pop eax push eax w 0x89 byte eax ebp 'L' based ends	# local.tee
-	inst 0x23 0xff byte at4 6 'S' ends	# global.get
-	inst 0x24 0x8f byte at4 0 'S' ends	# global.set
+	inst 0x1b pop ecx pop edx pop eax test ecx ecx w cmove eax edx res	# select
+	inst 0x20 w 0x8b byte eax ebp 'L' based res	# local.get
+	inst 0x21 pop eax w 0x89 byte eax ebp 'L' based ends	# local.set
+	inst 0x22 pop eax w 0x89 byte eax ebp 'L' based res	# local.tee
+	inst 0x23 w 0x8b byte at4 eax 'S' res	# global.get
+	inst 0x24 pop eax w 0x89 byte at4 eax 'S' ends	# global.set
 
 	ldn 0x28 { 0x8b byte }	# i32.load
 	ldn 0x29 { w 0x8b byte }	# i64.load
@@ -142,15 +142,15 @@ func seed
 	stn 0x3c { a32 0x88 byte }	# i64.store8
 	stn 0x3d { 0x66 byte a32 0x89 byte }	# i64.store16
 	stn 0x3e { a32 0x89 byte }	# i64.store32
-	inst 0x3f letter 'Z' pushnum 'P' ends	# memory.size
-	inst 0x40 letter 'Z' pop eax pushi -1 ends	# memory.grow never can
-	inst 0x41 pushnum 'I' ends	# i32.const
+	inst 0x3f letter 'Z' num eax 'P' res	# memory.size
+	inst 0x40 pop eax letter 'Z' movi eax -1 res	# memory.grow never can
+	inst 0x41 num eax 'I' res	# i32.const
 	inst 0x42 num8 eax 'J' res	# i64.const
-	inst 0x43 pushnum 'F' ends	# f32.const
+	inst 0x43 num eax 'F' res	# f32.const
 	inst 0x44 num8 eax 'G' res	# f64.const
 
 	# what setcc takes: 2 is <u, 3 >=u, 4 =, 5 !=, 6 <=u, 7 >u, 12 <s, 13 >=s, 14 <=s, 15 >s
-	inst 0x45 pop ecx xor eax eax test ecx ecx setcc 4 res	# i32.eqz
+	inst 0x45 pop eax test eax eax setcc 4 movzr eax eax res	# i32.eqz
 	comp 0x46 4	# eq
 	comp 0x47 5	# ne
 	comp 0x48 12	# lt_s
@@ -161,7 +161,7 @@ func seed
 	comp 0x4d 6	# le_u
 	comp 0x4e 13	# ge_s
 	comp 0x4f 3	# ge_u
-	inst 0x50 pop ecx xor eax eax w test ecx ecx setcc 4 res	# i64.eqz
+	inst 0x50 pop eax w test eax eax setcc 4 movzr eax eax res	# i64.eqz
 	compx 0x51 4	# eq
 	compx 0x52 5	# ne
 	compx 0x53 12	# lt_s
@@ -174,38 +174,38 @@ func seed
 	compx 0x5a 3	# ge_u
 
 	# bsr & bsf say if it was 0. Then cmove takes a number that makes it right
-	inst 0x67 pop ecx movi eax 63 bsr ecx ecx cmove ecx eax xori ecx 31 resc	# i32.clz
-	inst 0x68 pop ecx movi eax 32 bsf ecx ecx cmove ecx eax resc	# ctz
-	inst 0x69 pop ecx 0xf3 byte popcnt ecx ecx resc	# popcnt
-	onst 0x6a 0x01	# add
-	onst 0x6b 0x29	# sub
+	inst 0x67 pop eax movi ecx 63 bsr eax eax cmove eax ecx xori eax 31 res	# i32.clz
+	inst 0x68 pop eax movi ecx 32 bsf eax eax cmove eax ecx res	# ctz
+	inst 0x69 pop eax 0xf3 byte popcnt eax eax res	# popcnt
+	arith 0x6a 0x01	# add
+	arith 0x6b 0x29	# sub
 	inst 0x6c two imul eax ecx res	# mul
 	inst 0x6d two cdq idiv ecx res	# div_s
 	inst 0x6e two xor edx edx div ecx res	# div_u
 	# by -1 it's 0, as idiv can't do the least number
-	inst 0x6f two cmpi ecx -1 jne f1 xor edx edx jmp f2 label 1 cdq idiv ecx label 2 push edx ends	# rem_s
-	inst 0x70 two xor edx edx div ecx push edx ends	# rem_u
-	onst 0x71 0x21	# and
-	onst 0x72 0x09	# or
-	onst 0x73 0x31	# xor
+	inst 0x6f two cmpi ecx -1 jne f1 xor edx edx jmp f2 label 1 cdq idiv ecx label 2 mov eax edx res	# rem_s
+	inst 0x70 two xor edx edx div ecx mov eax edx res	# rem_u
+	arith 0x71 0x21	# and
+	arith 0x72 0x09	# or
+	arith 0x73 0x31	# xor
 	sh 0x74 4	# shl
 	sh 0x75 7	# shr_s
 	sh 0x76 5	# shr_u
 	sh 0x77 0	# rotl
 	sh 0x78 1	# rotr
-	inst 0x79 pop ecx movi eax 127 w bsr ecx ecx w cmove ecx eax w xori ecx 63 resc	# i64.clz
-	inst 0x7a pop ecx movi eax 64 w bsf ecx ecx w cmove ecx eax resc	# ctz
-	inst 0x7b pop ecx 0xf3 byte w popcnt ecx ecx resc	# popcnt
-	onstx 0x7c 0x01	# add
-	onstx 0x7d 0x29	# sub
+	inst 0x79 pop eax movi ecx 127 w bsr eax eax w cmove eax ecx w xori eax 63 res	# i64.clz
+	inst 0x7a pop eax movi ecx 64 w bsf eax eax w cmove eax ecx res	# ctz
+	inst 0x7b pop eax 0xf3 byte w popcnt eax eax res	# popcnt
+	arithx 0x7c 0x01	# add
+	arithx 0x7d 0x29	# sub
 	inst 0x7e two w imul eax ecx res	# mul
 	inst 0x7f two w cdq w idiv ecx res	# div_s
 	inst 0x80 two xor edx edx w div ecx res	# div_u
-	inst 0x81 two w cmpi ecx -1 jne f1 xor edx edx jmp f2 label 1 w cdq w idiv ecx label 2 push edx ends	# rem_s
-	inst 0x82 two xor edx edx w div ecx push edx ends	# rem_u
-	onstx 0x83 0x21	# and
-	onstx 0x84 0x09	# or
-	onstx 0x85 0x31	# xor
+	inst 0x81 two w cmpi ecx -1 jne f1 xor edx edx jmp f2 label 1 w cdq w idiv ecx label 2 w mov eax edx res	# rem_s
+	inst 0x82 two xor edx edx w div ecx w mov eax edx res	# rem_u
+	arithx 0x83 0x21	# and
+	arithx 0x84 0x09	# or
+	arithx 0x85 0x31	# xor
 	shx 0x86 4	# shl
 	shx 0x87 7	# shr_s
 	shx 0x88 5	# shr_u
@@ -213,7 +213,7 @@ func seed
 	shx 0x8a 1	# rotr
 
 	inst 0xa7 ends	# i32.wrap_i64
-	inst 0xac extend32 ends	# i64.extend_i32_s
+	inst 0xac extend32 res	# i64.extend_i32_s
 	inst 0xad pop eax mov eax eax res	# i64.extend_i32_u
 	inst 0xb5 tofloat 0xf3 movd eax 0 res	# f32.convert_i64_u
 	inst 0xba tofloat 0xf2 movqx eax 0 res	# f64.convert_i64_u
@@ -225,12 +225,12 @@ func seed
 	inst 0xc1 pop eax movswr eax eax res	# i32.extend16_s
 	inst 0xc2 pop eax w movsbr eax eax res	# i64.extend8_s
 	inst 0xc3 pop eax w movswr eax eax res	# i64.extend16_s
-	inst 0xc4 extend32 ends	# i64.extend32_s
+	inst 0xc4 extend32 res	# i64.extend32_s
 	inst 0xfc letter 'D' ends	# what has a second byte
 	inst 0xfe letter 'D' ends	# atomics too. Their second bytes are none of 0xfc's
 
-	inst 0x10a letter 'Z' letter 'Z'	# memory.copy
-	pop ecx pop esi pop edi
+	inst 0x10a pop ecx letter 'Z' letter 'Z'	# memory.copy
+	pop esi pop edi
 	mov ecx ecx
 	addnum esi 'A' addnum edi 'A'
 	mov eax edi	# from the end if it starts in what's copied
@@ -244,7 +244,7 @@ func seed
 	rep movsb
 	cld
 	ends
-	inst 0x10b letter 'Z' pop ecx pop eax pop edi mov ecx ecx addnum edi 'A' rep stosb ends	# memory.fill
+	inst 0x10b pop ecx letter 'Z' pop eax pop edi mov ecx ecx addnum edi 'A' rep stosb ends	# memory.fill
 	ldn 0x110 { 0x8b byte }	# i32.atomic.load. What's locked is seen before any later load
 	stn 0x117 { a32 0x87 byte }	# i32.atomic.store: xchg, as a later load could be done before a mov
 	inst 0x11e two lock_ a32 0x0f byte 0xc1 byte ecx eax 'M' based resc	# i32.atomic.rmw.add: xadd
@@ -257,14 +257,28 @@ func seed
 	inst 0x202 w 0x89 byte esp ebp 'Q' based ends	# SAVE
 	inst 0x203 w 0x8b byte esp ebp 'Q' based ends	# BACK
 	inst 0x204 jmpnum 'H' ends	# JUMP
-	inst 0x205 test ecx ecx 0x0f byte 0x84 byte 'H' 4 hole ends	# JZ
-	inst 0x206 pop ecx num eax 'Q' cmp ecx eax cmova ecx eax 0xff byte at8 4 ecx 'H' ends	# TABLE. The least of ecx & Q, then jmp [ecx * 8 + H]
+	inst 0x205 test eax eax 0x0f byte 0x84 byte 'H' 4 hole ends	# JZ
+	inst 0x206 pop eax num ecx 'Q' cmp eax ecx cmova eax ecx 0xff byte at8 4 eax 'H' ends	# TABLE. The least of eax & Q, then jmp [eax * 8 + H]
 	inst 0x207 0xff byte at4 2 'Q' ends	# CALL
 	inst 0x208 push ebp w mov ebp esp ends	# ENTER
 	inst 0x209 pushi 0 ends	# ZERO
 	inst 0x20a leave_ pop ecx w addnum esp 'Q' ends	# LEAVE
 	inst 0x20b jmpr ecx ends	# RET
 	inst 0x20d w addnum esp 'H' ends	# ROOM
+	inst 0x20e pop ecx ends	# POP2
+	inst 0x20f w mov ecx eax ends	# MOVE
+	inst 0x210 w 0x8b byte edx ebp 'Q' based ends	# PLACE
+	inst 0x211 w ld ecx { ebp 8 } w 0x8d byte edx ebp 'Q' based w ld ebp { ebp 0 } ends	# FRAME. RET takes ecx
+	inst 0x212 w mov esi esp w addnum esi 'Q'	# COPY. The first one first, as it goes up
+	label 1
+	w subi esi 8
+	w subi edx 8
+	w ld eax { esi 0 }
+	w st { edx 0 } eax
+	w cmp esi esp
+	jne b1
+	w mov esp edx
+	ends
 
 # STUB, in 32 bit mode. eax is its address, ebx the hvm_start_info, edi the tape
 	inst 0x20c

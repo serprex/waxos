@@ -1,4 +1,4 @@
-wawk is an awk written in `.wa`, [a macro assembly language for wasm](../../boot/readme.md#the-assembly-language).
+wawk is an awk written in `.wa`, [a macro assembly language for wasm](../../boot/docs/wa.md).
 It parses an awk program, compiles it to a wasm module, & runs that.
 
 Objects are [WasmGC](https://github.com/WebAssembly/gc) structs & arrays. Memory only has the bytes given to & got from system calls, & regexes with the text they're tried on.

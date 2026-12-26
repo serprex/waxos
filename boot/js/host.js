@@ -1,5 +1,5 @@
 #!/usr/bin/env -S node --no-warnings
-// Runs one program with node's own WASI, & none of waxos's: what the first steps from hex.wasm need, & tests of what only wants WASI
+// Runs one program with node's own WASI, & none of waxos's: what the first steps from h0.wasm need, & tests of what only wants WASI
 //   boot/js/host.js NAME [ARG ..]     NAME is a file in $WAXBIN, or a path if it has a /
 import { WASI } from "node:wasi";
 import fs from "node:fs";

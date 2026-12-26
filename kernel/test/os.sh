@@ -78,7 +78,7 @@ done
 
 # tape CPU KIND COMMANDS: makes $t/KIND-CPU-NAME.tape
 tape() {
-	for f in boot/hex.hex boot/h1.hex boot/w0.h1; do cat $f; printf '\0'; done
+	for f in boot/h0.h0 boot/h1.h0 boot/w0.h1; do cat $f; printf '\0'; done
 	d=boot/seed/$1
 	[ $1 != linux ] || d=boot/seed/x86
 	[ $1 = wasm ] || { cat boot/seed/k0.w0 $d/k0.w0; printf '\0\0'; }
@@ -105,7 +105,7 @@ run() {
 for a in $cpus; do
 	d=boot/seed/$a
 	[ $a != linux ] || d=boot/seed/x86
-	[ $a = wasm ] || { "$host" hex <$d/seed.hex >"$t/seed-$a"; chmod +x "$t/seed-$a"; }
+	[ $a = wasm ] || { "$host" h0 <$d/seed.h0 >"$t/seed-$a"; chmod +x "$t/seed-$a"; }
 	while read -r n rest; do tape $a bad "/bin/os-test $n" >"$t/$a-$n.tape"; done <"$t/want"
 	tape $a small "$(printf '/bin/os-test\n/bin/os-test\nshake\n/bin/os-test\n')" >"$t/$a-small.tape"
 	# 5 at a time

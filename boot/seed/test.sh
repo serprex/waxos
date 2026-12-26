@@ -1,10 +1,10 @@
 #!/bin/sh
 # Boots the seeds in QEMU, & x86's on Linux too, & checks what's made there:
-#   - hex h1 w0 k0 wa, each by the one before it, & wa again by itself, are the same bytes as in node
+#   - h0 h1 w0 k0 wa, each by the one before it, & wa again by itself, are the same bytes as in node
 #   - ops.wa, run by k0, gives what node does
-#   - with only the seed: hex h1 w0, & k0 as w0 compiles it, are the same bytes as in node
+#   - with only the seed: h0 h1 w0, & k0 as w0 compiles it, are the same bytes as in node
 #   - ops.w0, run by the seed itself, gives what node does
-#   - on x86: what hex.sh & k0.sh make, by wa there, are the same bytes as those we have
+#   - on x86: what h0.sh & k0.sh make, by wa there, are the same bytes as those we have
 #   ./boot/seed/test.sh [x86 linux arm64 riscv]     from the top dir
 set -e
 host=$PWD/boot/js/host.js out=$PWD/out/boot
@@ -66,10 +66,10 @@ quits() {
 }
 
 # What's here is run by k0.
-# tape SEED TEXT ..: hex reads the first text, & what each writes reads the next. Last come the texts given. files has to come after all texts.
+# tape SEED TEXT ..: h0 reads the first text, & what each writes reads the next. Last come the texts given. files has to come after all texts.
 # k0 has an empty text, see there
 tape() {
-	texts boot/hex.hex boot/h1.hex boot/w0.h1
+	texts boot/h0.h0 boot/h1.h0 boot/w0.h1
 	k0text $1
 	printf '\0\0'
 	texts boot/wa.w0
@@ -84,9 +84,9 @@ chain() {
 	k0text $1 | "$host" w0 >"$t/k0-$1"
 	{ tape $1 boot/wa.w0 src/dump-$1.w0; files; } >"$t/wa-$1.tape"
 	boot $1 wa-$1
-	dumped "$out/bin/hex" "$out/bin/h1" "$out/bin/w0" "$t/k0-$1" "$out/bin/wa" "$t/wa" "$t/dump-$1" >"$t/wa-$1.want"
+	dumped "$out/bin/h0" "$out/bin/h1" "$out/bin/w0" "$t/k0-$1" "$out/bin/wa" "$t/wa" "$t/dump-$1" >"$t/wa-$1.want"
 	cmp "$t/wa-$1.want" "$t/wa-$1.serial"
-	echo "ok $1 seed: hex h1 w0 k0 wa, & wa by itself"
+	echo "ok $1 seed: h0 h1 w0 k0 wa, & wa by itself"
 }
 ops() {
 	{ tape $1 src/ops-$1.wa; files; } >"$t/k0ops-$1.tape"
@@ -95,17 +95,17 @@ ops() {
 	cmp "$t/k0ops-$1.want" "$t/k0ops-$1.serial"
 	echo "ok $1 k0: ops.wa, $(($(wc -l <"$t/k0ops-$1.want"))) results"
 }
-# itself CPU/FILE: wa makes the program that writes this, which reads hex.hex
+# itself CPU/FILE: wa makes the program that writes this, which reads h0.h0
 itself() {
 	n=itself-${1%/*}-${1##*/}
 	{
 		tape x86 $d/${1%.*}.wa
-		texts boot/hex.hex
+		texts boot/h0.h0
 		files
 	} >"$t/$n.tape"
 	boot x86 "$n"
 	case $1 in
-	*.hex) "$host" hex <"$t/$n.serial" | cmp - "$t/seed-${1%/*}" ;;
+	*.h0) "$host" h0 <"$t/$n.serial" | cmp - "$t/seed-${1%/*}" ;;
 	*) cmp "$t/$n.serial" $d/$1 ;;
 	esac
 	echo "ok ${1%.*}.wa, assembled in QEMU, gives $1"
@@ -121,16 +121,16 @@ plain() {
 	quits $1 <$d/ops.w0 >"$t/ops-$1.w0"
 	"$host" w0 <"$t/large-$1.w0" >"$t/large-$1"
 	# this one ends with its last page, & has no 0 there, so a seed that takes it as longer reads what isn't there
-	{ texts boot/hex.hex boot/h1.hex boot/w0.h1; cat "$t/large-$1.w0"; } >"$t/chain-$1.tape"
+	{ texts boot/h0.h0 boot/h1.h0 boot/w0.h1; cat "$t/large-$1.w0"; } >"$t/chain-$1.tape"
 	printf '%*s' $((4096 - $(wc -c <"$t/chain-$1.tape") % 4096)) '' >>"$t/chain-$1.tape"
-	texts boot/hex.hex boot/h1.hex boot/w0.h1 "$t/ops-$1.w0" >"$t/ops-$1.tape"
+	texts boot/h0.h0 boot/h1.h0 boot/w0.h1 "$t/ops-$1.w0" >"$t/ops-$1.tape"
 	boot $1 chain-$1
-	dumped "$out/bin/hex" "$out/bin/h1" "$out/bin/w0" "$t/large-$1" >"$t/chain-$1.want"
+	dumped "$out/bin/h0" "$out/bin/h1" "$out/bin/w0" "$t/large-$1" >"$t/chain-$1.want"
 	cmp "$t/chain-$1.want" "$t/chain-$1.serial"
 	boot $1 ops-$1
 	WAXBIN=$t "$host" ops32 2>"$t/ops-$1.want" >/dev/null
 	cmp "$t/ops-$1.want" "$t/ops-$1.serial"
-	echo "ok $1 seed: hex h1 w0 & a large module, & $(($(wc -c <"$t/ops-$1.want") / 4)) results of ops.w0"
+	echo "ok $1 seed: h0 h1 w0 & a large module, & $(($(wc -c <"$t/ops-$1.want") / 4)) results of ops.w0"
 }
 
 mkdir "$t/src"
@@ -142,7 +142,7 @@ done
 # all at once
 all=
 for a in x86 linux arm64 riscv; do
-	"$host" hex <$(dir $a)/seed.hex >"$t/seed-$a"
+	"$host" h0 <$(dir $a)/seed.h0 >"$t/seed-$a"
 done
 chmod +x "$t/seed-linux"
 for a in $seeds; do
@@ -151,7 +151,7 @@ for a in $seeds; do
 	ops $a & all="$all $!"
 done
 case " $seeds " in *" x86 "*)
-	for a in x86 arm64 riscv; do itself $a/seed.hex & all="$all $!"; itself $a/k0.w0 & all="$all $!"; done
+	for a in x86 arm64 riscv; do itself $a/seed.h0 & all="$all $!"; itself $a/k0.w0 & all="$all $!"; done
 esac
 bad=0
 for p in $all; do wait $p || bad=1; done

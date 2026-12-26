@@ -25,7 +25,7 @@ accel="-accel kvm -cpu host"
 dir() { [ $1 = linux ] && echo boot/seed/x86 || echo boot/seed/$1; }
 for a in $cpus; do
 	[ $a != wasm ] || continue
-	"$host" hex <$(dir $a)/seed.hex >"$t/seed-$a"
+	"$host" h0 <$(dir $a)/seed.h0 >"$t/seed-$a"
 	chmod +x "$t/seed-$a"
 done
 ./kernel/ops/hex.sh "$host" "$out"
@@ -48,7 +48,7 @@ boot() {
 }
 # texts CPU FILE, as in boot/seed/test.sh: the texts up to what wa is to build
 texts() {
-	for f in boot/hex.hex boot/h1.hex boot/w0.h1; do cat $f; printf '\0'; done
+	for f in boot/h0.h0 boot/h1.h0 boot/w0.h1; do cat $f; printf '\0'; done
 	# node needs no k0
 	[ $1 = wasm ] || { cat boot/seed/k0.w0 $(dir $1)/k0.w0; printf '\0\0'; }
 	wa_of $1; printf '\0'

@@ -9,9 +9,9 @@
 # or "arm64 HEX" or "riscv HEX" on those. Elsewhere the func's own code runs.
 # Args are on the stack, 8 bytes each, last one on top, & the code replaces them with the result.
 #
-# Compiled code has wasm's stack in memory. An i32's high half can be anything.
+# Compiled code has wasm's stack in memory. An i32's high half can be anything. A push & a pop right after it are both left out, see emit.
 # A frame, from its register: params above, locals under it, then the stack's place at the start of each open block.
-# Not done: GC, exceptions, tail calls, SIMD, most floats, more than one result, table or memory. Those stop with an error.
+# Not done: GC, exceptions, tail calls, SIMD, most floats, blocks with params, more than one table. Those stop with an error. More than one memory is undefined.
 # Addresses aren't checked, & wrap at 4 GiB. Neither are the types & places of call_indirect. Only x86 stops at a division by 0.
 #
 # Where all is, once booted, from where RAM starts. Memory is mapped 1:1, 4 GiB of it
@@ -26,7 +26,7 @@
 #   fix a v   puts v in the number that ends at a
 #   arch      how its exports start
 #   optab     each instruction is its byte, or 0x100 + the one after fc or fe, or one of those under OPS, then = & code in hex.
-#             A capital letter is a number or something else to do, see operand
+#             A capital letter is a number or something else to do, see operand. Y pushes the result
 # & machine code for the funcs under "what needs machine code"
 
 dataspan 0x1000 0x8000
@@ -54,7 +54,7 @@ const GUEST 0xc00000	# from a program's address to ours
 const SAVED -0xffe00	# from ours to the addresses of our own funcs, which come first after the stub
 
 # not instructions, but code the others need, as numbers in OPS:
-const POP 0x200	# a result, to where T & O look
+const POP 0x200	# a result, to the register that T & O look at
 const PUSH 0x201	# & back
 const SAVE 0x202	# keep the stack's place at Q in the frame
 const BACK 0x203	# get it back
@@ -68,6 +68,12 @@ const LEAVE 0x20a	# drop the frame & Q bytes of params
 const RET 0x20b
 const STUB 0x20c	# the start of the image. Q is the address of boot & U the size
 const ROOM 0x20d	# add H, which is under 0, to the stack: room for where blocks start
+const POP2 0x20e	# pop to the other register that instructions pop to first
+const MOVE 0x20f	# from POP's register to that one
+# for more than one result:
+const PLACE 0x210	# get the stack's place at Q in the frame, for COPY
+const FRAME 0x211	# drop the frame, but not what's on the stack. COPY's place is Q above the frame
+const COPY 0x212	# move the last Q bytes of the stack to under that place, & have the stack end there
 
 global base:i32	# where our memory is, 0 till we boot
 global p:i32	# what's read
@@ -108,6 +114,7 @@ global hole:i32	# where the last H ends, a number that isn't known yet
 global link:i32	# where the next one goes in LINKS
 global val:i32	# the number for Q
 global imgsize:i32	# of the image
+global pushed:i32	# where the last push ends, if a pop there can be left out with it, or 0
 
 # what needs machine code
 # one char to the serial port
@@ -252,8 +259,12 @@ end
 func btype:i32
 	local c:i32
 	byte =c
-	c 0x40 & ! if e_type 0 0 die end
-	c 0x40 !=
+	c 0xc0 & 0x40 == if c 0x40 != return end
+	# the number of a func type
+	p 1 - =p
+	0 num 3 << TYPES + =c
+	c i32.load if e_type 0 0 die end
+	c i32.load offset=4
 end
 # jumps to the start of loop e, or its end, which isn't known yet
 func jump e:i32
@@ -270,9 +281,17 @@ func jump e:i32
 end
 # br to e
 func leave e:i32
-	e i32.load offset=8 if POP op end
-	BACK e slot with
-	e i32.load offset=8 if PUSH op end
+	local n:i32
+	e i32.load offset=8 =n
+	n 1 >u
+	if
+		PLACE e slot with
+		COPY n 3 << with
+	else
+		n if POP op end
+		BACK e slot with
+		n if PUSH op end
+	end
 	e jump
 end
 func label:i32
@@ -290,6 +309,7 @@ end
 # makes the jump with its number ending at a come here
 func patch a:i32
 	a o target
+	0 =pushed
 end
 func toelse
 	ct i32.load offset=12
@@ -313,9 +333,33 @@ end
 func room
 	o 4096 + 0x400000 IMGMEM base select >u if e_room 0 0 die end
 end
-# writes the code in hex at t, which ends in a blank or 0
+# the code of op i
+func codeof:i32 i:i32
+	i 2 << OPS + i32.load
+end
+func codelen:i32 i:i32
+	local n:i32
+	i codeof =i
+	while i n + i32.load8_u ' ' != do n 1 + =n end
+	n
+end
+# is the code of op i at t
+func starts:i32 t:i32 i:i32
+	t i codeof i codelen same
+end
+# writes the code in hex at t, which ends in a blank or 0. If it starts with a pop, right after a push that op wrote, neither is needed
 func emit t:i32
 	local c:i32
+	o pushed ==
+	if
+		t POP starts t POP2 starts =c c |
+		if
+			o PUSH codelen 1 >>u - =o
+			0 =pushed
+			c if MOVE op end
+			t c if:i32 POP2 else POP end codelen + =t
+		end
+	end
 	while t i32.load8_u :=c ' ' >u do
 		c 'A' >=u c 'Z' <=u &
 		if
@@ -339,6 +383,7 @@ func op i:i32
 	end
 	room
 	t emit
+	i PUSH == if o =pushed end
 end
 # op i with v as its Q
 func with i:i32 v:i32
@@ -401,6 +446,7 @@ func operand c:i32
 		0 number
 		o =hole
 	else c 'Q' == then val number
+	else c 'Y' == then PUSH op
 	else c 'U' == then imgsize number
 	else c 'A' == then mb number
 	else c 'Z' == then 0 num drop
@@ -440,6 +486,7 @@ func code
 	r i32.load =np
 	r i32.load offset=4 =r
 	LINKS =link
+	0 =pushed
 	ENTER op
 	0 =nl
 	0 num =n
@@ -461,9 +508,15 @@ func code
 	while ct CTRL >=u do byte op end
 	p q != if e_func 0 0 die end
 	at deep slot nl 3 << + fix
-	r if POP op end
-	LEAVE np 3 << with
-	r if PUSH op end
+	r 1 >u
+	if
+		FRAME np 3 << 16 + with
+		COPY r 3 << with
+	else
+		r if POP op end
+		LEAVE np 3 << with
+		r if PUSH op end
+	end
 	RET op
 	nc 1 + =nc
 end
@@ -477,7 +530,6 @@ func dotype
 	t n i32.store
 	p n + =p
 	0 num =n
-	n 1 >u if e_type 0 0 die end
 	t n i32.store offset=4
 	p n + =p
 	nt 1 + =nt
