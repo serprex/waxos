@@ -2,7 +2,7 @@
 # This file is .w0, the part of .wa that w0.h1 reads.
 #   wa FILE      reads FILE & all it includes, writes stdout
 #   wa FILE OUT  writes OUT
-#   wa FILE OUT LINES    & to LINES what each mark is for, when FILE has COVERAT: see covsay
+#   wa FILE OUT LINES    & to LINES what each mark is for, when FILE has COVERAT: see covsay. Only with COVER
 # On an error it shows the file, line & what's wrong, & exits with 1. OUT is only written when all went well.
 #
 # Each word of the source has one record, so words are compared by their address. A record has 64 bytes:
@@ -23,6 +23,7 @@
 #   s c e E l t w o f O: switch case default end else then while do for local
 # Words that start with == are ops too. w0 has no ops of its own but learns them from here, & lsp.lua reads this too
 dataspan 0x1000 0x1500000
+const? COVER 0	# 1 in cover/wa.wa: can add marks to what it makes
 ops d_ops
 	"=45- ! == != <s <u >s >u <=s <=u >=s >=u =6a- + - * /s /u %s %u & | ^ << >>s >>u "
 	"=00- unreachable nop =02B block loop if =05l else =08G throw =0a- throw_ref =0cL br br_if =0eb br_table =0f- return =10F call "
@@ -342,7 +343,7 @@ data s_mem "mem="
 data s_table "table="
 data s_before "before="
 data s_shapes "i8x16i16x8i32x4i64x2f32x4f64x2"
-data s_usage "usage: wa FILE [OUT [LINES]]\n"
+data s_usage "usage: wa FILE [OUT]\n"
 
 # what die shows. The word it's about comes after it
 data e_full "the module is too large for wa\0"
@@ -2997,6 +2998,7 @@ func operands k:i32 op:i32
 	n uleb
 end
 
+when COVER
 # Marks, for a source that has const COVERAT: bytes from there on that get a 1 when code runs. The lines file says what each is for, a line for each:
 #   F MARK FILE:LINE NAME   func NAME was called
 #   O MARK FILE:LINE        an instruction, which runs when the code it's in is reached
@@ -3067,6 +3069,11 @@ func mark t:i32
 	0x23 b covg uleb
 	covn 2 + =covn
 end
+# the same for one that's an if: what comes next is reached by its first mark
+func markif t:i32
+	t mark
+	covn 2 - =covat
+end
 # marks which of n values from 0 up it is, or that it's none of them
 func markn n:i32
 	local a:i32
@@ -3088,6 +3095,7 @@ func markn n:i32
 	covn n + 1 + =covn
 	1 =covnew
 end
+when 1
 
 # code up to its end
 func body
@@ -3108,6 +3116,7 @@ func body
 		left =wasleft
 		k '-' == op ! op 15 == | &
 		k 'L' == op 12 == & | =left
+		when COVER
 		# what comes after these is reached in more ways than one
 		k 'E' == k 'l' == | k 'e' == | k 'c' == | =x
 		x k 'O' == | !
@@ -3116,9 +3125,10 @@ func body
 			covon if 'O' covat 0 covsay end
 		end
 		left x | if 1 =covnew end
-		k 'B' == op 4 == & if t mark covn 2 - =covat end
+		k 'B' == op 4 == & if t markif end
 		k 'L' == op 13 == & if t mark covn 1 - =covat end
 		op 27 == op 28 == | k '-' == k 'V' == | & if t mark end
+		when 1
 
 		k 's' ==
 		if # switch: a block for it, & one for each group of cases, the innermost with the value
@@ -3135,7 +3145,9 @@ func body
 		else k 'c' == 'v' inside & then
 			# the first case: the value is there now
 			swmin if swmin putconst 0x6b b end
+			when COVER
 			swmax swmin - 1 + markn
+			when 1
 			0x0e b
 			swmax swmin - 1 + uleb
 			swmin =i
@@ -3178,7 +3190,9 @@ func body
 			5 b
 		else k 't' == then # then
 			d i32.load offset=4 ! if 0 e_then die end
-			t mark covn 2 - =covat
+			when COVER
+			t markif
+			when 1
 			4 b
 			optlabel blocktype 't' openb
 		else k 'w' == then # while
@@ -3192,14 +3206,20 @@ func body
 			d tk :=x i32.store offset=12
 			x 0 getset
 		else k 'o' == 'f' inside & then # do of a for
-			0x48 b t mark covn 2 - =covat 4 b 0x40 b
+			0x48 b
+			when COVER
+			t markif
+			when 1
+			4 b 0x40 b
 			d 'l' i32.store offset=8
 			d i32.load offset=16 =x
 			0 'o' openb
 			x if 2 b 0x40 b x 'y' openb end
 		else k 'o' == then # do of a while
 			'w' inside ! if 0 e_do die end
-			t mark covn 2 - =covat
+			when COVER
+			t markif
+			when 1
 			4 b 0x40 b
 			d 'l' i32.store offset=8
 			0 'd' openb
@@ -3255,14 +3275,18 @@ func genfunc:i32 i:i32 e:i32
 	end
 	m_func =o
 	1 =enc
+	when COVER
 	cova 0 != =covon
 	p 4 - lineof i32.load =at
 	covon if 'F' covn a i32.load covsay covhere end
+	when 1
 	0 =nblock
 	0 =nlabel
 	body
+	when COVER
 	0 =covon
 	covn 0x20000 >u if 0 e_full die end
+	when 1
 	o m_func - =len
 	ln =o
 	i localnames
@@ -3737,7 +3761,7 @@ func _start
 	0 4 args_sizes_get drop
 	0 i32.load =n
 	4 i32.load n 2 << + =e
-	n 2 - 2 >u e 0xf0000 >u |
+	n 2 - (1 COVER +) >u e 0xf0000 >u |
 	if 2 s_usage 21 write 2 proc_exit end
 	text :=args args n 2 << + args_get drop
 	text e + =text
@@ -3745,8 +3769,9 @@ func _start
 	t 1 i32.store8 offset=61
 	t readfile
 	expand
-	s_cov 7 intern i32.load offset=12 :=t if t ival =cova end
 	declare
+	when COVER
+	s_cov 7 intern i32.load offset=12 :=t if t ival =cova s_covg 7 intern 28 e_noglobal need =covg end
 	n 4 ==
 	if # where the marks are
 		args i32.load offset=12 arg0 =t
@@ -3754,7 +3779,7 @@ func _start
 		if 0 =at t e_write die end
 		8 i32.load =covfd
 	end
-	cova if s_covg 7 intern 28 e_noglobal need =covg end
+	when 1
 	m_code =e
 	for i nf do
 		i e genfunc =e

@@ -5,7 +5,7 @@ On Linux `k1.sh` starts waxos to do that in, with nothing built before: `./boot/
 
 - `hex.wasm` turns hex into bytes, & can be built from `hex.hex` by itself
 - `h1.hex` adds enough capabilities to evolve hex into assembler with macros etc
-- `w0.h1` reads `.w0` subset of `.wa`: no macros, GC types or `x.f`. It writes no names, & knows no instructions but those the source tells it with `ops`.
+- `w0.h1` reads `.w0` subset of `.wa`: no macros, `include`, GC types or `x.f`. It writes no names, & knows no instructions but those the source tells it with `ops`.
   `ops` comes first in the source, or after `dataspan`, which has to be before what goes in it
 - `wa.w0` is `.wa` assembler written in `.w0`, so it can build itself too. It starts with the table of all instructions, for `w0` & for itself
 

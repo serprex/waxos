@@ -82,7 +82,7 @@ tape() {
 	d=boot/seed/$1
 	[ $1 != linux ] || d=boot/seed/x86
 	[ $1 = wasm ] || { cat boot/seed/k0.w0 $d/k0.w0; printf '\0\0'; }
-	cat boot/wa.w0
+	wa_of $1
 	printf '\0%s\0%s\0' $(main_of $1) "$3"
 	tar --format=ustar -cf - -C "$t/$2" kernel jit os boot/wa.w0 cover/main.wa -C "$t" bin
 }

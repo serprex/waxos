@@ -21,6 +21,12 @@ for f in test wa; do
 	valid $f.w0 "$t/w0"
 	same "$f.w0 by wa" "$t/w0" "$t/strip"
 done
+# the wa that can add marks, by both too
+{ echo 'const COVER 1'; cat $d/wa.w0; } | "$host" w0 >"$t/w0"
+"$host" wa cover/wa.wa "$t/cover"
+wasm-tools strip -a "$t/cover" -o "$t/strip"
+valid cover/wa.wa "$t/w0"
+same "cover/wa.wa by wa" "$t/w0" "$t/strip"
 # wa as built by itself has to run the same too
 mkdir "$t/bin"
 mv "$t/wa" "$t/bin/wa"

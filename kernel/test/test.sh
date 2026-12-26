@@ -51,7 +51,7 @@ texts() {
 	for f in boot/hex.hex boot/h1.hex boot/w0.h1; do cat $f; printf '\0'; done
 	# node needs no k0
 	[ $1 = wasm ] || { cat boot/seed/k0.w0 $(dir $1)/k0.w0; printf '\0\0'; }
-	cat boot/wa.w0; printf '\0'
+	wa_of $1; printf '\0'
 	printf '%s\0' "$2"
 }
 

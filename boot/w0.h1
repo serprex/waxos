@@ -5,6 +5,7 @@
 #   memory m 1      export m "memory"      export x      const N 0x10
 #   global g:i32      global h:i32 fixed = 5 end      data d at=100 "ab\n\x00" 1 'c'
 #   dataspan 100 0x900      data e "no at=, so it goes in dataspan, after those before it"      reserve r 64
+#   const? N 5      the same, unless N is there already      when N .. when 1      leaves out what's between them if N is 0
 #   ops d at=100 "=6a- i32.add + =0cL br \0"     data that's also a table of instructions: opcodes from 6a on, & what follows them
 #   func x:i32 a:i32      local b:i32 c:i64      code.. end
 # It knows no instructions but those in ops, so that has to come first. What can follow them is: - nothing, L a label, M offset=, z two zeros,
@@ -14,6 +15,7 @@
 #   while $l cond do .. end      for x limit do .. end, x being a local      if .. else cond then .. end
 # A func's locals come before its code,
 # params have names, & there's one result at most. Globals with no = are i32 or i64. Chars are plain, with no \.
+# A when can be anywhere, & its N has to be known by then.
 # (N 8 +) is a number, worked out from numbers, consts & places of data, with + - * <<. offset=(..) works too. Its names are
 # looked up as others are, & a ( ) can be in another.
 # The source is read twice: the first time only to find what each name is.
@@ -67,11 +69,11 @@
 	{ "wasi_snapshot_preview1" } { "fd_write" } 00 00
 }
 =0 :fdread :fdwrite
-=2 :byte :leb :sec :count :close :fail :find :next :skip :isnum :expr :num :str :strl :push :look :need :try
+=2 :byte :leb :sec :count :close :fail :find :tok :next :skip :isnum :expr :val :num :str :strl :push :look :need :try
 	:named :param :addloc :sig :type :label :close1 :word :instr :code :func :import :memory :global :constd :teach :data :take :span :reserve :export :start
-03 { 28
-	02 05 02 01 02 01 04 01 02 04 04 04 01 01 02 03 03 06
-	04 04 02 01 04 01 01 01 01 01 01 01 01 01 01 02 02 02 01 01 01 01
+03 { 2a
+	02 05 02 01 02 01 04 01 01 02 04 04 04 04 01 01 02 03 03 06
+	04 04 02 01 04 01 01 01 01 01 01 01 01 01 02 02 02 02 01 01 01 01
 }
 05 { 01 00 80 01 } # 128 pages
 =0 :S :O # section being written, where its next byte goes
@@ -93,9 +95,9 @@
 07 { 02 { "memory" } 02 00 { "_start" } 00 start }
 
 # numbers in WORDS
-=0 :Kfunc :Kimport :Kmemory :Kglobal :Kconst :Kdata :Kops :Kexport :Klocal :Kend :Kfixed :Kis :Kspan :Kreserve
+=0 :Kfunc :Kimport :Kmemory :Kglobal :Kconst :Kdata :Kops :Kexport :Klocal :Kend :Kfixed :Kis :Kspan :Kreserve :Kwhen :Kunless
 
-0a { 28
+0a { 2a
 # byte: writes a
 { 00 =0 :a
 	gget O get a store8 00 00
@@ -164,7 +166,7 @@ end }
 		const -1
 	end
 end }
-# next: reads a word to W, N & T. N is 0 at the end. a:i32 is two words, a & :i32, & a ) is one of its own
+# tok: reads a word to W, N & T. N is 0 at the end. a:i32 is two words, a & :i32, & a ) is one of its own
 { 01 01 i32 =0 :c
 	block void loop void
 		gget P load8 00 00 tee c
@@ -208,6 +210,22 @@ end }
 	gget P gget W sub gset N
 	call find gset T
 end }
+# next: tok, but goes past what a when leaves out
+{ 01 01 i32 =0 :v
+	call tok
+	loop void
+		gget T const +Kwhen eq
+		if void
+			call tok
+			call val set v
+			loop void
+				call tok
+				get v eqz gget T const +Kwhen ne and gget N const 00 ne and brif 00
+			end
+			br 01
+		end
+	end
+end }
 # skip: drops the word's first n chars
 { 00 =0 :n
 	gget W get n add gset W
@@ -220,7 +238,7 @@ end }
 	get c const +27 eq or
 	get c const '( eq or
 end }
-# expr: the value of the ( ) that starts at the word
+# expr: the value of the ( ) that starts at the word, up to its )
 { 01 04 i32 =0 :s :c :a :b
 	gget SP set s
 	gget W const +1 add gset P
@@ -244,12 +262,7 @@ end }
 				call next
 			else
 				gget SP
-				call isnum if i32 call num
-				else
-					const +5 call look const 00 lts
-					if i32 gget I if void call fail end const 00 else gget E load 02 08 end
-					call next
-				end
+				call num
 				store 02 00
 				gget SP const +4 add gset SP
 			end
@@ -258,16 +271,20 @@ end }
 	end
 	gget SP get s sub const +4 ne if void call fail end
 	get s gset SP
-	call next
 	get s load 02 00
 end }
-# num: the word as a number, decimal, 0x hex, a char or a ( )
+# val: the word as a number, decimal, 0x hex, a char, a const or a ( )
 { 01 05 i32 =0 :a :p :m :b :c
-	call isnum eqz if void call fail end
+	call isnum eqz
+	if void
+		const +5 call look const 00 lts
+		if void gget I if void call fail end const 00 return end
+		gget E load 02 08 return
+	end
 	gget W set p
 	get p load8 00 00 const '( eq if void call expr return end
 	get p load8 00 00 const +27 eq
-	if void get p load8 00 01 call next return end
+	if void get p load8 00 01 return end
 	const +0a set b
 	get p load8 00 00 const '- eq tee m
 	get p add set p
@@ -280,8 +297,12 @@ end }
 		get c const +6 shru const +9 mul add set a
 		get p const +1 add tee p gget P ltu brif 00
 	end
-	call next
 	const 00 get a sub get a get m select
+end }
+# num: val, & goes past it
+{ 00
+	call val
+	call next
 end }
 # str: writes the bytes of a string
 { 01 02 i32 =0 :p :c
@@ -325,21 +346,23 @@ end }
 	get e gget N store 02 04
 end }
 # look: the index of the name of kind k, or -1. The first read only knows names from before. After it, only locals, labels & ops have to come before
-{ 01 03 i32 =0 :k :i :e :j
-	get k const +2 shl const +CNT const +LIM get k const +2 sub const +3 ltu gget I eqz or select add load 02 00 set i
+{ 01 04 i32 =0 :k :b :e :n :j
+	get k const +11 shl const +NAMES add tee b
+	get k const +2 shl const +CNT const +LIM get k const +2 sub const +3 ltu gget I eqz or select add load 02 00
+	const +4 shl add set e
+	gget N set n
 	loop void
-		get i eqz if void const -1 return end
-		get i const +1 sub set i
-		get k const +11 shl get i const +4 shl add const +NAMES add tee e gset E
-		get e load 02 04 gget N ne brif 00
+		get e get b eq if void const -1 return end
+		get e const -10 add tee e load 02 04 get n ne brif 00
 		const 00 set j
 		loop void
 			get e load 02 00 get j add load8 00 00
 			gget W get j add load8 00 00 ne brif 01
-			get j const +1 add tee j gget N ltu brif 00
+			get j const +1 add tee j get n ltu brif 00
 		end
 	end
-	get i
+	get e gset E
+	get e get b sub const +4 shru
 end }
 # need: look, for a name there has to be. 0 on the first read when there isn't
 { 01 01 i32 =0 :k :i
@@ -621,13 +644,18 @@ end }
 	end
 	call count
 end }
-# constd: const
-{ 01 01 i32 =0 :e
+# constd: const, or const? if t is 1. That one is added too, with the value of the one there is, so the second read counts the same
+{ 01 03 i32 =0 :t :e :k :v
 	call next
+	get t
+	if void
+		const +5 call look const 00 ges tee k
+		if void gget E load 02 08 set v end
+	end
 	const +5 call push
 	gget E set e
 	call next
-	get e call num store 02 08
+	get e get v call num get k select store 02 08
 end }
 # teach: adds the ops in the table at a. Its words end in a space, & the table in a 0
 { 01 05 i32 =0 :a :s :o :k :w :n
@@ -762,7 +790,8 @@ end }
 				gget T const +Kimport eq if void call import br 02 end
 				gget T const +Kmemory eq if void call memory br 02 end
 				gget T const +Kglobal eq if void call global br 02 end
-				gget T const +Kconst eq if void call constd br 02 end
+				gget T const +Kconst eq if void const 00 call constd br 02 end
+				gget T const +Kunless eq if void const +1 call constd br 02 end
 				gget T const +Kdata eq if void const 00 call data br 02 end
 				gget T const +Kops eq if void const +1 call data br 02 end
 				gget T const +Kspan eq if void call span br 02 end
@@ -804,5 +833,5 @@ end }
 	00 const +HEAD end { 00 "asm" 01 00 00 00 }
 	00 const +ORDER end { 01 02 03 05 06 07 0c 0a 0b }
 	00 const +ALIGN end { 02 03 02 03 00 00 01 01 00 00 01 01 02 02 02 03 02 03 00 01 00 01 02 }
-	00 const +WORDS end { "func import memory global const data ops export local end fixed = dataspan reserve " }
+	00 const +WORDS end { "func import memory global const data ops export local end fixed = dataspan reserve when const? " }
 }
