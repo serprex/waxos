@@ -221,17 +221,28 @@ func sys_sizes:i32 a:i32 len:i32
 	0
 end
 
-# compiles the wasm at arg 0
-func sys_module:i32
+# compiles the wasm at arg 0. Gives what do_sys does
+func sys_module:i32 slot:i32
 	local m:i32 a:i32
-	arg 0 arg 1 has ! if ASTRAY return end
+	arg 0 arg 1 has ! if t_memory return end
 	arg 1 heap_get =a
-	a ! if OB_ERR e_room obj_add return end
+	a ! if slot OB_ERR e_room obj_give 0 return end
 	a phys arg 0 user_at arg 1 far_copy
 	NOFILE a arg 1 mod_find =m
 	a heap_drop
-	m if m mod_mine mod_ready =m end
-	m if:i32 OB_MOD m obj_add else OB_ERR load_err obj_add end
+	m ! if slot OB_ERR load_err obj_give 0 return end
+	# there it goes with the program if that ends
+	pr m i32.store offset=(PR_MODULE)
+	mod_mine slot module_done
+end
+# once PR_MODULE is compiled, module_new gives it
+func module_done:i32 mine:i32 slot:i32
+	local m:i32
+	pr i32.load offset=(PR_MODULE) mine mod_ready =m
+	m WAITS == if pr AF_MODULE i32.store offset=(PR_AFTER) pr slot i32.store offset=(PR_SLOT) WAITS return end
+	pr 0 i32.store offset=(PR_MODULE)
+	slot m if:i32 OB_MOD else OB_ERR end m if:i32 m else load_err end obj_give
+	0
 end
 func sys_error:i32
 	local h:i32 n:i32 s:i32
@@ -321,11 +332,38 @@ func sys_mem:i32 at_:i32 ours:i32 n:i32 out_:i32
 end
 
 enum { C_CHECK C_IN C_OUT }	# what sys_args does
+# a call's result goes in slot. Gives 0, as do_sys does
+func sys_give:i32 slot:i32 v:i32
+	slot slot_at v i64.extend_i32_u i64.store
+	0
+end
+# Has os do op, & then what's k in PR_AFTER. Gives what do_sys does
+func sys_os:i32 k:i32 op:i32 slot:i32
+	local state_:i32
+	op slot sys_ask =state_
+	state_ OS_WAIT == if pr k i32.store offset=(PR_AFTER) WAITS return end
+	k slot state_ sys_after
+end
+# what's left of a call once os has said state_, & os_said
+func sys_after:i32 k:i32 slot:i32 state_:i32
+	switch $s k
+	case AF_KID kid_done br $s
+	case AF_MMAP state_ ! if slot map_done return end br $s
+	case AF_TEXIT
+		# the program ends if that was the last one
+		state_ os_said | ! if pr 0 i32.store offset=(PR_EXIT) 1 return end
+		br $s
+	case AF_DONE 1 return
+	end
+	state_ if 1 return end
+	os_said ASTRAY == if t_memory return end
+	slot os_said sys_give
+end
 # A call of os. Its args go in the message. What they point to is copied, & core 0 copies that to os's memory, see os_call.
 # It has host_in & host_out for the bytes of a list to read to or write from.
-# Gives what kind of end that has: one of OS_, & the result is in os_said
+# Gives what kind of end that has: one of OS_, & the result is in os_said. This is the first part. After OS_WAIT sys_said has the rest to do
 global os_said:i32
-func sys_os:i32 op:i32 slot:i32
+func sys_ask:i32 op:i32 slot:i32
 	local kinds:i32 n:i32 at_:i32
 	pr i32.load offset=(PR_PID) =os_said
 	op OP_GETPID == if OS_DONE return end
@@ -345,13 +383,21 @@ func sys_os:i32 op:i32 slot:i32
 	pr n i32.store offset=(PR_CSIZE)
 	pr at_ i32.store offset=(PR_CAT)
 	kinds C_IN at_ sys_args 0 <s if sys_drop OS_DONE return end
+	pr op i32.store offset=(PR_OP)
+	pr slot i32.store offset=(PR_SLOT)
 	pr op i32.store offset=(PR_MSG MS_OP +)
-	MS_CALL ask =op
-	op if sys_drop op return end
-	pr i32.load offset=(PR_MSG MS_RES +) =n
+	MS_CALL ask if OS_WAIT return end
+	sys_said
+end
+# the second part, once there's an answer. Never gives OS_WAIT
+func sys_said:i32
+	local n:i32
 	# others ran meanwhile
-	slot slot_at =argsat
-	n ! if kinds C_OUT at_ sys_args drop end
+	pr i32.load offset=(PR_SLOT) slot_at =argsat
+	answered =n
+	n if sys_drop n return end
+	pr i32.load offset=(PR_MSG MS_RES +) =n
+	n ! if pr i32.load offset=(PR_OP) 2 << i32.load offset=(os_kinds) C_OUT pr i32.load offset=(PR_CAT) sys_args drop end
 	sys_drop
 	n =os_said
 	OS_DONE
@@ -515,7 +561,7 @@ func sys_random:i32 p:i32 n:i32
 	1
 end
 
-# Does call n, with its args from slot on. Gives 0 to go on, 1 when the program exits, or why it ends
+# Does call n, with its args from slot on. Gives 0 to go on, 1 when the program exits, WAITS when go_after has the rest to do, or why it ends
 func do_sys:i32 n:i32 slot:i32
 	local r:i32
 	slot slot_at =argsat
@@ -523,12 +569,9 @@ func do_sys:i32 n:i32 slot:i32
 	if
 		n (OSCALLS OP_FORK +) == if slot sys_fork return end
 		n (OSCALLS OP_THREAD +) == if slot sys_thread return end
-		n (OSCALLS OP_TEXIT +) == if slot sys_texit return end
+		n (OSCALLS OP_TEXIT +) == if AF_TEXIT OP_TEXIT slot sys_os return end
 		n (OSCALLS OP_MMAP +) == if slot sys_map return end
-		n OSCALLS - slot sys_os if 1 return end
-		os_said ASTRAY == if t_memory return end
-		slot slot_at os_said i64.extend_i32_u i64.store
-		0 return
+		AF_CALL n OSCALLS - slot sys_os return
 	end
 	n HOSTCALLS >=u if n HOSTCALLS - os_import 0 return end
 	n FILECALLS >=u
@@ -547,7 +590,7 @@ func do_sys:i32 n:i32 slot:i32
 	case 4
 		pr arg 0 i32.store offset=(PR_EXIT)
 		1 return
-	case 5 sys_module =r br $s
+	case 5 slot sys_module return
 	case 6 sys_error =r br $s
 	case 7
 		arg 0 1 - V_OBJS many_in <u if arg 0 1 - obj_free end
@@ -567,9 +610,8 @@ func do_sys:i32 n:i32 slot:i32
 		arg 1 user_at i64.const 1000 far_put8
 		br $s
 	case 14
-		thread_yield
-		pr i32.load offset=(PR_GONE) if 1 return end
-		br $s
+		slot 0 sys_give drop
+		thread_yield return
 	case 15
 		arg 0 arg 1 has ! if ASTRAY =r br $s end
 		# ENOSYS

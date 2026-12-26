@@ -210,7 +210,7 @@ func copy_all:i32
 	pr was i32.load offset=(PR_ARGZ) i32.store offset=(PR_ARGZ)
 	pr was i32.load offset=(PR_ENVZ) i32.store offset=(PR_ENVZ)
 	pr was i32.load offset=(PR_HOW) i32.store offset=(PR_HOW)
-	# prog_main sees by this that it's a copy
+	# prog_run sees by this that it's a copy
 	pr sharing if:i32 PH_MAIN else was i32.load offset=(PR_PHASE) end i32.store offset=(PR_PHASE)
 	pr sharing if:i32 0 else was i32.load offset=(PR_STARTS) end i32.store offset=(PR_STARTS)
 	pr sharing if:i32 1 else was i32.load offset=(PR_THREAD) end i32.store offset=(PR_THREAD)
@@ -229,7 +229,6 @@ func copy_drop p:i32
 	prog_free
 	me_ =pr
 	gc_load
-	p i32.load offset=(PR_KSTACK) heap_drop
 	p heap_drop
 end
 # A copy of the program that runs, in which this call, with its args from slot on, gave 0 & put 0 at res. Gives 0 when there's no room
@@ -240,7 +239,7 @@ func prog_copy:i32 slot:i32 res:i32
 	gc_save
 	pr =was
 	p =pr
-	pr thread_room if:i32 copy_all else 0 end =ok
+	copy_all =ok
 	ok
 	if
 		slot slot_at i64.const 0 i64.store
@@ -253,24 +252,19 @@ end
 
 # Does the call: gives what do_sys does
 func sys_fork:i32 slot:i32
-	local res:i32 p:i32 state_:i32 r:i32
-	arg 0 =res
-	res 4 has ! if t_memory return end
-	EAGAIN =r
-	slot res prog_copy =p
-	p
-	if
-		pr p i32.store offset=(PR_KID)
-		OP_FORK slot sys_os =state_
-		os_said =r
-		# it's 0 once there's a process for it
-		pr i32.load offset=(PR_KID) =p
-		pr 0 i32.store offset=(PR_KID)
-		p if p copy_drop end
-		state_ if 1 return end
-	end
-	slot slot_at r i64.extend_i32_u i64.store
-	0
+	local p:i32
+	arg 0 4 has ! if t_memory return end
+	slot arg 0 prog_copy =p
+	p ! if slot EAGAIN sys_give return end
+	pr p i32.store offset=(PR_KID)
+	AF_KID OP_FORK slot sys_os
+end
+# os has answered fork or thread_new. PR_KID is 0 if there's a process or thread for the copy
+func kid_done
+	local p:i32
+	pr i32.load offset=(PR_KID) =p
+	pr 0 i32.store offset=(PR_KID)
+	p if p copy_drop end
 end
 
 # Threads. Each is a program of its own, on any core, that has the same memory as the others of its process: see MR_ in inst.wa.
@@ -321,7 +315,7 @@ func thread_copy:i32 f:i32 x:i32 sp:i32 low:i32 tls:i32
 	p =pr
 	gc_load
 	1 =sharing
-	pr thread_room if:i32 copy_all else 0 end =ok
+	copy_all =ok
 	0 =sharing
 	ok
 	if
@@ -344,35 +338,16 @@ func thread_copy:i32 f:i32 x:i32 sp:i32 low:i32 tls:i32
 end
 # Does the call: gives what do_sys does
 func sys_thread:i32 slot:i32
-	local p:i32 r:i32 state_:i32
+	local p:i32
 	arg 5 4 has ! if t_memory return end
 	arg 0 arg 1 arg 2 arg 3 arg 4 thread_copy =p
-	os_said =r
-	p
-	if
-		pr p i32.store offset=(PR_KID)
-		OP_THREAD slot sys_os =state_
-		os_said =r
-		# it's 0 once os has it
-		pr i32.load offset=(PR_KID) =p
-		pr 0 i32.store offset=(PR_KID)
-		p if p copy_drop end
-		state_ if 1 return end
-	end
-	slot slot_at r i64.extend_i32_u i64.store
-	0
+	p ! if slot os_said sys_give return end
+	pr p i32.store offset=(PR_KID)
+	AF_KID OP_THREAD slot sys_os
 end
-# The program ends if that was the last one. Gives what do_sys does
-func sys_texit:i32 slot:i32
-	OP_TEXIT slot sys_os if 1 return end
-	os_said ASTRAY == if t_memory return end
-	os_said if slot slot_at os_said i64.extend_i32_u i64.store 0 return end
-	pr 0 i32.store offset=(PR_EXIT)
-	1
-end
-# its func returned, which is as thread_exit with no address
-func thread_done
+# Its func returned, which is as thread_exit with no address. Gives what do_sys does
+func thread_done:i32
 	0 slot_at =argsat
 	0 give
-	0 sys_texit drop
+	AF_DONE OP_TEXIT 0 sys_os
 end

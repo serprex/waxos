@@ -1,5 +1,5 @@
 // The seed where the engine is one for JS. It does what the seed & k0 do on a CPU, but the engine runs wasm by itself, so there's no k0 on the tape:
-// each program reads the next text & writes the next program. The last is k1, see kernel/wasm/, which this has make modules, switch stacks & sleep.
+// each program reads the next text & writes the next program. The last is k1, see kernel/wasm/, which this has make modules & sleep.
 // It has nothing that's only in node or a page. host is what differs:
 //   write(fd, bytes)     for 1 & 2
 //   read(n)              what was typed, n bytes at most, null if there won't be more. When tty() is 2, a number is a signal, or 0 for an empty line
@@ -163,17 +163,6 @@ async function program(wasm, text, tar, host, maker) {
     },
   };
 
-  // k1's stacks: who waits for each, by its number. The first time it goes to one that's not 0, that's a new thread
-  const waits = new Map([[0, null]]);
-  const wake = (to) => {
-    const go = waits.get(to);
-    waits.delete(to);
-    go();
-  };
-  let start;
-  // ends program, for what goes wrong in a thread
-  let fail;
-  const failed = new Promise((_, no) => (fail = no));
   const k0 = {
     // at the end of memory. k1 uses all that's before it
     tar(len) {
@@ -203,14 +192,6 @@ async function program(wasm, text, tar, host, maker) {
         return 0;
       }
     },
-    stack_go: new WebAssembly.Suspending(
-      (from, to) =>
-        new Promise((go) => {
-          waits.set(from, go);
-          if (waits.has(to)) wake(to);
-          else start(to).then(() => wake(0), fail);
-        }),
-    ),
     clock: () => performance.now(),
     wall: () => performance.timeOrigin + performance.now(),
     random(p, n) {
@@ -258,9 +239,8 @@ async function program(wasm, text, tar, host, maker) {
     wasi_snapshot_preview1,
     k0,
   }).exports;
-  if (x.thread_start) start = WebAssembly.promising(x.thread_start);
   try {
-    await Promise.race([WebAssembly.promising(x._start)(), failed]);
+    await WebAssembly.promising(x._start)();
   } catch (e) {
     if (!(e instanceof Exit) || e.status) throw e;
   }

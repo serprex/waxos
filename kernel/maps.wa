@@ -388,32 +388,33 @@ end
 
 # mmap, munmap & mprotect, see OP_MMAP in os.wa. Gives what do_sys does
 func sys_map:i32 slot:i32
-	local a:i32 n:i32 how:i32 fd:i32 s:i32 id:i32 e:i32
-	arg 0 16 >>u =a
-	arg 1 16 >>u =n
+	local s:i32
+	arg 0 arg 1 | 0xffff & arg 0 arg 1 in_mem ! | arg 2 (NOWRITE NOUSE |) >u | if slot EINVAL sys_give return end
+	arg 3 0 >=s if AF_MMAP OP_MMAP slot sys_os return end
+	0 =os_said
+	arg 3 MAP_NEW ==
+	if
+		arg 1 16 >>u seg_new =s
+		s ! if slot ENOMEM sys_give return end
+		pr s i32.load offset=(SG_ID) 1 << i32.store offset=(PR_SEG)
+	end
+	slot map_done
+end
+# maps the pages, once the segment for them is in PR_SEG if they need one, & os_said is 0
+func map_done:i32 slot:i32
+	local how:i32 fd:i32 s:i32 id:i32 e:i32
+	os_said =e
+	e ASTRAY == if t_memory return end
+	e if slot e sys_give return end
 	arg 2 =how
 	arg 3 =fd
-	arg 0 arg 1 | 0xffff & arg 0 arg 1 in_mem ! | how (NOWRITE NOUSE |) >u | if EINVAL =e end
-	e !
-	if
-		fd 0 >=s
-		if
-			OP_MMAP slot sys_os if 1 return end
-			os_said =e
-			e ASTRAY == if t_memory return end
-			pr i32.load offset=(PR_SEG) =id
-		end
-		fd MAP_NEW == if n seg_new =s s if:i32 s i32.load offset=(SG_ID) =id 0 else ENOMEM end =e end
-	end
-	e !
-	if
-		# what os gave has a bit for one that was only opened to read
-		fd 0 >=s if id 1 & if how NEVERWRITE | =how end id 1 >>u =id end
-		id if MAPLOCK lock_ id seg_find =s MAPLOCK unlock_ end
-		a n fd MAP_KEEP == if:i32 MP_KEEP else MP_SET end s fd 0 >=s if:i32 slot 4 + slot_at i64.load i64.const 16 i64.shr_u i32.wrap_i64 else 0 end how pages_set =e
-		id if id seg_unhold end
-		pr 0 i32.store offset=(PR_SEG)
-	end
-	slot slot_at e i64.extend_i32_u i64.store
-	0
+	pr i32.load offset=(PR_SEG) =id
+	# what os gave has a bit for one that was only opened to read
+	id 1 & if how NEVERWRITE | =how end
+	id 1 >>u =id
+	id if MAPLOCK lock_ id seg_find =s MAPLOCK unlock_ end
+	arg 0 16 >>u arg 1 16 >>u fd MAP_KEEP == if:i32 MP_KEEP else MP_SET end s fd 0 >=s if:i32 argsat i64.load offset=32 i64.const 16 i64.shr_u i32.wrap_i64 else 0 end how pages_set =e
+	id if id seg_unhold end
+	pr 0 i32.store offset=(PR_SEG)
+	slot e sys_give
 end

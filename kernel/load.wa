@@ -110,6 +110,7 @@ func mod_drop m:i32
 	cache_unlock
 end
 
+const WAITS 2	# the program can't go on now. For what else gives 0, 1 when it exits, or a text that says why it ends
 global load_err:i32	# why there's no module
 global mod_mine:i32	# mod_find made a new one, so who called it has to have mod_ready compile it
 
@@ -228,16 +229,15 @@ func mod_compile m:i32
 	n_compiled n_compiled i32.load 1 + i32.store
 	cache_unlock
 end
-# Compiles it if it's mine to do, or waits while another core does. Gives 0 if it can't be used, & then it has one less user
+# Compiles it if it's mine to do. Gives 0 if it can't be used, & then it has one less user. While another core compiles it others get their turn,
+# & this gives WAITS: who called it has to do so again when the program goes on
 func mod_ready:i32 m:i32 mine:i32
 	local state_:i32
 	mine if m mod_make end
-	loop $l
-		cache_lock
-		m i32.load =state_
-		cache_unlock
-		state_ BUSY == if thread_yield br $l end
-	end
+	cache_lock
+	m i32.load =state_
+	cache_unlock
+	state_ BUSY == if pr 0 ready_add WAITS return end
 	state_ BAD == if m i32.load offset=(M_HASH) =load_err m mod_drop 0 return end
 	m
 end

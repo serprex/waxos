@@ -285,7 +285,7 @@ func from_segment:i32 ty:i32 y:i32 init_:i32 elem_s:i32
 	0
 end
 
-# What help is for. Gives 0, or why it ends
+# What help is for. Gives 0, WAITS, or why it ends
 func helped:i32
 	local x:i32 y:i32 op_:i32 me_:i32 ty:i32 w:i32 why:i32 log:i32 r:i32 to:i32 at_:i64
 	pr i32.load offset=(X_A0) =op_
@@ -328,6 +328,7 @@ func helped:i32
 		argsat at_ i64.store
 		# a memory that is not shared can have shared pages, see maps.wa, so os is always asked
 		pr i32.load offset=(X_FRAME) pr i32.load offset=(X_A0 4 +) + sys_notify =why
+		why WAITS == if pr AF_NOTIFY i32.store offset=(PR_AFTER) end
 		br $s
 	case ARRNEW ty argsat log 4 == 1 + 3 << + i32.load fill_new =why br $s
 	case ARRZERO ty arg 0 zero_new =why br $s
@@ -361,8 +362,12 @@ func helped:i32
 		arg 0 unwind return
 	default w_left return
 	end
-	why ! if pr pr i32.load offset=(X_A2) i32.store offset=(X_PLACE) end
+	why ! if helped_go end
 	why
+end
+# the program goes on after what it wanted help for
+func helped_go
+	pr pr i32.load offset=(X_A2) i32.store offset=(X_PLACE)
 end
 func table_has:i32 k:i32 i:i32 n:i32
 	V_TABLES k 16 at_in i32.load offset=8 =k
@@ -465,7 +470,7 @@ func refs_fit:i32 a:i32 b:i32 n:i32 slot:i32
 	end
 	1
 end
-# Goes to func f, with its args from slot on. Gives 0 when that's what runs now, or when it was a call of ours that's done
+# Goes to func f, with its args from slot on. Gives 0 when that's what runs now, or when it was a call of ours that's done, & else what do_sys does
 func go_func:i32 f:i32 slot:i32
 	local p:i32 h:i32 a:i32 b:i32 r:i32
 	V_FUNCS f 12 at_in =p
@@ -508,6 +513,23 @@ func cast_back:i32
 	a i32.load offset=(T_RP) b i32.load offset=(T_RP) a i32.load offset=(T_NR) pr i32.load offset=(X_FRAME) refs_fit ! if t_cast return end
 	pop_frame
 	0
+end
+
+# What was left to do when the program had to wait. Gives what do_sys does
+func go_after:i32
+	local k:i32 slot:i32 r:i32
+	pr i32.load offset=(PR_AFTER) =k
+	pr i32.load offset=(PR_SLOT) =slot
+	pr AF_NONE i32.store offset=(PR_AFTER)
+	k AF_TURN ==
+	if
+		pr ticked i64.load i64.store offset=(X_SEEN)
+		pr i32.load offset=(PR_GONE) return
+	end
+	k AF_MODULE == if 0 slot module_done return end
+	k slot sys_said sys_after =r
+	k AF_NOTIFY == r ! & if helped_go end
+	r
 end
 
 # Goes to func f, with no params & its frame from slot on. As go_func
@@ -573,11 +595,12 @@ func shake
 	moved
 end
 data vec_sizes "\x0c\x08\x10\x10\x10\x10\x80\x28\x10\x0c\x08\x10"
-# Runs till the func that first_func went to returned. Gives 0 then, 1 when it exited, or why it ended
+# Runs till the func that first_func went to returned. Gives 0 then, 1 when it exited, WAITS, or why it ended
 func go:i32
 	local why:i32
 	loop $l
 		go_on =why
+		why WAITS == if why return end
 		why if why start_failed br_if $l end
 	end
 	why
@@ -585,6 +608,11 @@ end
 # the same, but a start func that failed ends it too
 func go_on:i32
 	local why:i32 n:i32 r:i32 slot:i32
+	pr i32.load offset=(PR_AFTER)
+	if
+		go_after =r
+		r if r return end
+	end
 	loop $go
 		pr i32.load offset=(X_PLACE) =n
 		n ! if 0 return end
@@ -629,8 +657,7 @@ func go_on:i32
 		case TICK
 			too_deep if t_stack return end
 			# os & the compiler go on till they're done
-			ours ! if thread_tick end
-			pr i32.load offset=(PR_GONE) if 1 return end
+			ours ! if thread_tick return end
 			pr ticked i64.load i64.store offset=(X_SEEN)
 			br $go
 		case STACK
@@ -703,11 +730,13 @@ func too_deep:i32
 	pr i32.load offset=(PR_SPLOW) ! if 0 return end
 	V_GSLOTS pr i32.load offset=(PR_SPAT) 8 at_in i32.load pr i32.load offset=(PR_SPLOW) <u
 end
-# Has the program's module compiled if it's not yet, & runs it. A copy goes on where it was. Gives 0 when it returned, 1 when it exited, or why it ended
+# Has the program's module compiled if it's not yet, & runs it. A copy goes on where it was, & so does one that waited.
+# Gives 0 when it returned, 1 when it exited, WAITS, or why it ended
 func prog_run:i32
 	local why:i32
 	pr i32.load offset=(PR_PHASE) !
 	if
+		gc_init
 		prog_load =why
 		why if why return end
 	end
@@ -719,15 +748,16 @@ func prog_run:i32
 		why if why return end
 	end
 	go =why
-	why ! pr i32.load offset=(PR_THREAD) & if thread_done 1 return end
+	why ! pr i32.load offset=(PR_THREAD) & if thread_done return end
 	why
 end
-# makes its first instance, & goes to that one's start func if it has one. Gives 0, or why it can't
+# Makes its first instance, & goes to that one's start func if it has one. Gives 0, or why it can't. After WAITS it's called again
 func prog_load:i32
 	local why:i32 m:i32 f:i32
 	pr 126 i32.store offset=(PR_HOW)
 	# before all else, as others may wait for it
 	pr i32.load offset=(PR_MODULE) pr i32.load offset=(PR_MINE) mod_ready =m
+	m WAITS == if WAITS return end
 	pr m i32.store offset=(PR_MODULE)
 	pr 0 i32.store offset=(PR_MINE)
 	m ! if load_err return end
@@ -758,38 +788,48 @@ func prog_first:i32
 	pr PH_MAIN i32.store offset=(PR_PHASE)
 	f 0 first_func
 end
-# Has the program's other threads end, & waits till they no longer use its memory
-func threads_end
+# whether the program has other threads that may still use its memory
+func threads_left:i32
 	local r:i32
-	V_MEMX many_in if 0 mem_rec =r end
-	r if:i32 r i32.load offset=(MR_USERS) 1 == else 1 end pr i32.load offset=(PR_GONE) | if return end
-	MS_ONLY ask drop
-	while r i32.load offset=(MR_USERS) 1 != pr i32.load offset=(PR_GONE) ! & do thread_yield end
+	V_MEMX many_in ! pr i32.load offset=(PR_GONE) | if 0 return end
+	0 mem_rec =r
+	r if:i32 r i32.load offset=(MR_USERS) 1 != else 0 end
 end
-# What a program's thread does, from start to end: see prog_new, which has set up its record. It doesn't go on after thread_end
-func prog_main
+# Has the program run till it waits or has ended, which PR_ENDED says. prog_new has set up its record
+func thread_go
 	local why:i32 killed:i32
-	0 =typesof
-	0 =evp
-	# a copy has one, see fork.wa
-	pr i32.load offset=(PR_PHASE) ! if gc_init end
-	pr ticked i64.load i64.store offset=(X_SEEN)
-	prog_try =why
-	# it used a page that it may not
-	why t_memory == if our_mem i64.load has_book 0 != =killed end
-	killed if pr SIG_SEGV i32.store offset=(PR_HOW)
-	else why 1 >u
-	then
-		pr i32.load offset=(PR_ARGS) why said
-		said_at said_n ask_say
-	else pr pr i32.load offset=(PR_EXIT) i32.store offset=(PR_HOW) end
-	# before others hear that it ended, so that they can have its memory
-	threads_end
-	prog_free
-	pr pr i32.load offset=(PR_HOW) i32.store offset=(PR_MSG MS_OP +)
-	pr killed i32.store offset=(PR_MSG MS_N +)
-	MS_EXIT ask drop
+	pr i32.load offset=(PR_PHASE) PH_MAIN <=u
+	if
+		prog_try =why
+		why WAITS == if return end
+		0 =evp
+		# it used a page that it may not
+		why t_memory == if our_mem i64.load has_book 0 != =killed end
+		pr killed i32.store offset=(PR_KILLED)
+		pr PH_SAID i32.store offset=(PR_PHASE)
+		killed if pr SIG_SEGV i32.store offset=(PR_HOW)
+		else why 1 >u
+		then
+			pr i32.load offset=(PR_ARGS) why said
+			said_at said_n ask_say if return end
+		else pr pr i32.load offset=(PR_EXIT) i32.store offset=(PR_HOW) end
+	end
+	# it can hear that it's gone
+	answered drop
+	# its other threads end before others hear that it did, so that they can have its memory
+	pr i32.load offset=(PR_PHASE) PH_SAID ==
+	if
+		pr PH_ONLY i32.store offset=(PR_PHASE)
+		threads_left if MS_ONLY ask if return end end
+	end
+	pr i32.load offset=(PR_PHASE) PH_ONLY ==
+	if
+		threads_left if pr 0 ready_add return end
+		prog_free
+		pr pr i32.load offset=(PR_HOW) i32.store offset=(PR_MSG MS_OP +)
+		pr pr i32.load offset=(PR_KILLED) i32.store offset=(PR_MSG MS_N +)
+		pr PH_EXIT i32.store offset=(PR_PHASE)
+		MS_EXIT ask if return end
+	end
 	pr 1 i32.store offset=(PR_ENDED)
-	time_sys
-	thread_end
 end

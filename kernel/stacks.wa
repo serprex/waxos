@@ -1,20 +1,12 @@
-# A kernel stack for each program, & ending code from anywhere, on a real CPU. Its machine code is in each one's ops.wa. wasm/stacks.wa has the same
+# Ending code from anywhere, on a real CPU. Its machine code is in each one's ops.wa. wasm/stacks.wa has the same
 # funcs for wasm, which has no way to come back to a place twice:
 #   mod_try m        does mod_compile m. Gives 0 if that ended in stop
 #   prog_try         does prog_run, & gives what that does, or die_why if it ended in prog_stop
 #   enter at_ x      runs the code at at_, with the context at x, & gives why it was left. Interrupts are on meanwhile
 #   code_at at_ n    there's n bytes of new code
-#   thread_room p    takes a kernel stack for p. Gives 0 if there is no room
-#   thread_new p     a new thread for p, which starts at prog_main once thread_go is called
-#   thread_go p      has p run till it calls thread_leave or thread_end
 # main.wa in x86/, linux/, arm64/ & riscv/ includes this after ../main.wa
 
-# What goes on when a stack is gone back to is on it: the frame, then the place
-
-# leaves this stack, noting at save where it was, for the one that was left with its stack at to
-func stack_go save:i32 to:i32
-end
-# a new thread starts here, with 1, where this gives 0. Its place goes to at_
+# What starts on a stack of its own, as another core or what shows a fault, does so here, with 1, where this gives 0. Its place goes to at_
 func stack_born:i32 at_:i32
 	0
 end
@@ -40,8 +32,7 @@ func enter:i32 at_:i32 x:i32
 	0
 end
 
-const prog_stops (0x206120 0x1000000 -)	# where prog_stop goes: the stack, the frame & the place. RAM starts 0x1000000 before GUEST
-# stop & mark, with a place of their own, that each thread has a copy of. This ends the program from anywhere
+# stop & mark, with a place of their own. This ends the program from anywhere
 func prog_stop
 end
 func prog_mark:i32
@@ -49,38 +40,5 @@ func prog_mark:i32
 end
 func prog_try:i32
 	prog_mark if die_why return end
-	pr PR_STOPS + prog_stops 24 memory.copy
 	prog_run
-end
-
-reserve core_rsp 8	# core 0's stack, while a program runs
-const KSTACK 0x4000	# a kernel stack. At most about 11 KiB is used, when a program has one compiled
-const KBORN 256	# what a new one has in use: more than thread_new's frame
-func thread_room:i32 p:i32
-	local a:i32
-	# it needn't be cleared
-	KSTACK heap_get =a
-	p a i32.store offset=(PR_KSTACK)
-	a 0 !=
-end
-func thread_new p:i32
-	local top:i32
-	# the new one starts here too
-	p PR_RSP + stack_born if prog_main unreachable end
-	# the frame, with room for what this func's frame has under it, see k0
-	p i32.load offset=(PR_KSTACK) (KSTACK 64 -) + =top
-	top KBORN - top phys i64.store
-	top KBORN - p i64.load32_u offset=(PR_RSP) i64.store offset=8
-	p top KBORN - phys i64.store32 offset=(PR_RSP)
-end
-func thread_go p:i32
-	prog_stops p PR_STOPS + 24 memory.copy
-	core_rsp p i32.load offset=(PR_RSP) stack_go
-end
-func thread_leave
-	pr PR_RSP + core_rsp i32.load stack_go
-end
-# leaves it for good
-func thread_end
-	thread_leave
 end
