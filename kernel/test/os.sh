@@ -2,7 +2,7 @@
 # Tests how k1 & os/alone.wa share memory:
 #   - an os that traps, or gives k1 an address it doesn't have, ends all with a message & 125. Each has its own tape, with os/alone.wa changed
 #   - lists of parts to read & write, with an os whose memory grows as little as it can each time. As is, & with shake, which moves it
-#   sh kernel/tests/os.sh [x86 linux wasm ..]     from the top dir
+#   sh kernel/test/os.sh [x86 linux wasm ..]     from the top dir
 set -e
 host=$PWD/boot/js/host.js out=$PWD/out/boot
 sh boot/boot.sh "$host" "$out"
@@ -13,7 +13,7 @@ accel="-accel kvm -cpu host"
 [ -w /dev/kvm ] || accel="-cpu max"
 cpus=${*:-x86 linux wasm}
 mkdir "$t/bin"
-"$host" wa kernel/tests/os.wa "$t/bin/os-test"
+"$host" wa kernel/test/os.wa "$t/bin/os-test"
 
 # what umask N does in the os of the first kind, & what k1 says of it
 cat >"$t/bad.wa" <<'E1'

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Tests the compiler. Needs node, wasm-tools, & qemu-system-aarch64 & qemu-system-riscv64 for what isn't x86
-#   sh jit/tests/test.sh DIR [NAME ..]     from the top dir, DIR being a clone of https://github.com/WebAssembly/testsuite. NAME .. are some of its files
+#   sh jit/test/test.sh DIR [NAME ..]     from the top dir, DIR being a clone of https://github.com/WebAssembly/testsuite. NAME .. are some of its files
 # CPUS="x86 arm64" tests only those. x86 is k1 as a program on Linux, & x86-nosimd that with vector ops made of scalar ones.
 # wasm runs in node by wasm.js, not in k1
 #   - modules with random damage: it has to refuse those V8 does
@@ -65,13 +65,13 @@ mkdir "$t/json" "$t/vectors" "$t/gc" "$t/arrays" "$t/atomics" "$t/src"
 [ $# -gt 0 ] || set -- $(cd "$dir" && ls *.wast | sed 's/\.wast$//')
 json='mkdir "$2/@" && wasm-tools json-from-wast --wasm-dir "$2/@" -o "$2/@/@.json" "$1/@.wast"'
 printf '%s\n' "$@" | xargs -P 8 -I @ sh -c "$json" sh "$dir" "$t/json"
-awk -f jit/tests/far.awk >"$t/far.wast"
-cp jit/tests/exceptions.wast jit/tests/modules.wast "$t"
+awk -f jit/test/far.awk >"$t/far.wast"
+cp jit/test/exceptions.wast jit/test/modules.wast "$t"
 printf '%s\n' far exceptions modules | xargs -I @ sh -c "$json" sh "$t" "$t/json"
 for k in "vectors wasm" "vectors plain -vplain=1" "gc wasm" "atomics wasm"; do
-	seq ${SEEDS:-1 100} | xargs -P 8 -I @ sh -c 'set -- "$1" $2; awk -v seed=@ $4 -f jit/tests/$2.awk >"$1/$2/@.$3.wat" && wasm-tools parse "$1/$2/@.$3.wat" -o "$1/$2/@.$3"' sh "$t" "$k"
+	seq ${SEEDS:-1 100} | xargs -P 8 -I @ sh -c 'set -- "$1" $2; awk -v seed=@ $4 -f jit/test/$2.awk >"$1/$2/@.$3.wat" && wasm-tools parse "$1/$2/@.$3.wat" -o "$1/$2/@.$3"' sh "$t" "$k"
 done
-awk -f jit/tests/arrays.awk >"$t/all.wat"
+awk -f jit/test/arrays.awk >"$t/all.wat"
 wasm-tools parse "$t/all.wat" -o "$t/arrays/all.wasm"
 # the spec's for atomics & shared memory. The other files there are older than those above
 for n in atomic exports; do
@@ -80,17 +80,17 @@ done
 for f in "$t"/threads-*.wast; do
 	[ ! -e "$f" ] || basename "$f" .wast
 done | xargs -I @ sh -c "$json" sh "$t" "$t/json"
-node jit/tests/spec.js make "$t" "$t"/json/*/*.json "$t"/*/*.wasm
-"$host" wa jit/tests/spec-test.wa "$t/s/spec-test"
-"$host" wa jit/tests/spectest-memory.wa "$t/s/spectest.wasm"
+node jit/test/spec.js make "$t" "$t"/json/*/*.json "$t"/*/*.wasm
+"$host" wa jit/test/spec-test.wa "$t/s/spec-test"
+"$host" wa jit/test/spectest-memory.wa "$t/s/spectest.wasm"
 
 # the compilers, for node & as programs
 compilers="x86 x86-nosimd arm64 riscv wasm"
 for c in $compilers; do
 	src=$PWD/jit/$c/main.wa
-	[ -e "$src" ] || src=$PWD/jit/tests/$c.wa
+	[ -e "$src" ] || src=$PWD/jit/test/$c.wa
 	"$host" wa "$src" "$t/jit-$c.wasm"
-	printf 'include "%s"\n' "$src" "$PWD/jit/tests/code.wa" >"$t/code.wa"
+	printf 'include "%s"\n' "$src" "$PWD/jit/test/code.wa" >"$t/code.wa"
 	"$host" wa "$t/code.wa" "$t/s/code-$c"
 	# itself, & each 8th module
 	cp "$t/jit-$c.wasm" "$t/s"
@@ -98,7 +98,7 @@ done
 (
 	cd "$t/s"
 	for c in $compilers; do
-		{ ls jit-*.wasm; ls *.wasm | awk 'NR % 8 == 0'; } | sort -u | xargs node "$OLDPWD/jit/tests/compile.js" code "$t/jit-$c.wasm" >"$t/code-$c.want"
+		{ ls jit-*.wasm; ls *.wasm | awk 'NR % 8 == 0'; } | sort -u | xargs node "$OLDPWD/jit/test/compile.js" code "$t/jit-$c.wasm" >"$t/code-$c.want"
 		cut -d ' ' -f 1 "$t/code-$c.want" >"code-$c.list"
 	done
 )
@@ -107,7 +107,7 @@ done
 kernel_in "$t/src"
 mkdir "$t/src/src/waxos/kernel/linux-nosimd"
 for f in "$t"/src/src/waxos/kernel/linux/*.wa; do
-	sed '/jit\/x86\/simd.wa"/d; s,jit/simd.wa",jit/nosimd.wa",; s,jit/x86/main.wa,jit/tests/x86-nosimd.wa,' "$f" >"$t/src/src/waxos/kernel/linux-nosimd/${f##*/}"
+	sed '/jit\/x86\/simd.wa"/d; s,jit/simd.wa",jit/nosimd.wa",; s,jit/x86/main.wa,jit/test/x86-nosimd.wa,' "$f" >"$t/src/src/waxos/kernel/linux-nosimd/${f##*/}"
 done
 tar --format=ustar -cf "$t/files.tar" -C "$t/src" src -C "$t/s" .
 
@@ -122,7 +122,7 @@ damaged() {
 		ls "$t"/json/*/*.wasm | grep "$new" | awk 'NR % 6 == 0'
 	} | sort -u >"$t/$1.list"
 	st=0
-	xargs -P $((${P:-$(nproc)} / 4 + 1)) -n 4 node jit/tests/compile.js damage "$t/jit-$1.wasm" ${DAMAGE:-3000000} <"$t/$1.list" >"$t/$1.damaged" 2>&1 || st=$?
+	xargs -P $((${P:-$(nproc)} / 4 + 1)) -n 4 node jit/test/compile.js damage "$t/jit-$1.wasm" ${DAMAGE:-3000000} <"$t/$1.list" >"$t/$1.damaged" 2>&1 || st=$?
 	echo $st >"$t/$1.st"
 }
 for c in $compilers; do damaged $c & done
@@ -142,7 +142,7 @@ in_node() {
 	what=$2 n=$3
 	shift 3
 	st=0
-	printf '%s\n' "$@" | HEAP=1500 TICKS=$ticks xargs -P $((${P:-$(nproc)} / 4 + 1)) -n $n node jit/tests/wasm.js $what "$t/jit-wasm.wasm" >"$t/node" 2>&1 || st=1
+	printf '%s\n' "$@" | HEAP=1500 TICKS=$ticks xargs -P $((${P:-$(nproc)} / 4 + 1)) -n $n node jit/test/wasm.js $what "$t/jit-wasm.wasm" >"$t/node" 2>&1 || st=1
 	awk '/^[0-9]+ (ok|same), /{ n = split($0, a, ", "); for (i = 1; i <= n; i++) { k = v = a[i]; sub(/^[0-9]+ /, "", k); if (!(k in all)) name[++names] = k; all[k] += v }; next }
 		bad++ < 20 { print }
 		END { for (i = 1; i <= names; i++) printf "%s%d %s", (i > 1 ? ", " : ""), all[name[i]], name[i]; print "" }' "$t/node"
@@ -171,7 +171,7 @@ export t compilers
 xargs -P ${P:-$(nproc)} -L 1 sh "$0" part <"$t/parts"
 for c in $cpus; do for how in plain moved; do
 	echo "== $c, $how"
-	node jit/tests/spec.js check "$t" "$t/$c.$how".[0-9]*.said || bad=1
+	node jit/test/spec.js check "$t" "$t/$c.$how".[0-9]*.said || bad=1
 	for k in $compilers; do cat "$t/code-$k.want"; done | diff - "$t/$c.$how.code.said" >"$t/diff" && echo "$(wc -l <"$t/$c.$how.code.said") modules compiled the same by itself" ||
 		{ bad=1; head -5 "$t/diff"; }
 done; done

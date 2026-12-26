@@ -34,7 +34,7 @@ CPU=linux ./seed.sh ~/wax         ~/wax/run.sh starts it. Its files are in ~/wax
 ~/wax/run.sh ls -l /              runs one command, & exits with its status
 ```
 
-With waxwing or a candle, `fetch` is there too, so `wick build` works in it. A second `seed.sh` for the same dir gives it a new kernel, & leaves `root` or `volume` as it is. `sh kernel/tests/last.sh` tests this.
+With waxwing or a candle, `fetch` is there too, so `wick build` works in it. A second `seed.sh` for the same dir gives it a new kernel, & leaves `root` or `volume` as it is. `sh kernel/test/last.sh` tests this.
 
 ## Layers
 
@@ -74,7 +74,7 @@ With more than one `-l`, the page has a menu to pick a layer, & `?layer=lua` in 
 ```
 ./run.sh -w && python3 -m http.server -d out/web/waxwing/site
 ./run.sh -w -l doom                               the same with Doom, whose levels are Freedoom's
-CPU=wasm ./run.sh -l posix -- sh /test/run.sh     the posix tests, on the same kernel in node
+CPU=wasm ./run.sh -l posix/test                   the posix tests, on the same kernel in node
 ```
 
 `js/node.js` runs programs in node without the kernel. It's only there to build when a change has broken the kernel, & to check the kernel against.

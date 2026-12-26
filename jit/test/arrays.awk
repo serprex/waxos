@@ -1,6 +1,6 @@
 # Makes a module that tries array.new_default & array.copy with each size of item, all short lengths & what's around where compiled code
 # leaves them to the runtime. As gc.awk's, its funcs f0, f1 & on give a hash, or trap
-#   awk -f jit/tests/arrays.awk
+#   awk -f jit/test/arrays.awk
 function func_(s) { printf "  (func (export \"f%d\") (result i64) (local $a (ref null $t%s)) (local $b (ref null $t%s)) (local $c (ref null $t%s)) (local $n i32) (local $i i32) (local $j i32) (local $h i64)\n", nf++, s, s, s }
 # the item for number $x on the stack
 function item(s) { return s == "i64" ? "i64.extend_i32_u i64.const 0x0101010101010101 i64.mul" : s == "v128" ? "i8x16.splat" : s == "ref" ? "ref.i31" : s == "f32" ? "f32.convert_i32_u" : "" }

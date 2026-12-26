@@ -2,7 +2,7 @@
 needs=posix
 build() {
 	s=$root/src/waxos
-	mkdir -p "$s/out/src" "$root/test"
+	mkdir -p "$s/out/src"
 	cp -R boot layers candles build.sh "$s/"
 	# there's no network in QEMU, so only candles whose sources were got before can be built there
 	for c in candles/*/candle.sh; do
@@ -11,5 +11,4 @@ build() {
 			[ ! -f "out/src/$sum" ] || cp "out/src/$sum" "$s/out/src/"
 		done
 	done
-	cp layers/self/test/self.sh "$root/test/"
 }

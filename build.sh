@@ -17,7 +17,10 @@
 # Of each layer, in the root:
 #   root/        as is, at /
 #   user/*.wa    built with wa to /bin; scripts (#!) go as they are
-#   the source   at /src/LAYER, so waxos can rebuild the tools
+#   the source   at /src/LAYER, so waxos can rebuild the tools. Not its test/
+# LAYER/test is a layer too, in layers/LAYER/test: it needs LAYER, & its init runs LAYER's tests. Its *.sh go in /test, next to posix's run.sh.
+#   ./run.sh -l posix/test                        runs the posix layer's tests
+#   ./run.sh -l posix/test+posix-xsi/test         runs those of both on posix-xsi. A later layer's test replaces one with the same name
 set -e
 cd "$(dirname "$0")"
 [ $# -gt 0 ] || set -- waxwing
@@ -124,7 +127,9 @@ for l in $order; do
 		[ -f "$f" ] || continue
 		n=${f##*/}
 		echo "$f bin/${n%.wa}"
-	done >"$tmp/$l.list"
+	done >"$tmp/list"
+	mkdir -p "$tmp/$l"
+	mv "$tmp/list" "$tmp/$l.list"
 	get "$l" wa | sed '/^$/d' >>"$tmp/$l.list"
 	while read -r f n; do
 		mkdir -p "$(dirname "$tmp/$l/$n")"
@@ -154,16 +159,24 @@ for layer in $todo; do
 			case $f in *.wa) continue ;; esac
 			[ ! -f "$f" ] || put "$f" "bin/${f##*/}"
 		done
-		# the source, but not the root's files, which are in the root already
+		case $l in */test)
+			mkdir -p "$root/test"
+			cp layers/posix/test/run.sh "$root/test/"
+			for f in $d/*.sh; do
+				case $f in */layer.sh | */run.sh) ;; *) put "$f" "test/${f##*/}" ;; esac
+			done ;;
+		esac
+		# the source, but not the root's files, which are in the root already, or the tests, which are a layer of their own
 		mkdir -p "$root/src/$l"
-		(cd $d && find . -type f ! -path './root/*') | while read -r f; do
+		(cd $d && find . -type f ! -path './root/*' ! -path './test/*') | while read -r f; do
 			mkdir -p "$(dirname "$root/src/$l/$f")"
 			cp "$d/$f" "$root/src/$l/$f"
 		done
 		(load "$l"; build)
 		init=$(get "$l" init)
 		[ -z "$init" ] || echo "$init" >"$root/etc/waxos/init"
-		list_of
+		# wick has no use for tests
+		case $l in */test) ;; *) list_of ;; esac
 	done
 	find "$root/bin" -type f -exec chmod +x {} +
 	set --

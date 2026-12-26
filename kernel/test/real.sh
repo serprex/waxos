@@ -1,7 +1,7 @@
 #!/bin/sh
 # Tests the computer's own files, os/real.wa, with k1 on Linux & real.wa, or in node & js/real.js: what the layers' tests don't reach.
-# Those can use them too, with CPU=linux ./run.sh -l posix -r DIR:/tmp -- sh /test/run.sh
-#   sh kernel/tests/real.sh [wasm]      from the top dir. It builds the posix layer. wasm has k1 in node
+# Those can use them too, with CPU=linux ./run.sh -l posix/test -r DIR:/tmp -- sh /test/run.sh
+#   sh kernel/test/real.sh [wasm]      from the top dir. It builds the posix layer. wasm has k1 in node
 set -e
 export LC_ALL=C
 t=$(mktemp -d)

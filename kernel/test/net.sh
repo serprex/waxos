@@ -2,11 +2,11 @@
 # Tests sockets to what's outside, os/net.wa, with k1 on Linux & in node: net.c in one waxos talks to net.c in another, by this computer's own
 # address, so nothing leaves it. With musl-gcc Linux runs it too, to see that it's right. Without a network there's nothing to test
 # Then the same with waxos in QEMU, whose TCP/IP is os/ip.wa & os/tcp.wa, on one side or both
-#   sh kernel/tests/net.sh [wasm | [x86] [arm64] [riscv]]      from the top dir. It builds the posix-c-dev layer. wasm has only node, & the others only QEMU
+#   sh kernel/test/net.sh [wasm | [x86] [arm64] [riscv]]      from the top dir. It builds the posix-c-dev layer. wasm has only node, & the others only QEMU
 set -e
 t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT
-cp kernel/tests/net.c "$t/"
+cp kernel/test/net.c "$t/"
 # vm CPU FORWARD ARG ..: net in QEMU, which can't see $t, so it gets the source as an arg
 vm() {
 	a=$1 f=$2

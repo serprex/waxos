@@ -5,11 +5,11 @@
 #   - the kernel, main.wa: it's built the same way, runs the commands below, & they have to give what they do in node, see want.sh
 #   - grow.wa: a shared memory that grows while other cores use it
 #   - push.wa: many programs at a time, with so little RAM that they push each other's code out
-#   - many programs at a time, fork, threads, link.txt's plugins, awk's tests, math & jit/tests/gc.awk's random modules (these need wasm-tools, & SEEDS="FROM TO" picks others)
+#   - many programs at a time, fork, threads, link.txt's plugins, awk's tests, math & jit/test/gc.awk's random modules (these need wasm-tools, & SEEDS="FROM TO" picks others)
 #     in the kernel, as is & with all that can move moved whenever a program asks for something
 #   - all that on each CPU, as a program on Linux, & as wasm in node
-#   sh kernel/tests/test.sh [x86 linux arm64 riscv wasm]     from the top dir
-#   CPUS=1 sh kernel/tests/test.sh ..     how many cores all but wasm have, 4 if not set. arm64 has 8 at most
+#   sh kernel/test/test.sh [x86 linux arm64 riscv wasm]     from the top dir
+#   CPUS=1 sh kernel/test/test.sh ..     how many cores all but wasm have, 4 if not set. arm64 has 8 at most
 set -e
 host=$PWD/boot/js/host.js out=$PWD/out/boot
 sh boot/boot.sh "$host" "$out"
@@ -54,18 +54,18 @@ texts() {
 	printf '%s\0' "$2"
 }
 
-"$host" wa kernel/tests/cache.wa "$t/cache-test"
+"$host" wa kernel/test/cache.wa "$t/cache-test"
 # it goes to 2
 [ "$(WAXBIN=$t "$host" cache-test 2>&1 >/dev/null)" = ok ] || { WAXBIN=$t "$host" cache-test >/dev/null; exit 1; }
 echo "ok cache"
-"$host" wa kernel/tests/heap.wa "$t/heap-test"
+"$host" wa kernel/test/heap.wa "$t/heap-test"
 [ "$(WAXBIN=$t "$host" heap-test 2>&1 >/dev/null)" = ok ] || { WAXBIN=$t "$host" heap-test >/dev/null; exit 1; }
 echo "ok heap"
 
 # The kernel's files. main-test r & u change some, so each run has its own. They go in /bin, & that's where commands start
 mkdir -p "$t/main/bin"
-"$host" wa kernel/tests/main.wa "$t/main/bin/main-test"
-"$host" wa kernel/tests/multi.wa "$t/main/bin/multi-test"
+"$host" wa kernel/test/main.wa "$t/main/bin/main-test"
+"$host" wa kernel/test/multi.wa "$t/main/bin/multi-test"
 "$host" wa boot/seed/dump.w0 "$t/main/bin/dump"
 cp boot/wa.w0 "$t/main/bin"
 cp "$out/bin/wa" "$t/main/bin"
@@ -153,20 +153,20 @@ E4
 plain() { sed 's,^/bin/,,'; }
 # programs that change no files, so all can run at the same time on Linux
 mkdir -p "$t/prog/bin" "$t/slow.out" "$t/shake.out"
-"$host" wa kernel/tests/link.wa "$t/prog/bin/link-test"
-"$host" wa kernel/tests/fork.wa "$t/prog/bin/fork-test"
-"$host" wa kernel/tests/thread.wa "$t/prog/bin/thread-test"
-"$host" wa kernel/tests/range.wa "$t/prog/bin/range-test"
-"$host" wa kernel/tests/past.wa "$t/prog/bin/past-test"
+"$host" wa kernel/test/link.wa "$t/prog/bin/link-test"
+"$host" wa kernel/test/fork.wa "$t/prog/bin/fork-test"
+"$host" wa kernel/test/thread.wa "$t/prog/bin/thread-test"
+"$host" wa kernel/test/range.wa "$t/prog/bin/range-test"
+"$host" wa kernel/test/past.wa "$t/prog/bin/past-test"
 cp "$t/main/bin/multi-test" "$t/prog/bin"
-cp kernel/tests/link-types.wa "$t"
+cp kernel/test/link-types.wa "$t"
 # the same with a shared memory
-sed 's/^memory ram 1$/memory ram 1 0x1000 shared/' kernel/tests/range.wa >"$t/range-shared.wa"
+sed 's/^memory ram 1$/memory ram 1 0x1000 shared/' kernel/test/range.wa >"$t/range-shared.wa"
 "$host" wa "$t/range-shared.wa" "$t/prog/bin/range-test-shared"
-sed 's/^memory ram 2$/memory ram 2 0x1000 shared/' kernel/tests/fork.wa >"$t/fork-shared.wa"
+sed 's/^memory ram 2$/memory ram 2 0x1000 shared/' kernel/test/fork.wa >"$t/fork-shared.wa"
 "$host" wa "$t/fork-shared.wa" "$t/prog/bin/fork-test-shared"
-awk -v t="$t" '/^== / { f = t "/" $2 ".wa"; print "include \"link-types.wa\"" >f; next } f { print >f }' kernel/tests/link.txt
-plugins=$(sed -n 's/^== //p' kernel/tests/link.txt)
+awk -v t="$t" '/^== / { f = t "/" $2 ".wa"; print "include \"link-types.wa\"" >f; next } f { print >f }' kernel/test/link.txt
+plugins=$(sed -n 's/^== //p' kernel/test/link.txt)
 for p in $plugins; do
 	"$host" wa "$t/$p.wa" "$t/prog/bin/$p"
 	echo "link-test $p"
@@ -208,7 +208,7 @@ past-test $n 15 1"; done >>"$t/again"
 for k in $(seq 0 26); do for d in 0 1 2; do echo "past-test 2 $k $d"; done; done >>"$t/again"
 cp "$out/bin/wawk" "$t/prog/bin/awk"
 cp layers/wawk/test/run/*.awk layers/wawk/test/run/*.in "$t/prog/bin"
-cp kernel/tests/math.awk "$t/prog/bin/math-test.awk"
+cp kernel/test/math.awk "$t/prog/bin/math-test.awk"
 for f in layers/wawk/test/run/*.awk; do
 	n=$(basename $f .awk)
 	# it has a pipe
@@ -231,8 +231,8 @@ echo "awk -f math-test.awk
 awk -f objects.awk" >"$t/slow"
 : >"$t/progs"
 if command -v wasm-tools >/dev/null; then
-	"$host" wa kernel/tests/load.wa "$t/prog/bin/load-test"
-	seq ${SEEDS:-1 16} | xargs -P 8 -I @ sh -c 'awk -v seed=@ -f jit/tests/gc.awk >"$1/@.wat" && wasm-tools parse "$1/@.wat" -o "$1/prog/bin/@.wasm"' sh "$t"
+	"$host" wa kernel/test/load.wa "$t/prog/bin/load-test"
+	seq ${SEEDS:-1 16} | xargs -P 8 -I @ sh -c 'awk -v seed=@ -f jit/test/gc.awk >"$1/@.wat" && wasm-tools parse "$1/@.wat" -o "$1/prog/bin/@.wasm"' sh "$t"
 	for i in $(seq ${SEEDS:-1 16}); do
 		for f in 0 3 7 11 14 18 23; do echo "load-test $i.wasm f$f"; done
 	done >>"$t/progs"
@@ -256,7 +256,7 @@ done; done
 # more code than an i32.add would, & wa takes no larger programs.
 # They have 8 MiB of memory each, which is in the heap too but for Linux. The file is there to take room
 mkdir -p "$t/push/bin"
-"$host" wa kernel/tests/push.wa "$t/push/bin/push-test"
+"$host" wa kernel/test/push.wa "$t/push/bin/push-test"
 # writes 54 MB. x86 & Linux free the tar at boot, so a file in it takes less room than one that is written later
 cat >"$t/fill.wa" <<'E4'
 import func fd_write:i32 "wasi_snapshot_preview1" "fd_write" fd:i32 iov:i32 n:i32 res:i32
@@ -308,21 +308,21 @@ quits() {
 	arm64) quit='\\x00\\x00\\x80\\xd2\\x40\\x00\\x1f\\xd6' ;;	# mov x0 0, br x2
 	riscv) quit='\\x13\\x05\\x00\\x00\\x67\\x00\\x06\\x00' ;;	# li a0 0, jr a2
 	esac
-	sed "s/^data quit .*/data quit \"$quit\"/" kernel/tests/cache.wa
+	sed "s/^data quit .*/data quit \"$quit\"/" kernel/test/cache.wa
 }
 # main.wa, but the cores do what grow.wa says
 mkdir -p "$t/grow"
 tar -cf - kernel/*.wa kernel/*/*.wa jit/*.wa jit/*/*.wa os/*.wa boot/wa.w0 | tar -xf - -C "$t/grow"
 sed 's/^\tcores_start$/&\n\tgrow_test/' kernel/main.wa >"$t/grow/kernel/main.wa"
 sed 's/^\tcore_init$/&\n\tgrow_core/' kernel/host.wa >"$t/grow/kernel/host.wa"
-echo 'include "tests/grow.wa"' >>"$t/grow/kernel/main.wa"
+echo 'include "test/grow.wa"' >>"$t/grow/kernel/main.wa"
 for a in $cpus; do
 	if [ $a != wasm ]; then
-		mkdir -p "$t/$a/kernel/tests" "$t/$a/kernel/wasm"
+		mkdir -p "$t/$a/kernel/test" "$t/$a/kernel/wasm"
 		cp kernel/cache.wa "$t/$a/kernel"
 		cp kernel/wasm/area.wa "$t/$a/kernel/wasm"
-		quits $a >"$t/$a/kernel/tests/cache.wa"
-		{ texts $a kernel/tests/cache.wa; tar --format=ustar -cf - boot/wa.w0 -C "$t/$a" kernel; } >"$t/cache-$a.tape"
+		quits $a >"$t/$a/kernel/test/cache.wa"
+		{ texts $a kernel/test/cache.wa; tar --format=ustar -cf - boot/wa.w0 -C "$t/$a" kernel; } >"$t/cache-$a.tape"
 		{ texts $a kernel/$a/main.wa; printf '\0'; tar --format=ustar -cf - -C "$t/grow" kernel jit os boot; } >"$t/grow-$a.tape"
 	fi
 	{
@@ -340,7 +340,7 @@ for a in $cpus; do
 done
 cat "$t/progs" "$t/again" >"$t/shake"
 # what node says is in slow.out, shake.out & want
-sh boot/js/node.sh sh kernel/tests/want.sh "$t" & e=$!
+sh boot/js/node.sh sh kernel/test/want.sh "$t" & e=$!
 wait $e
 plain <"$t/want" >"$t/want.main"
 wait $boots

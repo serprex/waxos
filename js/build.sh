@@ -14,6 +14,8 @@ cp js/index.html js/page.js js/term.js js/screen.js js/mouse.js js/pad.js js/sou
 for l in "$@"; do
 	files_of "$l"
 	{ texts_of wasm js; printf '\0'; cat "out/waxos/$l/files.tar"; } >"out/waxos/$l/tape-wasm"
+	# LAYER/test has a / in it
+	mkdir -p "$(dirname "$site/$l")"
 	gzip -c "out/waxos/$l/tape-wasm" >"$site/$l.tape.gz"
 done
 # what the menu has

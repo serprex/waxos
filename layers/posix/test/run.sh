@@ -1,6 +1,7 @@
 #!/bin/sh
-# Runs the posix layer's tests: each NAME.sh here tests one utility.
-#   sh /test/run.sh [-P N] [NAME ..]     in waxos: ./run.sh -l posix -- sh /test/run.sh, or in node: CPU=wasm ./run.sh -l posix -- sh /test/run.sh
+# Runs layers' tests: each NAME.sh here tests one utility. It's the init of LAYER/test, see build.sh
+#   ./run.sh -l posix/test                                   all of the posix layer's, in waxos. CPU=linux & wasm do it too
+#   ./run.sh -l posix/test -- sh /test/run.sh [-P N] [NAME ..]     only some
 # N run at a time, 8 if not given. -P 1 runs them in turn
 # One that takes over 5 minutes is ended, & has failed
 # A test is a line like:

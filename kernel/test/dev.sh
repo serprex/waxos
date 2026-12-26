@@ -1,13 +1,13 @@
 #!/bin/sh
 # Tests the screen & sound with dev.c: on Linux & wasm, where they go to files, & in QEMU, which has devices for them
-#   sh kernel/tests/dev.sh [linux wasm x86 arm64 riscv]     from the top dir, after ./run.sh -n, with a CPU each.
+#   sh kernel/test/dev.sh [linux wasm x86 arm64 riscv]     from the top dir, after ./run.sh -n, with a CPU each.
 # In QEMU there's a gamepad too, if /dev/uinput can be written to, which makes one
 set -e
 t=$(mktemp -d)
 vm= cat= made=
 trap 'kill $vm $cat $made 2>/dev/null || :; rm -rf "$t"' EXIT
 mkdir "$t/w"
-cp kernel/tests/dev.c "$t/w/"
+cp kernel/test/dev.c "$t/w/"
 # the samples of a wav, one a line: left & right
 samples() { tail -c +45 "$1" | od -An -v -t d2 -w4; }
 bad() { echo "$a: $*"; exit 1; }
@@ -19,7 +19,7 @@ awk 'function at(x, y) { return x * 4 " " y * 5 " " xor_(x, y) }
 # In QEMU, with no window. boot NAME SCRIPT: runs that with dev there. Its sound goes to NAME.wav, & $t/mon.in takes QEMU's commands, as JSON
 boot() {
 	AUDIO="wav,path=$t/$1.wav,out.mixing-engine=off" QEMUFLAGS="-display none -monitor none -qmp pipe:$t/mon" PADS=$pad CPU=$a timeout 100 \
-		./run.sh -d -q -- sh -ec "cd /tmp; printf %s \"\$1\" >dev.c; c17 -o dev dev.c; $2" sh "$(cat kernel/tests/dev.c)" </dev/null >"$t/$1.out" 2>&1
+		./run.sh -d -q -- sh -ec "cd /tmp; printf %s \"\$1\" >dev.c; c17 -o dev dev.c; $2" sh "$(cat kernel/test/dev.c)" </dev/null >"$t/$1.out" 2>&1
 }
 # waits till $1 is in what events said
 heard() {
@@ -68,7 +68,7 @@ qemu() {
 	rm -f "$t"/mon.* "$t/pad.in"
 	pad= made_one=
 	if [ -w /dev/uinput ]; then
-		cc -o "$t/pad" kernel/tests/pad.c
+		cc -o "$t/pad" kernel/test/pad.c
 		mkfifo "$t/pad.in"
 		"$t/pad" <"$t/pad.in" >"$t/pad.out" & made=$!
 		exec 4>"$t/pad.in"

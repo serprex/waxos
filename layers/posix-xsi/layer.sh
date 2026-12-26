@@ -10,6 +10,4 @@ build() {
 	(cd "$t" && WAXBIN="$root/bin" "$host" c17 -D _XOPEN_SOURCE=800 -c $d/libc/*.c && WAXBIN="$root/bin" "$host" ar -r "$root/usr/lib/libc.a" *.o)
 	rm -r "$t"
 	for u in ipcs ipcrm who; do WAXBIN="$root/bin" "$host" c17 -D _XOPEN_SOURCE=800 -o "$root/bin/$u" $d/$u/$u.c; done
-	mkdir -p "$root/test"
-	cp $d/test/*.sh "$root/test/"
 }

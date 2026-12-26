@@ -5,7 +5,7 @@ build() {
 	d=$PWD/layers/posix-c-dev
 	t=$out/c17
 	rm -rf "$t"
-	mkdir -p "$t/bin" "$t/o" "$root/usr/lib" "$root/test"
+	mkdir -p "$t/bin" "$t/o" "$root/usr/lib"
 	# archives keep the files' times, & each build should give the same bytes. This is 1980-01-01
 	export C17ROOT="$root" LC_ALL=C SOURCE_DATE_EPOCH=315532800
 	x() { WAXBIN="$t/bin" "$host" "$@"; }
@@ -64,6 +64,5 @@ build() {
 		mkdir "$t/$l"
 		(cd "$t/$l" && x c17 -c $d/lib$l/*.c && x ar -rc "$root/usr/lib/lib$l.a" *.o)
 	done
-	cp $d/test/*.sh "$root/test/"
 	rm -r "$t"
 }

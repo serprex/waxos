@@ -323,7 +323,7 @@ term.addEventListener("click", (e) => {
 
 // what to try in each layer
 const TRY = {
-  posix: "ls /bin    date    awk 'BEGIN { print 2 ^ 10 }'    sh /test/run.sh",
+  posix: "ls /bin    date    awk 'BEGIN { print 2 ^ 10 }'",
   "posix-upe": "man vi    vi notes    set -o vi    sleep 9 & jobs",
   "posix-c-dev":
     "echo 'int puts(const char *); int main(void) { puts(\"hi\"); }' >a.c; c17 a.c && ./a.out",

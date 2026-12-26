@@ -7,7 +7,7 @@ Objects are [WasmGC](https://github.com/WebAssembly/gc) structs & arrays. Memory
 wa user/wawk.wa wawk                  # build it
 wawk --ast 'NR > 1 { print $1 }'       # show the program's tree
 wawk --dump f.wasm 'NR > 1'            # keep the module it's compiled to
-layers/posix/test/run.sh awk           # test/parse & test/run, with the posix layer's tests
+../../run.sh -l posix/test -- sh /test/run.sh awk   # test/parse & test/run, with the posix layer's tests
 node bench/setup.js                    # fetch other awks' tests & benches to out/awk
 node bench/suite.js                    # run the tests of onetrue-awk, gawk & GoAWK
 node bench/bench.js                    # time bench/*.awk & what setup.js got, in wawk & gawk

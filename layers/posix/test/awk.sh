@@ -1,5 +1,5 @@
 # wawk's own tests: the tree of each parse/NAME.awk is NAME.ast, & run/NAME.awk on NAME.in writes NAME.out
-t=/src/wawk/test
+t=/test/wawk
 for f in $t/parse/*.awk; do
 	awk --ast -f "$f" >got 2>&1
 	ok 0 '' cmp got "${f%.awk}.ast"

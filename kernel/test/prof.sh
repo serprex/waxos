@@ -1,6 +1,6 @@
 #!/bin/sh
 # Tests run.sh -p, which is only on Linux: linux/prof.sh & linux/prof.wa
-#   sh kernel/tests/prof.sh      from the top dir. It builds the posix layer
+#   sh kernel/test/prof.sh      from the top dir. It builds the posix layer
 set -e
 export LC_ALL=C
 t=$(mktemp -d)

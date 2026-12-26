@@ -9,8 +9,6 @@ build() {
 	d=$PWD/layers/waxwing
 	(cd "$t" && WAXBIN="$root/bin" "$host" c17 -D _XOPEN_SOURCE=800 -c "$d"/libc/*.c && WAXBIN="$root/bin" "$host" ar -r "$root/usr/lib/libc.a" *.o)
 	rm -r "$t"
-	mkdir -p "$root/test"
-	cp layers/waxwing/test/*.sh "$root/test/"
 	# for wick build
 	cp -R candles "$root/src/"
 }

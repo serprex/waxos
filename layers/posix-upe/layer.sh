@@ -10,6 +10,5 @@ build() {
 	cp "$root/bin/ex" "$root/bin/vi"
 	cp layers/posix-upe/lib/*.awk "$root/lib/"
 	# new mail, & what crontab was given
-	mkdir -p "$root/test" "$root/var/mail" "$root/var/spool/cron"
-	cp layers/posix-upe/test/*.sh "$root/test/"
+	mkdir -p "$root/var/mail" "$root/var/spool/cron"
 }
