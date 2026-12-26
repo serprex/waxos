@@ -34,7 +34,7 @@ CPU=linux ./seed.sh ~/wax         ~/wax/run.sh starts it. Its files are in ~/wax
 ~/wax/run.sh ls -l /              runs one command, & exits with its status
 ```
 
-With waxwing or a candle, `fetch` is there too, so `wick build` works in it. A second `seed.sh` for the same dir gives it a new kernel, & leaves `root` or `volume` as it is. `sh kernel/test/last.sh` tests this.
+With waxwing or a candle, `fetch` is there too, so `wick build` works in it. A second `seed.sh` for the same dir gives it a new kernel, & leaves `root` or `volume` as it is. `./kernel/test/last.sh` tests this.
 
 ## Layers
 
@@ -63,7 +63,9 @@ Each step is built by the one before:
 - `wa.w0` is `wa`, which reads [all of `.wa`](boot/readme.md). It builds wawk & the layers
 - `layers/posix-c-dev/c17/c.awk` compiles a part of C to `.wa`. It builds yacc & lex, which write c17's parser & scanner, & then c17, which builds itself again. `layers/posix-c-dev/ld/link.wa` is the linker, in `.wa`: c17 has it in it, & the tool `ld` links the first c17. This is how c17 is always built, so no C compiler is needed
 
-`sh boot/check.sh` runs `wa`'s tests, has it build itself, & checks that every layer's tools are valid. It needs [wasm-tools](https://github.com/bytecodealliance/wasm-tools).
+`./boot/check.sh` runs `wa`'s tests, has it build itself, & checks that every layer's tools are valid. It needs [wasm-tools](https://github.com/bytecodealliance/wasm-tools).
+
+`./cover/run.sh ./run.sh -l posix/test` runs tests with a kernel that marks what ran, & makes a page of it: `out/cover/coverage.html`.
 
 ## In a browser
 

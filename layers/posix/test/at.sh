@@ -39,21 +39,22 @@ bad 1 '' env DATE_NOW=1769779230 awk -v arg=02300000 -f "${WAXLIB:-/lib}/attime.
 
 # jobs. sh waits till one made its file. mail is ours, whether mailx is there or not
 export MAIL="$PWD/mail"
-await() { n=0; until [ -s "$1" ] || [ $n = 100 ]; do sleep 0.1; n=$((n + 1)); done; }
+# till file $1 has a line that matches $2, or any
+await() { n=0; until grep -q "${2:-.}" "$1" 2>/dev/null || [ $n = 100 ]; do sleep 0.1; n=$((n + 1)); done; }
 mkdir "a'b c"
 (cd "a'b c" && umask 027 && export V="x'y
 z" && echo 'echo "$V" $(umask); pwd >&2; exec 2>&1; echo "$PWD" >$V2; ps -p $$ -o tty= >/dev/null; echo done >"$OLD"/did' | OLD="$PWD/.." V2=/dev/null at now 2>../said)
 ok 0 '1\n' grep -c '^job a\.[0-9]*\.[0-9]* at [A-Z][a-z][a-z] [A-Z][a-z][a-z] [ 123][0-9] [0-9:]* 20[0-9][0-9]$' said
 await did
-await mail
-sleep 0.5
+# its last line, as the rest is written before
+await mail "/a'b c\$"
 grep -c "^x'y\$\|^z 0027\$\|/a'b c\$" mail >got
 ok 0 '3\n' cat got
 # without output there's no mail, but with -m
 echo 'echo hi >did2' >job
 at -f job now 2>/dev/null; await did2
 rm mail did2
-at -m -f job now 2>/dev/null; await mail
+at -m -f job now 2>/dev/null; await mail 'is done$'
 ok 0 '1\n' grep -c '^job a.* is done$' mail
 echo 'ps -p $$ -o nice= >did3' | batch 2>said
 await did3

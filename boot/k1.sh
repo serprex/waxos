@@ -1,6 +1,6 @@
 #!/bin/sh
 # Runs a command in waxos on x86-64 Linux, in the top dir, with the posix layer's tools. What it changes there changes for real
-#   sh boot/k1.sh CMD [ARG ..]
+#   ./boot/k1.sh CMD [ARG ..]
 # All of it is built from source first, each time: the seed & k1 as run.sh does, then wash, the shell, from hex.wasm, & start.sh builds the rest.
 # There's nothing to read on stdin
 set -e

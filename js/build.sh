@@ -5,7 +5,7 @@
 set -e
 cd "$(dirname "$0")/.."
 . boot/tape.sh
-sh ./build.sh "$@"
+./build.sh "$@"
 site=out/web/$1/site
 rm -rf "$site"
 mkdir -p "$site"

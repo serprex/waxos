@@ -1,5 +1,6 @@
+#!/bin/sh
 # Builds wa, the assembler, & wawk from hex.wasm & source, with no other compiler, assembler or awk.
-#   sh boot/boot.sh HOST OUT      from the top dir. HOST NAME ARGS.. runs $WAXBIN/NAME: host.js does, or bin/waxrun in waxos
+#   ./boot/boot.sh HOST OUT      from the top dir. HOST NAME ARGS.. runs $WAXBIN/NAME: host.js does, or bin/waxrun in waxos
 # OUT/bin gets hex h1 w0 wa & wawk, & OUT/path a wa & an awk that run them, to put in PATH.
 # Each step is built by those before it. Skipped when nothing has changed since the last time
 set -e
@@ -8,7 +9,7 @@ mkdir -p "$2"
 out=$(cd "$2" && pwd)
 d=boot
 wawk=layers/wawk
-# before the sum, as the order of the files depends on it
+# before sum, as order of files depends on it
 export LC_ALL=C
 sum=$(cat $d/boot.sh $d/hex.* $d/h1.hex $d/w0.h1 $d/wa.w0 $wawk/*/*.wa layers/base/*.wa "$host" | cksum)
 [ -f "$out/sum" ] && [ "$(cat "$out/sum")" = "$sum" ] && exit 0

@@ -1,12 +1,12 @@
 #!/bin/sh
 # Tests virtio.wa in QEMU: see virtio.wa here. Nothing leaves this computer
-#   sh kernel/test/virtio.sh [x86 arm64 riscv]     from the top dir
+#   ./kernel/test/virtio.sh [x86 arm64 riscv]     from the top dir
 set -e
-sh boot/boot.sh "$PWD/boot/js/host.js" "$PWD/out/boot"
+./boot/boot.sh "$PWD/boot/js/host.js" "$PWD/out/boot"
 . boot/tape.sh
 export LC_ALL=C
-sh kernel/ops/hex.sh "$PWD/boot/js/host.js" "$PWD/out/boot"
-sh boot/seed/k0.sh "$PWD/boot/js/host.js" "$PWD/out/boot"
+./kernel/ops/hex.sh "$PWD/boot/js/host.js" "$PWD/out/boot"
+./boot/seed/k0.sh "$PWD/boot/js/host.js" "$PWD/out/boot"
 t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT
 accel="-accel kvm -cpu host"
@@ -16,7 +16,7 @@ try() {
 	a=$1 n=$1-$2 text=$3
 	shift 3
 	{
-		texts_of $a $a | sed "s,src/waxos/kernel/$a/main.wa,kernel/test/virtio-$a.wa,"
+		texts_of $a $a kernel/test/virtio-$a.wa
 		printf '%s\0' "$text"
 		tar --format=ustar -cf - kernel jit boot/wa.w0
 	} >"$t/$n.tape"

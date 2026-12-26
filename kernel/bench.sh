@@ -1,13 +1,13 @@
 #!/bin/sh
 # How fast os & k1 are: each call, pipes, make, booting, & how long k1jit takes to compile os
-#   sh kernel/bench.sh [linux linux1 wasm x86 real]      from the top dir, all if none is given. linux1 has one core. real is Linux by itself, with musl
+#   ./kernel/bench.sh [linux linux1 wasm x86 real]      from the top dir, all if none is given. linux1 has one core. real is Linux by itself, with musl
 # Each runs alone, or they'd slow each other down. So does nothing else, best
 set -e
 t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT
 export LC_ALL=C
 l=posix-c-dev
-sh boot/boot.sh "$PWD/boot/js/host.js" "$PWD/out/boot"
+./boot/boot.sh "$PWD/boot/js/host.js" "$PWD/out/boot"
 mkdir "$t/share"
 cp kernel/bench.c "$t/share"
 WAXBIN=$PWD/out/boot/bin boot/js/host.js wa os/alone.wa "$t/share/os.wasm"

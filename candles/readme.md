@@ -46,7 +46,7 @@ build() { }                    puts its files in $root. It starts in /build, whi
 A candle's test is a recipe too, `test/candle.sh`. `wick test NAME` builds NAME, then runs the test's `build` in a box as above:
 
 ```
-sh candles/test.sh lua ..      builds & tests them from here, with CPU=linux, or CPU=wasm if that's set
+./candles/test.sh lua ..      builds & tests them from here, with CPU=linux, or CPU=wasm if that's set
 wick test lua                  in waxwing
 ```
 

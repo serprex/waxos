@@ -1,7 +1,7 @@
 #!/bin/sh
 # Tests wa, wherever it runs: the .wa files here have to give the bytes in their .hex, & those in bad.txt their message.
-#   sh boot/test/run.sh WA ..       WA .. being the command that runs wa
-#   sh boot/test/run.sh -w WA ..    writes the .hex files, for when a change to what wa gives is meant
+#   ./boot/test/run.sh WA ..       WA .. being the command that runs wa
+#   ./boot/test/run.sh -w WA ..    writes the .hex files, for when a change to what wa gives is meant
 cd "$(dirname "$0")"
 write=
 [ "$1" = -w ] && write=1 && shift

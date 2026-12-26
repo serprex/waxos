@@ -1,7 +1,7 @@
 #!/bin/sh
 # As boot/k1.sh, but in node: runs a command in waxos, in the top dir, with the posix layer's tools. It has nothing from kernel/ or jit/,
 # so it still builds when those don't
-#   sh boot/js/node.sh CMD [ARG ..]
+#   ./boot/js/node.sh CMD [ARG ..]
 set -e
 cd "$(dirname "$0")/../.."
 top=$(pwd -P)

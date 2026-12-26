@@ -77,7 +77,7 @@ while getopts a:dg:l:npqr:w o; do
 done
 shift $((OPTIND - 1))
 layers=${layers:-waxwing}
-[ -z "$web" ] || exec sh js/build.sh $layers
+[ -z "$web" ] || exec ./js/build.sh $layers
 layer=${layers# }
 case $layer in *" "*) echo "run.sh: only -w takes more than one layer" >&2; exit 2 ;; esac
 
@@ -123,7 +123,7 @@ if [ $cpu = wasm ]; then
 	exit $st
 fi
 if [ $cpu = linux ]; then
-	if [ -n "$p" ]; then sh boot/boot.sh boot/js/host.js out/boot; sh kernel/linux/prof.sh boot/js/host.js out/boot "$out/$seed" "$tape" || st=$?
+	if [ -n "$p" ]; then ./boot/boot.sh boot/js/host.js out/boot; ./kernel/linux/prof.sh boot/js/host.js out/boot "$out/$seed" "$tape" || st=$?
 	else "$out/$seed" "$tape" || st=$?; fi
 	exit $st
 fi

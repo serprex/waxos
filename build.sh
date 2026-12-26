@@ -82,8 +82,8 @@ if [ -z "$host" ]; then
 	order=
 	for layer in $todo; do add "$layer"; done
 	for l in $order; do fetch "$l"; done
-	if [ "$BUILD" = node ]; then exec sh boot/js/node.sh sh build.sh "$@"; fi
-	exec sh boot/k1.sh sh build.sh "$@"
+	if [ "$BUILD" = node ]; then exec ./boot/js/node.sh sh build.sh "$@"; fi
+	exec ./boot/k1.sh sh build.sh "$@"
 fi
 
 sh boot/boot.sh "$host" "$boot"

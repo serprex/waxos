@@ -3,7 +3,7 @@
 
 static const char *const words[] = {
 	"const", "custom", "data", "dataspan", "elem", "enum", "export", "func", "global", "header", "import", "include",
-	"macro", "memory", "object", "ops", "rec", "reserve", "start", "string", "table", "tag", "type",
+	"macro", "memory", "object", "ops", "rec", "reserve", "start", "string", "table", "tag", "type", "when",
 };
 
 static bool blank(int c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }
@@ -26,6 +26,8 @@ bool tree_sitter_wa_external_scanner_scan(void *p, TSLexer *lexer, const bool *v
 		lexer->advance(lexer, false);
 	}
 	w[n] = 0;
+	// const?
+	if (lexer->lookahead == '?' && n == 5 && w[4] == 't') lexer->advance(lexer, false);
 	if (!lexer->eof(lexer) && !blank(lexer->lookahead) && lexer->lookahead != '#') return false;
 	for (unsigned i = 0; i < sizeof words / sizeof *words; i++) {
 		int j = 0;

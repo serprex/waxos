@@ -1,6 +1,6 @@
 #!/bin/sh
 # Tests the compiler. Needs node, wasm-tools, & qemu-system-aarch64 & qemu-system-riscv64 for what isn't x86
-#   sh jit/test/test.sh DIR [NAME ..]     from the top dir, DIR being a clone of https://github.com/WebAssembly/testsuite. NAME .. are some of its files
+#   ./jit/test/test.sh DIR [NAME ..]     from the top dir, DIR being a clone of https://github.com/WebAssembly/testsuite. NAME .. are some of its files
 # CPUS="x86 arm64" tests only those. x86 is k1 as a program on Linux, & x86-nosimd that with vector ops made of scalar ones.
 # wasm runs in node by wasm.js, not in k1
 #   - modules with random damage: it has to refuse those V8 does
@@ -54,9 +54,9 @@ shift
 host=$PWD/boot/js/host.js out=$PWD/out/boot
 export WAXBIN="$out/bin" LC_ALL=C
 cpus=${CPUS:-x86 x86-nosimd arm64 riscv wasm}
-sh boot/boot.sh "$host" "$out"
-sh kernel/ops/hex.sh "$host" "$out"
-sh boot/seed/k0.sh "$host" "$out"
+./boot/boot.sh "$host" "$out"
+./kernel/ops/hex.sh "$host" "$out"
+./boot/seed/k0.sh "$host" "$out"
 t=$(mktemp -d "${TMPDIR:-/tmp}/jit.XXXXXX")
 [ -n "$KEEP" ] || trap 'rm -rf "$t"' EXIT
 mkdir "$t/json" "$t/vectors" "$t/gc" "$t/arrays" "$t/atomics" "$t/src"
@@ -106,9 +106,7 @@ done
 # with vector ops made of scalar ones
 kernel_in "$t/src"
 mkdir "$t/src/src/waxos/kernel/linux-nosimd"
-for f in "$t"/src/src/waxos/kernel/linux/*.wa; do
-	sed '/jit\/x86\/simd.wa"/d; s,jit/simd.wa",jit/nosimd.wa",; s,jit/x86/main.wa,jit/test/x86-nosimd.wa,' "$f" >"$t/src/src/waxos/kernel/linux-nosimd/${f##*/}"
-done
+printf 'const NOSIMD 1\ninclude "../linux/main.wa"\n' >"$t/src/src/waxos/kernel/linux-nosimd/main.wa"
 tar --format=ustar -cf "$t/files.tar" -C "$t/src" src -C "$t/s" .
 
 # damaged NAME: many copies of some modules, more of those with exceptions, refs with types & so on
@@ -168,7 +166,7 @@ for c in $cpus; do
 	done
 done | sort -srn | cut -d ' ' -f 2- >"$t/parts"
 export t compilers
-xargs -P ${P:-$(nproc)} -L 1 sh "$0" part <"$t/parts"
+xargs -P ${P:-$(nproc)} -L 1 "$0" part <"$t/parts"
 for c in $cpus; do for how in plain moved; do
 	echo "== $c, $how"
 	node jit/test/spec.js check "$t" "$t/$c.$how".[0-9]*.said || bad=1

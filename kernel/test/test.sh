@@ -8,11 +8,12 @@
 #   - many programs at a time, fork, threads, link.txt's plugins, awk's tests, math & jit/test/gc.awk's random modules (these need wasm-tools, & SEEDS="FROM TO" picks others)
 #     in the kernel, as is & with all that can move moved whenever a program asks for something
 #   - all that on each CPU, as a program on Linux, & as wasm in node
-#   sh kernel/test/test.sh [x86 linux arm64 riscv wasm]     from the top dir
-#   CPUS=1 sh kernel/test/test.sh ..     how many cores all but wasm have, 4 if not set. arm64 has 8 at most
+#   ./kernel/test/test.sh [x86 linux arm64 riscv wasm]     from the top dir
+#   CPUS=1 ./kernel/test/test.sh ..     how many cores all but wasm have, 4 if not set. arm64 has 8 at most
 set -e
 host=$PWD/boot/js/host.js out=$PWD/out/boot
-sh boot/boot.sh "$host" "$out"
+. boot/tape.sh
+./boot/boot.sh "$host" "$out"
 cpus=${*:-x86 linux arm64 riscv wasm}
 export LC_ALL=C WAXBIN="$out/bin"
 # in the top dir, as want.sh has to see it
@@ -27,8 +28,8 @@ for a in $cpus; do
 	"$host" hex <$(dir $a)/seed.hex >"$t/seed-$a"
 	chmod +x "$t/seed-$a"
 done
-sh kernel/ops/hex.sh "$host" "$out"
-sh boot/seed/k0.sh "$host" "$out"
+./kernel/ops/hex.sh "$host" "$out"
+./boot/seed/k0.sh "$host" "$out"
 
 # boot CPU NAME: runs the tape NAME-CPU.tape. What it writes goes to NAME-CPU.serial, & how it ended to NAME-CPU.st
 boot() {
@@ -243,13 +244,13 @@ for m in prog 0 1 2 3; do for a in $cpus; do
 	if [ $m = prog ]; then cp "$t/progs" "$t/once"; cp "$t/again" "$t/both"
 	else part $m "$t/progs" >"$t/once"; part $m "$t/again" >"$t/both"; fi
 	{
-		texts $a kernel/$a/main.wa
+		texts $a $(main_of $a)
 		echo "cd /bin"
 		[ $m != prog ] && echo shake || cat "$t/slow"
 		cat "$t/once" "$t/both"; printf "evict\ncache\n"; cat "$t/both"; printf "evict\ncache\n"
 		echo "awk 'BEGIN { exit 5 }'"
 		printf '\0'
-		tar --format=ustar -cf - kernel/*.wa kernel/*/*.wa jit/*.wa jit/*/*.wa os/*.wa boot/wa.w0 -C "$t/prog" bin
+		tar --format=ustar -cf - kernel/*.wa kernel/*/*.wa jit/*.wa jit/*/*.wa os/*.wa boot/wa.w0 cover/main.wa -C "$t/prog" bin
 	} >"$t/$m-$a.tape"
 done; done
 # push.wa's programs. Each has code of its own: a sum that has to come to its number + 1. Calls make
@@ -295,41 +296,32 @@ for a in $cpus; do
 	case $a in linux | x86) fill='fill >more\n' ;; *) fill= ;; esac
 	head -c ${mb}000000 /dev/zero >"$t/push/bin/pad"
 	{
-		texts $a kernel/$a/main.wa
+		texts $a $(main_of $a)
 		printf "cd /bin\n${fill}push-test 100 $n\ncache\nevict\ncache\n\0"
-		tar --format=ustar -cf - kernel/*.wa kernel/*/*.wa jit/*.wa jit/*/*.wa os/*.wa boot/wa.w0 -C "$t/push" bin
+		tar --format=ustar -cf - kernel/*.wa kernel/*/*.wa jit/*.wa jit/*/*.wa os/*.wa boot/wa.w0 cover/main.wa -C "$t/push" bin
 	} >"$t/push-$a.tape"
 done
-# cache-test ends with x86 machine code that stops QEMU
-quits() {
-	case $1 in
-	x86) quit='\\x66\\xba\\xf4\\x00\\x31\\xc0\\xee\\xf4' ;;
-	linux) quit='\\x31\\xdb\\x8d\\x43\\x01\\xcd\\x80\\x90' ;;	# xor ebx ebx, lea eax [ebx + 1], int 0x80, nop
-	arm64) quit='\\x00\\x00\\x80\\xd2\\x40\\x00\\x1f\\xd6' ;;	# mov x0 0, br x2
-	riscv) quit='\\x13\\x05\\x00\\x00\\x67\\x00\\x06\\x00' ;;	# li a0 0, jr a2
-	esac
-	sed "s/^data quit .*/data quit \"$quit\"/" kernel/test/cache.wa
-}
-# main.wa, but the cores do what grow.wa says
 mkdir -p "$t/grow"
-tar -cf - kernel/*.wa kernel/*/*.wa jit/*.wa jit/*/*.wa os/*.wa boot/wa.w0 | tar -xf - -C "$t/grow"
-sed 's/^\tcores_start$/&\n\tgrow_test/' kernel/main.wa >"$t/grow/kernel/main.wa"
-sed 's/^\tcore_init$/&\n\tgrow_core/' kernel/host.wa >"$t/grow/kernel/host.wa"
-echo 'include "test/grow.wa"' >>"$t/grow/kernel/main.wa"
+tar -cf - kernel/*.wa kernel/*/*.wa jit/*.wa jit/*/*.wa os/*.wa boot/wa.w0 cover/main.wa | tar -xf - -C "$t/grow"
 for a in $cpus; do
 	if [ $a != wasm ]; then
 		mkdir -p "$t/$a/kernel/test" "$t/$a/kernel/wasm"
 		cp kernel/cache.wa "$t/$a/kernel"
 		cp kernel/wasm/area.wa "$t/$a/kernel/wasm"
-		quits $a >"$t/$a/kernel/test/cache.wa"
-		{ texts $a kernel/test/cache.wa; tar --format=ustar -cf - boot/wa.w0 -C "$t/$a" kernel; } >"$t/cache-$a.tape"
-		{ texts $a kernel/$a/main.wa; printf '\0'; tar --format=ustar -cf - -C "$t/grow" kernel jit os boot; } >"$t/grow-$a.tape"
+		cp kernel/test/cache.wa "$t/$a/kernel/test"
+		# cache-test ends with machine code that stops QEMU
+		case $a in x86) n=0 ;; linux) n=1 ;; arm64) n=2 ;; riscv) n=3 ;; esac
+		printf 'const CPU %s\ninclude "cache.wa"\n' $n >"$t/$a/kernel/test/quits.wa"
+		{ texts $a kernel/test/quits.wa; tar --format=ustar -cf - boot/wa.w0 -C "$t/$a" kernel; } >"$t/cache-$a.tape"
+		# the cores do what grow.wa says
+		printf 'const TESTGROW 1\ninclude "%s"\n' "$(main_of $a)" >"$t/grow/$a.wa"
+		{ texts $a $a.wa; printf '\0'; tar --format=ustar -cf - -C "$t/grow" $a.wa kernel jit os boot cover; } >"$t/grow-$a.tape"
 	fi
 	{
-		texts $a kernel/$a/main.wa
+		texts $a $(main_of $a)
 		cat "$t/cmds"
 		printf '\0'
-		tar --format=ustar -cf - kernel/*.wa kernel/*/*.wa jit/*.wa jit/*/*.wa os/*.wa boot/wa.w0 -C "$t/main" bin
+		tar --format=ustar -cf - kernel/*.wa kernel/*/*.wa jit/*.wa jit/*/*.wa os/*.wa boot/wa.w0 cover/main.wa -C "$t/main" bin
 	} >"$t/main-$a.tape"
 done
 boots=
@@ -340,7 +332,7 @@ for a in $cpus; do
 done
 cat "$t/progs" "$t/again" >"$t/shake"
 # what node says is in slow.out, shake.out & want
-sh boot/js/node.sh sh kernel/test/want.sh "$t" & e=$!
+./boot/js/node.sh sh kernel/test/want.sh "$t" & e=$!
 wait $e
 plain <"$t/want" >"$t/want.main"
 wait $boots

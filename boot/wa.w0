@@ -2,6 +2,7 @@
 # This file is .w0, the part of .wa that w0.h1 reads.
 #   wa FILE      reads FILE & all it includes, writes stdout
 #   wa FILE OUT  writes OUT
+#   wa FILE OUT LINES    & to LINES what each mark is for, when FILE has COVERAT: see covsay
 # On an error it shows the file, line & what's wrong, & exits with 1. OUT is only written when all went well.
 #
 # Each word of the source has one record, so words are compared by their address. A record has 64 bytes:
@@ -9,7 +10,7 @@
 #   20 type, 24 func, 28 global, 32 local, 44 data: their number + 1. 36 the func the local is in
 #   40 the number + 1 of a table, memory, tag or elem, & 63 which: 1 2 4 5
 #   48 1 if it has an address, at 52, or 2 if that's an i64. 56 opcode, 60 kind, a char, see ops below
-#   61 1 if it's the path of a file read, 62 1 if something was declared with this name
+#   61 1 if it's the path of a file read, 62 1 if something was declared with this name, or 2 for a const by const?
 #   strings use 44 for the data they're in as a strlit
 
 # =xxK gives the words after it opcodes from hex xx, & kind K. The kinds are what follows the op:
@@ -158,6 +159,8 @@ reserve w_const 64
 reserve w_enum 64
 reserve w_header 64
 reserve w_oneof 64
+reserve w_unless 64
+reserve w_when 64
 reserve w_type 64
 reserve w_func 64
 reserve w_import 64
@@ -305,6 +308,7 @@ global xe:i32
 global xs:i32 = m_big end # where its next value goes
 global fn:i32 # counts funcs, so old locals aren't found
 global d:i32 # the innermost open block, m_blocks is the func's
+global leave:i32 # 1 where a when leaves words out
 global swn:i32 # the last switch: groups of cases, has default, least & most value, cases
 global swdef:i32
 global swmin:i32
@@ -312,7 +316,7 @@ global swmax:i32
 global swc:i32
 
 data d_words
-	"{ } fixed = mut open macro include const enum header oneof type func import global string data reserve "
+	"{ } fixed = mut open macro include const enum header oneof const? when type func import global string data reserve "
 	"dataspan tag memory export start struct array _types _imports _count _ i32.eq i32.or i32.sub "
 	"i32.lt_u i32.shr_u i32.and \"rt\" object env env.memory __memory_base i32 ops "
 	"rec table elem custom passive shared i64 code funcref ?func \0"
@@ -338,7 +342,7 @@ data s_mem "mem="
 data s_table "table="
 data s_before "before="
 data s_shapes "i8x16i16x8i32x4i64x2f32x4f64x2"
-data s_usage "usage: wa FILE [OUT]\n"
+data s_usage "usage: wa FILE [OUT [LINES]]\n"
 
 # what die shows. The word it's about comes after it
 data e_full "the module is too large for wa\0"
@@ -362,6 +366,7 @@ data e_macro "macro defined twice:\0"
 data e_loop "macros expand forever:\0"
 data e_noparam "the macro has no parameter\0"
 data e_braces "an arg in {} is used inside a word:\0"
+data e_when "a file ends in a when that is 0\0"
 data e_oneof "oneof wants one word for its value, got\0"
 data e_consts "oneof wants constants, got\0"
 data e_brace "expected {, got\0"
@@ -776,6 +781,8 @@ func calc:i64 op:i32 x:i64 y:i64 t:i32
 	op 0x71 == if x y i64.and return end
 	op 0x72 == if x y i64.or return end
 	op 0x73 == if x y i64.xor return end
+	op 0x46 == if x y i64.eq i64.extend_i32_u return end
+	op 0x47 == if x y i64.ne i64.extend_i32_u return end
 	op 0x74 == if x y i64.shl return end
 	# a negative number would not give what it does in code
 	x i64.const 0 i64.lt_s if t e_i32 die end
@@ -799,10 +806,17 @@ func expr:i64 t:i32
 			else w i32.load offset=48 then w i32.load offset=52 i64.extend_i32_u =x
 			else
 				w i32.load offset=56 =c
-				w kind '-' != c 0x6a <u | c 0x76 >u | if w e_known die end
-				xs top - 16 <u if t e_expr die end
-				xs 16 - =xs
-				c xs i64.load xs i64.load offset=8 t calc =x
+				w kind '-' != c 0x6a <u c 0x45 - 2 >u & | c 0x76 >u | if w e_known die end
+				c 0x45 ==
+				if
+					xs top - 8 <u if t e_expr die end
+					xs 8 - =xs
+					xs i64.load i64.eqz i64.extend_i32_u =x
+				else
+					xs top - 16 <u if t e_expr die end
+					xs 16 - =xs
+					c xs i64.load xs i64.load offset=8 t calc =x
+				end
 			end
 		end
 		xs m_files room
@@ -1081,6 +1095,7 @@ func scan:i32
 		src i32.load8_u =c
 		c !
 		if # the end of a file
+			leave if 0 e_when die end
 			incs m_incs == if 0 return end
 			incs 12 - =incs
 			incs i32.load =src
@@ -1481,13 +1496,35 @@ func defheader
 	end
 	name w_count cat n int i32.store offset=12
 end
-# does macros, include, const, enum & oneof, & adds what's left
+# const NAME TOKEN. One that const? made was used by what came before, so it cannot be another now
+func doconst
+	local t:i32
+	want :=t i32.load8_u offset=62 2 == if t e_twice die end
+	t want resolve i32.store offset=12
+end
+# const? NAME TOKEN: a const, unless there is one
+func dounless
+	local t:i32 v:i32
+	want =t
+	want resolve =v
+	t i32.load offset=12 if return end
+	t v i32.store offset=12
+	t 2 i32.store8 offset=62
+end
+# when N: leaves out what comes after it when N is 0, up to the next one
+func dowhen
+	want resolve ival ! =leave
+end
+# does macros, include, const, const?, enum, oneof & when, & adds what's left
 func expand
 	local t:i32
 	while pop :=t do
-		t w_macro == if defmacro
+		t w_when == if dowhen
+		else leave then
+		else t w_macro == then defmacro
 		else t w_include == then doinclude
-		else t w_const == then want want resolve i32.store offset=12
+		else t w_const == then doconst
+		else t w_unless == then dounless
 		else t w_enum == then doenum
 		else t w_header == then defheader
 		else t w_oneof == then dooneof
@@ -2960,6 +2997,98 @@ func operands k:i32 op:i32
 	n uleb
 end
 
+# Marks, for a source that has const COVERAT: bytes from there on that get a 1 when code runs. The lines file says what each is for, a line for each:
+#   F MARK FILE:LINE NAME   func NAME was called
+#   O MARK FILE:LINE        an instruction, which runs when the code it's in is reached
+#   B MARK FILE:LINE OP     OP had something other than 0, & the next mark: it had 0
+#   S MARK FILE:LINE N      a switch: N marks, for the values from its least case up, & one more for all others
+#   C MARK FILE:LINE VALUE  that of one case in the S before
+global cova:i32 # where marks go, or 0
+global covfd:i32 # the lines file, or 0
+global covon:i32 # 1 in a func's code
+global covn:i32 # marks so far
+global covg:i32 # the global covered, for what a branch looks at. A local would not do: after stack_born the frame may be another func's
+global covat:i32 # the mark of the code we're in
+global covnew:i32 # 1 when the next op is reached in another way than the last
+data s_cov "COVERAT"
+data s_covg "covered"
+# a line of the lines file. t is a word, or 0
+func covsay kind_:i32 m:i32 t:i32
+	local a:i32
+	covfd ! if return end
+	text =a
+	text kind_ i32.store8
+	text 32 i32.store8 offset=1
+	text 2 + =text
+	m saynum
+	text 32 i32.store8
+	text 1 + =text
+	at 20 >>u 2 << i32.load offset=(m_paths) sayw
+	text ':' i32.store8
+	text 1 + =text
+	at 0xfffff & saynum
+	t
+	if
+		text 32 i32.store8
+		text 1 + =text
+		t sayw
+	end
+	text 10 i32.store8
+	text 1 + =text
+	covfd a text a - write
+	a =text
+end
+# i32.store8 to mark m
+func covstore m:i32
+	0x3a b 0 b cova m + uleb
+end
+# a mark for the code from here on
+func covhere
+	0 =covnew
+	covn =covat
+	0 putconst
+	1 putconst
+	covn covstore
+	covn 1 + =covn
+end
+# puts the i32 on the stack in the global
+func covkeep
+	0x24 b covg uleb
+	0x23 b covg uleb
+end
+# marks which way op t goes, by the i32 on the stack
+func mark t:i32
+	covon ! if return end
+	'B' covn t covsay
+	covkeep
+	0x45 b
+	1 putconst
+	covn covstore
+	0x23 b covg uleb
+	covn 2 + =covn
+end
+# marks which of n values from 0 up it is, or that it's none of them
+func markn n:i32
+	local a:i32
+	covon ! if return end
+	'S' covn n int covsay
+	m_cases =a
+	while a swc <u do
+		'C' a i32.load swmin - covn + a i32.load int covsay
+		a 8 + =a
+	end
+	covkeep
+	n putconst
+	0x23 b covg uleb
+	n putconst
+	0x49 b 0x1b b
+	1 putconst
+	covn covstore
+	0x23 b covg uleb
+	covn n + 1 + =covn
+	1 =covnew
+end
+
 # code up to its end
 func body
 	local t:i32 k:i32 op:i32 x:i32 i:i32 incase:i32 empty:i32 left:i32 wasleft:i32
@@ -2979,6 +3108,17 @@ func body
 		left =wasleft
 		k '-' == op ! op 15 == | &
 		k 'L' == op 12 == & | =left
+		# what comes after these is reached in more ways than one
+		k 'E' == k 'l' == | k 'e' == | k 'c' == | =x
+		x k 'O' == | !
+		if
+			covon covnew & if covhere end
+			covon if 'O' covat 0 covsay end
+		end
+		left x | if 1 =covnew end
+		k 'B' == op 4 == & if t mark covn 2 - =covat end
+		k 'L' == op 13 == & if t mark covn 1 - =covat end
+		op 27 == op 28 == | k '-' == k 'V' == | & if t mark end
 
 		k 's' ==
 		if # switch: a block for it, & one for each group of cases, the innermost with the value
@@ -2995,6 +3135,7 @@ func body
 		else k 'c' == 'v' inside & then
 			# the first case: the value is there now
 			swmin if swmin putconst 0x6b b end
+			swmax swmin - 1 + markn
 			0x0e b
 			swmax swmin - 1 + uleb
 			swmin =i
@@ -3037,6 +3178,7 @@ func body
 			5 b
 		else k 't' == then # then
 			d i32.load offset=4 ! if 0 e_then die end
+			t mark covn 2 - =covat
 			4 b
 			optlabel blocktype 't' openb
 		else k 'w' == then # while
@@ -3050,13 +3192,14 @@ func body
 			d tk :=x i32.store offset=12
 			x 0 getset
 		else k 'o' == 'f' inside & then # do of a for
-			0x48 b 4 b 0x40 b
+			0x48 b t mark covn 2 - =covat 4 b 0x40 b
 			d 'l' i32.store offset=8
 			d i32.load offset=16 =x
 			0 'o' openb
 			x if 2 b 0x40 b x 'y' openb end
 		else k 'o' == then # do of a while
 			'w' inside ! if 0 e_do die end
+			t mark covn 2 - =covat
 			4 b 0x40 b
 			d 'l' i32.store offset=8
 			0 'd' openb
@@ -3112,9 +3255,14 @@ func genfunc:i32 i:i32 e:i32
 	end
 	m_func =o
 	1 =enc
+	cova 0 != =covon
+	p 4 - lineof i32.load =at
+	covon if 'F' covn a i32.load covsay covhere end
 	0 =nblock
 	0 =nlabel
 	body
+	0 =covon
+	covn 0x20000 >u if 0 e_full die end
 	o m_func - =len
 	ln =o
 	i localnames
@@ -3589,7 +3737,7 @@ func _start
 	0 4 args_sizes_get drop
 	0 i32.load =n
 	4 i32.load n 2 << + =e
-	n 2 - 1 >u e 0xf0000 >u |
+	n 2 - 2 >u e 0xf0000 >u |
 	if 2 s_usage 21 write 2 proc_exit end
 	text :=args args n 2 << + args_get drop
 	text e + =text
@@ -3597,7 +3745,16 @@ func _start
 	t 1 i32.store8 offset=61
 	t readfile
 	expand
+	s_cov 7 intern i32.load offset=12 :=t if t ival =cova end
 	declare
+	n 4 ==
+	if # where the marks are
+		args i32.load offset=12 arg0 =t
+		cwd 1 t i32.load t i32.load offset=4 9 i64.const 64 i64.const 0 0 8 path_open
+		if 0 =at t e_write die end
+		8 i32.load =covfd
+	end
+	cova if s_covg 7 intern 28 e_noglobal need =covg end
 	m_code =e
 	for i nf do
 		i e genfunc =e
@@ -3605,7 +3762,7 @@ func _start
 	m_out =o
 	e m_code - sections
 	1 =i
-	n 3 ==
+	n 2 >u
 	if
 		args i32.load offset=8 arg0 =t
 		cwd 1 t i32.load t i32.load offset=4 9 i64.const 64 i64.const 0 0 8 path_open

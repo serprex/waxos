@@ -1,10 +1,10 @@
 #!/bin/sh
 # Tests os by itself: ip.wa in node, & test.wa in node, then in QEMU, where the seed & k0 build & run it.
 # The layers' tests, in node, test the rest of it, see readme.md
-#   sh os/test/test.sh     from the top dir
+#   ./os/test/test.sh     from the top dir
 set -e
 host=$PWD/boot/js/host.js out=$PWD/out/boot
-sh boot/boot.sh "$host" "$out"
+./boot/boot.sh "$host" "$out"
 export LC_ALL=C WAXBIN="$out/bin"
 t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT
@@ -21,7 +21,7 @@ echo "ok os"
 [ "$(WAXBIN=$t "$host" ip-test 2>&1 >/dev/null)" = ok ] || { WAXBIN=$t "$host" ip-test >/dev/null; exit 1; }
 echo "ok ip & tcp"
 
-sh boot/seed/k0.sh "$host" "$out"
+./boot/seed/k0.sh "$host" "$out"
 "$host" hex <boot/seed/x86/seed.hex >"$t/seed"
 {
 	for f in boot/hex.hex boot/h1.hex boot/w0.h1; do cat $f; printf '\0'; done

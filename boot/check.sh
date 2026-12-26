@@ -1,8 +1,9 @@
+#!/bin/sh
 # Checks what boot.sh made, & runs wa's tests.
-#   sh boot/check.sh     from the top dir
+#   ./boot/check.sh     from the top dir
 # Wants wasm-tools, which checks that all wasm is valid
 host=$PWD/boot/js/host.js out=$PWD/out/boot
-sh boot/boot.sh "$host" "$out"
+./boot/boot.sh "$host" "$out"
 bad=0
 d=boot
 export LC_ALL=C WAXBIN="$out/bin"
@@ -25,7 +26,7 @@ mkdir "$t/bin"
 mv "$t/wa" "$t/bin/wa"
 WAXBIN=$t/bin "$host" wa $d/wa.w0 "$t/wa"
 same "wa by itself" "$t/wa" "$t/bin/wa"
-sh $d/test/run.sh "$host" wa || bad=1
+$d/test/run.sh "$host" wa || bad=1
 for f in $d/test/*.wa layers/*/user/*.wa candles/*/*.wa; do
 	"$host" wa "$f" "$t/x" && valid "$f" "$t/x" || bad=1
 done

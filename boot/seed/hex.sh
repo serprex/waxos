@@ -1,6 +1,6 @@
 #!/bin/sh
 # Writes the seed.hex of each CPU from its seed.wa, for after a change to those. No other assembler is needed
-#   sh boot/seed/hex.sh HOST OUT      from the top dir, as boot.sh has them
+#   ./boot/seed/hex.sh HOST OUT      from the top dir, as boot.sh has them
 set -e
 host=$(cd "$(dirname "$1")" && pwd)/${1##*/}
 out=$(cd "$2" && pwd)

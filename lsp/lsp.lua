@@ -143,6 +143,8 @@ local WORDS = {
 	["macro"] = "macro NAME params.. { body }\n@param is the arg, @@ a number new to each expansion",
 	["include"] = 'include "file"\nFrom this file\'s directory, once',
 	["const"] = "const NAME value",
+	["const?"] = "const? NAME value\nA const, unless there is one",
+	["when"] = "when N\nLeaves out what comes after it when N is 0, up to the next one",
 	["enum"] = "enum [first] { A B .. }\nConsts counting up from first, or 0",
 	["header"] = "header NAME { funcs.. }\nMakes data NAME_types & NAME_imports, & consts NAME_count & NAME_func",
 	["type"] = "type NAME func:results.. [open] [sub=SUPER] params\ntype NAME struct [open] [sub=SUPER] { [mut] name:type .. }\ntype NAME array [open] [sub=SUPER] [mut] type",
@@ -200,7 +202,7 @@ local FILES = {}      -- path -> { lines, toks, byline, syms, scoped, order, dec
 local SCOPE = {}      -- cache of scope()
 
 local DECL = {}
-for w in ("macro type func import global string const enum data reserve tag include memory export header dataspan start object ops rec table elem custom"):gmatch("%a+") do DECL[w] = true end
+for w in ("macro type func import global string const enum data reserve tag include memory export header dataspan start object ops rec table elem custom const? when"):gmatch("%S+") do DECL[w] = true end
 local OPENER = {}
 for w in ("block loop if try_table while for switch then"):gmatch("[%a_]+") do OPENER[w] = true end
 local SHORT = {}
@@ -412,7 +414,7 @@ local function parse(path, text)
 		elseif w == "string" then
 			add("global", n, t(n), join(i, n + 2), doc, { ty = "&" .. t(n + 1) })
 			i = n + 3
-		elseif w == "const" then
+		elseif w == "const" or w == "const?" then
 			local e = t(n + 1) == "(" and lineend(i) or n + 1
 			add("const", n, t(n), join(i, e), doc)
 			i = e + 1

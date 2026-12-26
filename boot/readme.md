@@ -1,7 +1,7 @@
 # From nothing to wawk
 
 Build chain starts with 201 byte wasm file. `boot.sh` runs them, & `build.sh` runs that.
-On Linux `k1.sh` starts waxos to do that in, with nothing built before: `sh boot/k1.sh CMD ..` runs any command so, in the top dir. `start.sh` is its part inside waxos.
+On Linux `k1.sh` starts waxos to do that in, with nothing built before: `./boot/k1.sh CMD ..` runs any command so, in the top dir. `start.sh` is its part inside waxos.
 
 - `hex.wasm` turns hex into bytes, & can be built from `hex.hex` by itself
 - `h1.hex` adds enough capabilities to evolve hex into assembler with macros etc
@@ -14,8 +14,8 @@ On Linux `k1.sh` starts waxos to do that in, with nothing built before: `sh boot
 ```
 wa a.wa a.wasm              # a.wa & all it includes make one module
 wa a.wa >a.wasm             # the same
-sh boot/check.sh      # test all this, with wasm-tools
-sh boot/test/run.sh $PWD/boot/js/host.js wa            # only wa's tests, with WAXBIN=out/boot/bin
+./boot/check.sh      # test all this, with wasm-tools
+./boot/test/run.sh $PWD/boot/js/host.js wa            # only wa's tests, with WAXBIN=out/boot/bin
 ```
 
 On an error it writes `file:line: what's wrong`, exits with 1, & leaves `a.wasm` as it was. For what comes from a macro, it's the line the macro is used on.
@@ -41,8 +41,8 @@ The x86 one is a Linux program too, `seed TAPE`, for a kernel that can still run
 modules made of code, other stacks, sleep, the clock & the console.
 
 ```
-sh boot/seed/test.sh  # boots all, & compares what they make with what Linux does. Add x86, arm64 or riscv for only that
-sh boot/seed/hex.sh $PWD/boot/js/host.js out/boot   # after a change to a seed.wa or what it includes, writes each seed.hex again
+./boot/seed/test.sh  # boots all, & compares what they make with what Linux does. Add x86, arm64 or riscv for only that
+./boot/seed/hex.sh $PWD/boot/js/host.js out/boot   # after a change to a seed.wa or what it includes, writes each seed.hex again
 ```
 
 ## The assembly language
@@ -54,6 +54,17 @@ Source is whitespace separated tokens, lines don't matter. `#` starts a comment.
 
 - `include "file"` reads a file, relative to the including file. Each file is read once
 - `const NAME token` replaces each later token `NAME` with `token`
+- `const? NAME token` is the same, but only when there's no const `NAME` yet. A `const NAME` after it is an error
+- `when N` leaves out what comes after it when N is 0, up to the next `when`. What's left out still has to have whole strings & `( )`.
+  It can be anywhere but in the `{ }` of an `enum`, `header`, `oneof` or `rec`.
+
+```
+const? DEBUG 0             # const DEBUG 1 include "main.wa" has it on
+when DEBUG
+func check ..
+when 1
+```
+
 - `enum [start] { A B C }` consts counting up, from 0 when start isn't given
 - `macro NAME p1 p2 { body }` defines a macro. `NAME x y` puts in its body with `@p1` replaced by `x` & `@p2` by `y`,
   also within a token: `=@p1`, `$@p2.top`. An arg written `{ tokens }` is several tokens, used where a body token is just `@p`.
@@ -71,7 +82,7 @@ reserve tab (N RECSZ *)
 i RECSZ * i32.load offset=(tab 4 +)     # field 4 of record i
 ```
 
-- It has numbers, chars, consts, names of `data` & `reserve` for their address, & the ops `+ - * /u & | ^ << >>u`. No macros.
+- It has numbers, chars, consts, names of `data` & `reserve` for their address, & the ops `+ - * /u & | ^ << >>u ! == !=`. No macros.
   A `( )` can be in another, & `@p` in one is replaced
 - It's worked out in 64 bits, & then has to fit where it's used
 - It ends on the line it starts on

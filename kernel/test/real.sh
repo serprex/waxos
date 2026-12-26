@@ -1,7 +1,7 @@
 #!/bin/sh
 # Tests the computer's own files, os/real.wa, with k1 on Linux & real.wa, or in node & js/real.js: what the layers' tests don't reach.
 # Those can use them too, with CPU=linux ./run.sh -l posix/test -r DIR:/tmp -- sh /test/run.sh
-#   sh kernel/test/real.sh [wasm]      from the top dir. It builds the posix layer. wasm has k1 in node
+#   ./kernel/test/real.sh [wasm]      from the top dir. It builds the posix layer. wasm has k1 in node
 set -e
 export LC_ALL=C
 t=$(mktemp -d)
@@ -22,7 +22,7 @@ waxos() { CPU=$cpu timeout 60 ./run.sh -l posix "$@"; }
 CPU=$cpu ./run.sh -n -l posix
 cp out/waxos/posix/root/bin/cat "$d/bin/mycat"
 # a tool of the waxwing layer
-sh boot/boot.sh boot/js/host.js out/boot
+./boot/boot.sh boot/js/host.js out/boot
 WAXBIN=out/boot/bin boot/js/host.js wa layers/waxwing/user/box.wa "$d/bin/box"
 printf '#!/bin/sh\necho script $1\n' >"$d/bin/s"
 

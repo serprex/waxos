@@ -13,6 +13,6 @@ root=$top/out/waxos/posix-c-dev/root
 mkdir -p parser
 obj=$PWD/parser/wa.o
 trap 'rm -f "$obj"' EXIT
-sh "$top/boot/k1.sh" env WAXBIN="$root/bin" C17ROOT="$root" \
+"$top/boot/k1.sh" env WAXBIN="$root/bin" C17ROOT="$root" \
 	waxrun c17 -c -I "$PWD/src" -o "$obj" "$PWD/src/wa.c"
 lua dylink.lua "$obj" parser/wa.wasm

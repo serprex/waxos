@@ -1,5 +1,5 @@
 # Runs what test.sh's kernels do, in waxos in node, so that node's V8 says what's right
-#   sh boot/js/node.sh sh kernel/test/want.sh DIR      DIR is test.sh's, whole
+#   ./boot/js/node.sh sh kernel/test/want.sh DIR      DIR is test.sh's, whole
 t=$1
 export t
 # lists LIST: each line by itself, so many can run at a time. What line N says goes in LIST.out/N

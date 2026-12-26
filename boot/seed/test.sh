@@ -5,16 +5,16 @@
 #   - with only the seed: hex h1 w0, & k0 as w0 compiles it, are the same bytes as in node
 #   - ops.w0, run by the seed itself, gives what node does
 #   - on x86: what hex.sh & k0.sh make, by wa there, are the same bytes as those we have
-#   sh boot/seed/test.sh [x86 linux arm64 riscv]     from the top dir
+#   ./boot/seed/test.sh [x86 linux arm64 riscv]     from the top dir
 set -e
 host=$PWD/boot/js/host.js out=$PWD/out/boot
-sh boot/boot.sh "$host" "$out"
+./boot/boot.sh "$host" "$out"
 seeds=${*:-x86 linux arm64 riscv}
 d=boot/seed
 export LC_ALL=C WAXBIN="$out/bin"
 t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT
-sh $d/k0.sh "$host" "$out"
+$d/k0.sh "$host" "$out"
 "$host" wa boot/wa.w0 "$t/wa"
 "$host" wa $d/ops.wa "$t/ops"
 "$host" w0 <$d/ops.w0 >"$t/ops32"

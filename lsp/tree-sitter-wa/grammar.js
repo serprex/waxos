@@ -26,6 +26,7 @@ module.exports = grammar({
         $.global_declaration,
         $.string_declaration,
         $.const_declaration,
+        $.when_declaration,
         $.enum_declaration,
         $.data_declaration,
         $.ops_declaration,
@@ -160,7 +161,9 @@ module.exports = grammar({
         $.string,
       ),
     const_declaration: ($) =>
-      seq("const", field("name", $.identifier), field("value", $._item)),
+      seq(choice("const", "const?"), field("name", $.identifier), field("value", $._item)),
+    // in code it is only words
+    when_declaration: ($) => seq("when", $._value),
     enum_declaration: ($) => seq("enum", optional($._value), $.enum_body),
     enum_body: ($) => seq("{", repeat($.identifier), "}"),
     data_declaration: ($) =>

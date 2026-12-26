@@ -1,7 +1,7 @@
 #!/bin/sh
 # Runs k1 on Linux with a tape that has the profile command, & says on stderr which funcs took the CPU's time, k1's & the programs',
 # then how often compiled code stopped, & what for. Without perf it's only that
-#   sh kernel/linux/prof.sh HOST OUT SEED TAPE      from the top dir, OUT being boot.sh's. ./run.sh -p does this
+#   ./kernel/linux/prof.sh HOST OUT SEED TAPE      from the top dir, OUT being boot.sh's. ./run.sh -p does this
 #   TOP=50 ..     how many funcs, 40 if not set
 # Only time in user space is seen, not Linux's. For k1's names it needs wasm-tools
 set -e

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Writes each CPU's k0.w0 from its k0.wa. Only x86/k0.w0 is in git, as k1 is built with it before it can run this.
 # boot/k1.sh & the tests that boot run this each time
-#   sh boot/seed/k0.sh HOST OUT      from the top dir, as boot.sh has them
+#   ./boot/seed/k0.sh HOST OUT      from the top dir, as boot.sh has them
 set -e
 host=$(cd "$(dirname "$1")" && pwd)/${1##*/}
 out=$(cd "$2" && pwd)

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Tests the screen & sound with dev.c: on Linux & wasm, where they go to files, & in QEMU, which has devices for them
-#   sh kernel/test/dev.sh [linux wasm x86 arm64 riscv]     from the top dir, after ./run.sh -n, with a CPU each.
+#   ./kernel/test/dev.sh [linux wasm x86 arm64 riscv]     from the top dir, after ./run.sh -n, with a CPU each.
 # In QEMU there's a gamepad too, if /dev/uinput can be written to, which makes one
 set -e
 t=$(mktemp -d)

@@ -2,10 +2,11 @@
 # Tests how k1 & os/alone.wa share memory:
 #   - an os that traps, or gives k1 an address it doesn't have, ends all with a message & 125. Each has its own tape, with os/alone.wa changed
 #   - lists of parts to read & write, with an os whose memory grows as little as it can each time. As is, & with shake, which moves it
-#   sh kernel/test/os.sh [x86 linux wasm ..]     from the top dir
+#   ./kernel/test/os.sh [x86 linux wasm ..]     from the top dir
 set -e
 host=$PWD/boot/js/host.js out=$PWD/out/boot
-sh boot/boot.sh "$host" "$out"
+. boot/tape.sh
+./boot/boot.sh "$host" "$out"
 export LC_ALL=C WAXBIN="$out/bin"
 t=$(mktemp -d "$PWD/out/ostest.XXXXXX")
 trap 'rm -rf "$t"' EXIT
@@ -58,7 +59,7 @@ cat >"$t/want" <<'E2'
 E2
 for k in bad small; do
 	mkdir "$t/$k"
-	cp -r kernel jit os boot "$t/$k"
+	cp -r kernel jit os boot cover "$t/$k"
 	mv "$t/$k/os/alone.wa" "$t/alone.wa"
 	case $k in
 	bad) awk -v f="$t/bad.wa" '
@@ -82,8 +83,8 @@ tape() {
 	[ $1 != linux ] || d=boot/seed/x86
 	[ $1 = wasm ] || { cat boot/seed/k0.w0 $d/k0.w0; printf '\0\0'; }
 	cat boot/wa.w0
-	printf '\0kernel/%s/main.wa\0%s\0' $1 "$3"
-	tar --format=ustar -cf - -C "$t/$2" kernel jit os boot/wa.w0 -C "$t" bin
+	printf '\0%s\0%s\0' $(main_of $1) "$3"
+	tar --format=ustar -cf - -C "$t/$2" kernel jit os boot/wa.w0 cover/main.wa -C "$t" bin
 }
 # run CPU NAME: how it ended goes to NAME.st
 run() {
