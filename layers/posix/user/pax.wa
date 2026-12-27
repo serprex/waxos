@@ -134,7 +134,9 @@ global e_uid:i32
 global e_gid:i32
 global e_size:i64
 global e_mtime:i64
-global e_data:i32
+# how much of its data isn't read yet, & the 0s after that
+global e_left:i64
+global e_pad:i32
 global e_uname:i32
 global e_gname:i32
 global e_dev:i32
@@ -147,6 +149,11 @@ global e_mns:i64
 global e_ans:i64
 # the dirs that were made, last first. What an entry has is in later
 global dirs:i32
+# the archive's reader, how many bytes of it are read, a header & what comes after one
+global arc:i32
+global arcpos:i64
+global head:i32
+global extra:i32
 # the header of the member being read, 0 for cpio
 global e_head:i32
 # its kind, as ustar's type: '0' file, '1' hard link, '2' symlink, '3' & '4' devices, '5' dir, '6' fifo
@@ -231,34 +238,117 @@ end
 
 # Reading archives
 
-# Reads the member at p of the n byte archive at a into e_*: gives where the next is, 0 at the end,
-# -1 when it's bad
-func member:i32 a:i32 n:i32 p:i32
-	local h:i32 k:i32 sz:i64 q:i32 gname:i32 glink:i32
+func arcopen fd:i32
+	fd reader =arc
+	512 alloc =head
+	buf =extra
+end
+# how many bytes of the archive the reader has now. It reads more when it has none, so 0 is the end
+func ahead:i32
+	arc i32.load offset=4 arc i32.load offset=8 == if arc fill 0 <=s if 0 return end end
+	arc i32.load offset=8 arc i32.load offset=4 -
+end
+# where those are
+func aheadp:i32 arc 16 + arc i32.load offset=4 + end
+func took n:i32
+	arc arc i32.load offset=4 n + i32.store offset=4
+	arcpos n i64.extend_i32_u i64.add =arcpos
+end
+# how many can be taken at once of n, 0 when the archive ends
+func some:i32 n:i64
+	local k:i32
+	ahead =k
+	k i64.extend_i32_u n i64.gt_u if n i32.wrap_i64 =k end
+	k
+end
+# goes past n bytes. Gives 0 when there are fewer
+func skip:i32 n:i64
+	local k:i32
+	while n i64.eqz ! do
+		n some :=k
+		! if 0 return end
+		k took
+		n k i64.extend_i32_u i64.sub =n
+	end
+	1
+end
+# n bytes to p. Gives 0 when there are fewer
+func get:i32 p:i32 n:i32
+	local k:i32
+	while n do
+		n i64.extend_i32_u some :=k
+		! if 0 return end
+		p aheadp k memory.copy
+		k took
+		p k + =p
+		n k - =n
+	end
+	1
+end
+# puts n bytes in extra. Gives 0 when there are fewer, or far too many
+func getextra:i32 n:i64
+	local k:i32
+	extra bclear
+	n i64.const 0x10000000 i64.gt_u if 0 return end
+	while n i64.eqz ! do
+		n some :=k
+		! if 0 return end
+		extra aheadp k bput
+		k took
+		n k i64.extend_i32_u i64.sub =n
+	end
+	1
+end
+# how many bytes go after n to fill its last 512
+func padof:i32 n:i64 0 n i32.wrap_i64 - 511 & end
+
+# writes e_*'s data to fd. Gives an errno or 0. If the archive ends in it, the next member says so
+func unpack:i32 fd:i32
+	local left:i64 k:i32 e:i32
+	e_size =left
+	while left i64.eqz ! do
+		left some :=k
+		! if 0 return end
+		fd aheadp k write :=e
+		if e return end
+		k took
+		left k i64.extend_i32_u i64.sub =left
+		e_left k i64.extend_i32_u i64.sub =e_left
+	end
+	0
+end
+
+# Goes past what's left of the last member, & reads the next one's header into e_*. Gives 1, 0 at the end,
+# or -1 when it's bad
+func member:i32
+	local h:i32 k:i32 sz:i64 gname:i32 glink:i32
+	e_left skip ! if -1 return end
+	e_pad i64.extend_i32_u skip ! if -1 return end
+	i64.const 0 =e_left
+	0 =e_pad
 	0 =e_link
 	i64.const 0 =e_rdev
 	recs_x bclear
+	head =h
 	loop $again
-		p 512 + n >u if p n >=u if:i32 0 else -1 end return end
-		a p + =h
-		h m_magic 6 memcmp ! if h p a n cpio return end
+		ahead ! if 0 return end
+		# as much as cpio's has
+		h 76 get ! if -1 return end
+		h m_magic 6 memcmp ! if h cpio return end
+		h 76 + 436 get ! if -1 return end
 		h i32.load8_u ! if 0 return end
 		h 257 + m_ustar 5 memcmp if -1 return end
 		h 124 + 12 oct =sz
 		h i32.load8_u offset=156 =k
-		k 'x' == k 'g' == | if
-			# an extended header: x's records are for the next member, g's for all after it
-			p 512 + sz i32.wrap_i64 + n >u if -1 return end
-			h 512 + sz i32.wrap_i64 k 'x' == if:i32 recs_x else recs_g end records
-			p 512 + sz i32.wrap_i64 511 + -512 & + =p
-			br $again
-		end
-		# long names & links, for the next member
-		k 'L' == k 'K' == | if
-			sz i32.wrap_i64 1 + alloc =q
-			q h 512 + sz i32.wrap_i64 memory.copy
-			k 'L' == if q =gname else q =glink end
-			p 512 + sz i32.wrap_i64 511 + -512 & + =p
+		oneof k { 'x' 'g' 'L' 'K' } if
+			sz getextra ! if -1 return end
+			sz padof i64.extend_i32_u skip ! if -1 return end
+			# x's records are for the next member, g's for all after it
+			k 'x' == if extra bptr extra blen recs_x records end
+			k 'g' == if extra bptr extra blen recs_g records end
+			# long names & links, for the next member
+			k 'L' == if extra btext =gname end
+			k 'K' == if extra btext =glink end
 			br $again
 		end
 		k ! if '0' =k end
@@ -291,15 +381,13 @@ func member:i32 a:i32 n:i32 p:i32
 		oneof k { '3' '4' } if h 329 + 8 oct h 337 + 8 oct mkdev =e_rdev end
 		h =e_head
 		extended
-		h 512 + =e_data
-		p 512 + e_size i32.wrap_i64 511 + -512 & + :=q
-		n >u if -1 return end
+		e_size =e_left
+		e_size padof =e_pad
 		# only files have data, & hard links with -o linkdata
 		oneof k { '0' '1' '7' } ! if i64.const 0 =e_size end
 		k '7' == if '0' =e_type end
-		q return
 	end
-	-1
+	1
 end
 
 # adds a pax extended header's "len key=value\n" records to the list
@@ -488,9 +576,11 @@ func renamed:i32
 	e_name i32.load8_u 0 !=
 end
 
-# the odc cpio member whose header is at h
-func cpio:i32 h:i32 p:i32 a:i32 n:i32
-	local ns:i32 m:i32 q:i32
+# the odc cpio member whose header is at h, as member gives it
+func cpio:i32 h:i32
+	local m:i32
+	# for -a
+	'c' =fmt
 	h 6 + 6 oct i32.wrap_i64 =e_dev
 	h 12 + 6 oct i32.wrap_i64 =e_ino
 	h 18 + 6 oct i32.wrap_i64 =m
@@ -501,15 +591,10 @@ func cpio:i32 h:i32 p:i32 a:i32 n:i32
 	e_mtime i64.const 1000000000 i64.mul =e_mns
 	i64.const -1 =e_ans
 	0 =e_head
-	0 =e_link
-	h 59 + 6 oct i32.wrap_i64 =ns
-	h 65 + 11 oct =e_size
-	p 76 + ns + e_size i32.wrap_i64 + :=q
-	n >u if -1 return end
-	ns 1 + alloc =e_name
-	e_name h 76 + ns memory.copy
+	h 59 + 6 oct getextra ! if -1 return end
+	extra btext =e_name
 	e_name m_trailer streq if 0 return end
-	h 76 + ns + =e_data
+	h 65 + 11 oct =e_size
 	m 4095 & =e_mode
 	0 =e_uname
 	0 =e_gname
@@ -522,10 +607,10 @@ func cpio:i32 h:i32 p:i32 a:i32 n:i32
 	oneof e_type { '3' '4' } if h 42 + 6 oct =e_rdev end
 	m S_IFLNK == if
 		'2' =e_type
-		e_size i32.wrap_i64 1 + alloc =e_link
-		e_link e_data e_size i32.wrap_i64 memory.copy
-	end
-	q
+		e_size getextra ! if -1 return end
+		extra btext =e_link
+	else e_size =e_left end
+	1
 end
 
 # Listing
@@ -810,7 +895,7 @@ func finishdirs
 	end
 end
 
-# makes e_* at p, the data from n bytes at data, or copied from file src when it's not 0
+# makes e_* at p, with data from the archive, or copied from file src when it's not 0
 func make:i32 p:i32 src:i32
 	local e:i32 fd:i32 sz:i32
 	vflag if flush 2 p puts 2 newline end
@@ -850,7 +935,7 @@ func make:i32 p:i32 src:i32
 		CWD 1 p p strlen 9 i64.const 64 i64.const 0 0 8 path_open :=e
 		if p e ffail 0 return end
 		8 i32.load =fd
-		fd e_data e_size i32.wrap_i64 write =e
+		fd unpack =e
 		fd fd_close drop
 		e if p e ffail 0 return end
 	end
@@ -1283,19 +1368,15 @@ func finisharch
 end
 
 # for -a: where the archive at fd ends, so writing goes on from there
-func seekend:i32 fd:i32
-	local n:i32 p:i32 q:i32 a:i32
-	fd slurp :=n
-	0 <s if arch 8 i32.load ffail done end
-	slurped =a
-	n ! if 0 return end
-	a i32.load8_u '0' == a m_magic 6 memcmp ! & if 'c' =fmt end
+func seekend:i64 fd:i32
+	local p:i64 q:i32
+	fd arcopen
 	loop $l
-		a n p member :=q
-		0 >s if q =p br $l end
+		member :=q
+		0 >s if arcpos e_left i64.add e_pad i64.extend_i32_u i64.add =p br $l end
 	end
-	q 0 <s if m_bad 0 1 die end
-	fd p i64.extend_i32_u 0 NUMBUF fd_seek drop
+	q if m_bad 0 1 die end
+	fd p 0 NUMBUF fd_seek drop
 	p
 end
 
@@ -1372,7 +1453,7 @@ func main
 					CWD 1 arch arch strlen 0 i64.const 66 i64.const 0 0 8 path_open :=e
 					if arch e ffail done end
 					8 i32.load =fd
-					fd seekend i64.extend_i32_u =written
+					fd seekend =written
 				else
 					CWD 1 arch arch strlen 9 i64.const 64 i64.const 0 0 8 path_open :=e
 					if arch e ffail done end
@@ -1417,22 +1498,20 @@ func main
 	npat 4 * alloc =patdone
 	0 =fd
 	arch if arch 0 open :=fd 0 <s if arch 8 i32.load ffail done end end
-	fd slurp :=n
-	0 <s if m_bad 0 1 die end
-	slurped =a
-	0 =p
+	fd arcopen
 	loop $l
-		a n p member :=q
+		member :=q
 		0 >s if
 			e_name selected if
 				renamed if rflag if e_name 0 make drop else list end end
 			end
-			q =p
 			br $l
 		end
 	end
 	finishdirs
 	q 0 <s if m_bad 0 1 die end
+	# all of a pipe is read, so who writes to it isn't stopped
+	arch ! if while ahead :=n do n took end end
 	done
 end
 export main "_start"

@@ -111,6 +111,9 @@ rm -r w/etc/wick w/var net
 deflate a.tar >a.tar.gz
 dd if=a.tar.gz of=cut.tar.gz bs=1 count=100 2>/dev/null
 bad 1 '' wick -r w add cut.tar.gz
+# nor is one that has the whole tar, but not gzip's CRC after it
+dd if=a.tar.gz of=cut.tar.gz bs=1 count=$(($(wc -c <a.tar.gz) - 8)) 2>/dev/null
+bad 1 '' wick -r w add cut.tar.gz
 ok 0 'a 1, wants cwd\n' wick -r w add a.tar.gz
 ok 0 'one\n' box w/candles/a/root a
 # a has no run. That of r has an arg, & more can follow

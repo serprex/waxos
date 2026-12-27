@@ -99,7 +99,7 @@ void *malloc(size_t n) {
 			unsigned int word = used[i >> 5];
 			unsigned int available = word & (~0u << (i & 31));
 			if (available) {
-				int found = i + __asm__(int, "i32.ctz", available);
+				int found = (i & ~31) + __asm__(int, "i32.ctz", available);
 				if (found < NBIN) {
 					for (Chunk *c = bins[found]; c; c = c->next)
 						if (c->size >= n) {

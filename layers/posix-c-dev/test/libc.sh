@@ -51,6 +51,8 @@ int main(int argc, char **argv) {
 	m = realloc(m, 3000000);
 	T(strlen(m) == 99 && !malloc(0x7fffffff));
 	free(m);
+	T((m = malloc(40 << 20)));
+	free(m);
 	for (int i = 1; i < 2000; i++) { char *p = malloc(i * 7 % 900 + 1); memset(p, i, i * 7 % 900 + 1); if (i % 3) free(p); }
 	strcpy(s, "a,b;;c");
 	T(!strcmp(strtok(s, ",;"), "a") && !strcmp(strtok(NULL, ",;"), "b") && !strcmp(strtok(NULL, ",;"), "c") && !strtok(NULL, ",;"));

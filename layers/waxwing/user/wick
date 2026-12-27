@@ -156,15 +156,18 @@ wrong() {
 	compare "$1: " "$(files_of "$1")"
 }
 
+# pax with ARG .. reads the tar in FILE, which may be packed with gzip. It's never all in memory, as there may be no room for that
+pax_from() (
+	set -o pipefail
+	file=$1
+	shift
+	if [ "$(od -A n -t x1 -N 2 "$file" | tr -d ' ')" = 1f8b ]; then inflate "$file" | pax "$@"; else pax "$@" <"$file"; fi
+)
 # unpacks FILE to $fresh/NAME, if it's what its .info says. Nothing is written before all names in it are known to be good
 unpack() {
 	[ -f "$1" ] || die "$1: no such file"
 	f=$(cd "$(dirname "$1")" && pwd)/${1##*/}
-	if [ "$(od -A n -t x1 -N 2 "$f" | tr -d ' ')" = 1f8b ]; then
-		inflate "$f" >"$t/tar" || die "$1: can't unpack it"
-		f=$t/tar
-	fi
-	pax -o 'listopt=%(typeflag)s %F' -f "$f" >"$t/list" || die "$1: not a candle"
+	pax_from "$f" -o 'listopt=%(typeflag)s %F' >"$t/list" || die "$1: not a candle"
 	# plain files only, with no way out of the dir they're unpacked in
 	awk '
 		NR == 1 && $0 != "0 .info" { bad = 1 }
@@ -177,7 +180,7 @@ unpack() {
 	one=$fresh/.one
 	rm -rf "${one:?}"
 	mkdir -p "$one"
-	(cd "$one" && pax -r -f "$f") || die "$1: can't unpack it"
+	(cd "$one" && pax_from "$f" -r) || die "$1: can't unpack it"
 	mv "$one/.info" "$t/info"
 	awk '
 		$1 == "file" { if (!/^file [0-9a-f]+ (644|755) [^ ]+$/ || length($2) != 64) bad = 1; next }

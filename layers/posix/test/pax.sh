@@ -118,3 +118,23 @@ for x in lateout latecopy; do
 	chmod 700 $x/late/s
 done
 chmod 700 late/s
+# archives longer than what's read at once, also from a pipe, & with more added
+mkdir -p big bigout
+awk 'BEGIN { while (n++ < 40000) print n }' >big/a
+awk 'BEGIN { while (n++ < 30001) print n * 7 }' >big/b
+: >big/c
+for x in pax cpio; do
+	pax -w -x $x -f big.$x big/a big/b
+	ok 0 '' pax -w -a -x $x -f big.$x big/c big/a
+	ok 0 'big/a\nbig/b\nbig/c\nbig/a\n' pax -f big.$x
+	ok 0 'big/b\n' sh -c "cat big.$x | pax big/b"
+	rm -rf bigout/big
+	ok 0 '' sh -c "cat big.$x | (cd bigout && pax -r)"
+	for f in a b c; do ok 0 '' cmp big/$f bigout/big/$f; done
+	# without its end, in a file's data & in a header
+	dd if=big.$x of=cut bs=1000 count=100 2>/dev/null
+	bad 1 'big/a\n' pax -f cut
+	bad 1 '' sh -c 'cd bigout && pax -r -f ../cut'
+	dd if=big.$x of=cut bs=50 count=1 2>/dev/null
+	bad 1 '' pax -f cut
+done
