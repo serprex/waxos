@@ -27,29 +27,39 @@ func prog_try:i32
 	die_why
 end
 
-# The funcs of all modules. One whose code is at at_ in the area has them from at_ / 16 on, see jit/wasm/cpu.wa
+# The funcs of all modules. One with what's kept of its code at at_ in the area has them from at_ / 16 on, see jit/wasm/cpu.wa
 table codes:funcref 1024
 export codes "code"
-# with little memory the area has a quarter of it
+# with little memory the area has an eighth of it
 func code_init
 	local n:i32 a:i32
-	heap_left 2 >>u -16 & =n
+	heap_left 3 >>u -16 & =n
 	n CODESZ >u if CODESZ =n end
 	n heap_get =a
 	a ! if 1 quit end
 	a CODEAT - a CODEAT - n + area_init
 end
-# has the seed make a module of the n bytes at at_, with our memory & table. Gives 0 if the engine won't have it
-import func seed_code:i32 "k0" "code" at_:i32 n:i32
-func code_at at_:i32 n:i32
-	local more:i32
-	n ! if return end
-	at_ CODEAT - n + 4 >>u 1 + table.size codes - =more
-	more 0 >s if ref.null func more table.size codes + table.grow codes -1 == check e_room end
-	at_ n seed_code ! check e_room
+# has it have n items at least, for the seed. Gives 0 when there's no room
+export codes_to "codes"
+func codes_to:i32 n:i32
+	n table.size codes - =n
+	n 0 <=s if 1 return end
+	# twice as many, so it's not often
+	ref.null func n table.size codes + table.grow codes -1 != if 1 return end
+	ref.null func n table.grow codes -1 !=
+end
+# module m's aren't used any more, so the engine can free their code
+func codes_drop m:i32
+	local i:i32 n:i32 most:i32
+	table.size codes =most
+	m i32.load offset=(M_AT) 4 >>u =i
+	m i32.load offset=(M_LEN) 4 >>u =n
+	i most >=u if return end
+	most i - n most i - n <u select =n
+	i ref.null func n table.fill codes
 end
 
-type compiled func:i32 ctx:i32 frame:i32 instance:i32 segment:i32 depth:i32
+type code func:i32 ctx:i32 frame:i32 instance:i32 segment:i32 depth:i32
 const MOSTCOUNT (1 18 <<)	# at a ns each that's 0.3 ms, & to leave & go on takes about 0.001
 global counts:i32 = MOSTCOUNT end	# how far compiled code counts till it asks for the time
 # at_ is where the module is, but the place has all it takes
@@ -64,7 +74,7 @@ func enter:i32 at_:i32 x:i32
 		x i32.load offset=(X_INSTS) x i32.load offset=(X_INST) 7 << +
 		rec i32.load offset=4
 		0
-		rec i32.load call_indirect codes compiled =why
+		rec i32.load call_indirect codes code =why
 		why TICK !=  if why return end
 		cpu_ticks t i64.sub =t
 		# the time is up

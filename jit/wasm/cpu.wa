@@ -1,16 +1,23 @@
-# What ../jit.wa needs from a kind of CPU, for one whose machine code is wasm. What it gives is a whole module, for an engine that compiles it again.
+# What ../jit.wa needs from a kind of CPU, for one whose machine code is wasm. What it gives are whole modules, for an engine that compiles them again.
 #
-# The module takes a memory "rt" "memory", the one all of this is in, & a table "rt" "code". Its funcs are in the table from base / 16 on, & base has
-# to be a multiple of 16. A func takes more than 16 bytes, so no two modules want the same.
+# Some funcs at a time are a module, a piece, so not all code has to be in memory at once. Who includes this has
+#   piece:i32 at_ n p np end_    takes the n bytes of a piece at at_, & the np bytes at p that are kept of it. Its funcs are in the table before end_.
+#                                Gives 0 if it can't
+#   pieces:i32                   after the last one. Gives what O_CODE says, how many bytes are kept, & has code be where, if they still are somewhere
+# & after pieces o is where there's free memory.
+#
+# A piece takes a memory "rt" "memory", the one all of this is in, & a table "rt" "code". The funcs are in the table from base / 16 on, & base has
+# to be a multiple of 16. Each has 16 bytes that are kept at least, so no two modules want the same.
 #
 # Each func is (context, frame, instance, segment, depth) -> why it was left, one of jit.wa's reasons. Addresses are those of the memory, so it's
 # for a runtime in there too, with GUEST 0.
 # Its code is cut into segments, one for each place & for each target of a jump. All blocks open at its start, & each segment starts with the end of one:
 #   block loop  block block ..  br_table by the segment  end SEGMENT 0  end SEGMENT 1 ..  end end
-# So a jump forward is a br, & one back sets the segment & goes to the loop.
+# So a jump forward is a br, & one back sets the segment & goes to the loop. How many there are is known at the end, so what's before segment 0 is
+# written last.
 #
-# A place is where a segment has 16 bytes that do nothing: a v128.const that's dropped. In there are the scope, then, where the place is, the func's
-# number in the table & the segment.
+# What's kept are places & lists of catches. A place is 16 bytes: the scope, the func's number in the table, the segment, & -1. Its number is where
+# the second of these is, counted from where the first module's would be.
 #
 # A call puts a frame in the list & then is one of wasm's too. When it gives 0 the callee returned, & all is as it was. Else the program was left,
 # & each func gives that on. It goes on from the list of frames, & a func that's gone on with has no caller but in that list.
@@ -68,13 +75,15 @@ global entry:i32	# this func's place
 global fstart:i32	# where it starts
 global findex:i32	# its number in the table
 global fsize:i32	# where its code has the frame's size
-global bound:i32	# how many segments it has room for
-global nseg:i32	# & has so far
+global nseg:i32	# how many segments it has so far
 global segat:i32	# where the last one started
-global labels:i32	# its br_table
 global tleft:i32	# m_case's still to come after an m_table
 global secq:i32	# where the code section has its size
-global listsend:i32	# & the lists of catches end
+global module:i32	# where the piece starts
+global first_:i32	# its first func, & the first after it
+global next_:i32
+const? PIECE 0x100000
+global piecemost:i32 = PIECE end	# a piece has no more bytes of wasm in funcs, unless it has only one func
 
 # Bytes
 
@@ -145,39 +154,44 @@ end
 
 # Segments
 
+global kept:i32	# where what's kept of this piece is, & where that has to end
+global keptend:i32
+global kept_:i32	# where the next goes
+global kept0:i32	# & where this func's starts
+global keptn:i32	# how much the pieces before it have
+reserve backs 4	# a list of jumps back
+
 func seg_new
-	nseg bound >=u if e_room fail end
 	0x0b db
 	nseg 1 + =nseg
 	o =segat
 end
+# room for n bytes that are kept
+func keep_room:i32 n:i32
+	kept_ n + =kept_
+	kept_ keptend >u check e_room
+	kept_ n -
+end
+# how far a is into all that's kept
+func m_listat:i32 a:i32
+	a kept - keptn +
+end
 # a new one that's a place. Gives that
 func here:i32
-	local a:i32 n:i32
-	nseg =n
-	# where nothing gets all this is forgotten, as what a constant expression writes is
-	dead konst | if 0 db else seg_new labels n 3 * + n 0x7f & 0x80 | n 7 >>u 0x7f & 0x80 | 8 << | i32.store16
-		labels n 3 * + n 14 >>u i32.store8 offset=2 end
-	0xfd db 0x0c db
-	me dd
-	o =a
-	findex dd
-	n dd
-	0 dd
-	0x1a db
+	local a:i32
 	0 =memok
-	a place
+	# where nothing gets all this is forgotten, as what a constant expression writes is
+	dead konst | if 0x80000000 return end
+	segat o != if seg_new end
+	16 keep_room =a
+	a me i32.store
+	a findex i32.store offset=4
+	a nseg 1 - i32.store offset=8
+	a -1 i32.store offset=12
+	a 4 + m_listat base + 0x80000000 |
 end
-# the segment that starts at a, by a loop's m_tick
-func segof:i32 a:i32
-	a i32.load offset=11
-end
-# how far out the loop is from here
-func outer:i32
-	bound nseg -
-end
-# A br's label, for a segment that's still to come. Till then it has where the one before it in the list is, from fstart, & which segment
-# it's in. nest is how many blocks it's in besides
+# A br's label, for a segment that's still to come, or with backs for the loop around all. Till then it has where the one before it in the list is,
+# from fstart, & which segment it's in. nest is how many blocks it's in besides
 func site list:i32 nest:i32
 	local j:i32 p:i32
 	konst if o 5 + =o return end
@@ -293,9 +307,16 @@ func ticked_ p:i32
 	p TICK leave
 	end__
 end
-# A loop's start. It's gone on with at the same place, as nothing was done since
-func m_tick
-	here ticked_
+# A loop's start. It's gone on with at the same place, as nothing was done since. Gives twice its segment's number + 2, for m_go
+func m_tick:i32
+	local p:i32 a:i32
+	here =p
+	nseg 1 << =a
+	p ticked_
+	a
+end
+func segof:i32 a:i32
+	a 1 >>u 1 -
 end
 
 # Jumps
@@ -323,7 +344,7 @@ func m_go list:i32 a:i32
 		a segof ci
 		setl SEGM
 		0x0c db
-		outer nest + un
+		backs nest site
 		return
 	end
 	0x0c db
@@ -338,7 +359,7 @@ func m_if list:i32 a:i32
 		a segof ci
 		setl SEGM
 		0x0c db
-		outer 1 + un
+		backs 1 site
 	end
 	end__
 end
@@ -632,23 +653,27 @@ func called q:i32
 	end__
 	q here at5
 end
-# the number in our module of the func whose item of O_FUNCS list is in
-func ownfunc:i32 list:i32
-	list OUT i32.load offset=(O_FUNCS 4 +) - 4 >>u O_NIMP count - F_OWN +
+# how: 0x10 calls the func whose item of O_FUNCS list is in, 0x12 goes there. Its args are on wasm's stack
+func own_ list:i32 how:i32
+	local i:i32
+	list OUT i32.load offset=(O_FUNCS 4 +) - 4 >>u O_NIMP count - =i
+	i first_ >=u i next_ <u & if i first_ - F_OWN + how fcode return end
+	# through the table when it's in another piece
+	base 4 >>u i + ci
+	how 1 + db 0 db 0 db
 end
 func m_call a:i32 list:i32 p:i32
-	local q:i32 f:i32
-	list ownfunc =f
+	local q:i32
 	pushes_ =q
 	getl DEEP MOSTDEEP ci wop 0x4b
 	if_
 	getl CTX a callee getl INS 0 ci
 	getl DEEP -2 ci wop 0x71
-	f 0x12 fcode
+	list 0x12 own_
 	end__
 	getl CTX a callee getl INS 0 ci
 	getl DEEP 1 ci wop 0x72 2 ci wop 0x6a
-	f 0x10 fcode
+	list 0x10 own_
 	q called
 end
 # Calls the func of Core whose number is in LU, or goes there when too deep
@@ -788,56 +813,79 @@ const HEADERSZ 59
 data header_ "\0asm\x01\0\0\0" "\x01\x15\x02" "\x60\x05\x7f\x7f\x7f\x7f\x7f\x01\x7f" "\x60\x07\x7f\x7f\x7f\x7f\x7f\x7f\x7f\x01\x7f"
 	"\x02\x1a\x02" "\x02rt\x06memory\x02\0\0" "\x02rt\x04code\x01\x70\0\0"
 func m_start
-	local q:i32 i:i32 k:i32 n:i32
 	base 15 & if todo end
-	o bodies 8 * + 4096 + needs
-	o header_ HEADERSZ memory.copy
-	o HEADERSZ + =o
-	# lists of catches can't be in a func, so there's room for them all in a section of no kind
-	pc =i
-	while i pe <u do
-		i 1 + =i
-		i 1 - i32.load8_u 0x1f ==
+	0 =next_
+	0 =keptn
+	o =kept
+end
+# func i, & those after it, start a piece
+func piece_start i:i32
+	local p:i32 n:i32 size:i32 k:i32
+	i =first_
+	i =next_
+	pc =p
+	loop $l
+		next_ bodies <u
 		if
-			i catches =k
-			k 0 >=s if n 4 + k 4 << + =n end
+			num =size
+			size skip
+			n size + =size
+			size piecemost <=u next_ i == |
+			if
+				size =n
+				next_ 1 + =next_
+				br $l
+			end
 		end
 	end
-	o =lists
-	n
-	if
-		o n + 4096 + needs
-		0 section_ =q
-		0 db
-		o =lists
-		# what only looked like a try leaves its part unused
-		o 0 n memory.fill
-		o n + =o
-		q sized
-	end
-	o =listsend
-	3 section_ =q
-	bodies F_OWN + un
+	p =pc
+	# An op with a place, or two, has 2 bytes at least, but for throw_ref, & a catch has 2. So 32 times as much is enough for what's kept
+	n 0x4000000 >u check e_room
+	kept =kept_
+	kept n 5 << + 64 + =keptend
+	keptend =o
+	next_ i - =n
+	o n 8 * + 4096 + needs
+	o =module
+	o header_ HEADERSZ memory.copy
+	o HEADERSZ + =o
+	3 section_ =p
+	n F_OWN + un
 	0 db 0 db 1 db 0 db
-	0 =i
-	for i bodies do 0 db end
-	q sized
-	9 section_ =q
+	for k n do 0 db end
+	p sized
+	9 section_ =p
 	1 db 0 db
-	base 4 >>u ci
+	base 4 >>u i + ci
 	end__
-	bodies un
-	0 =i
-	for i bodies do i F_OWN + un end
-	q sized
+	n un
+	0 =k
+	for k n do k F_OWN + un end
+	p sized
 	10 section_ =secq
-	bodies F_OWN + un
+	n F_OWN + un
 	0 =tleft
 	out_
 	ret_
 	callf_
 	go_
+end
+func piece_end
+	local n:i32
 	secq sized
+	kept_ kept - =n
+	module o module - kept n base 4 >>u next_ + piece ! check e_room
+	keptn n + =keptn
+	kept =o
+end
+func m_next i:i32
+	i next_ != if return end
+	i if piece_end end
+	i piece_start
+end
+func m_end:i32
+	bodies if piece_end end
+	pieces
 end
 # saves where it goes on, & gives the reason: context, frame, instance, place, reason
 func out_
@@ -936,113 +984,16 @@ func go_
 	q sized
 end
 
-global cpos:i32
-func cnum:i32
-	local c:i32 s:i32 v:i32
-	loop $l
-		cpos i32.load8_u =c
-		cpos 1 + =cpos
-		s 32 <u if v c 0x7f & s << | =v end
-		s 7 + =s
-		c 0x7f >u s 35 <u & br_if $l
-	end
-	v
-end
-# how many catches the try_table has whose op is before i, or -1 when that can't be one
-func catches:i32 i:i32
-	local n:i32 k:i32 c:i32
-	i =cpos
-	cpos i32.load8_u =c
-	c 0x63 == c 0x64 == | if cpos 1 + =cpos end
-	cnum drop
-	cnum =n
-	while k n <u do
-		cpos pe >=u if -1 return end
-		cpos i32.load8_u =c
-		cpos 1 + =cpos
-		c 3 >u if -1 return end
-		c 2 <u if cnum drop end
-		cnum drop
-		k 1 + =k
-	end
-	cpos pe <u if:i32 n else -1 end
-end
-# how many labels the br_table has whose op is before i, or -1 when that can't be one. At most opens blocks are around it
-func labels_in:i32 i:i32 opens:i32
-	local n:i32 k:i32
-	i =cpos
-	cnum :=n
-	pe i - >=u if -1 return end
-	while k n <=u do
-		cpos pe >=u if -1 return end
-		cnum opens >u if -1 return end
-		k 1 + =k
-	end
-	n
-end
-# How many segments there can be: a byte of each op that makes one, wherever such a byte is
-func count_segs
-	local i:i32 c:i32 n:i32 opens:i32
-	2 =bound
-	pc =i
-	while i pe <u do
-		i i32.load8_u =c
-		i 1 + =i
-		oneof c { 0x02 0x03 0x04 0x1f } if opens 1 + =opens end
-		oneof c { 0x03 0x05 0x0b 0x0d 0x0e 0x10 0x11 0x40 } if bound 1 + =bound end
-		oneof c { 0x14 0xd5 0xd6 } if bound 1 + =bound end
-		oneof c { 0x08 0x0a 0x12 0x13 0x15 } if bound 2 + =bound end
-		c 0xfb ==
-		if
-			i i32.load8_u =n
-			n 1 <=u n 6 >=u n 10 <=u & | n 16 >=u n 21 <=u & | n 24 >=u n 25 <=u & | n 0x80 >=u | if bound 4 + =bound end
-		end
-		c 0xfc ==
-		if
-			i i32.load8_u =n
-			n 8 >=u n 17 <=u & n 0x80 >=u | if bound 2 + =bound end
-		end
-		c 0x1f ==
-		if
-			i catches =n
-			n 0 >=s if bound n + 1 + =bound end
-		end
-		c 0x0e ==
-		if
-			i opens labels_in =n
-			n 0 >=s if bound n + 1 + =bound end
-		end
-	end
-	# it's in 16 bits
-	bound 0xffff >u if e_room fail end
-end
 func m_enter:i32 np:i32
-	local i:i32 n:i32
+	local n:i32
 	me base 4 >>u + =findex
 	0 =nseg
 	0 =segat
 	0 =tleft
-	count_segs
-	o bound 5 * + nlocs 5 * + 4096 + needs
-	skip5 =fstart
-	# locals: 3 i32, 16 i64, 8 v128, 1 i64, 1 f64, 2 i32, 2 v128
-	7 db 3 db 0x7f db 16 db 0x7e db 8 db 0x7b db 1 db 0x7e db 1 db 0x7c db 2 db 0x7f db 2 db 0x7b db
-	0x02 db 0x40 db 0x03 db 0x40 db
-	0 =i
-	for i bound do 0x02 db 0x40 db end
-	getl SEGM
-	0x0e db
-	bound un
-	o =labels
-	# those that aren't places go where nothing should
-	bound 1 + =n
-	0 =i
-	while i bound <=u do
-		n 0x7f & 0x80 | db
-		n 7 >>u 0x7f & 0x80 | db
-		n 14 >>u db
-		i 1 + =i
-	end
+	backs 0 i32.store
+	kept_ =kept0
+	# its code. What goes before that comes in m_leave
+	o =fstart
 	here =entry
 	# is there room for its frame, & that of who it calls?
 	getl FP_
@@ -1070,18 +1021,50 @@ func m_enter:i32 np:i32
 	end
 	entry
 end
+func label3 a:i32 n:i32
+	a n 0x7f & 0x80 | n 7 >>u 0x7f & 0x80 | 8 << | i32.store16
+	a n 14 >>u i32.store8 offset=2
+end
+const MOSTSEGS 65519	# V8 takes no longer br_table
 func m_leave
-	local i:i32
+	local n:i32 l:i32 w:i32 i:i32 to:i32
 	fsize most 3 << at5
-	o bound + 64 + needs
-	0 db
-	nseg =i
-	while i bound <u do
-		0x0b db
+	backs i32.load =l
+	while l do
+		l i32.load =w
+		l nseg w 0xff & l i32.load8_u offset=4 8 << | - 0xffff & at5
+		w 8 >>u =w
+		w if:i32 w fstart + else 0 end =l
+	end
+	nseg MOSTSEGS >u check e_room
+	# room for its start: 5 bytes for each segment, as it has a block & a label, 1 to 3 for how many there are, & 30
+	o fstart - =n
+	nseg 5 * nseg 127 >u + nseg 16383 >u + 31 + =w
+	o w + 64 + needs
+	fstart w + fstart n memory.copy
+	fstart =o
+	skip5 drop
+	# locals: 3 i32, 16 i64, 8 v128, 1 i64, 1 f64, 2 i32, 2 v128
+	7 db 3 db 0x7f db 16 db 0x7e db 8 db 0x7b db 1 db 0x7e db 1 db 0x7c db 2 db 0x7f db 2 db 0x7b db
+	0x02 db 0x40 db 0x03 db 0x40 db
+	for i nseg do 0x02 db 0x40 db end
+	getl SEGM
+	0x0e db
+	nseg un
+	o =to
+	# those that aren't places go where nothing should
+	0 =i
+	while i nseg <=u do
+		o nseg 1 + label3
+		o 3 + =o
 		i 1 + =i
 	end
+	kept0 =l
+	while l kept_ <u do
+		l i32.load offset=12 -1 == if l i32.load offset=8 =i to i 3 * + i label3 end
+		l 16 + =l
+	end
+	o n + =o
 	0x0b db 0x0b db 0 db 0x0b db
 	fstart sized
-	# the last one's is what stays
-	secq sized
 end

@@ -303,8 +303,8 @@ awk -v d="$t/push" 'BEGIN {
 }'
 for p in "$t"/push/p*.wa; do echo "$p $t/push/bin/$(basename "$p" .wa)"; done | xargs -n 2 -P 8 "$host" wa
 for a in $cpus; do
-	# os can't start with a larger file on Linux, so it runs more of them
-	case $a in linux) mb=54 n=400 ;; wasm | waxos) mb=30 n=200 ;; x86) mb=50 n=200 ;; *) mb=60 n=200 ;; esac
+	# os can't start with a larger file on Linux, so it runs more of them. So does wasm, where less is kept of code
+	case $a in linux) mb=54 n=400 ;; wasm | waxos) mb=50 n=400 ;; x86) mb=50 n=200 ;; *) mb=60 n=200 ;; esac
 	case $a in linux | x86) fill='fill >more\n' ;; *) fill= ;; esac
 	head -c ${mb}000000 /dev/zero >"$t/push/bin/pad"
 	{

@@ -163,6 +163,36 @@ async function program(wasm, text, tar, host, maker) {
     },
   };
 
+  // k1's compiler, once it gave us that. It has its own memory, which can't get smaller, so one that got large isn't used again
+  let compiler;
+  let comp;
+  const COMPKEEP = 64 * 1048576;
+  // where what's kept of compiled code goes, & how much room there is
+  let into = 0;
+  let room = 0;
+  // A piece of code from a memory: the n bytes at p are a module, whose funcs go in k1's table before end, & np bytes at kept stay with k1
+  const piece = (memory, p, n, kept, np, end) => {
+    if (np > room) {
+      // nor does what comes after it. k1 sees how much it was
+      room = -1;
+      return 1;
+    }
+    u8().set(new Uint8Array(memory.buffer, kept, np), into);
+    into += np;
+    room -= np;
+    if (!x.codes(end)) return 0;
+    try {
+      new WebAssembly.Instance(
+        new WebAssembly.Module(new Uint8Array(memory.buffer, p, n)),
+        { rt: { memory: x.memory, code: x.code } },
+      );
+      return 1;
+    } catch (e) {
+      host.write(2, new TextEncoder().encode(`seed: ${e.message}\n`));
+      return 0;
+    }
+  };
+
   const k0 = {
     fd_read: wasi_snapshot_preview1.fd_read,
     // at the end of memory, which gets as long as it is to be first. k1 uses all that's before it
@@ -179,17 +209,37 @@ async function program(wasm, text, tar, host, maker) {
       if (p) u8().set(maker, p);
       return maker.length;
     },
-    code(p, n) {
+    // see kernel/wasm/compiler.wa for these
+    into(p, n) {
+      into = p;
+      room = n;
+    },
+    piece: (...a) => piece(x.memory, ...a),
+    compiler(p, n) {
       try {
-        new WebAssembly.Instance(
-          new WebAssembly.Module(new Uint8Array(x.memory.buffer, p, n)),
-          { rt: { memory: x.memory, code: x.code } },
+        compiler = new WebAssembly.Module(
+          new Uint8Array(x.memory.buffer, p, n),
         );
         return 1;
       } catch (e) {
         host.write(2, new TextEncoder().encode(`seed: ${e.message}\n`));
         return 0;
       }
+    },
+    compile(p, n, at, checks, few) {
+      comp ??= new WebAssembly.Instance(compiler, {
+        jit: { piece: (...a) => piece(comp.memory, ...a) },
+      }).exports;
+      const to = comp.space(n);
+      if (!to) return -comp.which();
+      new Uint8Array(comp.memory.buffer).set(u8().subarray(p, p + n), to);
+      return comp.make(to, n, at, checks, few) || -comp.which();
+    },
+    out(to, from, n) {
+      u8().set(new Uint8Array(comp.memory.buffer, from, n), to);
+    },
+    compiled() {
+      if (comp?.memory.buffer.byteLength > COMPKEEP) comp = undefined;
     },
     clock: () => performance.now(),
     wall: () => performance.timeOrigin + performance.now(),

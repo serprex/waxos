@@ -115,4 +115,4 @@ They're in [`seed/`](../seed), & run in QEMU. The x86 one is a Linux program too
 
 `js/` is the seed where there's a JS engine, which runs wasm by itself. So there's no k0 on its tape, & it's in JS, not in hex. `seed.js` does what a seed & k0 do, &
 `node.js` runs it in node: `boot/seed/js/node.js TAPE`. Its part of the kernel is `kernel/wasm/`, & what that asks of it is imported from `k0`:
-modules made of code, other stacks, sleep, the clock & the console.
+k1's compiler with a memory of its own, modules made of code, other stacks, sleep, the clock & the console.

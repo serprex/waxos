@@ -5,7 +5,8 @@
 //   wasm.js spec JIT.wasm FILE.json ..        the spec's tests, as wasm-tools json-from-wast gives them. Modules that import others' are left out
 //   wasm.js same JIT.wasm FILE.wasm ..       the funcs f0, f1 & on, or h0, h1 & on, of modules of gc.awk, arrays.awk & vectors.awk have
 //                                              to do what they do in V8. Where there's a FILE.plain next to one V8 runs that, see vectors.awk
-//   wasm.js out JIT.wasm FILE.wasm            writes the module it makes to stdout
+//   wasm.js out JIT.wasm FILE.wasm            writes the first piece it makes to stdout
+// JIT.wasm is made from jit/wasm/engine.wa. PIECE=N has pieces of N bytes of wasm at most, 1 being a func each
 // HEAP=N has room for N MiB of structs & arrays, 64 if it isn't given. Nothing is collected, so gc.awk's need 1000
 // TICKS=N has it leave each Nth time it could, 1 being always
 import fs from "node:fs";
@@ -130,12 +131,25 @@ class Undone extends Error {}
 
 // Compiles b. Gives how to read what came of it
 function compile(b) {
-  const x = new WebAssembly.Instance(jit).exports;
+  const pieces = [];
+  const kept = [];
+  const x = new WebAssembly.Instance(jit, {
+    jit: {
+      piece(at, n, p, np) {
+        pieces.push(bytes(at, n));
+        kept.push(bytes(p, np));
+        return 1;
+      },
+    },
+  }).exports;
+  if (process.env.PIECE) x.piecemost.value = +process.env.PIECE;
+  const bytes = (a, n) => new Uint8Array(x.memory.buffer, a, n).slice();
   let out;
   try {
     const at = x.room(b.length);
     new Uint8Array(x.memory.buffer).set(b, at);
-    out = x.compile(at, b.length, BASE);
+    out = x.make(at, b.length, BASE, 0, 0);
+    if (!out) throw new Error("bad");
   } catch (e) {
     const m = new Uint8Array(x.memory.buffer);
     const why = x.err.value
@@ -148,7 +162,6 @@ function compile(b) {
   }
   const d = new DataView(x.memory.buffer);
   const u = (a) => d.getUint32(a, true);
-  const bytes = (a, n) => new Uint8Array(x.memory.buffer, a, n).slice();
   return {
     u,
     bytes,
@@ -156,7 +169,8 @@ function compile(b) {
     out,
     u16: (a) => d.getUint16(a, true),
     str: (a, n) => Buffer.from(bytes(a, n)).toString(),
-    code: bytes(u(out + O.CODE + 4), u(out + O.CODE)),
+    pieces,
+    kept: Buffer.concat(kept),
     start: u(out + O.START) ? u(out + O.START + 4) : -1,
     // the addresses of a kind's items
     list: (k, size) =>
@@ -198,7 +212,7 @@ class Program {
     this.shared = mems.length && u(mems[0] + 4) & 2;
     this.max = mems.length && u(mems[0] + 4) ? u(mems[0] + 8) : 65536;
     const at = {
-      code: take(BASE + c.code.length + 64),
+      code: take(BASE + c.kept.length + 64),
       stack: take(SLOTS * 8),
       frames: take(FRAMES * 12),
       funcs: take(funcs.length * 12),
@@ -239,7 +253,7 @@ class Program {
     this.mem = Math.ceil(top / 65536) * 65536;
     this.memory = new WebAssembly.Memory({ initial: this.mem / 65536 + pages });
     this.see();
-    this.u8.set(c.code, at.code + BASE);
+    this.u8.set(c.kept, at.code + BASE);
     const big = (a, v) =>
       this.d.setBigUint64(a, BigInt.asUintN(64, BigInt(v)), true);
     this.big = big;
@@ -308,14 +322,15 @@ class Program {
       w(at.funcs + 12 * i + 8, this.hosts[i] ? i : u(f + 4));
     });
     const t1 = performance.now();
-    if (c.code.length) {
+    if (c.pieces.length) {
       this.table = new WebAssembly.Table({
         element: "anyfunc",
         initial: BASE / 16 + funcs.length,
       });
-      new WebAssembly.Instance(new WebAssembly.Module(c.code), {
-        rt: { memory: this.memory, code: this.table },
-      });
+      for (const code of c.pieces)
+        new WebAssembly.Instance(new WebAssembly.Module(code), {
+          rt: { memory: this.memory, code: this.table },
+        });
     }
     this.linked = performance.now() - t1;
     globals.forEach((g, i) => {
@@ -964,7 +979,7 @@ function run([file, ...args]) {
     run: performance.now() - t,
     "times left": p.left,
     "bytes in": b.length,
-    "bytes out": p.c.code.length,
+    "bytes out": p.c.pieces.reduce((n, code) => n + code.length, 0),
   });
 }
 function v8([file, ...args]) {
@@ -1217,7 +1232,7 @@ else if (what === "v8") v8(rest);
 else if (what === "spec") spec(rest);
 else if (what === "same") same(rest);
 else if (what === "out")
-  process.stdout.write(compile(fs.readFileSync(rest[0])).code);
+  process.stdout.write(compile(fs.readFileSync(rest[0])).pieces[0]);
 else {
   console.error("usage: wasm.js run|v8|spec|same|out JIT.wasm FILE ..");
   process.exitCode = 2;

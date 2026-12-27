@@ -5,7 +5,7 @@
 # wasm runs in node by wasm.js, not in k1
 #   - modules with random damage: it has to refuse those V8 does
 #   - the rest runs in k1, as is & with all that can move moved at ticks & whenever a program asks for something, see spec-test.wa:
-#     - the spec's tests, far.awk's, tables.awk's, & those of exceptions.wast & modules.wast
+#     - the spec's tests, far.awk's, tables.awk's, segments.awk's, & those of exceptions.wast & modules.wast
 #     - random funcs, which have to do what they do in V8: vectors.awk's, atomics.awk's, gc.awk's with structs, casts, exceptions & so on, & arrays.awk's.
 #       Seeds 1 to 100, or SEEDS="FROM TO"
 #     - the compiler for each CPU, by which it has compiled itself. The code it makes has to be the same as when V8 runs it
@@ -67,8 +67,9 @@ json='mkdir "$2/@" && wasm-tools json-from-wast --wasm-dir "$2/@" -o "$2/@/@.jso
 printf '%s\n' "$@" | xargs -P 8 -I @ sh -c "$json" sh "$dir" "$t/json"
 awk -f jit/test/far.awk >"$t/far.wast"
 awk -f jit/test/tables.awk >"$t/tables.wast"
+awk -f jit/test/segments.awk >"$t/segments.wast"
 cp jit/test/exceptions.wast jit/test/modules.wast "$t"
-printf '%s\n' far tables exceptions modules | xargs -I @ sh -c "$json" sh "$t" "$t/json"
+printf '%s\n' far tables segments exceptions modules | xargs -I @ sh -c "$json" sh "$t" "$t/json"
 for k in "vectors wasm" "vectors plain -vplain=1" "gc wasm" "atomics wasm"; do
 	seq ${SEEDS:-1 100} | xargs -P 8 -I @ sh -c 'set -- "$1" $2; awk -v seed=@ $4 -f jit/test/$2.awk >"$1/$2/@.$3.wat" && wasm-tools parse "$1/$2/@.$3.wat" -o "$1/$2/@.$3"' sh "$t" "$k"
 done
@@ -96,6 +97,7 @@ for c in $compilers; do
 	# itself, & each 8th module
 	cp "$t/jit-$c.wasm" "$t/s"
 done
+"$host" wa jit/wasm/engine.wa "$t/jit-engine.wasm"
 (
 	cd "$t/s"
 	for c in $compilers; do
@@ -134,21 +136,22 @@ for c in $compilers; do
 	[ "$(cat "$t/$c.st")" = 0 ] || bad=1
 done
 
-# in_node HOW WHAT N FILE ..: wasm.js does WHAT with each N files. Says what's wrong & how many there were of each kind
+# in_node HOW WHAT N FILE ..: wasm.js does WHAT with each N files. moved leaves as often as it can, & pieces has a piece for each func. Says what's
+# wrong & how many there were of each kind
 in_node() {
-	ticks=
-	[ $1 = plain ] || ticks=1
+	ticks= piece=
+	case $1 in moved) ticks=1 ;; pieces) piece=1 ;; esac
 	what=$2 n=$3
 	shift 3
 	st=0
-	printf '%s\n' "$@" | HEAP=1500 TICKS=$ticks xargs -P $((${P:-$(nproc)} / 4 + 1)) -n $n node jit/test/wasm.js $what "$t/jit-wasm.wasm" >"$t/node" 2>&1 || st=1
+	printf '%s\n' "$@" | HEAP=1500 TICKS=$ticks PIECE=$piece xargs -P $((${P:-$(nproc)} / 4 + 1)) -n $n node jit/test/wasm.js $what "$t/jit-engine.wasm" >"$t/node" 2>&1 || st=1
 	awk '/^[0-9]+ (ok|same), /{ n = split($0, a, ", "); for (i = 1; i <= n; i++) { k = v = a[i]; sub(/^[0-9]+ /, "", k); if (!(k in all)) name[++names] = k; all[k] += v }; next }
 		bad++ < 20 { print }
 		END { for (i = 1; i <= names; i++) printf "%s%d %s", (i > 1 ? ", " : ""), all[name[i]], name[i]; print "" }' "$t/node"
 	return $st
 }
 case " $cpus " in *" wasm "*)
-	for how in plain moved; do
+	for how in plain moved pieces; do
 		echo "== wasm, $how"
 		in_node $how spec 30 "$t"/json/*/*.json || bad=1
 		in_node $how same 20 "$t"/vectors/*.wasm "$t"/gc/*.wasm "$t"/atomics/*.wasm "$t"/arrays/*.wasm || bad=1
