@@ -2,6 +2,7 @@
 # Builds layers: each one's root dir, with all the files it has in waxos, in out/waxos/LAYER/root. LAYER can be a candle too: a package, see
 # candles/docs/candle.md. Its root is waxwing with it installed, & if its recipe has a run, that's what waxos runs when it's given no command
 #   ./build.sh [LAYER ..]    waxwing if none is given. sqlite+fetch is waxwing with both candles, which starts as sqlite does
+#   CANDLES=DIR ./build.sh ..    has the recipes in DIR too, a whole path, as candles/ of github.com/serprex/chandlery. run.sh & seed.sh take it too
 # On Linux that's done in waxos itself, by boot/k1.sh, with nothing built before. There wa, the assembler, & wawk, which is the awk used here, are
 # built from nothing by boot/.
 #   BUILD=node ./build.sh ..    with waxos in node, through boot/js/node.sh. That still works when a change to kernel/ or jit/ breaks k1
@@ -28,12 +29,26 @@ roots=$PWD/out/waxos
 # only waxos has this dir. There, the self layer's waxrun runs the tools
 if [ -d /etc/waxos ]; then host=/bin/waxrun boot=/tmp/boot; else host=; fi
 
+# recipes of candles: those in candles/, & in $CANDLES if that's set. They're copied to one dir, as waxos sees only this one
+recipes=out/recipes
+if [ -z "$host" ]; then
+	rm -rf "$recipes"
+	mkdir -p out
+	cp -R candles "$recipes"
+	for d in ${CANDLES:+"$CANDLES"/*}; do
+		n=${d##*/}
+		[ -f "$d/candle.sh" ] || continue
+		[ ! -e "$recipes/$n" ] || { echo "build.sh: $n is in candles/ too" >&2; exit 1; }
+		cp -R "$d" "$recipes/$n"
+	done
+elif [ ! -d "$recipes" ]; then recipes=candles; fi
+
 # reads a layer's layer.sh, or a candle's candle.sh. Use it in a subshell, so one's settings don't reach another
-is_candle() { [ -f "candles/$1/candle.sh" ]; }
+is_candle() { [ -f "$recipes/$1/candle.sh" ]; }
 load() {
 	needs= starts= tools= wa= init= version= source= wants= run=
 	build() { :; }
-	if is_candle "$1"; then . "candles/$1/candle.sh"; else . "layers/$1/layer.sh"; fi
+	if is_candle "$1"; then . "$recipes/$1/candle.sh"; else . "layers/$1/layer.sh"; fi
 }
 # prints one setting of a layer: get LAYER NAME
 get() { (load "$1"; eval "printf '%s\n' \"\$$2\""); }
@@ -184,7 +199,7 @@ for layer in $todo; do
 		if is_candle "$l"; then set -- "$@" "$l"; fi
 	done
 	if [ $# -gt 0 ]; then
-		tars=$(sh layers/waxwing/user/wick -r "$root" build -c candles -s out/src -o out/candles "$@")
+		tars=$(sh layers/waxwing/user/wick -r "$root" build -c "$recipes" -s out/src -o out/candles "$@")
 		sh layers/waxwing/user/wick -r "$root" add $tars
 		first=${layer%%+*}
 		[ -z "$(get "$first" run)" ] || echo "wick run $first" >"$root/etc/waxos/init"

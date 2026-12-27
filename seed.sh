@@ -3,7 +3,7 @@
 #   ./seed.sh DIR                  for QEMU. Then DIR/run.sh starts it
 #   ./seed.sh -l LAYER DIR         with this layer or candle, waxwing if not given. See build.sh
 #   CPU=linux ./seed.sh DIR        CPU is as run.sh has it: x86 if not set, linux, arm64, riscv or wasm
-# waxwing & candles come with fetch, which wick build gets sources with.
+# waxwing & candles come with fetch & btget, which wick gets sources & candles with.
 # With linux & wasm its files are this computer's own, in DIR/root, so DIR/root/bin/sh is /bin/sh. With the others they're in a disk image, DIR/volume.
 # When DIR has files already they're kept as they are, & only the kernel & run.sh are new. To start afresh, remove root or volume first
 set -e
@@ -32,7 +32,7 @@ if [ -e "$dir/run.sh" ] && [ "$(sed -n 2p "$dir/run.sh")" != "$mark" ]; then
 	echo "seed.sh: $dir/run.sh is something else" >&2
 	exit 1
 fi
-if [ "$layer" = waxwing ] || [ -f "candles/$layer/candle.sh" ]; then layer=$layer+fetch; fi
+if [ "$layer" = waxwing ] || [ -f "candles/$layer/candle.sh" ] || [ -f "$CANDLES/$layer/candle.sh" ]; then layer=$layer+fetch+btget; fi
 CPU=$cpu ./run.sh -n -l "$layer"
 mkdir -p "$dir"
 dir=$(cd "$dir" && pwd -P)

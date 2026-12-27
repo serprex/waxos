@@ -7,7 +7,8 @@ version=3.51.2
 source='https://.. SHA256'     one a line. .tar.gz unpacked in /build, others are put there
 needs='base wash'              layers & candles it runs with
 starts=kilo                    candles whose programs it starts
-tools=posix-xsi                layers & candles it's built with. With base, .wa files can include ../../layers/base/*.wa
+tools=posix-xsi                layers & candles it's built with. With base, .wa files can include ../../layers/base/*.wa,
+                               & with waxwing ../../layers/waxwing/lib/*.wa
 wants=cwd                      what it can reach outside its box: cwd net screen sound, & keep for a /var that stays.
                                /etc/resolv.conf or another whole path is that file or dir, read only, or with rw: before it to write too
 run=sqlite3                    what `wick run` starts in its box, followed by what else that's given. With no command, run.sh & the page start it too

@@ -6,7 +6,7 @@ POSIX layer's tools are WASI programs, written in [wawk](layers/wawk) (awk) or [
 
 ```
 ./run.sh                          Waxwing, the distro, & its sh
-./run.sh -l LAYER                 pick a layer, or a candle, as lua, whose prompt it starts
+./run.sh -l LAYER                 pick a layer, or a candle
 ./run.sh -- wawk 'BEGIN { print 1 }'   run one command & power off, exiting with its status
 ./run.sh -n                       only build; the root is in out/waxos/LAYER/root
 ./run.sh -w                       build the web page, in out/web/LAYER/site
@@ -35,7 +35,7 @@ CPU=linux ./seed.sh ~/wax         ~/wax/run.sh starts it. Its files are in ~/wax
 ~/wax/run.sh ls -l /              runs one command, & exits with its status
 ```
 
-With waxwing or a candle, `fetch` is there too, so `wick build` works in it. A second `seed.sh` for the same dir gives it a new kernel, & leaves `root` or `volume` as it is. `./kernel/test/last.sh` tests this.
+With waxwing or a candle, `fetch` & `btget` are there too, so `wick` can get sources & candles in it. A second `seed.sh` for the same dir gives it a new kernel, & leaves `root` or `volume` as it is. `./kernel/test/last.sh` tests this.
 
 ## Layers
 
@@ -50,7 +50,7 @@ What you get at the prompt comes from a layer picked at build time: a dir in `la
 - posix-c-dev: `c17`, `yacc`, `lex`, `ctags`, & a C library
 - posix-xsi: XSI's utilities & C functions
 - posix-xsi-dev: SCCS, `cflow`, & `cxref`
-- waxwing: the distro. `wick` builds & installs [candles](candles/readme.md), programs that aren't part of waxos, & `box` runs them
+- waxwing: distro. `wick` builds & installs [candles](candles/readme.md), programs that aren't part of waxos, & `box` runs them. The default repository is [chandlery](https://github.com/serprex/chandlery).
 - self: what it takes to build the layers inside waxos
 
 ## From nothing

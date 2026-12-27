@@ -3,7 +3,7 @@
 #   BUILD=node ./run.sh -l self/test           the same, but built in node
 # A candle that's in out/candles already isn't built again here, but in waxos it always is
 needs=self
-tools='luwa lua posix-c-dev'
+tools='fetch posix-c-dev'
 init='sh /test/run.sh'
 build() {
 	cp layers/self/test/sums "$root/test/"

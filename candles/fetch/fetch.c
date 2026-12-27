@@ -1,5 +1,6 @@
-// fetch URL SHA256    writes the file at an https URL to stdout, once all of it is here & has that SHA-256. Else it writes nothing.
+// fetch URL [SHA256]    writes the file at an https URL to stdout, once all of it is here & has that SHA-256. Else it writes nothing.
 // Certificates aren't checked, as this has no code for that. So someone in between can see what's asked for, but can't change what we get.
+// Without a SHA-256 they can change that too.
 // Status: 0, 1 when it can't get it or it's another file, 2 when used wrong
 #include <errno.h>
 #include <netdb.h>
@@ -213,8 +214,8 @@ int main(int argc, char **argv) {
 	unsigned char sum[32];
 	char hex[65];
 	cf_sha256_context h;
-	if (argc != 3 || strlen(argv[1]) >= URL || strlen(argv[2]) != 64 || strspn(argv[2], "0123456789abcdef") != 64) {
-		fputs("usage: fetch URL SHA256\n", stderr);
+	if (argc < 2 || argc > 3 || strlen(argv[1]) >= URL || (argc == 3 && (strlen(argv[2]) != 64 || strspn(argv[2], "0123456789abcdef") != 64))) {
+		fputs("usage: fetch URL [SHA256]\n", stderr);
 		return 2;
 	}
 	url = argv[1];
@@ -225,7 +226,7 @@ int main(int argc, char **argv) {
 	cf_sha256_update(&h, body, len);
 	cf_sha256_digest_final(&h, sum);
 	for (int k = 0; k < 32; k++) sprintf(hex + 2 * k, "%02x", sum[k]);
-	if (strcmp(hex, argv[2])) die("it's another file, with SHA-256 %s", hex);
+	if (argc == 3 && strcmp(hex, argv[2])) die("it's another file, with SHA-256 %s", hex);
 	if (fwrite(body, 1, len, stdout) != len || fflush(stdout)) die("can't write it: %s", strerror(errno));
 	return 0;
 }

@@ -5,6 +5,7 @@ cp /bin/sh /bin/cat /bin/echo w/bin/
 printf 'needs \nbin/cat\nbin/echo\nbin/sh\n' >w/etc/waxos/layers/tiny
 # mk NAME VERSION NEEDS [RUN], of the files in dir p, with $wants & $starts
 wants=cwd starts=
+z=0000000000000000000000000000000000000000000000000000000000000000
 mk() {
 	{
 		echo "name $1"; echo "version $2"; echo "key 0123"; echo "needs $3"; echo "wants $wants"
@@ -26,6 +27,86 @@ ok 0 'a 1 cwd\n' wick -r w ls
 ok 0 '#!/bin/sh\n# made by wick for a\nexec box -r -d. /candles/a/root a "$@"\n' cat w/bin/a
 ok 0 'one\n' box w/candles/a/root a
 ok 0 '' wick -r w check
+# the default chandlery, then none, two, & lines that can't be
+ok 0 'main https://serprex.github.io/chandlery/index e764fb8fd559f510aa112848d9b54224e764e81b4c45d46222c3a9824215cc26\n' wick chandlery
+bad 2 '' wick chandlery x y
+ok 0 '' wick -r w chandlery
+mkdir w/etc/wick
+printf "main https://a/index $z\nmy https://b/index $z\n" >w/etc/wick/chandleries
+ok 0 "main https://a/index $z\nmy https://b/index $z\n" wick -r w chandlery
+for l in main "main http://a/index $z" "main https://a/index" "main https://a/index x" "main https://a/index ${z}0" "main https://a/index $z x" "Main https://a/index $z"; do
+	echo "$l" >w/etc/wick/chandleries
+	bad 1 '' wick -r w chandlery
+done
+printf "main https://a/index $z\nmain https://b/index $z\n" >w/etc/wick/chandleries
+bad 1 "main https://a/index $z\n" wick -r w chandlery
+rm -r w/etc/wick
+# candles from a chandlery. fetch & btget only read a file here: what they're asked for, by the end of the URL or magnet. btget also wants $PE after that.
+# fetch puts $sig & $number before an index, & slhdsa is happy with one signature
+mkdir -p w/etc/wick net
+printf '#!/bin/sh\n[ -f "net/${1##*/}" ] && echo "SLH-DSA-SHA2-128s $sig" && echo "$number" && cat "net/${1##*/}"\n' >net/fetch
+printf '#!/bin/sh\n[ "$1 $(cat "$2")" = "%s good" ] && ! grep -q ^SLH "$3"\n' $z >net/slhdsa
+export sig=good number=5
+printf '#!/bin/sh\nm=${1%%%%&x.pe=*}\n[ "$1 $2 $3" = "$m$PE 9 %s" ] && cat "net/${m##*=}"\n' $z >net/btget
+chmod 755 net/fetch net/btget net/slhdsa
+wick_() { PATH=$PWD/net:$PATH wick -r w "$@"; }
+# entry NAME [KEY]: its line in an index
+entry() { echo "$1 1 ${2:-$key} 9 $z magnet:?xt=urn:btmh:1220$z&dn=$1.tar"; }
+key=1123$(echo $z | cut -c 5-)
+printf "main https://a/one $z\nmy https://b/two $z\n" >w/etc/wick/chandleries
+rm -r p; mkdir -p p/bin
+printf '#!/bin/sh\necho l\n' >p/bin/l
+starts=
+mk l 1 tiny
+sed "s/^key .*/key $key/" p/.info >info; cp info p/.info
+(cd p && pax -w -x ustar .info bin/l) >net/l.tar
+printf '#!/bin/sh\nl\n' >p/bin/m
+rm p/bin/l
+mk m 1 'tiny l'
+sed "s/^key .*/key $key/" p/.info >info; cp info p/.info
+(cd p && pax -w -x ustar .info bin/m) >net/m.tar
+{ entry l; entry m; } >net/one
+{ entry l $z; entry o; } >net/two
+bad 1 '' wick_ add m
+bad 1 '' wick_ chandlery main
+ok 0 'main has 2 candles\nmy has 2 candles\n' wick_ refresh
+bad 2 '' wick_ refresh x
+ok 0 'l 1 9\nm 1 9\n' wick_ chandlery main
+bad 1 '' wick_ chandlery nosuch
+# what it needs comes too, from the first that has it
+bad 0 'm 1, wants cwd\nl 1, wants cwd\n' wick_ add m
+ok 0 'l\n' box w/candles/m/root m
+bad 0 'm 1, wants cwd\n' wick_ add m m
+# with a peer to ask
+export PEER=10.0.2.2:60169 PE='&x.pe=10.0.2.2:60169'
+bad 0 'm 1, wants cwd\n' wick_ add m
+for PEER in host :1 host: 'a:1&x' a:1:2; do bad 1 '' wick_ add m; done
+unset PEER PE
+bad 1 '' wick_ add nosuch
+bad 1 '' wick_ add ./m
+bad 1 '' wick_ add o
+# an index that's wrong leaves the old one, & the others are still got
+for l in 'l 1' "$(entry ../l)" "$(entry l 12)" "$(entry l; entry l)" "$(entry l) x" '<html>' ''; do
+	echo "$l" >net/one
+	bad 1 'my has 2 candles\n' wick_ refresh
+done
+rm net/one
+bad 1 'my has 2 candles\n' wick_ refresh
+ok 0 'l 1 9\nm 1 9\n' wick_ chandlery main
+# one that isn't signed, or has no number, or is older
+entry m >net/one
+for sig in '' bad; do bad 1 '' wick_ refresh; done
+sig=good
+for number in '' 0 x '5 5' "$(entry o)" 4; do bad 1 '' wick_ refresh; done
+number=6
+ok 0 'l 1 9\nm 1 9\n' wick_ chandlery main
+# another candle than the index says
+entry m $z >net/one
+ok 0 'main has 1 candles\nmy has 2 candles\n' wick_ refresh
+bad 1 '' wick_ add m
+ok 0 '' wick_ rm m l
+unset sig number
+rm -r w/etc/wick w/var net
 # packed with gzip it's the same candle. One that's cut short isn't
 deflate a.tar >a.tar.gz
 dd if=a.tar.gz of=cut.tar.gz bs=1 count=100 2>/dev/null

@@ -1,6 +1,8 @@
 #!/bin/sh
 # wick builds & installs candles, which are packages. Their recipes are in candles/
 #   wick add FILE ..       installs them, or puts others in their place. Those that need each other go together
+#   wick add NAME ..       gets them from the first chandlery that has them, with those they need, & installs them
+#   PEER=HOST:PORT wick add NAME ..   also asks that BitTorrent peer for them. In QEMU 10.0.2.2 is the computer it's on
 #   wick rm NAME ..        removes them, with all they kept
 #   wick ls                each one's name, version & what it wants
 #   wick check [NAME ..]   says which of their files aren't as they were
@@ -10,8 +12,12 @@
 #   wick run NAME [ARG ..]   starts what its recipe has as run, in its box. From / it starts in /tmp, as a box can't be given /
 #   wick build [-c RECIPES] [-s SOURCES] [-o DIR] NAME ..   builds them from their recipes, & prints their files. NAME can be the path of a recipe too
 #   wick test [-c RECIPES] [-s SOURCES] [-o DIR] NAME ..    builds them, & runs the test each has in its test/
+#   wick refresh           gets the index of each chandlery, a site that lists candles. They're in /etc/wick/chandleries, a name, a URL & a public key a line
+#   wick chandlery [NAME]  prints them, or the name, version & size of each candle that one has
 #   wick -r ROOT ..        does it for the waxos in dir ROOT
 # build has recipes from /src/candles, & puts candles in /var/wick. Their sources are there too, each named by its SHA-256. fetch, if it's added, gets those that aren't
+# refresh needs fetch, & add NAME needs btget, both candles. A candle has to be what the index says, & the index has to be signed with the key of its
+# chandlery. It starts with "SLH-DSA-SHA2-128s HEX", a signature of all after that line, & then a number, which goes up so an old index can't be passed off as new
 # A candle runs in a box, with a / that has nothing but its own files & those of the layers & candles it needs. So two candles can't clash, &
 # one that's bad can only harm itself & what it wants: cwd is the dir it's started in & all below, net the network, screen the screen & its keys,
 # sound to play that, & keep a /var of its own, which stays when it's added again. That's its home too. A whole path, as /etc/resolv.conf, is that
@@ -27,7 +33,7 @@
 set -e
 export LC_ALL=C
 die() { echo "wick: $*" >&2; exit 1; }
-usage() { sed -n '/^#   wick/s/^# *//p' "$0" >&2; exit 2; }
+usage() { sed -n '/^#   [Pw]/s/^# *//p' "$0" >&2; exit 2; }
 top=
 while getopts r: o; do
 	case $o in
@@ -41,6 +47,7 @@ do=$1
 shift
 c=$top/candles
 layers=$top/etc/waxos/layers
+indexes=$top/var/wick/index
 # get FILE NAME: a setting in an info
 get() { sed -n "s/^$2 //p" "$1"; }
 # where candles that are being added are unpacked. It's next to where they go, so that their files can be linked
@@ -388,10 +395,78 @@ box_again() {
 	fi
 }
 
+# each chandlery's name, the URL of its index & its public key
+chandleries() {
+	f=$top/etc/wick/chandleries
+	[ ! -f "$f" ] || awk '
+		NF != 3 || $1 !~ /^[a-z0-9][a-z0-9._+-]*$/ || $2 !~ /^https:\/\// || $3 !~ /^[0-9a-f]+$/ || length($3) != 64 || seen[$1]++ { exit 1 }
+		{ print $1, $2, $3 }
+	' "$f" || die "$f: a line has to be a name of its own, an https URL & a public key, 64 hex digits"
+}
+# gets their indexes. When one can't be had the old one stays, & the others are still tried
+refresh() {
+	command -v fetch >/dev/null || die "there's no fetch here to get an index with"
+	chandleries >"$t/chandleries"
+	mkdir -p "$indexes"
+	failed=
+	while read -r n url pub; do
+		if ! fetch "$url" >"$t/signed" </dev/null; then failed="$failed $n"; continue; fi
+		sed 1d "$t/signed" >"$t/index"
+		sed -n '1s/^SLH-DSA-SHA2-128s //p' "$t/signed" >"$t/sig"
+		if ! slhdsa "$pub" "$t/sig" "$t/index"; then echo "wick: $url isn't signed with the key of $n" >&2; failed="$failed $n"; continue; fi
+		# NAME VERSION KEY SIZE ROOT MAGNET
+		awk '
+			NR == 1 { if (/^[1-9][0-9]*$/ && length($1) < 16) next; bad = 1; exit }
+			NF != 6 || $1 !~ /^[a-z0-9][a-z0-9._+-]*$/ || $2 !~ /^[A-Za-z0-9._+-]+$/ || $3 $5 !~ /^[0-9a-f]+$/ || length($3) != 64 || length($5) != 64 ||
+				$4 !~ /^[1-9][0-9]*$/ || $6 !~ /^magnet:\?xt=urn:btmh:1220[0-9a-f]+(&[A-Za-z0-9._+%=:-]+)*$/ || seen[$1]++ { bad = 1; exit }
+			END { exit bad || NR < 2 }
+		' "$t/index" || { echo "wick: $url isn't an index" >&2; failed="$failed $n"; continue; }
+		had=
+		[ ! -f "$indexes/$n" ] || had=$(sed 1q "$indexes/$n")
+		if [ "$(sed 1q "$t/index")" -lt "${had:-0}" ]; then echo "wick: $url is older than the index here" >&2; failed="$failed $n"; continue; fi
+		cp "$t/index" "$indexes/$n.new"
+		mv "$indexes/$n.new" "$indexes/$n"
+		echo "$n has $(($(wc -l <"$t/index") - 1)) candles"
+	done <"$t/chandleries"
+	[ -z "$failed" ] || die "can't refresh$failed"
+}
+# the line of candle $1 in the first chandlery that has it
+listed() {
+	chandleries >"$t/chandleries"
+	while read -r n url pub; do
+		[ ! -f "$indexes/$n" ] || awk -v n="$1" 'NR > 1 && $1 == n' "$indexes/$n"
+	done <"$t/chandleries" | sed 1q
+}
+# gets candle $1 from a chandlery, & those it needs or starts that aren't here
+obtain() {
+	listed "$1" >"$t/line"
+	[ -s "$t/line" ] || die "$1: no such file, & no candle in a chandlery. wick refresh gets their indexes anew"
+	command -v btget >/dev/null || die "there's no btget here to get $1 with"
+	[ -z "$PEER" ] || echo "$PEER" | grep -qx '[A-Za-z0-9.-]\{1,\}:[0-9]\{1,\}' || die "PEER has to be HOST:PORT, not $PEER"
+	read -r n version key size root magnet <"$t/line"
+	echo "wick: getting $n $version, $size bytes" >&2
+	f=$t/$n-$version.tar.gz
+	btget "$magnet${PEER:+&x.pe=$PEER}" "$size" "$root" >"$f" </dev/null || die "can't get $n"
+	unpack "$f"
+	rm "$f"
+	[ "$(get "$fresh/$1.info" key 2>/dev/null)" = "$key" ] || die "$1 isn't what the index says"
+	for x in $(get "$fresh/$1.info" needs) $(get "$fresh/$1.info" starts); do
+		[ -f "$layers/$x" ] || [ -f "$(info_of "$x")" ] || obtain "$x"
+	done
+}
+
 add() {
 	[ $# -gt 0 ] || usage
 	new=
-	for f in "$@"; do unpack "$f"; done
+	# files first, as those that are got may need them
+	for f in "$@"; do [ ! -f "$f" ] || unpack "$f"; done
+	for n in "$@"; do
+		if [ -f "$n" ] || [ -f "$fresh/$n.info" ]; then continue; fi
+		case $n in
+		*/* | "") die "$n: no such file" ;;
+		*) obtain "$n" ;;
+		esac
+	done
 	: >"$t/bins"
 	for n in $new; do
 		missing=
@@ -554,11 +629,12 @@ make() {
 		esac
 	done
 	gather "$r" "$paths"
-	# with base in tools, .wa files can include ../../layers/base/*.wa, by the path it has in the repo
-	case " $(setting "$name" tools) " in *" base "*)
-		mkdir -p "$r/layers/base"
-		ln "$top"/src/base/*.wa "$r/layers/base/" ;;
-	esac
+	# with base or waxwing in tools, .wa files can include ../../layers/base/*.wa or ../../layers/waxwing/lib/*.wa, by the path they have in the repo
+	for x in $(setting "$name" tools); do
+		case $x in base) d=base ;; waxwing) d=waxwing/lib ;; *) continue ;; esac
+		mkdir -p "$r/layers/$d"
+		ln "$top/src/$d"/*.wa "$r/layers/$d/"
+	done
 	setting "$name" source | sed '/^$/d' >"$b/sources"
 	key=$({ if [ -n "$test" ]; then sum_of "$(recipe "$of")"; else sum_of "$(recipe "$name")" ! -path "./test/*"; fi; cat "$b/sources"; sum_of "$r"; } | sha256)
 	version=$(setting "$name" version)
@@ -663,6 +739,17 @@ ls)
 build) suffix=; build "$@" ;;
 test) suffix=/test; build "$@" ;;
 check) check "$@" ;;
+refresh) [ $# = 0 ] || usage; refresh ;;
+chandlery)
+	case $# in
+	0) chandleries ;;
+	1)
+		chandleries >"$t/chandleries"
+		grep -q "^$1 " "$t/chandleries" || die "no chandlery $1"
+		[ -f "$indexes/$1" ] || die "$1 has no index here. wick refresh gets it"
+		awk 'NR > 1 { print $1, $2, $4 }' "$indexes/$1" ;;
+	*) usage ;;
+	esac ;;
 unbox) unbox "$@" ;;
 box) box_again "$@" ;;
 *) usage ;;

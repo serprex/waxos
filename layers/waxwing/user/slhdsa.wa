@@ -1,0 +1,216 @@
+# slhdsa KEY SIGNATURE [file]: checks a signature of a file, stdin if none is given. KEY is a public key in hex, & SIGNATURE a file with one in hex.
+# Status 0 if it's good, & 1 with why if not. It's SLH-DSA-SHA2-128s of FIPS 205, which quantum computers aren't known to break
+include "../../posix/lib/io.wa"
+include "../lib/sha256.wa"
+
+data spec "\0"
+data m_use "usage: slhdsa KEY SIGNATURE [file]\0"
+data m_key "not a key: \0"
+data m_bad "the signature is wrong\0"
+
+# bytes in a hash
+const N 16
+# a key of WOTS, which signs one hash, has a chain of 16 for each of its 32 digits, & for 3 of their checksum
+const DIGITS 32
+const CHAINS 35
+# LAYERS trees above each other, each with 2^HEIGHT keys of WOTS that sign the root of one below
+const LAYERS 7
+const HEIGHT 9
+# at the bottom are TREES trees with 2^DEPTH secrets each. The message picks one from each
+const TREES 14
+const DEPTH 12
+const SIGLEN (N TREES DEPTH 1 + * N * + CHAINS HEIGHT + LAYERS * N * +)
+
+# What's hashed: the key's seed & zeros up to 64, where in the trees it is, & what's there. Numbers have their high byte first
+const LAYER 64
+const TREE 65
+const TYPE 73
+const PAIR 74
+const UP 78
+const ALONG 82
+const TEXT 86
+enum { T_CHAIN T_KEY T_NODE T_SECRET T_ROOTS }
+global in:i32
+# what's left of the signature
+global sig:i32
+reserve digest 32
+reserve digits CHAINS
+
+func sha out:i32 p:i32 n:i32
+	local end_:i32 i:i32
+	p n + =end_
+	sha256_start
+	while end_ p - 64 >=u do p sha256_mix p 64 + =p end
+	p end_ p - n i64.extend_i32_u sha256_end
+	for i 8 do out i 2 << + i 2 << i32.load offset=(H) swap i32.store end
+end
+# the hash of n bytes at TEXT
+func hash out:i32 n:i32
+	digest in TEXT n + sha
+	out digest N memory.copy
+end
+func set at:i32 v:i32
+	in at + v swap i32.store
+end
+func at_tree tree:i64
+	TREE tree i64.const 32 i64.shr_u i32.wrap_i64 set
+	(TREE 4 +) tree i32.wrap_i64 set
+end
+func swap64:i64 x:i64
+	x i32.wrap_i64 swap i64.extend_i32_u i64.const 32 i64.shl
+	x i64.const 32 i64.shr_u i32.wrap_i64 swap i64.extend_i32_u i64.or
+end
+# a new place in the same tree
+func place type:i32 pair:i32
+	in TYPE + type i32.store8
+	PAIR pair set
+	UP 0 set
+	ALONG 0 set
+end
+# the next n bytes of the signature go to out
+func take out:i32 n:i32
+	out sig n memory.copy
+	sig n + =sig
+end
+# from node i at the bottom, which is at node, to the root of its tree, up levels above. The signature has the other child each time
+func climb node:i32 i:i32 up:i32
+	local u:i32
+	while u up <u do
+		in TEXT + i 1 & if:i32 N else 0 end + node N memory.copy
+		in TEXT + i 1 & if:i32 0 else N end + N take
+		inc u
+		i 1 >>u =i
+		UP u set
+		ALONG i set
+		node (N 2 *) hash
+	end
+end
+
+# the root of the bottom trees, from the bits of the message at md
+func bottom out:i32 md:i32 pair:i32
+	local roots:i32 t:i32 i:i32 node:i32
+	(TREES N *) alloc =roots
+	for t TREES do
+		# 12 bits each, so 2 in 3 bytes
+		md t 3 * 1 >>u + i32.load16_u swap 16 >>u =i
+		t 1 & if:i32 i 0xfff & else i 4 >>u end
+		t DEPTH << + =i
+		roots t N * + =node
+		T_SECRET pair place
+		ALONG i set
+		in TEXT + N take
+		node N hash
+		node i DEPTH climb
+	end
+	T_ROOTS pair place
+	in TEXT + roots (TREES N *) memory.copy
+	out (TREES N *) hash
+end
+# the key of WOTS that signed the hash at node goes there
+func signer node:i32 pair:i32
+	local i:i32 d:i32 left:i32 ends:i32 p:i32
+	(CHAINS N *) alloc =ends
+	for i DIGITS do
+		node i 1 >>u + i32.load8_u i -1 ^ 1 & 2 << >>u 15 & =d
+		i d i32.store8 offset=(digits)
+		left 15 d - + =left
+	end
+	(digits DIGITS +) left 8 >>u i32.store8
+	(digits DIGITS 1 + +) left 4 >>u 15 & i32.store8
+	(digits DIGITS 2 + +) left 15 & i32.store8
+	T_CHAIN pair place
+	0 =i
+	for i CHAINS do
+		ends i N * + =p
+		p N take
+		UP i set
+		i i32.load8_u offset=(digits) =d
+		while d 15 <u do
+			ALONG d set
+			in TEXT + p N memory.copy
+			p N hash
+			inc d
+		end
+	end
+	T_KEY pair place
+	in TEXT + ends (CHAINS N *) memory.copy
+	node (CHAINS N *) hash
+end
+
+# makes the n * 2 digits of hex at p bytes at out, & says if that's what they are
+func unhex:i32 out:i32 p:i32 n:i32
+	local i:i32 c:i32
+	n 1 << =n
+	for i n do
+		p i + i32.load8_u =c
+		c '0' - 10 <u if c '0' - =c
+		else c 'a' - 6 <u then c ('a' 10 -) - =c
+		else 0 return end
+		out i 1 >>u + out i 1 >>u + i32.load8_u 4 << c | i32.store8
+	end
+	1
+end
+# reads all of operand i, or of stdin if there's none. Gives its size
+func all_of:i32 i:i32
+	local name:i32 fd:i32 n:i32
+	i argc <s if:i32 i arg else m_dash end =name
+	name openin :=fd
+	-1 == if done end
+	fd slurp :=n
+	-1 == if name 8 i32.load fail done end
+	fd closein
+	n
+end
+
+func bad m_bad 0 1 die end
+func main
+	local key:i32 text:i32 n:i32 p:i32 md:i32 node:i32 tree:i64 pair:i32 i:i32
+	init
+	while spec getopt -1 != do end
+	argc optind - 2 - 1 >u if m_use 0 2 die end
+	32 alloc =key
+	optind arg =p
+	p strlen 64 == if:i32 key p 32 unhex else 0 end ! if m_key p 1 die end
+	optind 1 + all_of =n
+	slurped =p
+	# it can be a line
+	n (SIGLEN 2 * 1 +) == if p n + 1 - i32.load8_u 10 == if n 1 - =n end end
+	n (SIGLEN 2 *) != if bad end
+	SIGLEN alloc =sig
+	sig p SIGLEN unhex ! if bad end
+
+	# the file's hash is of the start of the signature, the key, 2 zeros, as it has no context, & the file, which slurp puts right after those
+	56 alloc 6 + =text
+	text N take
+	text N + key 32 memory.copy
+	optind 2 + all_of =n
+	digest text n 50 + sha
+	(TEXT CHAINS N * +) alloc =in
+	in text 32 memory.copy
+	in 32 + digest 32 memory.copy
+	32 alloc =md
+	md in 68 sha
+	# 21 bytes of it pick secrets, 54 bits a tree at the bottom, & 9 bits a key there
+	md i64.load offset=20 swap64 i64.const 0x3fffffffffffff i64.and =tree
+	md i32.load16_u offset=28 swap 16 >>u 511 & =pair
+
+	in 0 TEXT memory.fill
+	in key N memory.copy
+	N alloc =node
+	tree at_tree
+	node md pair bottom
+	for i LAYERS do
+		in i i32.store8 offset=(LAYER)
+		tree at_tree
+		node pair signer
+		T_NODE 0 place
+		ALONG pair set
+		node pair HEIGHT climb
+		tree i32.wrap_i64 511 & =pair
+		tree i64.const 9 i64.shr_u =tree
+	end
+	0 =i
+	for i N do node i + i32.load8_u key N + i + i32.load8_u != if bad end end
+	done
+end
+export main "_start"
