@@ -12,6 +12,7 @@ export room
 export compile
 export bad
 export checks
+export few
 export err
 export at
 export extra
@@ -825,17 +826,18 @@ end
 func moves:i32 c:i32
 	c arity 0 != sp c arity 4 << - slot c dest != &
 end
+# where a br to c goes, or 0 when that's not known yet
+func target:i32 c:i32
+	c i32.load offset=(C_KIND) BODY == if m_return return end
+	c i32.load offset=(C_KIND) LOOP == if:i32 c i32.load offset=(C_LOOP) else 0 end
+end
 # jumps to c with the top values. They don't move
 func jumps c:i32
-	c i32.load offset=(C_KIND) BODY == if 0 m_return m_go return end
-	c i32.load offset=(C_KIND) LOOP == if 0 c i32.load offset=(C_LOOP) m_go return end
-	c C_LINKS + 0 m_go
+	c C_LINKS + c target m_go
 end
 # jumps to c when what's in PX & PY says so
 func jumpif c:i32
-	c i32.load offset=(C_KIND) BODY == if 0 m_return m_if return end
-	c i32.load offset=(C_KIND) LOOP == if 0 c i32.load offset=(C_LOOP) m_if return end
-	c C_LINKS + 0 m_if
+	c C_LINKS + c target m_if
 end
 # br to c. The values stay as they are, as far as we know
 func br_ c:i32
@@ -947,8 +949,49 @@ func else_
 	c i32.load c i32.load offset=(C_PP) pushes
 end
 
+# the list & target of a br_table's jump to c
+func caselist:i32 c:i32
+	c c moves if:i32 C_CASES else C_LINKS end +
+end
+func casetarget:i32 c:i32
+	c moves if:i32 0 else c target end
+end
+# The cases of a br_table next to each other that go to the same label are a run. For each: its first case, its label, & jumps to where it's looked for
+const MOSTRUNS 128
+reserve caseruns (MOSTRUNS 12 *)
+# whether what's in PX is in a run before r
+func before r:i32
+	local i:i32
+	r i32.load =i
+	# x < 1 is x == 0, which some CPUs do in less
+	i 1 == if 0 =i 0 =p_k else 3 =p_k end
+	PY i i64.extend_i32_u i64.store offset=(E_VAL)
+end
+# goes to the run of a to b that has what's in PX, by compares. It's in one of them
+func search a:i32 b:i32
+	local c:i32 mid:i32
+	o 256 + needs
+	b a - 24 >u
+	if
+		b a - 24 /u 1 + 12 * a + =mid
+		mid before
+		mid 8 + 0 m_if
+		mid b search
+		mid i32.load offset=8 o m_patch
+		a mid 12 - search
+		return
+	end
+	while a b <u do
+		a i32.load offset=4 =c
+		a 12 + =a
+		a before
+		c caselist c casetarget m_if
+	end
+	a i32.load offset=4 =c
+	c caselist c casetarget m_go
+end
 func brtable
-	local n:i32 i:i32 p:i32 q:i32 c:i32 k:i32
+	local n:i32 i:i32 p:i32 q:i32 c:i32 d:i32 k:i32 r:i32
 	many =n
 	I32 pop PX keepas
 	pc =p
@@ -957,22 +1000,39 @@ func brtable
 		i ! if c arity =k end
 		c arity k != check e_type
 		c arity c takes fits
+		c d !=
+		if
+			r few <u
+			if
+				caseruns r 12 * + =d
+				d i i32.store
+				d c i32.store offset=4
+				d 0 i32.store offset=8
+			end
+			r 1 + =r
+		end
+		c =d
 		i 1 + =i
 	end
 	pc =q
 	# where nothing gets, they may not be on the stack yet
 	k c takes tops
 	k homes
-	PX n m_table
-	PX free
 	p =pc
 	0 =i
-	while i n <=u do
-		o 64 + needs
-		label =c
-		c moves if c C_CASES + 0 m_go else c jumps end
-		i 1 + =i
+	r few <=u
+	if
+		I32 iszero
+		caseruns caseruns r 1 - 12 * + search
+	else
+		PX n m_table
+		while i n <=u do
+			label =c
+			c caselist c casetarget m_case
+			i 1 + =i
+		end
 	end
+	PX free
 	# the code for those that move values
 	p =pc
 	0 =i

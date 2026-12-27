@@ -5,7 +5,7 @@
 # wasm runs in node by wasm.js, not in k1
 #   - modules with random damage: it has to refuse those V8 does
 #   - the rest runs in k1, as is & with all that can move moved at ticks & whenever a program asks for something, see spec-test.wa:
-#     - the spec's tests, far.awk's, & those of exceptions.wast & modules.wast
+#     - the spec's tests, far.awk's, tables.awk's, & those of exceptions.wast & modules.wast
 #     - random funcs, which have to do what they do in V8: vectors.awk's, atomics.awk's, gc.awk's with structs, casts, exceptions & so on, & arrays.awk's.
 #       Seeds 1 to 100, or SEEDS="FROM TO"
 #     - the compiler for each CPU, by which it has compiled itself. The code it makes has to be the same as when V8 runs it
@@ -66,8 +66,9 @@ mkdir "$t/json" "$t/vectors" "$t/gc" "$t/arrays" "$t/atomics" "$t/src"
 json='mkdir "$2/@" && wasm-tools json-from-wast --wasm-dir "$2/@" -o "$2/@/@.json" "$1/@.wast"'
 printf '%s\n' "$@" | xargs -P 8 -I @ sh -c "$json" sh "$dir" "$t/json"
 awk -f jit/test/far.awk >"$t/far.wast"
+awk -f jit/test/tables.awk >"$t/tables.wast"
 cp jit/test/exceptions.wast jit/test/modules.wast "$t"
-printf '%s\n' far exceptions modules | xargs -I @ sh -c "$json" sh "$t" "$t/json"
+printf '%s\n' far tables exceptions modules | xargs -I @ sh -c "$json" sh "$t" "$t/json"
 for k in "vectors wasm" "vectors plain -vplain=1" "gc wasm" "atomics wasm"; do
 	seq ${SEEDS:-1 100} | xargs -P 8 -I @ sh -c 'set -- "$1" $2; awk -v seed=@ $4 -f jit/test/$2.awk >"$1/$2/@.$3.wat" && wasm-tools parse "$1/$2/@.$3.wat" -o "$1/$2/@.$3"' sh "$t" "$k"
 done
