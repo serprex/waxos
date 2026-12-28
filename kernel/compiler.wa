@@ -12,7 +12,31 @@ global comp_lost:i32	# it ended in a way it shouldn't, so it's not used again
 global comp_pages:i32	# what's counted in n_pages for it
 const COMPKEEP 0x800000	# with more memory than that it goes once it's done
 
-# Where the last compile's memory starts, as the CPU has it, & what to add to get from an address of the text there to the same one at M_TEXT
+# Its memories: its own, the one it reads the module from, & with COVER one for marks
+enum { COMPRAM COMPTEXT COMPMARKED }
+func comp_mem:i32 i:i32
+	V_MEMS i 16 at_in
+end
+# The module isn't copied: during a compile that memory is the n bytes of ours at t. It's empty otherwise, & this is where it is then
+global comp_empty:i64
+func comp_lend t:i32 n:i32
+	local m:i32
+	COMPTEXT comp_mem =m
+	m i64.load =comp_empty
+	m t phys i64.store
+	m n i32.store offset=8
+end
+# before anything can free that memory, as the module's bytes would go too
+func comp_unlend
+	local m:i32
+	comp_empty i64.eqz if return end
+	COMPTEXT comp_mem =m
+	m comp_empty i64.store
+	m 0 i32.store offset=8
+	i64.const 0 =comp_empty
+end
+
+# Where the last compile's memory starts, as the CPU has it, & what to add to an address in the module to get the one at M_TEXT
 global out_from:i64
 global text_by:i32
 # n bytes from a there
@@ -80,13 +104,14 @@ func comp_global:i32 name:i32
 	V_GSLOTS V_GLOBALS name 3 comp_find 12 at_in i32.load 8 at_in
 end
 func comp_fail why:i32
+	comp_unlend
 	1 =comp_lost
 	why =err
 	stop
 end
 # it trapped. That's how it says that a module is bad
 func comp_bad why:i32
-	V_MEMS 0 16 at_in i32.load offset=8 comp_count
+	COMPRAM comp_mem i32.load offset=8 comp_count
 	c_bad comp_global i32.load ! if why comp_fail end
 	c_which comp_call =why
 	why if why comp_fail end
@@ -145,9 +170,9 @@ func comp_cover
 	comp_pr ! if return end
 	pr =was_
 	comp_pr =pr
-	V_MEMS many_in
+	V_MEMS many_in COMPMARKED >u
 	if
-		comp_marks phys V_MEMS 0 16 at_in i64.load i64.const 0x8000 i64.add (COMPMARKS) far_copy
+		comp_marks phys COMPMARKED comp_mem i64.load (COMPMARKS) far_copy
 		# only 1s are written, as other cores do this too
 		for i (COMPMARKS) do comp_marks i + i32.load8_u if (COVERAT COMPCOVER +) i + 1 i32.store8 end end
 	end
@@ -170,28 +195,29 @@ end
 # Compiles the n bytes at t for place at_. OUT is a copy of its own then, & out_from is where its memory starts. Call comp_done after those were used,
 # as till then it isn't dropped
 func comp_compile t:i32 n:i32 at_:i32
-	local p:i32 why:i32
+	local why:i32
 	pr =comp_for
 	argsat =comp_args
 	1 =comp_on
 	comp_pr if comp_pr =pr else comp_new end
 	c_checks comp_global checks i32.store
 	c_few comp_global few i32.store
-	0 n comp_arg
+	# none for the module
+	0 0 comp_arg
 	c_room comp_call =why
 	why if why comp_bad end
-	pr i32.load offset=(PR_STACK) i32.load =p
-	V_MEMS 0 16 at_in i64.load p i64.extend_i32_u i64.add t phys n far_copy
-	0 p comp_arg
+	t n comp_lend
+	0 0 comp_arg
 	1 n comp_arg
 	2 at_ comp_arg
 	c_compile comp_call =why
+	comp_unlend
 	why if why comp_bad end
 	# it's somewhere else if it grew
-	V_MEMS 0 16 at_in i64.load =out_from
+	COMPRAM comp_mem i64.load =out_from
 	OUT pr i32.load offset=(PR_STACK) i32.load 128 from_out
-	V_MEMS 0 16 at_in i32.load offset=8 comp_count
-	t p - =text_by
+	COMPRAM comp_mem i32.load offset=8 comp_count
+	t =text_by
 	comp_for =pr
 	comp_args =argsat
 end

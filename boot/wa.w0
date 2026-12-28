@@ -2998,13 +2998,16 @@ func operands k:i32 op:i32
 end
 
 when COVER
-# Marks, for a source that has const COVERAT: bytes from there on that get a 1 when code runs. The lines file says what each is for, a line for each:
+# Marks, for a source that has const COVERAT: bytes from there on that get a 1 when code runs. They're in the first memory, or in the one named marks
+# if there is one. The lines file says what each is for, a line for each:
 #   F MARK FILE:LINE NAME   func NAME was called
 #   O MARK FILE:LINE        an instruction, which runs when the code it's in is reached
 #   B MARK FILE:LINE OP     OP had something other than 0, & the next mark: it had 0
 #   S MARK FILE:LINE N      a switch: N marks, for the values from its least case up, & one more for all others
 #   C MARK FILE:LINE VALUE  that of one case in the S before
-global cova:i32 # where marks go, or 0
+global cova:i32 # where marks go
+global covm:i32 # the number of the memory they're in
+global covany:i32 # whether there are any
 global covfd:i32 # the lines file, or 0
 global covon:i32 # 1 in a func's code
 global covn:i32 # marks so far
@@ -3013,6 +3016,7 @@ global covat:i32 # the mark of the code we're in
 global covnew:i32 # 1 when the next op is reached in another way than the last
 data s_cov "COVERAT"
 data s_covg "covered"
+data s_covm "marks"
 # a line of the lines file. t is a word, or 0
 func covsay kind_:i32 m:i32 t:i32
 	local a:i32
@@ -3041,7 +3045,9 @@ func covsay kind_:i32 m:i32 t:i32
 end
 # i32.store8 to mark m
 func covstore m:i32
-	0x3a b 0 b cova m + uleb
+	0x3a b
+	covm if 64 b covm uleb else 0 b end
+	cova m + uleb
 end
 # a mark for the code from here on
 func covhere
@@ -3270,7 +3276,7 @@ func genfunc:i32 i:i32 e:i32
 	m_func =o
 	1 =enc
 	when COVER
-	cova 0 != =covon
+	covany =covon
 	p 4 - lineof i32.load =at
 	covon if 'F' covn a i32.load covsay covhere end
 	when 1
@@ -3765,7 +3771,15 @@ func _start
 	expand
 	declare
 	when COVER
-	s_cov 7 intern i32.load offset=12 :=t if t ival =cova s_covg 7 intern 28 e_noglobal need =covg end
+	s_cov 7 intern i32.load offset=12 =t
+	t
+	if
+		t ival =cova
+		1 =covany
+		s_covg 7 intern 28 e_noglobal need =covg
+		s_covm 5 intern =t
+		t i32.load8_u offset=63 2 == if t memnum =covm end
+	end
 	n 4 ==
 	if # where the marks are
 		args i32.load offset=12 arg0 =t

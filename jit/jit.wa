@@ -1,11 +1,21 @@
 # Compiles wasm to machine code. This part is the same for each kind of CPU. The funcs that start with m_ are what isn't:
 # those are in x86/cpu.wa, or in risc.wa with arm64/cpu.wa or riscv/cpu.wa. main.wa next to those has all of one compiler.
-# `room n` gives where to put a module of n bytes, then `compile m n base` checks it & makes its code.
+# `room n` gives where to put a module of n bytes, then `compile m n base` checks it & makes its code. With APART the module is in a memory of its own, text.
 # base is where in the code area the code will be. What it gives is the address of OUT, see there.
 # A bad module ends in `stop`, with bad = 1 & err the address of why. bad = 2 is for what isn't done yet, as 64 bit addresses.
 #
 # One pass: a func is checked & its code written as it's read. k0 has to be able to build this, so it has no GC types or floats.
 
+const? APART 0	# whether the module is in memory `text`, which k1 can have be where the module already is. k0 has one memory, & so has what an engine runs
+when APART
+macro text1 { i32.load8_u mem=text }
+macro text4 { i32.load mem=text }
+macro text8 { i64.load mem=text }
+when (APART !)
+macro text1 { i32.load8_u }
+macro text4 { i32.load }
+macro text8 { i64.load }
+when 1
 export ram "memory"
 export room
 export compile
@@ -54,7 +64,7 @@ const E_TYPE 0	# i16, or 0 when it can be any. After an op that never ends
 const E_SLOT 2	# i16, its own slot in the frame
 const E_SRC 4	# where it is, one of these
 enum { SLOT LOC CON REG CMP }	# its own slot, a local's, a constant, a register, the compare in PX & PY
-const E_VAL 8	# i64: the local's slot, which register, or the constant's bits. A v128's are at this address
+const E_VAL 8	# i64: the local's slot, which register, or the constant's bits. A v128's are at this address of the module
 # Open blocks go down from CTLEND
 const C_NP 0	# params: how many, & where their types are
 const C_PP 4
@@ -83,7 +93,7 @@ const WANTS 0x180000	# types of what an op takes
 # A compare is done when it's known what for, as a branch on it is one op. Till then what it compares is here. That's above STK, as grabof goes by address
 const PX 0x190000
 const PY 0x190010
-const HEAP 0x190020	# the module goes here, then what take gives
+const HEAP 0x190020	# the module goes here if it's not APART, then what take gives
 # A type of the module. Lists have 2 bytes for each type
 const T_NP 0	# a func's params, or the types a struct.new takes: how many & where
 const T_PP 4
@@ -236,9 +246,16 @@ func take:i32 n:i32
 end
 func room:i32 n:i32
 	n 0x40000000 >u check e_room
+	when APART
+	HEAP =brk
+	n 0xffff + 16 >>u memory.size mem=text - =n
+	n 0 >s if n memory.grow mem=text -1 == check e_room end
+	0
+	when (APART !)
 	HEAP n + 7 + -8 & =brk
 	brk needs
 	HEAP
+	when 1
 end
 
 # Reading
@@ -246,11 +263,11 @@ end
 func byte:i32
 	pc pe >=u check e_end
 	pc 1 + =pc
-	pc 1 - i32.load8_u
+	pc 1 - text1
 end
 func peek:i32
 	pc pe >=u check e_end
-	pc i32.load8_u
+	pc text1
 end
 # a LEB number of n bits
 func leb:i64 n:i32 signed:i32
@@ -303,7 +320,7 @@ func name:i32
 	last n + =last
 	pc n - =k
 	while k last <u do
-		k i32.load8_u =c
+		k text1 =c
 		k 1 + =k
 		c 0x80 >=u
 		if
@@ -316,8 +333,8 @@ func name:i32
 			v 1 - =v
 			0 =cnt
 			loop $l
-				k i32.load8_u 0xc0 & 0x80 != check e_utf8
-				c 6 << k i32.load8_u 0x3f & | =c
+				k text1 0xc0 & 0x80 != check e_utf8
+				c 6 << k text1 0x3f & | =c
 				k 1 + =k
 				cnt 1 + =cnt
 				v if v 1 - =v br $l end
@@ -1541,7 +1558,7 @@ func vector
 		pc =n
 		16 skip
 		while z 16 <u do
-			n z + i32.load8_u 31 >u check e_lane
+			n z + text1 31 >u check e_lane
 			z 1 + =z
 		end
 	case 'p'
@@ -1660,12 +1677,12 @@ func op1 c:i32
 	case 0x43
 		pc =d
 		4 skip
-		F32 CON d i64.load32_u push
+		F32 CON d text4 i64.extend_i32_u push
 		return
 	case 0x44
 		pc =d
 		8 skip
-		F64 CON d i64.load push
+		F64 CON d text8 push
 		return
 	end
 	c 0xd0 ==
@@ -2136,7 +2153,7 @@ func hash a:i32
 	a i32.load offset=4 =n
 	5381 =h
 	while i n <u do
-		h 33 * a i32.load i + i32.load8_u ^ =h
+		h 33 * a i32.load i + text1 ^ =h
 		i 1 + =i
 	end
 	loop $l
@@ -2147,7 +2164,7 @@ func hash a:i32
 			b i32.load offset=4 n ==
 			if
 				0 =i
-				while i n <u if:i32 a i32.load i + i32.load8_u b i32.load i + i32.load8_u == else 0 end do i 1 + =i end
+				while i n <u if:i32 a i32.load i + text1 b i32.load i + text1 == else 0 end do i 1 + =i end
 				i n == check e_twice
 			end
 			h 1 + =h
@@ -2284,7 +2301,7 @@ func section id:i32
 		pc =i
 		n =g
 		while i pe <u do
-			i i32.load8_u 0x1f == if g 1 + =g end
+			i text1 0x1f == if g 1 + =g end
 			i 1 + =i
 		end
 		0 =i
@@ -2336,9 +2353,9 @@ func compile:i32 m:i32 n:i32 base_:i32
 	m n + =all
 	all =pe
 	n 4 <u check e_end
-	pc i32.load 0x6d736100 != check e_magic
+	pc text4 0x6d736100 != check e_magic
 	n 8 <u check e_end
-	pc i32.load offset=4 1 != check e_version
+	pc text4 offset=4 1 != check e_version
 	pc 8 + =pc
 	while pc all <u do
 		byte =id

@@ -17,7 +17,8 @@ start();
 function refuses(b, use) {
   try {
     const at = x.room(b.length);
-    new Uint8Array(x.memory.buffer).set(b, at);
+    // most have a memory only for the module
+    new Uint8Array((x.text ?? x.memory).buffer).set(b, at);
     const out = x.compile(at, b.length, 0);
     use?.(new DataView(x.memory.buffer), out);
     return null;
