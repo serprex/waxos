@@ -1,7 +1,6 @@
 // The time zone is always UTC
 #include "wax.h"
 #include <time.h>
-#include <sys/time.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -36,12 +35,6 @@ int clock_getres(clockid_t c, struct timespec *t) {
 	return 0;
 }
 int timespec_get(struct timespec *t, int base) { return base == TIME_UTC && !clock_gettime(0, t) ? base : 0; }
-int gettimeofday(struct timeval *restrict t, void *restrict z) {
-	long long n = __now(0);
-	(void)z;
-	*t = (struct timeval){ n / 1000000000, n % 1000000000 / 1000 };
-	return 0;
-}
 int clock_settime(clockid_t c, const struct timespec *t) {
 	(void)t;
 	return __ret(c == CLOCK_REALTIME ? EPERM : EINVAL);
