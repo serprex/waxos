@@ -82,7 +82,7 @@ data os_names "wfd_read ir>1\0" "wfd_write iw>1\0" "wfd_pread irI>1\0" "wfd_pwri
 	"xthread_new Fiiii>1\0" "xthread_exit a\0" "xthread_self \0" "xthread_wait32 aiI\0" "ithread_wake ai\0"
 	"xopen isiiii>1\0" "xmkdir isi\0" "xthread_kill ii\0" "xsigwait iI>5\0" "xsigpending \0"
 	"xmmap iiiiI\0" "xmsync i\0" "xthread_wait64 AII\0"
-	"xpty i>2\0" "xttyinfo i>3\0" "xheadless >1\0" "xheadless_shot ibi>2\0" "xsound_go ii\0" "xfds \0" "\0"
+	"xpty i>2\0" "xttyinfo i>3\0" "xheadless >1\0" "xheadless_shot ibi>2\0" "xsound_go ii\0" "xfds \0" "imem_wait32 aiI\0" "imem_wait64 AII\0" "\0"
 
 # whose call it is, where its args are, 8 bytes each, & what became of it
 global os_me:i32
@@ -1111,7 +1111,8 @@ func op_twake:i32 a:i64 n:i32
 	while p do
 		p ld PC_THREADS =t
 		while t if:i32 k n <u else 0 end do
-			t ld PT_WAITS t ld PT_OP OP_TWAIT == & t ld PT_ST2 ! &
+			# one that's stopped waits again once it goes on
+			t ld PT_WAITS t ld PT_RESUME PT_RESUME_CALL == | t ld PT_OP OP_TWAIT == & t ld PT_ST2 ! &
 			if
 				t ld PT_ARGP i64.load a i64.eq
 				if
@@ -1126,16 +1127,13 @@ func op_twake:i32 a:i64 n:i32
 	end
 	k
 end
-# Waits till op_twake, for thread_wait32. The host makes thread_wait64 one of those once it has compared. same is whether the word had the value it was asked for with: the host looks, as we can't see it.
-# A thread that was stopped may have missed the wake, so it doesn't wait again
-func op_twait:i32 same:i32 until:i64
-	os_caller os_th !=
-	if
-		os_th ld PT_ST2 ! until i64.eqz ! & if:i32 until os_mono i64.le_u else 0 end if ETIMEDOUT return end
-		0 return
-	end
-	same ! if EAGAIN return end
+# Waits till op_twake, for thread_wait32. The host makes thread_wait64 & memory.atomic.wait one of those once it has compared. how is 1 if the word had the value it was asked for with,
+# as we can't see it, & may have TW_DEAF
+func op_twait:i32 how:i32 until:i64
+	os_th ld PT_ST2 if 0 return end
+	how 1 & ! if EAGAIN return end
 	until i64.eqz ! if:i32 until os_mono i64.le_u else 0 end if ETIMEDOUT return end
+	how TW_DEAF & if os_th K_OUT st PT_KEYS end
 	until pc_wait
 end
 # The host made the word at a 0, if there's one. With no other thread this gives 0, & the program is to end by itself

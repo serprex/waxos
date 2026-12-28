@@ -196,6 +196,7 @@ thread-test o
 thread-test c
 thread-test w
 thread-test l
+thread-test i
 thread-test j
 thread-test g
 thread-test e 0

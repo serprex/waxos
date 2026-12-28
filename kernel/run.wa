@@ -141,6 +141,7 @@ func grow:i32
 	prog_top stack_room if:i32 frames_room else 0 end
 end
 
+data t_unshared "wasm trap: expected shared memory\0"
 data t_heap "wasm trap: GC heap out of memory\0"
 data t_stack "wasm trap: call stack exhausted\0"
 data trapnames "wasm trap: unreachable\0" "wasm trap: integer divide by zero\0" "wasm trap: integer overflow\0" "wasm trap: invalid conversion to integer\0"
@@ -320,15 +321,38 @@ func helped:i32
 		to if x r arg 1 arg 0 table_fill moved r give else -1 give end
 		br $s
 	case NOTIFY
-		arg 0 i64.extend_i32_u x i64.extend_i32_u i64.add =at_
-		at_ i64.const 3 i64.and i64.eqz ! if T_UNALIGNED trapname =why br $s end
-		at_ i64.const 32 i64.shr_u i64.eqz ! if t_memory =why br $s end
-		# os knows words by where they are in the first instance's memory
-		me_ I_MEMS 0 numbered mem_at our_mem != if e_todo =why br $s end
-		argsat at_ i64.store
+		x 3 word_at =why
+		why if br $s end
+		elsewhere
+		if
+			# with no other thread nobody waits there
+			me_ I_MEMS 0 numbered mem_rec =r
+			r if:i32 r i32.load offset=(MR_USERS) 1 != else 0 end if e_todo =why else 0 give end
+			br $s
+		end
 		# a memory that is not shared can have shared pages, see maps.wa, so os is always asked
 		pr i32.load offset=(X_FRAME) pr i32.load offset=(X_A0 4 +) + sys_notify =why
 		why WAITS == if pr AF_NOTIFY i32.store offset=(PR_AFTER) end
+		br $s
+	case MWAIT
+		me_ I_MEMS 0 numbered mem_rec ! if t_unshared =why br $s end
+		x y 2 << 3 + word_at =why
+		why if br $s end
+		elsewhere
+		if
+			me_ I_MEMS 0 numbered mem_at i64.load argsat i64.load i64.add =at_
+			y if:i32 at_ far_load8 argsat i64.load offset=8 i64.eq else at_ far_load arg 1 == end if e_todo =why else 1 give end
+			br $s
+		end
+		# os wants a time of the clock, or 0 for no end
+		argsat 16 + i64.load =at_
+		at_ i64.const 0 i64.lt_s if i64.const 0 =at_
+		else
+			at_ mono i64.add =at_
+			at_ i64.const 0 i64.lt_s if i64.const 0 =at_ end
+		end
+		argsat at_ i64.store offset=16
+		pr i32.load offset=(X_FRAME) pr i32.load offset=(X_A0 4 +) + y sys_mwait =why
 		br $s
 	case ARRNEW ty argsat log 4 == 1 + 3 << + i32.load fill_new =why br $s
 	case ARRZERO ty arg 0 zero_new =why br $s
@@ -364,6 +388,20 @@ func helped:i32
 	end
 	why ! if helped_go end
 	why
+end
+# has arg 0 be the address of the word that notify or wait is about, which is off after it. Gives 0, or why it's a trap. low: how many bytes it has - 1
+func word_at:i32 off:i32 low:i32
+	local a:i64
+	arg 0 i64.extend_i32_u off i64.extend_i32_u i64.add =a
+	a i32.wrap_i64 low & if T_UNALIGNED trapname return end
+	a i64.const 32 i64.shr_u i64.eqz ! if t_memory return end
+	a i32.wrap_i64 low + pr i32.load offset=(X_INST) I_MEMS 0 numbered mem_at i32.load offset=8 >=u if t_memory return end
+	argsat a i64.store
+	0
+end
+# whether that's not in the first instance's memory. os knows words by where they are in that one
+func elsewhere:i32
+	pr i32.load offset=(X_INST) I_MEMS 0 numbered mem_at our_mem !=
 end
 # the program goes on after what it wanted help for
 func helped_go
@@ -528,7 +566,7 @@ func go_after:i32
 	end
 	k AF_MODULE == if 0 slot module_done return end
 	k slot sys_said sys_after =r
-	k AF_NOTIFY == r ! & if helped_go end
+	oneof k { AF_NOTIFY AF_MWAIT } r ! & if helped_go end
 	r
 end
 

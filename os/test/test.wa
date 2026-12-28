@@ -936,6 +936,11 @@ func th_new:i32 h:i32 n:i32
 	1 =forks
 	n
 end
+func paged:i64 i64.const 0x700000100 end	# a word in a shared page
+func a8 v:i64
+	args nargs 3 << + v i64.store
+	nargs 1 + =nargs
+end
 func th_wait:i32 h:i32 at_:i32 same:i32 until:i64
 	at_ a same a
 	args nargs 3 << + until i64.store
@@ -1034,6 +1039,43 @@ func test_threads
 	0 a 0 a
 	1 OP_HOLD th_does drop
 
+	900 0x100 1 i64.const 0 th_wait drop
+	# with 3 for what's the same, a signal doesn't end it
+	0x100 a 9 a
+	740 1 OP_TWAKE th_does 1 == check
+	0 =woke
+	900 0x100 3 i64.const 0 th_wait drop
+	1 0x100 3 i64.const 0 th_wait drop
+	1 a 12 a
+	741 901 OP_KILL th_does ! woke ! & check
+	0x100 a 9 a
+	742 901 OP_TWAKE th_does 2 == check
+	743 901 OP_SIGTAKE th_does 12 == check
+	# one that's stopped goes on waiting, & a wake meanwhile isn't lost
+	fork_kid =kid
+	paged a8 1 a i64.const 0 a8
+	744 kid OP_TWAIT does -1 == state OS_WAIT == & check
+	0 =woke
+	kid a 19 a
+	1 OP_KILL does drop
+	kid a 18 a
+	1 OP_KILL does drop
+	745 woke ! check
+	paged a8 9 a
+	746 1 OP_TWAKE does 1 == woke kid == & woke_r ! & check
+	paged a8 1 a i64.const 0 a8
+	kid OP_TWAIT does drop
+	kid a 19 a
+	1 OP_KILL does drop
+	0 =woke
+	paged a8 9 a
+	747 1 OP_TWAKE does 1 == woke ! & check
+	kid a 18 a
+	1 OP_KILL does drop
+	748 woke kid == woke_r ! & check
+	os_enter
+	kid 0 0 os_exit drop
+	-1 a 0 a res a 1 OP_WAIT does drop
 	900 0x100 1 i64.const 0 th_wait drop
 	# exit wakes who waits for the word, & a wake while it's stopped isn't lost
 	0x100 a

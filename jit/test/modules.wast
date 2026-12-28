@@ -114,3 +114,22 @@
 (assert_unlinkable (module (import "shared" "m" (memory 1 2 shared))) "incompatible import type")
 (assert_unlinkable (module (import "mid" "m" (memory 1 100 shared))) "incompatible import type")
 (assert_invalid (module (memory 1 shared)) "shared memory must have maximum")
+;; what can't wait
+(module
+  (memory 1 1)
+  (func (export "w32") (param i32) (result i32) (memory.atomic.wait32 (local.get 0) (i32.const 1) (i64.const 0)))
+  (func (export "w64") (param i32) (result i32) (memory.atomic.wait64 (local.get 0) (i64.const 1) (i64.const 0))))
+(assert_trap (invoke "w32" (i32.const 0)) "expected shared memory")
+(assert_trap (invoke "w64" (i32.const 0)) "expected shared memory")
+(module
+  (memory 1 1 shared)
+  (func (export "w32") (param i32) (result i32) (memory.atomic.wait32 offset=4 (local.get 0) (i32.const 1) (i64.const 0)))
+  (func (export "w64") (param i32) (result i32) (memory.atomic.wait64 offset=8 (local.get 0) (i64.const 1) (i64.const 0))))
+(assert_trap (invoke "w32" (i32.const 2)) "unaligned atomic")
+(assert_trap (invoke "w64" (i32.const 4)) "unaligned atomic")
+(assert_trap (invoke "w32" (i32.const 65532)) "out of bounds memory access")
+(assert_trap (invoke "w64" (i32.const 65528)) "out of bounds memory access")
+(assert_trap (invoke "w32" (i32.const -4)) "out of bounds memory access")
+(assert_return (invoke "w32" (i32.const 65528)) (i32.const 1))
+(assert_return (invoke "w64" (i32.const 65520)) (i32.const 1))
+(assert_invalid (module (memory 1 1 shared) (func (drop (memory.atomic.wait32 (i32.const 0) (i64.const 0) (i64.const 0))))) "type mismatch")

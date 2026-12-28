@@ -77,7 +77,8 @@ const [
   THROWREF,
   TABGROW,
   NOTIFY,
-] = Array(23).keys();
+  MWAIT,
+] = Array(24).keys();
 const TRAPS = [
   "unreachable",
   "integer divide by zero",
@@ -555,6 +556,19 @@ class Program {
         if (a % 4) throw new Trap(TRAPS[13]);
         if (a + 4 > this.pages * 65536) throw new Trap(TRAPS[4]);
         return give(0); // nothing can wait
+      }
+      case MWAIT: {
+        const n = j ? 8 : 4;
+        const a = arg(0) + i;
+        if (!this.shared) throw new Trap("expected shared memory");
+        if (a % n) throw new Trap(TRAPS[13]);
+        if (a + n > this.pages * 65536) throw new Trap(TRAPS[4]);
+        const at = this.mem + a;
+        for (let k = 0; k < n; k++)
+          if (this.u8[at + k] !== this.u8[s + 8 + k]) return give(1);
+        if (this.d.getBigInt64(s + 16, true) < 0n)
+          throw new Error("nothing would wake it");
+        return give(2);
       }
       case NEWSTRUCT:
         return give(this.newstruct(i, flag ? undefined : s));

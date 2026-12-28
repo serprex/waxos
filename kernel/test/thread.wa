@@ -164,6 +164,85 @@ func wakes8
 	long i32.load offset=4 say
 end
 
+# the same two with memory.atomic.wait32 & wait64
+func iplayer i:i32
+	local n:i32 v:i32 w:i64
+	for n TURNS do
+		loop $l
+			ball i32.atomic.load =v
+			v 1 & i != if ball v i64.const -1 memory.atomic.wait32 1 >u if wrong end br $l end
+		end
+		ball v 1 + i32.atomic.store
+		ball 1 memory.atomic.notify drop
+	end
+	0 =n
+	for n TURNS do
+		loop $l
+			long 8 - i64.atomic.load offset=8 =w
+			w i64.const 32 i64.shr_u i32.wrap_i64 1 & i != if long 8 - w i64.const -1 memory.atomic.wait64 offset=8 1 >u if wrong end br $l end
+		end
+		long w i64.const 0x100000000 i64.add i64.atomic.store
+		long 1 memory.atomic.notify drop
+	end
+	i done
+end
+func sleeper i:i32
+	turns 0 i64.const -1 memory.atomic.wait32 if wrong end
+	i done
+end
+# a signal comes while the first thread waits. Only the notify ends that
+func pokes i:i32
+	local t:i64
+	getpid SIGUSR1 kill drop
+	1 i64.const 0 time clock_time_get drop
+	time i64.load i64.const 5000000 i64.add =t
+	while time i64.load t i64.lt_u do 1 i64.const 0 time clock_time_get drop end
+	while ball 1 memory.atomic.notify ! do end
+	i done
+end
+func iwaits
+	local i:i32 pid:i32
+	0 =i
+	for i 2 do i ref.func iplayer starts end
+	0 =i
+	for i 2 do i ended end
+	ball i32.load say
+	long i32.load offset=4 say
+	# not that, & a time that's over
+	ball 1 i64.const -1 memory.atomic.wait32 say
+	ball TURNS 2 * i64.const 0 memory.atomic.wait32 say
+	ball TURNS 2 * i64.const 3000000 memory.atomic.wait32 say
+	long i64.const 1 i64.const -1 memory.atomic.wait64 say
+	long long i64.load i64.const 3000000 memory.atomic.wait64 say
+	# notify's count
+	0 =i
+	for i 3 do i ref.func sleeper starts end
+	0 =i
+	while i 2 <s do turns 2 i - memory.atomic.notify i + =i end
+	i say
+	while turns 9 memory.atomic.notify ! do end
+	0 =i
+	for i 3 do i ended end
+	SIGUSR1 2 signal drop
+	3 ref.func pokes starts
+	ball ball i32.load i64.const -1 memory.atomic.wait32 say
+	sigtake say
+	3 ended
+	# they trap
+	0 =i
+	for i 2 do
+		res fork drop
+		res i32.load =pid
+		pid !
+		if
+			i if long 4 + i64.const 0 i64.const 0 memory.atomic.wait64 say else -4 0 i64.const 0 memory.atomic.wait32 offset=8 say end
+			0 proc_exit
+		end
+		pid 0 res wait drop
+		res i32.load offset=4 say
+	end
+end
+
 # Threads that end at once. The next has the same word, & is there before the last one is gone from k1
 func short i:i32
 	i own
@@ -359,6 +438,7 @@ func _start
 	case 'r' race br $s
 	case 'w' wakes br $s
 	case 'l' wakes8 br $s
+	case 'i' iwaits br $s
 	case 'j' joins br $s
 	case 'g' grows br $s
 	case 'o' others br $s
