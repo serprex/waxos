@@ -113,7 +113,6 @@ int posix_openpt(int fl) {
 	if (fl & ~(O_RDWR | O_NOCTTY | O_CLOEXEC | O_CLOFORK) || (fl & O_ACCMODE) != O_RDWR) { errno = EINVAL; return -1; }
 	__cwd();	// so it knows which fds we were given
 	if (__ret(__wax_pty(0, h))) return -1;
-	__dirat[h[0]] = 0;
 	if ((fd = __newfd(h[0], 0, fl & ~O_NOCTTY)) < 0) __wasi_fd_close(h[0]);
 	return fd;
 }

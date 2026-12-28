@@ -272,11 +272,15 @@ check() {
 
 # the dir with the recipe of candle $1. One given by its path has that in $t/at
 recipe() { if [ -f "$t/at/$1" ]; then cat "$t/at/$1"; else echo "$recipes/$1"; fi; }
-# one setting of candle $1's recipe. NAME/test is NAME's test. It has NAME's version & source, & NAME as its tools, unless it sets others
+# one setting that candle $1's recipe has itself
+own() { (version= source= from=; . "$(recipe "$1")/candle.sh"; eval "printf '%s\n' \"\$$2\""); }
+# one setting of candle $1's recipe. With from=OTHER it has OTHER's version & source, unless it sets them
+# NAME/test is NAME's test. It has NAME's version & source, & NAME as its tools, unless it sets others
 setting() {
 	(
-		version= source= needs= tools= wants=
+		version= source= needs= tools= wants= from=
 		. "$(recipe "${1%/test}")/candle.sh"
+		[ -z "$from" ] || version=${version:-$(own "$from" version)} source=${source:-$(own "$from" source)}
 		case $1 in */test)
 			needs= tools=${1%/test} wants=
 			. "$(recipe "${1%/test}")/test/candle.sh" ;;
@@ -291,6 +295,9 @@ plan() {
 	d=$(recipe "${1%/test}")
 	case $1 in */test) d=$d/test ;; esac
 	[ -f "$d/candle.sh" ] || die "$1: no $d/candle.sh"
+	x=$(setting "$1" from)
+	[ -z "$x" ] || [ -f "$(recipe "$x")/candle.sh" ] || die "$1 is from $x: no $(recipe "$x")/candle.sh"
+	[ -z "$x" ] || [ -n "$(setting "$1" version)" ] || die "$1 is from $x, which sets no version"
 	for x in $(setting "$1" tools); do plan_tool "$x" "$2 $1"; done
 	todo="$todo $1"
 }
@@ -318,8 +325,8 @@ ready() {
 	unpack "$(sed -n "s/^$1 //p" "$t/tars")"
 	for y in $(get "$fresh/$1.info" needs); do ready "$y"; done
 }
-# Builds candle $1, unless $made has it, & sets tar to its file. Its key is made of all that can change it: its recipe's dir but for test/, its sources, & the
-# files of its tools. Not the kernel: after a bug there, remove the file.
+# Builds candle $1, unless $made has it, & sets tar to its file. Its key is made of all that can change it: its recipe's dir but for test/, its sources, the
+# version if that's from another recipe, & the files of its tools. Not the kernel: after a bug there, remove the file.
 # build() runs in a box with only its tools, what they need, & in /build its sources, unpacked, & its recipe's dir. There's no network, & it can only
 # write to /build, /out & /tmp
 # A test, NAME/test, always runs. It has all of NAME's dir in /build, & starts in /build/test. It can want net, screen, sound, & whole paths, to read.
@@ -358,8 +365,8 @@ make() {
 		ln "$top/src/$d"/*.wa "$r/layers/$d/"
 	done
 	setting "$name" source | sed '/^$/d' >"$b/sources"
-	key=$({ if [ -n "$test" ]; then sum_of "$(recipe "$of")"; else sum_of "$(recipe "$name")" ! -path "./test/*"; fi; cat "$b/sources"; sum_of "$r"; } | sha256)
 	version=$(setting "$name" version)
+	key=$({ if [ -n "$test" ]; then sum_of "$(recipe "$of")"; else sum_of "$(recipe "$name")" ! -path "./test/*"; fi; cat "$b/sources"; [ -z "$(setting "$name" from)" ] || echo "$version"; sum_of "$r"; } | sha256)
 	tar=$made/$of${test:+-test}-$version-$(echo "$key" | cut -c 1-16).tar.gz
 	if [ -z "$test" ] && [ -f "$tar" ]; then return; fi
 	echo "wick: $([ -n "$test" ] && echo testing || echo building) $of $version" >&2
@@ -380,7 +387,7 @@ make() {
 		*) cp "$f" "$b/build/${url##*/}" ;;
 		esac
 	done <"$b/sources"
-	env -i PATH=/bin HOME=/ LC_ALL=C SOURCE_DATE_EPOCH=315532800 root=/out \
+	env -i PATH=/bin HOME=/ LC_ALL=C SOURCE_DATE_EPOCH=315532800 root=/out version="$version" \
 		box "$@" -v "$b/build:/build" -v "$b/out:/out" "$r" sh -ec "cd /build; . ./candle.sh; ${test:+cd test; . ./candle.sh; }build" \
 		>&2 </dev/null || die "$name: $([ -n "$test" ] && echo it failed || echo "can't build it")"
 	[ -z "$test" ] || echo "wick: $name passed" >&2

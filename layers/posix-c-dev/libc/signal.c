@@ -199,7 +199,7 @@ int sigwait(const sigset_t *restrict set, int *restrict s) {
 
 static const char names[NSIG][8] = {
 	"", "HUP", "INT", "QUIT", "ILL", "TRAP", "ABRT", "BUS", "FPE", "KILL", "USR1", "SEGV", "USR2", "PIPE", "ALRM", "TERM",
-	"", "CHLD", "CONT", "STOP", "TSTP", "TTIN", "TTOU", "URG", "", "", "", "", "WINCH"
+	"", "CHLD", "CONT", "STOP", "TSTP", "TTIN", "TTOU", "URG", "XCPU", "XFSZ", "", "", "WINCH"
 };
 int sig2str(int s, char *b) {
 	if (s <= 0 || s >= NSIG || !*names[s]) return -1;

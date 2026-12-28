@@ -14,7 +14,7 @@ DIR *fdopendir(int fd) {
 	if (!d) return NULL;
 	fcntl(fd, F_SETFD, FD_CLOEXEC);
 	d->fd = fd;
-	d->next = __dirat[h];
+	d->next = *__dirat(h);
 	d->at = d->len = 0;
 	return d;
 }
@@ -83,7 +83,7 @@ ssize_t posix_getdents(int fd, void *b, size_t n, int fl) {
 	if (fl & ~DT_FORCE_TYPE) { errno = EINVAL; return -1; }
 	DIR d;
 	d.fd = fd;
-	d.next = __dirat[h];
+	d.next = *__dirat(h);
 	d.at = d.len = 0;
 	size_t at = 0;
 	for (;;) {
@@ -104,7 +104,7 @@ ssize_t posix_getdents(int fd, void *b, size_t n, int fl) {
 		p->d_type = e->d_type;
 		memcpy(p->d_name, e->d_name, len);
 		at += all;
-		__dirat[h] = d.next;
+		*__dirat(h) = d.next;
 	}
 	errno = was;
 	return at;

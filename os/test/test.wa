@@ -60,7 +60,8 @@ func host_fork:i32 h:i32 pid:i32
 	pid
 end
 global limited:i32
-func host_limit h:i32 nice:i32 mem:i64 stack:i64 h =limited end
+global timed:i32
+func host_limit h:i32 nice:i32 mem:i64 stack:i64 cpu:i32 h =limited cpu =timed end
 func host_real:i32 op:i32 h:i32 p:i32 n:i32 q:i32 r:i32 s:i32 at_:i64 -52 end
 func host_seg:i32 op:i32 id:i32 at_:i32 a:i32 n:i32 (0 ENOTSUP -) end
 # A disk, when dk_size isn't 0. It fails once dk_left writes are done, as if the power went
@@ -456,6 +457,33 @@ func test_limits
 	1 OP_WAIT does drop
 	LM_FSIZE -1 -1 limit
 	518 1 OP_LIMIT does ! check
+	# CPU time: XCPU once at the limit, again when that's set, & KILL at the most
+	LM_CPU 1 3 limit
+	1188 1 OP_LIMIT does ! timed & check
+	spawn =kid
+	LM_CPU -1 -1 limit
+	1189 1 OP_LIMIT does ! timed ! & check
+	24 a 2 a
+	kid OP_SIGNAL does drop
+	os_enter
+	kid i64.const 999999999 i64.const 0 os_spent
+	1190 kid OP_SIGTAKE does ! check
+	os_enter
+	kid i64.const 0 i64.const 1 os_spent
+	1191 kid OP_SIGTAKE does 24 == check
+	os_enter
+	kid i64.const 1000000000 i64.const 0 os_spent
+	1192 kid OP_SIGTAKE does ! check
+	LM_CPU 2 3 limit
+	kid OP_LIMIT does drop
+	os_enter
+	kid i64.const 0 i64.const 0 os_spent
+	1193 kid OP_SIGTAKE does 24 == check
+	os_enter
+	kid i64.const 1000000000 i64.const 0 os_spent
+	os_settle
+	-1 a 0 a res a
+	1194 1 OP_WAIT does ! res i32.load offset=4 137 == & check
 	events
 end
 func nice:i32 pid:i32 which:i32 who:i32 how:i32 v:i32
@@ -551,6 +579,8 @@ func test_box
 	k a 0 a
 	545 1 OP_KILL does ! check
 	546 k OP_GETPPID does ! check
+	# 0 to 2 & its two dirs, at least
+	1187 1 OP_FDS does 5 >=s check
 	1 a res a
 	547 k OP_PGRP does ESRCH == check
 	# those it starts are in it, & see nothing of what it takes away for itself

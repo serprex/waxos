@@ -1,6 +1,7 @@
-// What system this is, & how full its disk
+// What system this is, how full its disk, & what a process may use
 #include "wax.h"
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/utsname.h>
@@ -22,3 +23,6 @@ int fstatvfs(int fd, struct statvfs *o) {
 	struct stat st;
 	return fstat(fd, &st) ? -1 : statvfs("/", o);
 }
+// RLIMIT_ are the system's numbers, LM_ in os/layout.wa
+int getrlimit(int k, struct rlimit *l) { return __ret(__wax_limit(k, 0, l)); }
+int setrlimit(int k, const struct rlimit *l) { return __ret(__wax_limit(k, 1, (void *)l)); }

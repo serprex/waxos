@@ -106,6 +106,8 @@ WAX(sockname)(int, int, int *, void *);
 WAX(sockget)(int, int, int *);
 WAX(sockset)(int, int, int, int);
 WAX(nameservers)(char *, int, int *);
+WAX(limit)(int, int, void *);
+WAX(fds)(void);
 
 // Locks, for what threads share. These two are only there once a second thread is made, so a program with one just looks at
 // a pointer. See thread.c
@@ -157,7 +159,7 @@ long long __now(int clock);
 int __rw(int fd, const Iovec *v, int n, int *got, int out, int can); // read & write. Gives an errno. can: it can be cancelled
 int __close(int fd);               // close for libc itself, which isn't cancelled
 int __open(const char *p, int flags); // & open, for a file that's there
-extern int __dirat[];              // where posix_getdents is, by the host's number for a dir
+int *__dirat(int host);            // where posix_getdents is in a dir, by the host's number
 int __isdir(int host);
 // A stream that isn't on an fd. Each of these gets x. read & write give how many bytes, or -1 with errno set
 typedef struct {

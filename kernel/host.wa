@@ -190,11 +190,18 @@ func thread_yield:i32
 	pr AF_TURN i32.store offset=(PR_AFTER)
 	WAITS
 end
+const TIMEDNS 100000000	# with a limit on its CPU time, os hears of it this often at least
 # The same when compiled code was interrupted: by the timer, or as there's mail. If its turn has time left it goes first
 func thread_tick:i32
 	slice_add
-	pr pr slice_left ready_add
 	pr AF_TURN i32.store offset=(PR_AFTER)
+	pr i32.load offset=(PR_TIMED)
+	if
+		pr i64.load offset=(PR_USER) pr i64.load offset=(PR_SYS) i64.add ns_of i64.const (TIMEDNS) i64.ge_u
+		# saying nothing tells it the time
+		if 0 0 ask_say if WAITS return end end
+	end
+	pr pr slice_left ready_add
 	WAITS
 end
 
@@ -355,7 +362,7 @@ func host_stop h:i32 on:i32
 	on if p TO_STOP TO_CONT tell else p TO_CONT TO_STOP tell end
 end
 # Its core may look at these at the same time, but each is one word. What the program has already it keeps
-func host_limit h:i32 nice:i32 mem:i64 stack:i64
+func host_limit h:i32 nice:i32 mem:i64 stack:i64 cpu:i32
 	local p:i32
 	h prog_of =p
 	p ! if return end
@@ -363,6 +370,7 @@ func host_limit h:i32 nice:i32 mem:i64 stack:i64
 	p nice i32.store offset=(PR_NICE)
 	p mem i64.const 0xffffffff i64.gt_u if:i32 -1 else mem i32.wrap_i64 end i32.store offset=(PR_MEMMOST)
 	p stack i64.const 0xffffffff i64.gt_u if:i32 -1 else stack i32.wrap_i64 3 >>u end i32.store offset=(PR_SLOTMOST)
+	p cpu i32.store offset=(PR_TIMED)
 end
 func host_unpark p:i32
 	p i32.load offset=(PR_PARKED) if p 0 i32.store offset=(PR_PARKED) p 0 ready_add end
@@ -471,6 +479,7 @@ func host_fork:i32 h:i32 pid:i32
 	q p i32.load offset=(PR_NICE) i32.store offset=(PR_NICE)
 	q p i32.load offset=(PR_MEMMOST) i32.store offset=(PR_MEMMOST)
 	q p i32.load offset=(PR_SLOTMOST) i32.store offset=(PR_SLOTMOST)
+	q p i32.load offset=(PR_TIMED) i32.store offset=(PR_TIMED)
 	# who asks waits only for this, so its core isn't free
 	p i32.load offset=(PR_CORE) core_at C_PROGS + =c
 	c p i32.load offset=(PR_WEIGHT) add_at drop

@@ -308,6 +308,36 @@ bad 1 '' wick -r w test c
 # d has none
 bad 1 '' wick -r w test d
 bad 2 '' wick -r w test
+# g has d's version & source. Its own win, & it's built again if d's version changes
+mkdir w/src/candles/g
+echo word >"w/var/wick/$sum"
+cat >w/src/candles/g/candle.sh <<'E'
+from=d needs=tiny tools=tiny
+build() { mkdir "$root/lib"; cp word "$root/lib/g$version"; }
+E
+bad 0 '' sh -c 'wick -r w build g >tar6'
+ok 0 'g 1\n' sh -c 'wick -r w add "$(cat tar6)"'
+ok 0 'word\n' cat w/lib/g1
+sed 's/^version=1/version=3/' w/src/candles/d/candle.sh >d3
+cp d3 w/src/candles/d/candle.sh
+bad 0 '' sh -c 'wick -r w build g >tar7'
+ok 0 'g 3\n' sh -c 'wick -r w add "$(cat tar7)"'
+ok 0 'word\n' cat w/lib/g3
+key() { inflate "$(cat "$1")" | pax -r .info; sed -n 's/^key //p' .info; }
+[ "$(key tar6)" != "$(key tar7)" ]
+ok 0 '0\n' echo $?
+mkdir w/src/candles/g/test
+echo 'build() { case $version in 3) cat ../word ;; esac; }' >w/src/candles/g/test/candle.sh
+ok 0 '' sh -c 'wick -r w test g 2>said'
+ok 0 'word\n' grep -x word said
+echo 'version=4' >>w/src/candles/g/candle.sh
+bad 0 '' sh -c 'wick -r w build g >tar8'
+ok 0 'g 4\n' sh -c 'wick -r w add "$(cat tar8)"'
+echo 'from=nosuch version=1' >w/src/candles/g/candle.sh
+bad 1 '' wick -r w build g
+# what g is from has to set them itself
+echo 'from=g' >w/src/candles/g/candle.sh
+bad 1 '' wick -r w build g
 # a source in a tar from before POSIX, with s-1/f in it
 printf '\037\213\010\000\000\000\000\000\002\003\355\321\101\012\302\060\024\105\321\214\135\105\066\120\064\265\211\353\021\151\147\122\150\350\376\015\016\213\016\043\010\347\114\336\037\377\133\207\164\016\235\135\232\133\316\357\155\216\373\341\316\151\054\041\346\100\157\265\365\137\176\320\277\114\323\367\376\251\034\373\217\351\032\242\072\375\055\333\372\214\367\130\327\175\173\314\047\377\000\000\000\000\000\000\000\000\200\177\362\002\104\001\222\203\000\050\000\000' >s.tar.gz
 sum=$(sha256 <s.tar.gz)

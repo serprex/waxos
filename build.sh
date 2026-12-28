@@ -46,9 +46,12 @@ elif [ ! -d "$recipes" ]; then recipes=candles; fi
 # reads a layer's layer.sh, or a candle's candle.sh. Use it in a subshell, so one's settings don't reach another
 is_candle() { [ -f "$recipes/$1/candle.sh" ]; }
 load() {
-	needs= tools= wa= init= version= source= run=
+	needs= tools= wa= init= version= source= run= from=
 	build() { :; }
-	if is_candle "$1"; then . "$recipes/$1/candle.sh"; else . "layers/$1/layer.sh"; fi
+	if is_candle "$1"; then
+		. "$recipes/$1/candle.sh"
+		[ -z "$from" ] || source=${source:-$(source=; . "$recipes/$from/candle.sh"; echo "$source")}
+	else . "layers/$1/layer.sh"; fi
 }
 # prints one setting of a layer: get LAYER NAME
 get() { (load "$1"; eval "printf '%s\n' \"\$$2\""); }

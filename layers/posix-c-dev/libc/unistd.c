@@ -8,69 +8,82 @@
 #include <string.h>
 #include <signal.h>
 #include <spawn.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <sys/times.h>
 #include <sys/time.h>
 #include <stdio.h>
 
-enum { MAXFD = 1024, SCAN = 64, MAXHOST = MAXFD + SCAN };
+// By number: what our fd of that number is, & of the host's fd of that number, how many of ours have it & where posix_getdents is in it.
+// They're in pages made when they're first needed, which stay where they are
+typedef struct {
+	int host;                         // the host's number & 1, 0 when closed
+	unsigned char cloexec, mode, given; // cloexec has FD_CLOFORK too
+	int uses, at;
+} Fd;
+enum { PAGE = 256 };
 // L_FDS is for these. Looking up one fd needs no lock, as a program can't use one that another thread may close
-static short host[MAXFD];           // the host's number & 1, 0 when closed
-static unsigned char cloexec[MAXFD], mode[MAXFD], given[SCAN]; // cloexec has FD_CLOFORK too
-int __dirat[MAXHOST];
+static Fd few[PAGE], *pages[OPEN_MAX / PAGE] = { few };
+static int top;                     // one more than the highest fd there was
 // Takes our locks off a file we close a copy of a fd for. Only there once we've locked something
 static void (*unlock)(int h);
 static int begun, dirfd;
 
-// Finds which fds we were given. Dirs of the host's own come after those
+static Fd *look(int n) {
+	Fd *p = n < 0 || n >= OPEN_MAX ? NULL : pages[n / PAGE];
+	return p ? p + n % PAGE : NULL;
+}
+static Fd *make(int n) {
+	if (!pages[n / PAGE]) pages[n / PAGE] = calloc(PAGE, sizeof(Fd));
+	return look(n);
+}
+// Gives 0 with errno set if there's no memory for it
+static int set(int fd, int h, int fl) {
+	Fd *f = make(fd), *of = make(h);
+	if (!f || !of) return 0;
+	if (!of->uses++) of->at = 0;
+	f->host = h + 1;
+	f->cloexec = (fl & O_CLOEXEC ? FD_CLOEXEC : 0) | (fl & O_CLOFORK ? FD_CLOFORK : 0);
+	f->mode = fl & O_ACCMODE;
+	if (fd >= top) top = fd + 1;
+	return 1;
+}
+// Finds which fds we were given
 static void begin(void) {
 	int b[6];
 	begun = 1;
 	dirfd = -1;
-	for (int i = 0; i < SCAN; i++) {
+	for (int i = 0, n = __wax_fds(); i < n; i++) {
 		if (__wasi_fd_fdstat_get(i, b)) continue;
 		// the host gives type 1 for those that aren't its own dirs
 		if (!__wasi_fd_prestat_get(i, b) && !b[0]) { if (dirfd < 0) dirfd = i; continue; }
-		host[i] = i + 1;
-		mode[i] = O_RDWR;
-		given[i] = 1;
+		if (set(i, i, O_RDWR)) look(i)->given = 1;
 	}
 }
 int __cwd(void) { if (!begun) begin(); return dirfd; }
 int __fd(int fd) {
 	if (!begun) begin();
-	return fd < 0 || fd >= MAXFD ? -1 : host[fd] - 1;
+	Fd *f = look(fd);
+	return f ? f->host - 1 : -1;
 }
+int *__dirat(int h) { return &look(h)->at; }
 #define FD(h, fd) int h = __fd(fd); if (h < 0) { errno = EBADF; return -1; }
 
-static void set(int fd, int h, int fl) {
-	host[fd] = h + 1;
-	cloexec[fd] = (fl & O_CLOEXEC ? FD_CLOEXEC : 0) | (fl & O_CLOFORK ? FD_CLOFORK : 0);
-	mode[fd] = fl & O_ACCMODE;
-}
 int __newfd(int h, int from, int fl) {
 	if (!begun) begin();
+	struct rlimit most;
+	getrlimit(RLIMIT_NOFILE, &most);
+	int i = from, end = most.rlim_cur;
 	LOCK(L_FDS);
-	int i = from;
-	while (i < MAXFD && host[i]) i++;
-	if (i < MAXFD) set(i, h, fl);
+	while (i < end && __fd(i) >= 0) i++;
+	if (i >= end) { errno = EMFILE; i = -1; }
+	else if (!set(i, h, fl)) i = -1;
 	UNLOCK(L_FDS);
-	if (i < MAXFD) return i;
-	errno = EMFILE;
-	return -1;
+	return i;
 }
-// The same for one that was just opened
-static int opened(int h, int fl) {
-	__dirat[h] = 0;
-	return __newfd(h, 0, fl);
-}
-// Whether no fd has h now
-static int unused(int h) {
-	int i = 0;
-	while (i < MAXFD && host[i] != h + 1) i++;
-	return i == MAXFD;
-}
+// Our fd has the host's h no more. Gives whether none has
+static int unused(int h) { return !--look(h)->uses; }
 static int drop(int h, int last) {
 	if (last) return __ret(__wasi_fd_close(h));
 	if (unlock) unlock(h);
@@ -80,7 +93,7 @@ int __close(int fd) {
 	LOCK(L_FDS);
 	int h = __fd(fd), last = 0;
 	if (h >= 0) {
-		host[fd] = 0;
+		look(fd)->host = 0;
 		last = unused(h);
 	}
 	UNLOCK(L_FDS);
@@ -108,21 +121,21 @@ int fcntl(int fd, int cmd, ...) {
 	short b[12];
 	switch (cmd) {
 	case F_DUPFD: case F_DUPFD_CLOEXEC: case F_DUPFD_CLOFORK:
-		if (v < 0 || v >= MAXFD) break;
+		if (v < 0 || v >= OPEN_MAX) break;
 		LOCK(L_FDS);
 		h = __fd(fd);
 		if (h < 0) errno = EBADF;
-		else h = __newfd(h, v, mode[fd] | (cmd == F_DUPFD ? 0 : cmd == F_DUPFD_CLOEXEC ? O_CLOEXEC : O_CLOFORK));
+		else h = __newfd(h, v, look(fd)->mode | (cmd == F_DUPFD ? 0 : cmd == F_DUPFD_CLOEXEC ? O_CLOEXEC : O_CLOFORK));
 		UNLOCK(L_FDS);
 		return h;
-	case F_GETFD: return cloexec[fd];
-	case F_SETFD: cloexec[fd] = v & (FD_CLOEXEC | FD_CLOFORK); return 0;
-	case F_GETFL: return __ret(__wasi_fd_fdstat_get(h, b)) ? -1 : mode[fd] | (b[1] & 1 ? O_APPEND : 0) | (b[1] & 4 ? O_NONBLOCK : 0);
+	case F_GETFD: return look(fd)->cloexec;
+	case F_SETFD: look(fd)->cloexec = v & (FD_CLOEXEC | FD_CLOFORK); return 0;
+	case F_GETFL: return __ret(__wasi_fd_fdstat_get(h, b)) ? -1 : look(fd)->mode | (b[1] & 1 ? O_APPEND : 0) | (b[1] & 4 ? O_NONBLOCK : 0);
 	case F_SETFL:
 		return __ret(__wasi_fd_fdstat_set_flags(h, (v & O_APPEND ? 1 : 0) | (v & O_NONBLOCK ? 4 : 0)));
 	case F_GETLK: case F_SETLK: case F_SETLKW: case F_OFD_GETLK: case F_OFD_SETLK: case F_OFD_SETLKW:;
 		struct flock *l = (struct flock *)v;
-		if (cmd != F_GETLK && cmd != F_OFD_GETLK && ((l->l_type == F_RDLCK && mode[fd] == O_WRONLY) || (l->l_type == F_WRLCK && mode[fd] == O_RDONLY))) { errno = EBADF; return -1; }
+		if (cmd != F_GETLK && cmd != F_OFD_GETLK && ((l->l_type == F_RDLCK && look(fd)->mode == O_WRONLY) || (l->l_type == F_WRLCK && look(fd)->mode == O_RDONLY))) { errno = EBADF; return -1; }
 		unlock = unlock1;
 		return __lock(fd, h, cmd, l);
 	}
@@ -131,16 +144,19 @@ int fcntl(int fd, int cmd, ...) {
 }
 int dup(int fd) { return fcntl(fd, F_DUPFD, 0); }
 static int copy(int a, int b, int fl) {
+	struct rlimit most;
+	getrlimit(RLIMIT_NOFILE, &most);
+	int end = most.rlim_cur;
 	LOCK(L_FDS);
-	int h = __fd(a), old = __fd(b), last = 0, ok = h >= 0 && b >= 0 && b < MAXFD;
+	int h = __fd(a), old = __fd(b), last = 0, ok = h >= 0 && b >= 0 && b < end, e = ok ? 0 : EBADF;
 	if (ok && a != b) {
-		set(b, h, fl | mode[a]);
-		last = old >= 0 && unused(old);
+		if (set(b, h, fl | look(a)->mode)) last = old >= 0 && unused(old);
+		else e = ENOMEM;
 	}
 	UNLOCK(L_FDS);
-	if (!ok) { errno = EBADF; return -1; }
+	if (e) { errno = e; return -1; }
 	if (a != b && old >= 0) {
-		int e = errno;
+		e = errno;
 		drop(old, last);
 		errno = e;
 	}
@@ -173,7 +189,7 @@ static const char *hostfd(const char *p, char *b) {
 	else {
 		if (strncmp(p + 5, "fd/", 3) || !p[8] || (p[8] == '0' && p[9])) return p;
 		for (; p[i]; i++) {
-			if (p[i] < '0' || p[i] > '9' || n >= MAXFD) return p;
+			if (p[i] < '0' || p[i] > '9' || n >= OPEN_MAX) return p;
 			n = n * 10 + p[i] - '0';
 		}
 	}
@@ -198,7 +214,7 @@ static int openfrom(int dir, const char *p, int fl, mode_t m) {
 	if (e) return __ret(e);
 	// it opens a dir whatever it's for
 	if (wr && !__wasi_fd_fdstat_get(h, b) && b[0] == 3) { __wasi_fd_close(h); errno = EISDIR; return -1; }
-	int fd = opened(h, fl);
+	int fd = __newfd(h, 0, fl);
 	if (fd < 0) __wasi_fd_close(h);
 	return fd;
 }
@@ -210,7 +226,7 @@ int creat(const char *p, mode_t m) { return open(p, O_WRONLY | O_CREAT | O_TRUNC
 
 int __rw(int fd, const Iovec *v, int n, int *got, int out, int can) {
 	int h = __fd(fd), e;
-	if (h < 0 || mode[fd] == O_SEARCH) return EBADF;
+	if (h < 0 || look(fd)->mode == O_SEARCH) return EBADF;
 	do {
 		if (can && __cancel && __cancel(0)) return ECANCELED;
 		e = out ? __wasi_fd_write(h, v, n, got) : __wasi_fd_read(h, v, n, got);
@@ -252,9 +268,9 @@ off_t lseek(int fd, off_t off, int wh) {
 	long long r;
 	int e = __wasi_fd_seek(h, off, wh, &r);
 	if (e && wh != SEEK_END && __isdir(h)) {
-		if (wh == SEEK_CUR) off += __dirat[h];
+		if (wh == SEEK_CUR) off += *__dirat(h);
 		if (off < 0) e = EINVAL;
-		else return __dirat[h] = off;
+		else return *__dirat(h) = off;
 	}
 	return __ret(e) ? -1 : r;
 }
@@ -284,7 +300,7 @@ int pipe2(int *p, int fl) {
 	if (!begun) begin();
 	if (__ret(__wax_pipe(h))) return -1;
 	for (int i = 0; fl & O_NONBLOCK && i < 2; i++) __wasi_fd_fdstat_set_flags(h[i], 4);
-	int a = opened(h[0], fl | O_RDONLY), b = a < 0 ? -1 : opened(h[1], fl | O_WRONLY);
+	int a = __newfd(h[0], 0, fl | O_RDONLY), b = a < 0 ? -1 : __newfd(h[1], 0, fl | O_WRONLY);
 	if (b < 0) {
 		if (a < 0) __wasi_fd_close(h[0]);
 		else __close(a);
@@ -540,9 +556,14 @@ static int run(pid_t *pid, const char *path, int find, const posix_spawn_file_ac
 	// exec only looks at the first
 	int shut = pid ? FD_CLOEXEC | FD_CLOFORK : FD_CLOEXEC;
 	// what the child's fds are, as host fds & 1
-	static short kid[MAXFD];
-	int mine[32], nopen = 0, err = 0;
-	for (int i = 0; i < MAXFD; i++) kid[i] = cloexec[i] & shut ? 0 : host[i];
+	int n = top;
+	for (int i = 0; a && i < a->n; i++) if (a->a[i].fd >= n && a->a[i].fd < OPEN_MAX) n = a->a[i].fd + 1;
+	int *kid = calloc(n + 1, sizeof *kid), *list = malloc((n + 1) * 2 * sizeof *list), pairs = 0;
+	int mine[32], nopen = 0, err = kid && list ? 0 : ENOMEM;
+	for (int i = 0; i < top && !err; i++) {
+		Fd *f = look(i);
+		kid[i] = f && !(f->cloexec & shut) ? f->host : 0;
+	}
 	for (int i = 0; a && i < a->n && !err; i++) {
 		struct __action *x = &a->a[i];
 		if (x->kind >= 3) {
@@ -551,24 +572,25 @@ static int run(pid_t *pid, const char *path, int find, const posix_spawn_file_ac
 			int k;
 			if (x->kind == 3) to = under(home, x->path);
 			else {
-				err = x->fd >= MAXFD || !kid[x->fd] ? EBADF : __wax_fdpath(kid[x->fd] - 1, b, sizeof b, &k);
+				err = x->fd < 0 || x->fd >= n || !kid[x->fd] ? EBADF : __wax_fdpath(kid[x->fd] - 1, b, sizeof b, &k);
 				if (!err) to = strndup(b, k);
 			}
 			if (!err) err = !to ? ENOMEM : stat(to, &st) ? errno : S_ISDIR(st.st_mode) ? 0 : ENOTDIR;
 			free(home);
 			home = to;
-		} else if (x->fd < 0 || x->fd >= MAXFD) err = EBADF;
+		} else if (x->fd < 0 || x->fd >= n) err = EBADF;
 		else if (x->kind == 0) kid[x->fd] = 0;
 		else if (x->kind == 1) {
 			// one that closes on exec can still be copied
-			int h = x->from < 0 || x->from >= MAXFD ? 0 : kid[x->from] ? kid[x->from] : cloexec[x->from] & FD_CLOFORK & shut ? 0 : host[x->from];
+			Fd *f = look(x->from);
+			int h = !f || x->from >= n ? 0 : kid[x->from] ? kid[x->from] : f->cloexec & FD_CLOFORK & shut ? 0 : f->host;
 			if (!h) err = EBADF;
 			kid[x->fd] = h;
 		} else {
 			char *p = under(home, x->path);
 			int fd = p && nopen < 32 ? open(p, x->flags, x->mode) : -1;
 			if (fd < 0) err = !p ? ENOMEM : nopen < 32 ? errno : EMFILE;
-			else { mine[nopen++] = fd; kid[x->fd] = host[fd]; }
+			else { mine[nopen++] = fd; kid[x->fd] = look(fd)->host; }
 			free(p);
 		}
 	}
@@ -576,18 +598,16 @@ static int run(pid_t *pid, const char *path, int find, const posix_spawn_file_ac
 	// only the p functions go on with sh
 	if (!err && !find && forsh(home, full)) err = ENOEXEC;
 	if (!err && home && (homefd = open(home, O_RDONLY | O_DIRECTORY)) < 0) err = errno;
-	int *list = malloc((MAXFD + 1) * 2 * sizeof *list), n = 0;
-	if (!list && !err) err = ENOMEM;
 	if (!err && home) {
 		list[0] = -1;
-		list[1] = host[homefd] - 1;
-		n = 1;
+		list[1] = __fd(homefd);
+		pairs = 1;
 	}
-	for (int i = 0; i < MAXFD && !err; i++) {
-		if (!kid[i] && !(i < SCAN && given[i])) continue;
+	for (int i = 0; i < n && !err; i++) {
+		if (!kid[i] && !(look(i) && look(i)->given)) continue;
 		// one closed since the start is no longer given
-		list[n * 2] = i;
-		list[n++ * 2 + 1] = kid[i] - 1;
+		list[pairs * 2] = i;
+		list[pairs++ * 2 + 1] = kid[i] - 1;
 	}
 	if (!err) {
 		int al, el = -1;
@@ -603,10 +623,10 @@ static int run(pid_t *pid, const char *path, int find, const posix_spawn_file_ac
 			memcpy(full1, full, fl);
 			memcpy(full1 + fl, as + skip, al - skip);
 			__wax_arg0(as, skip - 1);
-			if (pid) err = start(at, full1, fl + al - skip, es, el, list, n, pid);
+			if (pid) err = start(at, full1, fl + al - skip, es, el, list, pairs, pid);
 			else {
 				if (__came) __came(0, 1);
-				err = __wax_exec(full1, fl + al - skip, es, el, list, n);
+				err = __wax_exec(full1, fl + al - skip, es, el, list, pairs);
 			}
 		}
 		free(as);
@@ -615,6 +635,7 @@ static int run(pid_t *pid, const char *path, int find, const posix_spawn_file_ac
 	}
 	while (nopen) __close(mine[--nopen]);
 	if (homefd >= 0) __close(homefd);
+	free(kid);
 	free(list);
 	free(full);
 	free(home);

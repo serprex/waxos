@@ -245,8 +245,8 @@ data M_EQQ "='\0"
 data M_QUOT "'\0"
 data M_QESC "'\\''\0"
 # ulimit's options, in the order of LM_, & what -a says of each
-data ULS "cdfnsv\0"
-data ULTEXTS "core file size (512 bytes)\0data size (KiB)\0file size (512 bytes)\0open files\0stack size (KiB)\0memory size (KiB)\0"
+data ULS "cdfnsvt\0"
+data ULTEXTS "core file size (512 bytes)\0data size (KiB)\0file size (512 bytes)\0open files\0stack size (KiB)\0memory size (KiB)\0CPU time (seconds)\0"
 data M_ULHIGH "that can't be the limit\0"
 data M_NOOPT "unknown option\0"
 data M_ZERO "0\0"
@@ -385,6 +385,11 @@ global more:i32
 global skip:i32
 # checking whether a line is whole
 global chk:i32
+# how long the text at SRC being checked is, as fetch adds lines, & whether it has to be read from its start again
+global srcn:i32
+global recheck:i32
+# whether it's at cbuf, made ready. prep can be 0 for a while then
+global prepped:i32
 # a break, continue or return that's under way, & for how many loops
 global jump:i32
 global jumpn:i32
@@ -1665,7 +1670,12 @@ func squote
 	1 =qf
 	1 =inw
 	loop $l
-		pos srcend >=u if M_QUOTE wrong 0 =qf return end
+		pos srcend >=u if
+			fetch br_if $l
+			M_QUOTE wrong
+			0 =qf
+			return
+		end
 		pos i32.load8_u '\'' != if pos i32.load8_u put inc pos br $l end
 	end
 	inc pos
@@ -1766,7 +1776,10 @@ func dquote hd:i32
 			bad br_if $out
 			1 =qf
 			pos srcend >=u if
-				hd ! if M_QUOTE wrong end
+				hd ! if
+					fetch br_if $d
+					M_QUOTE wrong
+				end
 				br $out
 			end
 			pos i32.load8_u =c
@@ -2406,7 +2419,12 @@ func heredoc fd:i32 strip:i32
 	n ! raw ! & if M_SYNTAX wrong return end
 	p =b
 	loop $line
-		p srcend >=u if srcend =pos M_HERE wrong return end
+		p srcend >=u if
+			fetch br_if $line
+			srcend =pos
+			M_HERE wrong
+			return
+		end
 		p =s
 		strip if while p srcend <u if:i32 p i32.load8_u '\t' == else 0 end do inc p end end
 		p =r
@@ -4603,22 +4621,46 @@ end
 # reads & runs commands till the text's end, or a keyword, ), ;; or ;& that ends a list, which it leaves
 func list 0 listto end
 
-# with one, only to the end of a line, or of the command there that goes on past it
+# with one 1, only to the end of a line, or of the command there that goes on past it. It's 2 for all of a text being checked:
+# only a list inside of that needs another line when the text ends
 func listto one:i32
-	local any:i32
+	local any:i32 s:i32 h0:i32 h1:i32 s0:i32 b:i32
 	loop $l
 		bad if return end
-		one any & if
+		one 1 == any & if
 			blanks
 			lineended if return end
 		end
 		blanksnl
 		alcmd
-		pos srcend >=u if return end
+		pos srcend >=u if
+			one ! if fetch br_if $l end
+			return
+		end
 		pos i32.load8_u ')' == if return end
 		';' ';' at2 ';' '&' at2 | if return end
 		kw ender if return end
+		pos =s
+		hdnl =h0
+		hdend =h1
+		sp =s0
 		andor
+		# the text ended in this command: only it is read again, with the next line. Not with aliases, as their values are in it now
+		chk more & alend ALIASES == & if
+			bad =b
+			0 =bad
+			0 =more
+			fetch if
+				s =pos
+				h0 =hdnl
+				h1 =hdend
+				s0 =sp
+				br $l
+			end
+			bad ! if b =bad end
+			1 =more
+			return
+		end
 		skip ! if dotraps end
 		1 =any
 		br $l
@@ -4808,7 +4850,13 @@ func docase
 		bad if s0 =sp return end
 		blanksnl
 		K_ESAC K_ESAC alnl
-		pos srcend >=u if M_WANTS wrong K_ESAC =badkw s0 =sp return end
+		pos srcend >=u if
+			fetch br_if $item
+			M_WANTS wrong
+			K_ESAC =badkw
+			s0 =sp
+			return
+		end
 		kw K_ESAC == if
 			kwend =pos
 			s0 =sp
@@ -6220,11 +6268,11 @@ func dotimes:i32
 	0
 end
 
-# how many bytes, or fds, limit k is given in
+# how many bytes, fds, or seconds, limit k is given in
 func ulunit:i64 k:i32
-	# those in LM_ order: core & file size, then open files
+	# those in LM_ order: core & file size, then open files & CPU time
 	k 0 == k 2 == | if i64.const 512 return end
-	k 3 == if i64.const 1 return end
+	k 3 == k 6 == | if i64.const 1 return end
 	i64.const 1024
 end
 # writes limit k. Gives 0 when it could
@@ -6235,7 +6283,7 @@ func ulshow k:i32 hard:i32
 	v i64.const -1 i64.eq if out M_UNLIM puts else out v k ulunit i64.div_u numtext64 puts end
 	out newline
 end
-# ulimit [-H|-S] [-a | -c|-d|-f|-n|-s|-v [limit]]
+# ulimit [-H|-S] [-a | -c|-d|-f|-n|-s|-t|-v [limit]]
 func doulimit:i32
 	local i:i32 a:i32 c:i32 k:i32 which:i32 all:i32 v:i64 t:i32
 	1 =i
@@ -6265,7 +6313,7 @@ func doulimit:i32
 		all ! if k which 2 == ulshow 0 return end
 		ULTEXTS =a
 		0 =k
-		for k 6 do
+		for k 7 do
 			out a puts
 			out ' ' wputb
 			out '-' wputb
@@ -6399,13 +6447,48 @@ func readline:i32 dst:i32
 	n
 end
 
-# whether the n bytes of commands at p are whole, or more lines are needed. If they had to be made ready, that's at cbuf, prepn bytes
-func complete:i32 p:i32 n:i32
+# in a check, reads the next line onto the text's end, for a command that goes on past it. Gives 0 when it can't.
+# An interactive shell has a prompt to write first, so that's left to main
+func fetch:i32
+	local p:i32 c:i32
+	chk inter ! & recheck ! & srcend tend == & ! if 0 return end
+	SRC srcn + =p
+	p readline :=c
+	1 <s if 0 return end
+	addto srcn c
+	# made ready or not, it's the wrong text to add this to
+	prepped if:i32 tend c + troom >u else p p c + hasjoin end if
+		1 =recheck
+		1 =more
+		M_QUIET =bad
+		0 return
+	end
+	prepped if tend p c memory.copy end
+	addto tend c
+	tend =srcend
+	1
+end
+
+# whether the srcn bytes of commands at SRC are whole, or more lines are needed. What it reads itself is added to them.
+# If they had to be made ready, that's at cbuf, prepn bytes
+func complete:i32
+	local r:i32
+	loop $l
+		0 =recheck
+		check =r
+		recheck br_if $l
+	end
+	r
+end
+
+func check:i32
 	local r:i32
 	0 =prepn
-	p =pos
-	p n + =srcend
-	alend ALIASES != pos srcend hasjoin | if p n toprep drop end
+	SRC =pos
+	SRC srcn + =srcend
+	srcend =tend
+	0 =prepped
+	alend ALIASES != pos srcend hasjoin | if SRC srcn toprep =prepped end
 	0 =bad
 	0 =more
 	0 =hdnl
@@ -6416,7 +6499,7 @@ func complete:i32 p:i32 n:i32
 	0 =tb
 	1 =chk
 	1 =skip
-	list
+	2 listto
 	0 =skip
 	0 =chk
 	bad 0 != more & =r
@@ -6687,6 +6770,7 @@ func main
 	loop $line
 		inter if reap plugbefore M_PS1 M_PROMPT prompt end
 		SRC readline =n
+		n =srcn
 		n -2 == br_if $line
 		n 0 <s if
 			opts O_I & 0 != inter & if
@@ -6696,15 +6780,16 @@ func main
 		end
 		block $whole
 			loop $more
-				SRC n complete br_if $whole
+				complete br_if $whole
 				inter if M_PS2 M_MORE prompt end
-				SRC n + readline =c
+				SRC srcn + readline =c
 				c -2 == br_if $line
 				c 0 <s br_if $whole
-				addto n c
+				addto srcn c
 				br $more
 			end
 		end
+		srcn =n
 		SRC n pluggot
 		SRC SRC n + newlines =c
 		prepn if

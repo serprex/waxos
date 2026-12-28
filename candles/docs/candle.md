@@ -5,6 +5,7 @@ The recipe of a candle. `wick build` runs it in waxwing, & `build.sh` has it do 
 ```
 version=3.51.2
 source='https://.. SHA256'     one a line. .tar.gz unpacked in /build, others are put there
+from=libcurl                   has the version & source of that recipe, but for one it sets itself. build() has it as $version
 needs='base wash'              layers & candles it runs with
 tools=posix-xsi                layers & candles it's built with. With base, .wa files can include ../../layers/base/*.wa,
                                & with waxwing ../../layers/waxwing/lib/*.wa

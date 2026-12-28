@@ -13,6 +13,7 @@ int __time_of(clockid_t c, const struct timespec *t, long long *at); // in sem.c
 int __thread_new(void (*f)(void *), void *x, void *sp, void *low, void *tls, int *id);
 extern char __tls_image[], __tls_filled[], __tls_size[], __tls_align[];
 
+enum { STACK = 512 << 10 }; // unless the program asks for another size
 enum { DIED = 2, LOST }; // __robust, once its owner ended, & if nobody made it right after that
 
 struct __pthread {
@@ -50,7 +51,7 @@ static void run(void *x) {
 	pthread_exit(me->f(me->x));
 }
 int pthread_create(pthread_t *restrict p, const pthread_attr_t *restrict a, void *(*f)(void *), void *restrict x) {
-	unsigned size = a && a->__size ? a->__size : 65536, own = (unsigned)__tls_size, align = (unsigned)__tls_align;
+	unsigned size = a && a->__size ? a->__size : STACK, own = (unsigned)__tls_size, align = (unsigned)__tls_align;
 	struct __pthread *t, *old = NULL;
 	TAKE(&listlock);
 	for (struct __pthread **q = &gone; (t = *q); )
@@ -224,7 +225,7 @@ int pthread_once(pthread_once_t *o, void (*f)(void)) {
 }
 
 int pthread_attr_init(pthread_attr_t *a) {
-	*a = (pthread_attr_t){ .__size = 65536 };
+	*a = (pthread_attr_t){ .__size = STACK };
 	return 0;
 }
 int pthread_attr_destroy(pthread_attr_t *a) { return 0; }

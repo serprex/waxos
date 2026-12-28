@@ -12,7 +12,6 @@ enum { FLAGS = SOCK_CLOEXEC | SOCK_CLOFORK };
 
 // ours for a new socket of the host's
 static int opened(int h, int fl) {
-	__dirat[h] = 0;
 	int fd = __newfd(h, 0, O_RDWR | (fl & FLAGS));
 	if (fd < 0) __wasi_fd_close(h);
 	return fd;

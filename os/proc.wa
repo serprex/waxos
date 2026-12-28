@@ -654,7 +654,7 @@ func fds_for:i32 p:i32 list:i32 n:i32
 	p if p ld PC_NFDS =top end
 	for k n do
 		list k 3 << + i32.load =to
-		to SPAWNFDS >=u if EBADF fs_fail return end
+		to FDMAX >=u if EBADF fs_fail return end
 		to 1 + top >u if to 1 + =top end
 	end
 	top 5 + =top
@@ -755,6 +755,16 @@ end
 func pc_limit:i64 p:i32 k:i32
 	p k 4 << + i64.load offset=(PC_LIMITS)
 end
+# Sends p what's due for the CPU time it had: XCPU once at the limit, & KILL at the most it can be set to
+func pc_spent p:i32
+	local most:i64 had:i64
+	p LM_CPU pc_limit =most
+	most i64.const -1 i64.eq p ld PC_STOPPED | if return end
+	p ld8 PC_USER p ld8 PC_SYS i64.add i64.const 1000000000 i64.div_u =had
+	had most i64.lt_u if return end
+	p ld PC_XCPU ! if p 1 st PC_XCPU p SIG_XCPU 0 0 0 0 pc_signal return end
+	had p i64.load offset=(PC_LIMITS LM_CPU 16 * + 8 +) i64.ge_u if p SIG_KILL 0 0 0 0 pc_signal end
+end
 # tells the host p's nice value & limits
 func pc_limited p:i32
 	local mem:i64 data_:i64 t:i32
@@ -763,7 +773,7 @@ func pc_limited p:i32
 	data_ mem i64.lt_u if data_ =mem end
 	p ld PC_THREADS =t
 	while t do
-		t ld PT_HOST p ld PC_NICE mem p LM_STACK pc_limit host_limit
+		t ld PT_HOST p ld PC_NICE mem p LM_STACK pc_limit p LM_CPU pc_limit i64.const -1 i64.ne host_limit
 		t ld PT_NEXT =t
 	end
 end

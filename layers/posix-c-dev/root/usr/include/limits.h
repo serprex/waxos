@@ -24,7 +24,7 @@
 #define NAME_MAX 255
 #define PIPE_BUF 4096
 #define ARG_MAX 131072
-#define OPEN_MAX 1024
+#define OPEN_MAX 65536
 #define LINE_MAX 2048
 #define IOV_MAX 1024
 #define SYMLOOP_MAX 40

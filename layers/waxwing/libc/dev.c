@@ -18,7 +18,6 @@ WAX(sound_go)(int, int);
 enum { FLAGS = O_NONBLOCK | O_CLOEXEC | O_CLOFORK };
 
 static int opened(int h, int fl) {
-	__dirat[h] = 0;
 	int fd = __newfd(h, 0, fl);
 	if (fd < 0) __wasi_fd_close(h);
 	return fd;

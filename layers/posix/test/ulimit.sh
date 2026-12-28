@@ -7,9 +7,9 @@ bad 1 '9\n' sh -c 'ulimit -f 9; ulimit -S -f 10; r=$?; ulimit -f; exit $r'
 bad 1 '' sh -c 'ulimit -n 100; ulimit -Hn 99'
 ok 0 '7\nunlimited\n' sh -c 'ulimit -Sf 7; ulimit -f; ulimit -Sf unlimited; ulimit -f'
 bad 1 '' sh -c 'ulimit -n unlimited'
-ok 0 '6\n' sh -c 'ulimit -a | wc -l | tr -d " "'
+ok 0 '7\n' sh -c 'ulimit -a | wc -l | tr -d " "'
 ok 0 '1\n' sh -c 'ulimit -f 3; ulimit -a | grep -c "file size.*-f 3$"'
-bad 2 '' sh -c 'ulimit -t'
+bad 2 '' sh -c 'ulimit -x'
 bad 2 '' sh -c 'ulimit 12x'
 bad 2 '' sh -c 'ulimit 1 2'
 bad 2 '' sh -c 'ulimit -a 2'
@@ -30,3 +30,8 @@ bad 0 '' sh -c 'ulimit -d 8000; ! awk "$1"' sh "$double"
 deep='function f(n) { return n ? f(n - 1) + 1 : 0 } BEGIN { print f(20000) }'
 ok 0 '20000\n' awk "$deep"
 bad 0 '' sh -c 'ulimit -s 100; ! awk "$1"' sh "$deep"
+# -t
+ok 0 'unlimited\n1\n2\n' sh -c 'ulimit -t; ulimit -St 1; ulimit -t; ulimit -Ht 2; ulimit -Ht'
+spin='BEGIN { while (1) n++ }'
+ok 0 'XCPU\n' sh -c 'sh -c "ulimit -t 1; exec awk \"\$1\"" sh "$1" 2>/dev/null; kill -l $?' sh "$spin"
+ok 0 'KILL\n' sh -c 'sh -c "trap \"\" XCPU; ulimit -t 1; exec awk \"\$1\"" sh "$1" 2>/dev/null; kill -l $?' sh "$spin"

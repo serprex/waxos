@@ -77,6 +77,8 @@ static void *joinmain(void *x) {
 	return NULL;
 }
 static char *pages(void) { return (char *)(__asm__(int, "memory.size") << 16); }
+static int down(int n) { volatile char b[4096]; b[0] = 1; return n > 4096 ? down(n - 4096 - 64) & b[0] : b[0]; }
+static void *stacked(void *n) { return (void *)down((int)n); }
 static void bye(void) { write(1, "bye\n", 4); }
 int main(void) {
 	pthread_t t;
@@ -97,6 +99,8 @@ int main(void) {
 
 	T(!pthread_attr_init(&a) && !pthread_attr_getdetachstate(&a, &d) && d == PTHREAD_CREATE_JOINABLE);
 	T(pthread_attr_setstacksize(&a, PTHREAD_STACK_MIN - 1) == EINVAL && pthread_attr_setdetachstate(&a, 9) == EINVAL);
+	// a thread has as much as it says without being asked
+	T(!pthread_attr_getstacksize(&a, &n) && n >= 512 << 10 && !pthread_create(&t, NULL, stacked, (void *)(n - 65536)) && !pthread_join(t, &r) && r == (void *)1);
 	char *stack = aligned_alloc(16, 32768);
 	T(!pthread_attr_setstack(&a, stack, 32768) && !pthread_attr_getstack(&a, &r, &n) && r == stack && n == 32768);
 	for (int i = 0; i < 3; i++) T(!pthread_create(&t, &a, where, stack) && !pthread_join(t, &r) && r == t);
