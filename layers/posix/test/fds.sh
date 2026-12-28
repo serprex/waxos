@@ -11,6 +11,15 @@ ok 0 '1 2 3\n' sh -c 'printf "1\n2\n3\n" >fa; exec 3<fa; read a <&3; b=$(sh -c "
 # closed ones aren't passed on
 ok 1 '' sh -c 'echo a >fa; exec 3<fa; sh -c "cat <&3" 3<&- 2>/dev/null'
 ok 0 'end\n' sh -c '{ sh -c "exec 3>&-; echo end >&2" 3>&1 >/dev/null; } 2>&1 | cat'
+# a closed stdin or stdout can't be used, & that's an error, not end of file or a signal. The next file opened doesn't become it
+bad 1 '' sh -c 'echo a >fa; cat fa >&-'
+bad 1 '' sh -c 'echo a >fa; sh -c "cat fa" >&-'
+bad 1 '' sh -c 'cat <&-'
+bad 1 '' sh -c 'sh -c cat <&-'
+bad 1 '' sh -c 'sh -c "cat <&0" <&-'
+ok 0 'a\n' sh -c 'echo a >fa; cat fa <&-'
+ok 0 'a\n' sh -c 'echo a >fa; cp fa fb >&-; cat fb'
+ok 1 '' sh -c 'cat nosuch 2>&-'
 # a subshell, a pipeline & $(..)
 ok 0 'a\n' sh -c 'echo a >fa; (cat <&3) 3<fa'
 ok 0 'a\n' sh -c 'echo a >fa; exec 3<fa; { cat <&3; } | cat'
