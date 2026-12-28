@@ -5,7 +5,7 @@
 #   CANDLES=DIR ./build.sh ..    has the recipes in DIR too, a whole path, as candles/ of github.com/serprex/chandlery. run.sh & seed.sh take it too
 # On Linux that's done in waxos itself, by boot/k1.sh, with nothing built before. There wa, the assembler, & wawk, which is the awk used here, are
 # built from nothing by boot/.
-#   BUILD=node ./build.sh ..    with waxos in node, through boot/js/node.sh. That still works when a change to kernel/ or jit/ breaks k1
+#   BUILD=node ./build.sh ..    with waxos in node, its kernel as wasm
 # run.sh boots a root in QEMU, & js/build.sh a web page.
 #
 # A layer is a dir in layers/ with a layer.sh, which sets any of:
@@ -97,7 +97,6 @@ if [ -z "$host" ]; then
 	order=
 	for layer in $todo; do add "$layer"; done
 	for l in $order; do fetch "$l"; done
-	if [ "$BUILD" = node ]; then exec ./boot/js/node.sh sh build.sh "$@"; fi
 	exec ./boot/k1.sh sh build.sh "$@"
 fi
 

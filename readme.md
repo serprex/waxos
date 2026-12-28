@@ -17,7 +17,7 @@ CPU=wasm ./run.sh ...             in node. The kernel is wasm there, & so is wha
 CPU=waxos ./run.sh ...            in waxos in waxos: that wasm kernel is a program in waxos on Linux
 CPU=linux ./run.sh -r DIR ...     the same, in this computer's own DIR. What's changed there changes for real. wasm & waxos can do that too
 QEMUFLAGS='-s -S' ./run.sh ...    more flags for QEMU
-BUILD=node ./run.sh ...           builds in node, for when a change to the kernel has broken it
+BUILD=node ./run.sh ...           builds in node, where the kernel is wasm
 CPU=linux ./run.sh -g FILE -a FILE   what programs show goes to a PPM file, & what they play to a WAV file. wasm & waxos can do that too
 ./run.sh -q ...                   builds nothing, & uses what the last -n left
 ```
@@ -82,4 +82,4 @@ With more than one `-l`, the page has a menu to pick a layer, & `?layer=posix` i
 CPU=wasm ./run.sh -l posix/test                   the posix tests, on the same kernel in node
 ```
 
-`js/node.js` runs programs in node without the kernel. It's only there to build when a change has broken the kernel, & to check the kernel against.
+`js/node.js` runs programs in node without the kernel. It's only there to check the kernel against.

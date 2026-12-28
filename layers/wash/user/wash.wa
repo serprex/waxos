@@ -17,10 +17,9 @@
 # How it works: commands are run straight from their text, there's no tree. To find where one ends before it runs
 # (a compound command, or $(..)), it's read once with skip above 0, which runs nothing.
 # Before that a line with aliases, or with words in parts, is made ready, see lines.
-# It does not use fork: what must run apart from this shell runs in a new wash -c, which is given our
-# variables, functions, aliases, traps & options. These are ( .. ), $(..), a & list & a builtin, function or
+# What must run apart from this shell runs in a fork of it, see forksh. These are ( .. ), $(..), a & list & a builtin, function or
 # compound command in a pipeline. Commands start with the waxos import spawn, see os/os.wa
-const PAGES 138
+const PAGES 142
 memory memory PAGES
 export memory
 include "../../base/wasi.wa"
@@ -37,6 +36,8 @@ import func chdir:i32 "waxos" "chdir" p:i32 n:i32
 import func getcwd:i32 "waxos" "getcwd" p:i32 n:i32 res:i32
 import func getpid:i32 "waxos" "getpid"
 import func getppid:i32 "waxos" "getppid"
+import func fork:i32 "waxos" "fork" res:i32
+import func setpgid:i32 "waxos" "setpgid" pid:i32 g:i32
 import func xstat:i32 "waxos" "stat" p:i32 n:i32 follow:i32 res:i32
 import func umask:i32 "waxos" "umask" mask:i32
 # gets or sets limit k, one of LM_ in os/layout.wa: two i64s, the soft & the hard one, where -1 is none
@@ -99,8 +100,12 @@ const JPIDS 28
 const JTEXT 188
 const ALIASES 3162112
 const ALEND 3227638
-const TRAPS 3227648
-const TRAPSZ 512
+# names of the plugins' builtins, the names of those loaded & a path
+const PNAMES 3227648
+const PNEND 3231744
+const PFILES 3231744
+const PFEND 3235840
+const PPATH 3235840
 # read's line, & whether each byte was escaped
 const RBUF 3293184
 const RBLEN 131071
@@ -124,14 +129,11 @@ const STK 6242304
 const STKEND 8339448
 # the byte of a word at p was quoted when p + QOFF has 1
 const QOFF 7208960
-# names of the plugins' builtins, the names of those loaded & a path
-const PNAMES 8994816
-const PNEND 8998912
-const PFILES 8998912
-const PFEND 9003008
-const PPATH 9003008
+# for each signal whether it has a trap, & its text. autoconf has one of 2.4 KB
+const TRAPS 8994816
+const TRAPSZ 8192
 # the args at first, then cbuf. That can go past PAGES, as the plugins do
-const ARGAT 9007104
+const ARGAT 9256960
 const EBADF 8
 const ENOENT 44
 
@@ -149,9 +151,7 @@ data M_STDOUT "/dev/stdout\0"
 data M_STDERR "/dev/stderr\0"
 data M_MISSING "missing command\0"
 data M_DONE "done \0"
-data M_JOBSW "jobs\0"
 data M_FGW "fg\0"
-data M_BIGJ "-J\0"
 data M_SHDIR "sh/\0"
 data M_WAXLIB "WAXLIB\0"
 data M_WAXBIN "WAXBIN\0"
@@ -168,7 +168,6 @@ data P_GOT "got\0"
 data P_JOBOF "jobof\0"
 data M_BRACE "bad ${..}\0"
 data M_ROOT "/\0"
-data M_WASHN "wash\0"
 data M_LB "[\0"
 data M_RB "] \0"
 data M_SP2 "  \0"
@@ -178,9 +177,7 @@ data M_WANTS "wants \0"
 data M_SYNTAX "syntax error\0"
 data M_ROOM "out of room\0"
 data M_PAREN "unclosed $(\0"
-data M_DASHC "-c\0"
 data M_UNEXP "unexpected \0"
-data M_NUMARGS "PBEONGA\0"
 data M_DOLLAR "{(#%:+-=?!*@$\0"
 data M_REDIRS "<>&|- \t\0"
 data M_COMMAND "command\0"
@@ -266,8 +263,6 @@ data M_DASHV "-v\0"
 data M_DASHA "-a\0"
 data M_DASHS "-S\0"
 data M_BIGP "-P\0"
-data M_BIGT "-T\0"
-data M_BIGZ "-Z\0"
 data M_DEVNULL "/dev/null\0"
 data M_PERMS "rwx\0"
 data M_UEQ "u=\0"
@@ -418,8 +413,8 @@ global pstop:i32
 global zero:i32
 global shpid:i32
 global lastbg:i32
-# where the next byte of a wash -c's args goes
-global cp:i32
+# the highest fd we opened
+global fdtop:i32 = 9 end
 # the status when a command couldn't start
 global sst:i32
 # the status of the last $(..) in a command, for x=$(..)
@@ -1212,7 +1207,7 @@ func i32pop:i32
 	sp i32.load align=1
 end
 
-# A wash -c's args, built at cbuf. Commands' output is read there too
+# Where lines are made ready # A wash -c's args, built at cbuf. Commands' output is read there too commands' output is read
 global cbuf:i32
 global cend:i32
 
@@ -1226,62 +1221,12 @@ func cgrow:i32 n:i32
 	n 65535 + 16 >>u memory.grow -1 == if 0 return end
 	at_ cend != if
 		at_ cbuf was memory.copy
-		cp cbuf - at_ + =cp
 		at_ =cbuf
 	end
 	memory.size 16 << =cend
 	1
 end
-
-func cput c:i32
-	# if it can't, cp goes past cend, which buildc sees
-	cp cend == if cp cbuf - 1 + cgrow drop end
-	cp cend <u if cp c i32.store8 end
-	inc cp
-end
-
-func cputn p:i32 n:i32
-	while n do p i32.load8_u cput inc p dec n end
-end
-
-func cputs p:i32
-	p p strlen cputn
-end
-
-# puts the text at p in '..' quotes
-func cquote p:i32
-	local c:i32
-	'\'' cput
-	while p i32.load8_u :=c do
-		c '\'' == if M_QESC cputs else c cput end
-		inc p
-	end
-	'\'' cput
-end
-
-# writes the names of the variables with flag f after word w, as in export a b
-func cflags w:i32 f:i32
-	local q:i32 any:i32
-	VARS =q
-	while q vend <u do
-		q i32.load8_u f & if
-			any ! if w cputs end
-			1 =any
-			inc q
-			while q i32.load8_u if:i32 q i32.load8_u '=' != else 0 end do q i32.load8_u cput inc q end
-			' ' cput
-		else inc q end
-		q q strlen + 1 + =q
-	end
-	any if '\n' cput end
-end
-
-# an arg for a wash -c, -c & the number n
-func cnum c:i32 n:i32
-	'-' cput c cput n numtext cputs 0 cput
-end
-
-# the signals a wash -c may trap even if they're ignored when it begins: all but those we can't trap
+# the signals a subshell may trap even if they're ignored when it begins: all but those we can't trap
 func setmask:i32
 	local k:i32 m:i32
 	inter if -1 return end
@@ -1296,130 +1241,6 @@ func trapat:i32 k:i32
 	k i32.load8_u 1 == if:i32 k else 0 end
 end
 
-# builds wash -c's args to run the n bytes of text at p, or with words 1, the words in AV.
-# -Z is a text with our variables, functions & aliases, to run first. The args are $0 & ours. Gives their length
-func buildc:i32 p:i32 n:i32 words:i32
-	local v:i32 k:i32 i:i32
-	cbuf =cp
-	M_WASHN cputs 0 cput
-	'P' shpid cnum
-	'B' lastbg cnum
-	'E' status cnum
-	'O' opts (O_M -1 ^) & cnum
-	# the text's first line is as it is here
-	'N' p lineat cnum
-	'G' setmask cnum
-	# $(..) & `..` weren't made ready
-	insub ! if 'A' 1 cnum end
-	for k NSIG do
-		TRAPS k TRAPSZ * + :=v
-		i32.load8_u if
-			M_BIGT cputs k numtext cputs ':' cput v 1 + cputs 0 cput
-		end
-	end
-	0 =k
-	p n words putjobs
-	M_BIGZ cputs
-	VARS =v
-	while v vend <u do
-		inc v
-		v isassign :=k
-		if
-			v k cputn
-			'=' cput
-			v k + 1 + cquote
-			'\n' cput
-		end
-		v v strlen + 1 + =v
-	end
-	M_EXPORTW F_EXP cflags
-	M_RDONLYW F_RO cflags
-	FUNCS =v
-	while v fend <u do
-		v 20 + v i32.load offset=4 cputn
-		'\n' cput
-		v v i32.load + =v
-	end
-	ALIASES =v
-	while v alend <u do
-		M_ALIASW cputs
-		v uptoeq =k
-		v k cputn
-		'=' cput
-		v k + 1 + cquote
-		'\n' cput
-		v v strlen + 1 + =v
-	end
-	0 cput
-	M_DASHC cputs 0 cput
-	words if
-		for i nw do
-			i 4 * i32.load offset=(AV) =v
-			i ci <s if
-				v isassign =k
-				v k 1 + cputn
-				v k + 1 + cquote
-			else v cquote end
-			' ' cput
-		end
-	else
-		p n cputn
-	end
-	0 cput
-	zero cputs 0 cput
-	1 param =v
-	0 =i
-	for i nparams do v cputs 0 cput v v strlen + 1 + =v end
-	cp cend >u if M_ROOM say cend =cp end
-	cp cbuf -
-end
-
-# For $(jobs), jobs | cat & the like: tells the new wash of our jobs, one an arg, numbers with : between & then the text
-func putjobs p:i32 n:i32 words:i32
-	local j:i32 k:i32 i:i32 e:i32
-	words if
-		ci av M_JOBSW streq ! if return end
-	else
-		p n + 4 - =e
-		loop $l
-			p e >u if return end
-			p M_JOBSW 4 memeq ! if inc p br $l end
-		end
-	end
-	reap
-	for j MAXJOBS do block $j
-		j jobslot =k
-		k i32.load ! br_if $j
-		M_BIGJ cputs j numtext cputs ':' cput
-		0 =i
-		for i 6 do k i 4 * + i32.load numtext cputs ':' cput end
-		k JTEXT + cputs
-		0 cput
-	end end
-end
-
-# takes one of those in
-func getjob a:i32
-	local j:i32 i:i32
-	a atoi MAXJOBS >=u if return end
-	a atoi jobslot =j
-	a ':' pastch =a
-	for i 6 do
-		j i 4 * + a atoi i32.store
-		a ':' pastch =a
-	end
-	a strlen (JOBSZ JTEXT -) <u if j JTEXT + a a strlen 1 + memory.copy end
-end
-
-# past the first byte c of the text at p
-func pastch:i32 p:i32 c:i32
-	while p i32.load8_u do
-		p i32.load8_u c == if p 1 + return end
-		inc p
-	end
-	p
-end
-
 # how long the text at p is up to its =
 func uptoeq:i32 p:i32
 	local n:i32
@@ -1427,7 +1248,7 @@ func uptoeq:i32 p:i32
 	n
 end
 
-# the letters of the options set with set, for $- & a wash -c
+# the letters of the options set with set, for $-
 func optletters:i32
 	local i:i32 p:i32
 	DASH =p
@@ -1526,15 +1347,132 @@ func infront
 	end
 end
 
-# starts the args in cbuf, len bytes, with the fds at FDS. Gives the pid, or 0 with sst
-func startc:i32 len:i32
-	cbuf len ENVB 0 mkenv launch if 126 =sst 0 return end
-	RES i32.load
+# notes that we opened fd f, & gives it
+func noted:i32 f:i32
+	f fdtop >s if f =fdtop end
+	f
 end
 
-# starts wash -c to run the n bytes of text at p
+# forks. Gives the pid, 0 in the copy, or -1 with sst. The copy has the fds at FDS, & doesn't come back to what was being read:
+# it runs what it's for & ends
+func forksh:i32
+	local k:i32 c:i32 g:i32
+	reapjobs
+	RES fork if 126 =sst -1 return end
+	RES i32.load =k
+	# those of one pipeline are a group, & so is each job in the background. Both sides do this, as either may be first
+	fgcmd if:i32 jobctl else 0 end if
+		k if:i32 k else getpid end =c
+		fgcmd 2 != pg 0 != & if:i32 pg else c end =g
+		c g setpgid drop
+		fgcmd 2 != pg ! & if g front end
+		k fgcmd 2 != & if g =pg end
+	end
+	k ! if inkid end
+	k
+end
+
+# makes the copy a subshell: only the fds at FDS are open, traps are only there to be listed, & it's not interactive
+func inkid
+	local i:i32 k:i32 m:i32
+	for i 10 do i 4 * i 8 * i32.load offset=(FDS 4 +) i32.store offset=(SFD) end
+	0 =lastbegin
+	0 =nopen
+	0 =nkept
+	0 =i
+	for i fdtop 1 + do
+		# dirs all programs get stay
+		i STAT fd_prestat_get ! STAT i32.load8_u ! & ! if
+			0 =m
+			0 =k
+			for k 10 do k sfd i == m | =m end
+			m ! if i fd_close drop end
+		end
+	end
+	subsh
+end
+
+# the same for a shell whose place a builtin takes
+func subsh
+	local k:i32 s:i32 c:i32
+	setmask =canset
+	for k NSIG do
+		TRAPS k TRAPSZ * + =s
+		k SIGINT == k SIGQUIT == | k SIGTERM == | k SIGTSTP == | inter 0 != & s i32.load8_u 1 == | =c
+		# & started to ignore these since, it still does
+		k 0 != c & if k SIG_DFL signal SIG_IGN == if k SIG_IGN signal drop end end
+		s i32.load8_u if s 2 i32.store8 end
+	end
+	SIG_IGN passign
+	0 =wasign
+	0 =inter
+	1 =oneshot
+	0 =sigs
+	0 =inchld
+	0 =leaving
+	0 =instage
+	0 =execing
+	0 =keepfds
+	0 =fgcmd
+	0 =pg
+	-1 =trapst
+	opts O_M -1 ^ & =opts
+end
+
+# starts a copy of the shell with the fds at FDS to run the n bytes of text at p. Gives the pid, or 0 with sst
 func spawnc:i32 p:i32 n:i32
-	p n 0 buildc startc
+	local k:i32
+	n (SRCEND SRC -) >u if M_ROOM say 126 =sst 0 return end
+	forksh =k
+	k -1 == if 0 return end
+	k if k return end
+	p lineat =lnum
+	SRC p n memory.copy
+	0 =plaincmd
+	0 =stdpath
+	STK =sp
+	# this may be in the middle of a word
+	0 =xm
+	0 =prefix
+	0 =decl
+	0 =inasg
+	0 =asgtop
+	0 =noargs
+	0 =prep
+	0 =nal
+	0 =alfirst
+	0 =anoev
+	0 =cst
+	# $(..) & `..` weren't made ready
+	insub ! =k
+	0 =insub
+	SRC n k run
+	status doexit
+	0
+end
+
+# runs the command in AV, whose redirects are done, & ends
+func runav
+	local w:i32 b:i32 f:i32
+	0 =jump
+	0 =loops
+	0 =noerr
+	0 =depth
+	block $done
+		nw ci == if assign if 1 =status else cst =status end br $done end
+		ci av =w
+		w bname =b
+		plaincmd ! b ! b B_SPECIAL >s | & if w findfn =f end
+		f if
+			assign if 1 =status br $done end
+			f callfn =status
+			br $done
+		end
+		tempset if 1 =status br $done end
+		b builtin =status
+	end
+	bad ! if dotraps end
+	status doexit
 end
 
 # Words. Each is made at wp, & starts at ws
@@ -3217,7 +3155,7 @@ end
 
 # Commands whose output goes in a word
 
-# runs the n bytes of commands at p in a wash -c, & puts what it writes in the word, less the newlines at its end
+# runs the n bytes of commands at p in a fork, & puts what it writes in the word, less the newlines at its end
 func runout p:i32 n:i32 qu:i32
 	local f0:i32 x0:i32 r:i32 e:i32 q:i32 pid:i32 lost:i32
 	# it's not the command that's being started
@@ -3226,13 +3164,13 @@ func runout p:i32 n:i32 qu:i32
 	0 =fgcmd
 	0 =execing
 	1 =insub
-	p n 0 buildc =e
-	0 =insub
 	RES pipe drop
+	RES i32.load noted RES i32.load offset=4 noted drop drop
 	RES i32.load =r
 	fdsfrom
 	FDS RES i32.load offset=4 i32.store offset=12
-	e startc =pid
+	p n spawnc =pid
+	0 =insub
 	f0 =fgcmd
 	x0 =execing
 	FDS i32.load offset=12 fd_close drop
@@ -3347,7 +3285,7 @@ end
 
 # an fd to read the n bytes at p from, or -1
 func textof:i32 p:i32 n:i32
-	p n RES textfd if:i32 -1 else RES i32.load end
+	p n RES textfd if:i32 -1 else RES i32.load noted end
 end
 
 # the fd a here-doc's text is read from, or -1. r is its record
@@ -3459,11 +3397,11 @@ end
 # opens the file a redirect of kind k names. Gives the fd, or -1 with the errno at 8
 func openfile:i32 p:i32 k:i32
 	local e:i32
-	k T_LT == if p 0 open return end
+	k T_LT == if p 0 open noted return end
 	k T_RW == if
 		CWD 1 p p strlen 1 i64.const 66 i64.const 0 0 8 path_open :=e
 		if 8 e i32.store -1 return end
-		8 i32.load return
+		8 i32.load noted return
 	end
 	# set -C: > doesn't replace a file
 	k T_GT == opts O_C & 0 != & if
@@ -3473,7 +3411,7 @@ func openfile:i32 p:i32 k:i32
 	end
 	CWD 1 p p strlen k T_GTGT == if:i32 1 else 9 end i64.const 64 i64.const 0 k T_GTGT == 8 path_open :=e
 	if 8 e i32.store -1 return end
-	8 i32.load
+	8 i32.load noted
 end
 
 # puts the tokens' redirects in the table of fds at t. Gives 1, having said why, when one can't be
@@ -4074,7 +4012,7 @@ func nocmd:i32 w:i32
 	127
 end
 
-# starts the command in AV with its redirects. One this shell runs itself runs in a wash -c.
+# starts the command in AV with its redirects. One this shell runs itself runs in a fork.
 # Gives its pid, or 0 with sst. tr is whether set -x writes it
 func startcmd:i32 tr:i32
 	local w:i32 p:i32 i:i32 n:i32 pid:i32 e:i32
@@ -4084,7 +4022,9 @@ func startcmd:i32 tr:i32
 	tr if 1 trace end
 	fdsfrom
 	inshell if
-		0 0 1 buildc startc =pid
+		forksh =pid
+		pid ! if runav end
+		pid -1 == if 0 =pid end
 	else
 		for i ci do
 			i av =w
@@ -4525,6 +4465,7 @@ func pipeline1:i32
 			-1 =pw
 			t E_PIPE == if
 				RES pipe drop
+				RES i32.load noted RES i32.load offset=4 noted drop drop
 				RES i32.load =nextin
 				RES i32.load offset=4 =pw
 			end
@@ -4605,7 +4546,7 @@ func andor1:i32
 	unreachable
 end
 
-# reads an and-or list, & runs it if live. One ending in & runs in a wash -c in the background
+# reads an and-or list, & runs it if live. One ending in & runs in a fork in the background
 func andor
 	local s:i32 t:i32 pid:i32 h0:i32 h1:i32 s0:i32 i0:i32 q0:i32 nf:i32 m0:i32
 	pos =s
@@ -5082,6 +5023,21 @@ func jobdone pid:i32 st:i32 keep:i32
 	keep ! if j 0 i32.store end
 end
 
+# takes in what has ended of our jobs, but not of a pipeline that still runs
+func reapjobs
+	local n:i32 j:i32 i:i32 p:i32
+	for n MAXJOBS do block $n
+		n jobslot =j
+		j i32.load ! br_if $n
+		j i32.load offset=16 =i
+		while i do
+			dec i
+			j i 4 * + i32.load offset=28 =p
+			p 3 RES wait ! if RES i32.load if j p RES i32.load offset=4 jobend end end
+		end
+	end end
+end
+
 # takes in the commands that have ended or were stopped, without waiting
 func reap
 	loop $l
@@ -5436,7 +5392,8 @@ func doexec:i32
 	1 =plaincmd
 	# a builtin or function of that name doesn't count
 	1 =execing
-	ci av bname if:i32 0 0 1 buildc startc else 0 startcmd end drop
+	ci av bname if subsh runav end
+	0 startcmd drop
 	0 =execing
 	# it couldn't be run
 	inter ! if sst proc_exit end
@@ -6551,19 +6508,6 @@ func motd
 	fd fd_close drop
 end
 
-# has ps show only the command of the text at p, & not the args buildc made
-func hidevars p:i32
-	local s0:i32 n:i32
-	p strlen =n
-	n 2000 >u if 2000 =n end
-	sp =s0
-	M_WASHN spush drop
-	M_DASHC spush drop
-	p n spushn drop
-	s0 sp s0 - title
-	s0 =sp
-end
-
 # whether fd is a terminal
 func isatty:i32 fd:i32
 	fd STAT fd_fdstat_get if 0 return end
@@ -6620,8 +6564,7 @@ func catch k:i32
 end
 
 func main
-	local i:i32 a:i32 c:i32 n:i32 cflag:i32 sflag:i32 argt:i32 text:i32 p:i32 on:i32 pre:i32
-	local st0:i32 opts0:i32 line0:i32 ready:i32
+	local i:i32 a:i32 c:i32 n:i32 cflag:i32 sflag:i32 argt:i32 text:i32 p:i32 on:i32
 	-1 =trapst
 	SFD 0 i32.store
 	SFD 1 i32.store offset=4
@@ -6652,39 +6595,6 @@ func main
 			i argc >=s br_if $opts
 			i arg =a
 			a i32.load8_u =c
-			# from our buildc: jobs, traps to list, the text to run first & numbers
-			a i32.load16_u '-J' == if
-				a 2 + getjob
-				inc i
-				br $l
-			end
-			a i32.load16_u '-T' == if
-				a 2 + ':' pastch =p
-				a 2 + atoi TRAPSZ * TRAPS + =n
-				n 2 i32.store8
-				n 1 + p p strlen 1 + memory.copy
-				inc i
-				br $l
-			end
-			a i32.load16_u '-Z' == if
-				a 2 + =pre
-				inc i
-				br $l
-			end
-			a i32.load8_u '-' == M_NUMARGS a i32.load8_u offset=1 hasch & a 2 + a 2 + i32.load8_u '-' == + isnum & a i32.load8_u offset=2 0 != & if
-				a i32.load8_u offset=2 '-' == if:i32 0 a 3 + atoi - else a 2 + atoi end =n
-				switch a i32.load8_u offset=1
-				case 'P' n =shpid
-				case 'B' n =lastbg
-				case 'E' n =st0
-				case 'O' n =opts0
-				case 'N' n =line0
-				case 'G' n =canset
-				case 'A' 1 =ready
-				end
-				inc i
-				br $l
-			end
 			c '-' != c '+' != & br_if $opts
 			c '-' == =on
 			inc i
@@ -6717,7 +6627,7 @@ func main
 	else
 		sflag ! i argc <s & if
 			i arg =zero
-			zero 0 open =infd
+			zero 0 open noted =infd
 			infd -1 == if zero 8 i32.load sayerr 127 proc_exit end
 			inc i
 		else 0 arg =zero end
@@ -6734,21 +6644,11 @@ func main
 		inc i
 	end
 	cflag if
-		pre if
-			text hidevars
-			pre strlen =n
-			n (SRCEND SRC -) >u if M_BIGARGS say 2 proc_exit end
-			SRC pre n memory.copy
-			SRC n 1 run
-			st0 =status
-			opts0 =opts
-			line0 =lnum
-		end
 		text strlen =n
 		n (SRCEND SRC -) >u if M_BIGARGS say 2 proc_exit end
 		SRC text n memory.copy
 		inter ! =oneshot
-		SRC n ready run
+		SRC n 0 run
 		status doexit
 	end
 	inter if

@@ -11,8 +11,8 @@ Build chain starts with a 201 byte wasm file. Each step is built by the one befo
 
 - `docs/` describes each language, & the wasm a seed has to run
 - `boot.sh` runs the chain, & `build.sh` runs that
-- `k1.sh` runs a command in waxos on Linux, with nothing built before: `./boot/k1.sh CMD ..`. `start.sh` is its part inside waxos
-- `js/` runs wasm in node: `host.js` one program, & `node.sh` a command in waxos, as `k1.sh` does
+- `k1.sh` runs a command in waxos on Linux, with nothing built before: `./boot/k1.sh CMD ..`. `start.sh` is its part inside waxos. `BUILD=node` has it in node
+- `js/` has `host.js`, which runs one wasm program in node
 - `seed/` has the seeds, & `k0`, the compiler to machine code that they go on with
 - `test/` has a small file for each part of `.wa`, with the bytes it should give in a `.hex`. `bad.txt` has what each error looks like
 

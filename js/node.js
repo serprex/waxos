@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Runs waxos's programs in node without k1, so that V8 compiles them. It's for boot/js/node.sh, which builds when k1 is broken, & for tests, which
-// compare k1 with it. All else is on k1: CPU=wasm ./run.sh has it in node
+// Runs waxos's programs in node without k1, so that V8 compiles them. It's for tests, which compare k1 with it: see kernel/test/want.sh.
+// All else is on k1: CPU=wasm ./run.sh has it in node
 //   node js/node.js ROOT.tar.gz [CMD ARGS..]    with no command, runs the layer's init
 //   node js/node.js -r DIR ..           with this computer's own DIR in it, at its own path, where commands start. What they change
 //                                        there changes for real. -r DIR:AT has it at AT, & there can be more than one, as in run.sh

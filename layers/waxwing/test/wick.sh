@@ -423,6 +423,12 @@ for n in 1 2; do
 	ok 0 '' sh -c 'wick -r w test c 2>said'
 	ok 0 'ran\n' grep -x ran said
 done
+# what a tool needs is there too. f isn't built with d
+mkdir -p w/src/candles/f/test
+echo "version=1 needs='tiny d' tools=tiny; build() { :; }" >w/src/candles/f/candle.sh
+echo 'build() { cat /lib/d.txt; }' >w/src/candles/f/test/candle.sh
+ok 0 '' sh -c 'wick -r w test f 2>said'
+ok 0 'word\n' grep -x word said
 echo 'build() { mkdir "$root/lib"; cat ran >"$root/lib/coverage"; }' >w/src/candles/c/test/candle.sh
 bad 0 '' sh -c 'wick -r w test c >tar5'
 ok 0 'ran\n' sh -c 'inflate "$(cat tar5)" | pax -r; cat lib/coverage'

@@ -43,3 +43,5 @@ ok 0 '141\n' sh -c '{ { sleep 0.1; /bin/echo a; echo $? >&2; } | :; } 2>&1'
 ok 0 '141\n' sh -c 'set -o pipefail; { sleep 0.1; cat /bin/sh; } | :; echo $?'
 # but it's an error when that's ignored
 bad 0 'on\n' sh -c 'trap "" PIPE; { sleep 0.1; /bin/echo a; } | :; echo on'
+# a long one, which a subshell lists too
+ok 0 '5000\n5000\n' sh -c 'a=$(printf "%05000d" 0); trap ": $a; echo \${#a}" EXIT; b=$(trap); b=${b#*: }; b=${b%%;*}; echo ${#b}'

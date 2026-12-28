@@ -1,14 +1,18 @@
-# Runs what test.sh's kernels do, in waxos in node, so that node's V8 says what's right
-#   ./boot/js/node.sh sh kernel/test/want.sh DIR      DIR is test.sh's, whole
+# Runs what test.sh's kernels do in node without k1, so that V8 says what's right
+#   sh kernel/test/want.sh DIR      DIR is test.sh's, whole. From the top dir, with WAXBIN as test.sh has it
 t=$1
-export t
+# root NAME: NAME.tar, whose /bin is NAME/bin. Commands start there too
+root() {
+	mkdir "$t/$1.root"
+	ln -s "$t/$1/bin" "$t/$1.root/bin"
+	tar --format=ustar -cf "$t/$1.tar" -C "$t/$1.root" .
+}
+boot/js/host.js wa os/alone.wa "$t/os.wasm" || exit
+root prog
 # lists LIST: each line by itself, so many can run at a time. What line N says goes in LIST.out/N
-cp "$t"/prog/bin/* /bin/
-cd /bin || exit
 for list in slow shake; do
-	export list
 	awk '{ printf "%05d %s\n", NR, $0 }' "$t/$list" |
-		xargs -P 8 -L 1 sh -c 'o=$t/$list.out/$1; shift; "$@" </dev/null >$o 2>&1' sh
+		xargs -P 8 -L 1 sh -c 't=$1 o=$1/$2.out/$3; shift 3; node js/node.js -r "$t/prog/bin" "$t/prog.tar" "$@" </dev/null >"$o" 2>&1' sh "$t" $list
 done
 # JS can't tell what type a func has, so node runs these
 awk '/^link-test (othertype|hosttype)$/ { printf "%05d\n", NR }' "$t/shake" | while read -r n; do
@@ -34,7 +38,8 @@ awk '/^thread-test/ { printf "%05d %s\n", NR, $2 $3 }' "$t/shake" | while read -
 	echo 0 >>"$t/shake.out/$n"
 done
 # those of main, which change files, so it's one after another
-cp "$t"/main/bin/* /bin/
+cp -R "$t/main" "$t/files"
+root files
 { cat "$t/list" "$t/twice" "$t/twice" "$t/many"; echo main-test g; cat "$t/own"; } | while read -r l; do
 	case $l in
 	cut) echo "cut: length out of bounds" ;;
@@ -47,7 +52,7 @@ cp "$t"/main/bin/* /bin/
 	*none*) echo "k1: none: error 44" ;;
 	red2) echo "red2: not found" ;;
 	*"/bin") echo "k1: /bin: error 31" ;;
-	*) $l </dev/null 2>&1 ;;
+	*) node js/node.js -r "$t/files/bin" "$t/files.tar" $l </dev/null 2>&1 ;;
 	esac
 done >"$t/want"
 exit 0

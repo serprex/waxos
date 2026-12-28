@@ -92,15 +92,29 @@ func ranges_init
 	ranges_map 4 >>u =ranges_most
 	ranges_most KEEPMOST >u if KEEPMOST =ranges_most end
 end
-func range_new:i64 shared:i32
-	local i:i32
+const FAR 0x10000
+# n is how many pages it's for. Getting & giving back RAM is slow, so the free one with the closest to that is taken,
+# but one never used comes before those that are far from it
+func range_new:i64 shared:i32 n:i32
+	local i:i32 r:i32 at_:i32 best:i32 d:i32 most:i32
 	RANGELOCK lock_
-	ranges_free i32.load =i
-	i
+	-1 =most
+	ranges_free =at_
+	while at_ i32.load do
+		at_ i32.load 1 - RSZ * range_list + =r
+		r i32.load16_u offset=(R_HAVE) n - =d
+		d 0 <s if 0 d - =d end
+		d n 1 >>u 8 + >u r i32.load16_u offset=(R_HAVE) 0 != & if d FAR + =d end
+		d most <u if d =most at_ =best end
+		r =at_
+	end
+	most FAR >=u ranges_used i32.load nranges <u & if 0 =best end
+	best
 	if
-		i 1 - =i
-		ranges_free i RSZ * range_list + i32.load i32.store
-		ranges_kept ranges_kept i32.load i RSZ * range_list + i32.load16_u offset=(R_HAVE) - i32.store
+		best i32.load 1 - =i
+		i RSZ * range_list + =r
+		best r i32.load i32.store
+		ranges_kept ranges_kept i32.load r i32.load16_u offset=(R_HAVE) - i32.store
 	else ranges_used i32.load nranges <u
 	then
 		ranges_used i32.load =i
@@ -157,7 +171,7 @@ func room_to:i32 m:i32 x:i32 len:i32
 	local a:i64 new_:i32 old:i32 had:i32 r:i32
 	m i64.load =a
 	a i64.eqz =new_
-	new_ if x i32.load SHAREDMEM & range_new =a a i64.eqz if 0 return end end
+	new_ if x i32.load SHAREDMEM & len 16 >>u range_new =a a i64.eqz if 0 return end end
 	a len 16 >>u range_has ! if new_ if a room_drop end 0 return end
 	a range_of =r
 	m i32.load offset=8 =old
@@ -171,7 +185,7 @@ end
 func room_copy:i32 m:i32 x:i32
 	local a:i64 len:i32
 	m i32.load offset=8 =len
-	x i32.load SHAREDMEM & range_new =a
+	x i32.load SHAREDMEM & len 16 >>u range_new =a
 	a i64.eqz if 0 return end
 	a len 16 >>u range_has ! if a room_drop 0 return end
 	a range_of len 16 >>u range_dirty

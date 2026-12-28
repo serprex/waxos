@@ -162,8 +162,6 @@ prog
 E4
 { echo "cd /bin"; cat "$t/list"; echo cache; cat "$t/twice"; echo cache; cat "$t/twice"; echo cache; cat "$t/many"; echo cache; echo main-test g; echo cache; cat "$t/own"; } >"$t/cmds"
 
-# What node says, less its dir: there sh starts all programs, & gives them their whole path
-plain() { sed 's,^/bin/,,'; }
 # programs that change no files, so all can run at the same time on Linux
 mkdir -p "$t/prog/bin" "$t/slow.out" "$t/shake.out"
 "$host" wa kernel/test/link.wa "$t/prog/bin/link-test"
@@ -344,9 +342,8 @@ for a in $cpus; do
 done
 cat "$t/progs" "$t/again" >"$t/shake"
 # what node says is in slow.out, shake.out & want
-./boot/js/node.sh sh kernel/test/want.sh "$t" & e=$!
+sh kernel/test/want.sh "$t" & e=$!
 wait $e
-plain <"$t/want" >"$t/want.main"
 wait $boots
 
 # ended CPU NAME V: whether k1 ended with V
@@ -362,7 +359,7 @@ ended() {
 main() {
 	ended $1 main 127 || return 1
 	grep -v 'bytes free$' "$t/main-$1.serial" >"$t/have" || :
-	diff "$t/want.main" "$t/have" || return 1
+	diff "$t/want" "$t/have" || return 1
 	echo "ok $1 main: $(($(grep -vc "^cache$\|^cd " "$t/cmds"))) programs give what they do in node"
 	grep 'bytes free$' "$t/main-$1.serial" >"$t/counts"
 	# How often it compiled, found & freed. The 2nd & 3rd have to be the same but for that, with nothing in use: else something leaks.
@@ -395,7 +392,7 @@ prog() {
 			m != "prog" && (NR > n ? NR - n : NR) % 4 != m { next }
 			{ s = sprintf("%05d ", NR); if (NR > n) b = b s; else a = a s }
 			END { print a b b }' "$t/shake"); do cat "$t/shake.out/$f"; done
-	} | plain >"$t/want.$2"
+	} >"$t/want.$2"
 	diff "$t/want.$2" "$t/have" || return 1
 	grep 'bytes free$' "$t/$2-$1.serial" >"$t/counts"
 	# the second time leaves all as the first did, but for what compilers got
