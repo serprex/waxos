@@ -22,6 +22,7 @@ export compile
 export bad
 export checks
 export few
+export tickat
 export err
 export at
 export extra
@@ -87,13 +88,22 @@ const CTLEND 0x110000
 const LTYPES 0x110000	# 2 bytes for each local's type
 const NLOCALS 50000
 const LSLOTS 0x130000	# & for its slot
-const LSET 0x150000	# a byte: whether it has a value. A ref that can't be null has none at first
-const SETS 0x160000	# 2 bytes for each local that got its first value, as that's forgotten where the block ends
+const LSET 0x150000	# a byte: 1 when it has a value, as all have at first but a ref that can't be null, & 2 when it was set in this block or one around it
+const ZEROS 0x15c400	# a bit for each slot of a local that's read where it may not have been set, so it has to start as 0
+const SETS 0x160000	# 2 bytes for each local that was set, as that's forgotten where the block ends
 const WANTS 0x180000	# types of what an op takes
 # A compare is done when it's known what for, as a branch on it is one op. Till then what it compares is here. That's above STK, as grabof goes by address
 const PX 0x190000
 const PY 0x190010
-const HEAP 0x190020	# the module goes here if it's not APART, then what take gives
+# What registers have at the end of each open block, & at an if's else, see meet. Only for the outermost ones
+const STATES 0x190020
+const NSTATES 512	# blocks, with 2 each
+const STATESZ 80
+const S_SEEN 0	# whether anything gets there
+const S_COPIED 4	# as copied & memok
+const S_MEMOK 8
+const S_SLOTS 16	# 2 bytes for each register, as COPYSLOT
+const HEAP 0x1b8020	# the module goes here if it's not APART, then what take gives
 # A type of the module. Lists have 2 bytes for each type
 const T_NP 0	# a func's params, or the types a struct.new takes: how many & where
 const T_PP 4
@@ -134,6 +144,7 @@ const O_TINITS 120	# tables with an init: which, & where that is
 global bad:i32
 global err:i32
 global at:i32	# where in the module it was
+global tickat:i32	# where the CPU has the tick counter, or 0 when that's not known. Only x86's asks
 global pc:i32	# what's read, & its end
 global pe:i32
 global brk:i32	# what's taken so far
@@ -160,6 +171,11 @@ global nwant:i32	# & in WANTS
 global tmax:i32	# types that can be named: all, or in their section those up to the end of this group
 reserve buckets 1024	# groups by their hash
 reserve OWN 128	# which value is in a register
+# A register can also have a copy of what's in a local's slot, for who reads the local next. It's forgotten when the register is needed, & where a place or
+# a jump from elsewhere may be
+global copied:i32	# a bit for each that does
+reserve COPYSLOT 64	# whose, 2 bytes for each
+global turn:i32	# which of them to forget first
 reserve NOTHING 16	# what's popped where the stack has whatever is asked
 reserve inittype 8
 reserve skips 8	# jumps past code that's only for one branch
@@ -519,11 +535,36 @@ func keepas e:i32 to:i32
 	to e i64.load offset=8 i64.store offset=8
 	e i32.load offset=(E_SRC) REG == if e reg 2 << OWN + to i32.store end
 end
+# register r has a copy of slot s from now on
+func copies r:i32 s:i32
+	copied 1 r << | =copied
+	COPYSLOT r 1 << + s i32.store16
+end
+func uncopy r:i32
+	copied 1 r << -1 ^ & =copied
+end
+# the register that has a copy of slot s, or -1
+func copyin:i32 s:i32
+	local k:i32 r:i32
+	copied =k
+	while k do
+		k i32.ctz =r
+		COPYSLOT r 1 << + i32.load16_u s == if r return end
+		k k 1 - & =k
+	end
+	-1
+end
+# the register that has e, or -1. It's not to be changed
+func regof:i32 e:i32
+	e i32.load offset=(E_SRC) REG == if e reg return end
+	e i32.load offset=(E_SRC) LOC == if e reg copyin return end
+	-1
+end
 # puts what's in register r in its slot
 func spill r:i32
 	local e:i32
 	r 2 << OWN + i32.load =e
-	e i32.load16_u V128 == if r e slot vstore else r e slot m_store end
+	e i32.load16_u V128 == if r e slot vstore else e e slot m_put end
 	e free
 	e SLOT i32.store offset=(E_SRC)
 end
@@ -541,7 +582,19 @@ end
 func grabof:i32 any_:i32
 	local r:i32 k:i32 v:i32
 	any_ used -1 ^ & =r
-	r if r i32.ctz return end
+	r
+	if
+		r copied -1 ^ & =k
+		k !
+		if
+			r -1 turn << & =k
+			k ! if r =k end
+			k i32.ctz 1 + 31 & =turn
+		end
+		k i32.ctz =r
+		r uncopy
+		r return
+	end
 	any_ =k
 	-1 =v
 	while k do
@@ -553,15 +606,26 @@ func grabof:i32 any_:i32
 		k k 1 - & =k
 	end
 	r spill
+	r uncopy
 	r
 end
 func grab:i32
 	pool grabof
 end
-# a register for the result of an op that takes e: e's own, or another
+# the registers for values of type t. Those of floats may be in the others too
+func poolof:i32 t:i32
+	t F32 == t F64 == | if:i32 fpool else pool end
+end
+# a register for the result, a t, of an op that takes e: e's own, or another
+func dstfor:i32 e:i32 t:i32
+	e i32.load offset=(E_SRC) REG ==
+	if
+		t poolof 1 e reg << & if e reg uncopy e reg return end
+	end
+	t poolof grabof
+end
 func dst:i32 e:i32
-	e i32.load offset=(E_SRC) REG == if e reg return end
-	grab
+	e I32 dstfor
 end
 func put e:i32 s:i32
 	o 64 + needs
@@ -728,7 +792,7 @@ end
 # Blocks
 
 func open kind:i32 np:i32 pp:i32 nr:i32 rp:i32
-	local c:i32
+	local c:i32 k:i32
 	kind BODY != if np pp drops end
 	ct CTLSZ - =c
 	c sp 80 + <=u check e_deep
@@ -742,16 +806,28 @@ func open kind:i32 np:i32 pp:i32 nr:i32 rp:i32
 	c sp i32.store offset=(C_BASE)
 	c nset i32.store offset=(C_SET)
 	c b_one i32.store offset=(C_ONE)
+	c 0 state :=k if k 0 i32.store offset=(S_SEEN) end
+	c 1 state :=k if k 0 i32.store offset=(S_SEEN) end
 	c =ct
 	kind BODY != if np pp pushes end
 end
-# locals that got their first value in block c have none after it
+# locals that were first set in block c may not have been after it
 func unset c:i32
+	local l:i32
 	while nset c i32.load offset=(C_SET) >u do
 		nset 1 - =nset
-		LSET SETS nset 1 << + i32.load16_u + 0 i32.store8
+		SETS nset 1 << + i32.load16_u =l
+		LSET l + LTYPES l 1 << + i32.load16_u defaults i32.store8
 	end
 end
+# whether slot s of a local has to be 0 at a func's start. It's only known after its code, so with few of them all are
+func zeroed:i32 s:i32
+	late ! if 1 return end
+	ZEROS s 3 >>u + i32.load8_u s 7 & >>u 1 &
+end
+global late:i32	# whether this func's start comes after its code
+const FEWZEROS 6
+global returns:i32	# whether m_ret is needed
 global b_np:i32	# a block's type
 global b_pp:i32
 global b_nr:i32
@@ -843,21 +919,94 @@ end
 func moves:i32 c:i32
 	c arity 0 != sp c arity 4 << - slot c dest != &
 end
-# where a br to c goes, or 0 when that's not known yet
+# Where registers' state is for the end of block c, or with else_ for the else of an if. 0 when it's too deep
+func state:i32 c:i32 else_:i32
+	local d:i32
+	CTLEND c - CTLSZ /u 1 - =d
+	d NSTATES >=u if 0 return end
+	d 1 << else_ + STATESZ * STATES +
+end
+# copies the slots of these registers. There are few, so it's faster than all by memory.copy
+func slots_ to:i32 from:i32 regs:i32
+	local r:i32
+	while regs do
+		regs i32.ctz 1 << =r
+		to r + from r + i32.load16_u i32.store16
+		regs regs 1 - & =regs
+	end
+end
+# code that goes to where s is for has what registers have now. There they have what's the same in all such code
+func meet s:i32
+	local k:i32 r:i32
+	s ! dead | if return end
+	s i32.load offset=(S_SEEN) !
+	if
+		s 1 i32.store offset=(S_SEEN)
+		s copied i32.store offset=(S_COPIED)
+		s memok i32.store offset=(S_MEMOK)
+		s S_SLOTS + COPYSLOT copied slots_
+		return
+	end
+	s i32.load offset=(S_MEMOK) memok != if s 0 i32.store offset=(S_MEMOK) end
+	s i32.load offset=(S_COPIED) copied & =k
+	s k i32.store offset=(S_COPIED)
+	while k do
+		k i32.ctz 1 << =r
+		COPYSLOT r + i32.load16_u s S_SLOTS + r + i32.load16_u !=
+		if s s i32.load offset=(S_COPIED) 1 k i32.ctz << ^ i32.store offset=(S_COPIED) end
+		k k 1 - & =k
+	end
+end
+# this is where s is for
+func met s:i32
+	0 =copied
+	0 =memok
+	s ! if return end
+	s i32.load offset=(S_SEEN) ! if return end
+	s i32.load offset=(S_COPIED) =copied
+	s i32.load offset=(S_MEMOK) =memok
+	COPYSLOT s S_SLOTS + copied slots_
+end
+# whether memory 0's address is in its register at each loop's start
+func loopmem:i32
+	local was:i32 r:i32
+	memloop ! if 0 return end
+	O_MEMS count ! if 0 return end
+	memi =was
+	0 =memi
+	farmem ! =r
+	was =memi
+	r
+end
+# whether that has to be done before a jump to c
+func stale:i32 c:i32
+	c i32.load offset=(C_KIND) LOOP == memok 1 != & if loopmem return end
+	0
+end
+# where a br to c goes, or 0 when that's not known yet. The jump comes right after
 func target:i32 c:i32
 	c i32.load offset=(C_KIND) BODY == if m_return return end
-	c i32.load offset=(C_KIND) LOOP == if:i32 c i32.load offset=(C_LOOP) else 0 end
+	c i32.load offset=(C_KIND) LOOP ==
+	if
+		c stale dead ! & if 0 =memi needmem end
+		c i32.load offset=(C_LOOP) return
+	end
+	c 0 state meet
+	0
 end
 # jumps to c with the top values. They don't move
 func jumps c:i32
+	local was:i32
+	memok =was
 	c C_LINKS + c target m_go
+	was =memok
 end
 # jumps to c when what's in PX & PY says so
 func jumpif c:i32
 	c C_LINKS + c target m_if
 end
-# br to c. The values stay as they are, as far as we know
-func br_ c:i32
+# puts the values for a br to c where it wants them. They stay as they are, as far as we know
+func bring c:i32
 	local n:i32 e:i32 s:i32
 	c arity =n
 	c dest =s
@@ -875,6 +1024,9 @@ func br_ c:i32
 			end
 		end
 	end
+end
+func br_ c:i32
+	c bring
 	c jumps
 end
 # has the top values fit for br_ c, in code that's not always run
@@ -916,7 +1068,7 @@ func flags
 end
 
 func end_
-	local c:i32 k:i32 n:i32
+	local c:i32 k:i32 n:i32 s:i32 was:i32
 	ct =c
 	c i32.load offset=(C_KIND) =k
 	c i32.load offset=(C_NR) =n
@@ -932,10 +1084,28 @@ func end_
 		end
 		IF =k
 	end
-	k BODY == if dead ! if c br_ end
+	k BODY ==
+	if
+		# without a stub to return by, m_ret comes next, for all jumps out too
+		dead ! if m_return if c br_ else c bring end end
+		m_return ! dead ! c i32.load offset=(C_LINKS) 0 != | & =returns
 	else
 		n homes
 		spillall
+		c 0 state meet
+	end
+	# with no else, what's false goes there too
+	k IF ==
+	if
+		c 1 state =s
+		s if:i32 s i32.load offset=(S_SEEN) else 0 end
+		if
+			dead =was
+			0 =dead
+			s met
+			c 0 state meet
+			was =dead
+		end
 	end
 	k IF == if c i32.load offset=(C_LOOP) o m_patch end
 	c i32.load offset=(C_LINKS) o m_patch
@@ -943,7 +1113,7 @@ func end_
 	k TRY == if c i32.load offset=(C_SCOPE) =me end
 	c i32.load offset=(C_BASE) =sp
 	c CTLSZ + =ct
-	0 =memok
+	c 0 state met
 	k BODY == if return end
 	ct i32.load offset=(C_DEAD) =dead
 	n c i32.load offset=(C_RP) pushes
@@ -962,16 +1132,16 @@ func else_
 	c CTLSZ + i32.load offset=(C_DEAD) =dead
 	c dead i32.store offset=(C_DEAD)
 	c 0 i32.store offset=(C_ANY)
-	0 =memok
+	c 1 state met
 	c i32.load c i32.load offset=(C_PP) pushes
 end
 
 # the list & target of a br_table's jump to c
 func caselist:i32 c:i32
-	c c moves if:i32 C_CASES else C_LINKS end +
+	c c moves c stale | if:i32 C_CASES else C_LINKS end +
 end
 func casetarget:i32 c:i32
-	c moves if:i32 0 else c target end
+	c moves c stale | if:i32 0 else c target end
 end
 # The cases of a br_table next to each other that go to the same label are a run. For each: its first case, its label, & jumps to where it's looked for
 const MOSTRUNS 128
@@ -1072,10 +1242,21 @@ end
 
 # k is which one, from i32.add on
 func arith t:i32 k:i32
-	local x:i32 y:i32 z:i32 r:i32
+	local x:i32 y:i32 z:i32 r:i32 v:i64
 	t pop =y
 	t pop =x
-	oneof k { 0 2 7 8 9 } x i32.load offset=(E_SRC) CON == &
+	# by a power of 2 it's a shift
+	k 2 == y i32.load offset=(E_SRC) CON == &
+	if
+		y con =v
+		t I32 == if v i64.const 0xffffffff i64.and =v end
+		v i64.popcnt i64.const 1 i64.eq
+		if
+			10 =k
+			y v i64.ctz i64.store offset=(E_VAL)
+		end
+	end
+	oneof k { 0 2 7 8 9 } x i32.load offset=(E_SRC) CON == x i32.load offset=(E_SRC) REG != y i32.load offset=(E_SRC) REG == & | &
 	if
 		x =z
 		y =x
@@ -1107,16 +1288,32 @@ func eqz t:i32
 end
 # the same bits as another type
 func retype from:i32 to:i32
-	local e:i32 s:i32 v:i64
+	local e:i32 s:i32 v:i64 r:i32
 	from pop =e
 	e i32.load offset=(E_SRC) =s
 	e i64.load offset=(E_VAL) =v
 	s REG ==
 	if
+		v i32.wrap_i64 =r
 		e free
-		to v i32.wrap_i64 pushr
-		from I64 == to I32 == & if v i32.wrap_i64 m_wrap end
-	else to s v push end
+		1 r << to poolof &
+		if from I64 == to I32 == & if r uncopy r m_wrap end
+		else
+			to poolof grabof =r
+			r e m_load
+		end
+		to r pushr
+	else
+		# a register with a copy of the local has all of the i64
+		from I64 == to I32 == & s LOC == & if:i32 v i32.wrap_i64 copyin -1 != else 0 end
+		if
+			e to i32.store16
+			I32 poolof grabof =r
+			r e m_load
+			r m_wrap
+			to r pushr
+		else to s v push end
+	end
 end
 # The other ops, in groups: the first & last one, how many values they take, their type, the result's
 data sigs
@@ -1134,7 +1331,7 @@ func other k:i32
 	k s i32.load8_u <u k 0xff == | check e_op
 	s i32.load8_u offset=2 2 == if s i32.load8_u offset=3 pop =y end
 	s i32.load8_u offset=3 pop =x
-	x dst =r
+	x s i32.load8_u offset=4 dstfor =r
 	k r x y m_num
 	x free
 	y if y free end
@@ -1207,7 +1404,7 @@ func access c:i32
 	c 0x36 <u
 	if
 		I32 pop =e
-		e dst =r
+		e t dstfor =r
 		c r e off 1 log << m_read
 		e free
 		t r pushr
@@ -1427,12 +1624,12 @@ func keep l:i32
 	end
 end
 func setlocal tee:i32
-	local l:i32 t:i32 e:i32 s:i32 v:i64
+	local l:i32 t:i32 e:i32 s:i32 v:i64 r:i32
 	local_ =l
 	LTYPES l 1 << + i32.load16_u =t
-	LSET l + i32.load8_u !
+	LSET l + i32.load8_u 2 & !
 	if
-		LSET l + 1 i32.store8
+		LSET l + 3 i32.store8
 		SETS nset 1 << + l i32.store16
 		nset 1 + =nset
 	end
@@ -1444,6 +1641,12 @@ func setlocal tee:i32
 	if
 		l keep
 		e l put
+		copied =r
+		while r do
+			COPYSLOT r i32.ctz 1 << + i32.load16_u l == if r i32.ctz uncopy end
+			r r 1 - & =r
+		end
+		s REG == t V128 != & if v i32.wrap_i64 l copies end
 	end
 	e free
 	tee
@@ -1464,7 +1667,7 @@ func getglobal
 		return
 	end
 	g i32.load V128 == if i vecget return end
-	grab =r
+	g i32.load poolof grabof =r
 	r i m_getglobal
 	g i32.load r pushr
 end
@@ -1497,7 +1700,7 @@ func select_ t:i32
 		compared
 		return
 	end
-	x dst =r
+	x t dstfor =r
 	r x y m_select
 	x free
 	y free
@@ -1608,8 +1811,11 @@ func op1 c:i32
 		settle
 		b_np homes
 		LOOP b_np b_pp b_nr b_rp open
+		loopmem =n
+		n if 0 =memi needmem end
 		ct m_tick i32.store offset=(C_LOOP)
-		0 =memok
+		0 =copied
+		n =memok
 		return
 	case 0x04
 		blocktype
@@ -1619,6 +1825,7 @@ func op1 c:i32
 		IF b_np b_pp b_nr b_rp open
 		opposed
 		ct C_LOOP + 0 m_if
+		ct 1 state meet
 		compared
 		return
 	case 0x05 else_ return
@@ -1661,8 +1868,25 @@ func op1 c:i32
 		return
 	case 0x20
 		local_ =d
-		LSET d + i32.load8_u ! check e_unset
-		LTYPES d 1 << + i32.load16_u LOC lslot i64.extend_i32_u push
+		LSET d + i32.load8_u =e
+		e ! check e_unset
+		LTYPES d 1 << + i32.load16_u =n
+		e 2 & !
+		if
+			lslot 3 >>u ZEROS + =e
+			e e i32.load16_u n V128 == if:i32 3 else 1 end lslot 7 & << | i32.store16
+		end
+		n LOC lslot i64.extend_i32_u push
+		# the first read takes a copy along, while there are registers with nothing in them
+		n V128 != lslot copyin -1 == &
+		if
+			n poolof used copied | -1 ^ & =e
+			e
+			if
+				e i32.ctz sp 16 - m_load
+				e i32.ctz lslot copies
+			end
+		end
 		return
 	case 0x21 0 setlocal return
 	case 0x22 1 setlocal return
@@ -1705,13 +1929,16 @@ func op1 c:i32
 	end
 end
 func op
-	local c:i32 was:i32 from:i32
+	local c:i32 was:i32 from:i32 keeping:i32
 	o 2048 + needs
 	byte =c
 	c 0x04 == c 0x0d == | c 0x45 == | c 0x1b == | ! if flags end
 	dead =was
 	o =from
+	c 0xc5 <u c 0x06 != & c 0x08 != & c 0x0a != & c 0x10 <u c 0x15 >u | & c 0x1f != & c 0x25 != & c 0x26 != & c 0x40 != & =keeping
+	keeping ! if 0 =copied end
 	c op1
+	keeping ! if 0 =copied end
 	# there's no code for what nothing gets to
 	was dead & if from =o end
 end
@@ -1756,7 +1983,7 @@ func locals n:i32 t:i32
 	end
 end
 func body i:i32
-	local f:i32 t:i32 np:i32 n:i32 k:i32 size:i32 last:i32 s:i32 tries:i32
+	local f:i32 t:i32 np:i32 n:i32 k:i32 size:i32 last:i32 s:i32 tries:i32 from:i32
 	i =me
 	O_SCOPES count =tries
 	0 =nset
@@ -1775,7 +2002,7 @@ func body i:i32
 		1 t i32.load offset=(T_PP) n 1 << + i32.load16_u locals
 		n 1 + =n
 	end
-	LSET 1 np memory.fill
+	LSET 3 np memory.fill
 	nlocs =np
 	many =n
 	while n do
@@ -1792,8 +2019,14 @@ func body i:i32
 	0 =used
 	0 =lazy
 	0 =memok
+	0 =copied
+	0 =turn
 	o 4096 + needs
-	f np m_enter i32.store offset=4
+	nlocs np - FEWZEROS >u latest & =late
+	late if ZEROS 0 nlocs 3 >>u 2 + memory.fill end
+	m_open
+	o =from
+	late ! if f np m_enter i32.store offset=4 end
 	BODY 0 0 t i32.load offset=(T_NR) t i32.load offset=(T_RP) open
 	while ct CTLEND <u do op end
 	pc pe != check e_ends
@@ -1801,6 +2034,15 @@ func body i:i32
 	0 =dead
 	0 =used
 	0 =lazy
+	0 =copied
+	0 =memok
+	o 4096 + needs
+	returns if m_ret end
+	late
+	if
+		f np m_enter i32.store offset=4
+		0 from m_go
+	end
 	# its results are in its slots too
 	t i32.load offset=(T_NR) t i32.load offset=(T_RP) widths =k
 	k most >u if k =most end

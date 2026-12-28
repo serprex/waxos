@@ -164,3 +164,55 @@
 )
 (assert_return (invoke "across" (i32.const 40)) (i32.const 1049))
 (assert_return (invoke "own") (i32.const 8))
+
+;; memory is read before a try, in it, & after its catch, also where that's a loop's start
+(module
+  (memory 1)
+  (data (i32.const 8) "\07\00\00\00\09\00\00\00")
+  (tag $e (param i32))
+  (func $f (param i32) (if (local.get 0) (then (throw $e (i32.const 12)))))
+  (func (export "read") (param i32) (result i32)
+    (local i32)
+    (local.set 1 (i32.load (i32.const 8)))
+    (block $h (result i32)
+      (try_table (result i32) (catch $e $h)
+        (local.set 1 (i32.add (local.get 1) (i32.load (i32.const 12))))
+        (call $f (local.get 0))
+        (i32.const 8)))
+    (i32.add (i32.load) (local.get 1)))
+  (func (export "again") (param i32) (result i32)
+    (local i32)
+    (local.set 1 (i32.load (i32.const 8)))
+    (loop $l
+      (local.set 1 (i32.add (local.get 1) (i32.load (i32.const 12))))
+      (local.set 0 (i32.sub (local.get 0) (i32.const 1)))
+      (try_table (catch_all $l) (call $f (i32.gt_s (local.get 0) (i32.const 0)))))
+    (local.get 1)))
+(assert_return (invoke "read" (i32.const 0)) (i32.const 23))
+(assert_return (invoke "read" (i32.const 1)) (i32.const 25))
+(assert_return (invoke "again" (i32.const 1)) (i32.const 16))
+(assert_return (invoke "again" (i32.const 4)) (i32.const 43))
+
+;; an i64 local wrapped while a register has all of it
+(module
+  (func (export "less") (param i64) (result i32)
+    (local i64)
+    (local.set 1 (i64.add (local.get 0) (i64.const 1)))
+    (i32.lt_s (i32.wrap_i64 (local.get 1)) (i32.const 5)))
+  (func (export "same") (param i64 i32) (result i32)
+    (drop (i64.add (local.get 0) (i64.const 1)))
+    (i32.eq (i32.wrap_i64 (local.get 0)) (local.get 1)))
+)
+(assert_return (invoke "less" (i64.const 0x700000000)) (i32.const 1))
+(assert_return (invoke "less" (i64.const 0x80000000)) (i32.const 1))
+(assert_return (invoke "same" (i64.const 0x700000003) (i32.const 3)) (i32.const 1))
+(assert_return (invoke "same" (i64.const 0x80000000) (i32.const 0x80000000)) (i32.const 1))
+
+;; an address from a float: -4 is 4 GiB - 4, so with 8 added it's past the end, not 4
+(module
+  (memory 1)
+  (func (export "past") (param f64) (result i32) (i32.load offset=8 (i32.trunc_f64_s (local.get 0))))
+  (func (export "pastsat") (param f64) (result i32) (i32.load offset=8 (i32.trunc_sat_f64_s (local.get 0)))))
+(assert_return (invoke "past" (f64.const 4)) (i32.const 0))
+(assert_trap (invoke "past" (f64.const -4)) "out of bounds memory access")
+(assert_trap (invoke "pastsat" (f64.const -4)) "out of bounds memory access")

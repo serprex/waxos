@@ -42,6 +42,8 @@ enum { EQ NE LT_S LT_U GT_S GT_U LE_S LE_U GE_S GE_U }
 const CALL 7
 const HELP 8
 
+global memloop:i32 fixed = 1 end	# a loop starts with memory's address in MB
+
 global entry:i32	# where this func starts
 global size:i32	# where its code has the frame's size
 # lists of jumps to what comes after the func's code
@@ -357,12 +359,18 @@ func stubs
 	o 4096 + needs
 	enter_ out_ push_ ret_ callf_ copy_ fill_
 end
-# a func's start, with np params. Gives its place
-func m_enter:i32 np:i32
-	local n:i32
+global latest:i32 fixed = 1 end	# m_enter can come after a func's code
+# before any of a func's code
+func m_open
 	ticks 0 i32.store
 	stacks 0 i32.store
 	TRAPS 0 (NTRAPS 4 *) memory.fill
+end
+const MOSTZEROS 32	# with more it's a loop
+# a func's start, with np params. Gives its place
+func m_enter:i32 np:i32
+	local n:i32 s:i32
+	o 1024 + needs
 	me dd
 	o =entry
 	# is there room for its frame, & for the frame of who it calls?
@@ -374,9 +382,14 @@ func m_enter:i32 np:i32
 	1 T0 CTX X_FTOP ld
 	1 T1 CTX X_FEND ld
 	GE_U T0 T1 stacks 0 branch
-	nlocs np - =n
-	n 8 >u
+	np =s
+	while s nlocs <u do
+		n s zeroed + =n
+		s 1 + =s
+	end
+	n late if:i32 MOSTZEROS else 8 end >u
 	if
+		nlocs np - =n
 		T0 FP np 3 << adds
 		T1 n mov32
 		o =n
@@ -386,7 +399,7 @@ func m_enter:i32 np:i32
 		NE T1 ZERO 0 n branch
 	else
 		while np nlocs <u do
-			ZERO np m_store
+			np zeroed if ZERO np m_store end
 			np 1 + =np
 		end
 	end
@@ -408,6 +421,7 @@ func m_leave
 		o 64 + needs
 		n o 0 jumpat
 		TICK away
+		loopmem if 1 MB INST I_MEM ld end
 		0 n GO + m_go
 		k =n
 	end
@@ -423,16 +437,22 @@ end
 
 # r = e
 func load r:i32 e:i32
-	local w:i32 s:i32
+	local w:i32 s:i32 m:i32
 	e i32.load16_u wide =w
 	e i32.load offset=(E_SRC) =s
 	s CON == if w r e i64.load offset=(E_VAL) movi return end
-	s REG == if e reg r != if w r e reg mov end return end
+	e regof =m
+	m -1 != if m r != if w r m mov end return end
 	w r FP s LOC == if:i32 e reg else e slot end 3 << ld
 end
-# the register e is in, or r with e put there
+func m_load r:i32 e:i32
+	r e load
+end
+# the register e is in, or r with e put there. It's not to be changed
 func inreg:i32 e:i32 r:i32
-	e i32.load offset=(E_SRC) REG == if e reg return end
+	local m:i32
+	e regof =m
+	m -1 != if m return end
 	r e load
 	r
 end
@@ -452,6 +472,8 @@ end
 func m_return:i32
 	s_ret
 end
+func m_ret
+end
 
 # The other ops, m_num. The first value is in T0 or float register 0, the second in T1 or 1, & the result in T0 or 0
 
@@ -461,7 +483,7 @@ func input e:i32 n:i32
 	s F32 == s F64 == | ! if T0 n + e load return end
 	s wide =w
 	e i32.load offset=(E_SRC) =s
-	s SLOT == s LOC == |
+	s CON != e regof -1 == &
 	if w n FP s LOC == if:i32 e reg else e slot end 3 << ldf
 	else w n e T0 orzero tofloat end
 end
