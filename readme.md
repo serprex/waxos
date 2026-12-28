@@ -53,7 +53,7 @@ What you get at the prompt comes from a layer picked at build time: a dir in `la
 - posix-c-dev: `c17`, `yacc`, `lex`, `ctags`, & a C library
 - posix-xsi: XSI's utilities & C functions
 - posix-xsi-dev: SCCS, `cflow`, & `cxref`
-- waxwing: distro. `wick` builds & installs [candles](candles/readme.md), programs that aren't part of waxos, & `box` runs them. The default repository is [chandlery](https://github.com/serprex/chandlery).
+- waxwing: distro. `wick` builds & installs [candles](candles/readme.md), programs that aren't part of waxos, & `box` runs one apart from the rest. The default repository is [chandlery](https://github.com/serprex/chandlery).
 - self: what it takes to build the layers inside waxos
 
 ## From nothing

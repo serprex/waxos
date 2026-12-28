@@ -1178,7 +1178,12 @@ func box_add:i32 b:i32 d:i32 how:i32
 		at_ ! if os_err return end
 		at_ ld IN_KIND kind != if ENOTDIR EISDIR kind S_DIR == select return end
 		# it's there already, by one given before
-		at_ d == if 0 return end
+		at_ d ==
+		if
+			# in / it can only be written to if that can
+			how HOW_READ & ! if:i32 b ld (BX_DIRS BD_HOW +) HOW_READ & else 0 end if at_ bx_of b BX_DIRS + == if EROFS return end end
+			0 return
+		end
 		at_ BD_DIR bx_dir =e
 		kind S_DIR !=
 		if
@@ -1343,7 +1348,7 @@ func box_fill:i32 b:i32 old:i32
 end
 # From now on me, & all it starts, is in a new box. The list at p says what that has, as texts that each end in a 0:
 #   write AT DIR   DIR, one of ours, is seen at AT, a whole path. With . as AT that's the path it has now. The first has / as AT.
-#                  But for the first it can be a plain file too
+#                  But for the first it can be a plain file too. EROFS if it's in / already, & that's read only
 #   read AT DIR    the same, but it can't be written to
 #   tmp AT         a new dir that's gone when the box is
 #   cwd AT         where me is then. With . it's the last DIR. Without it that's /
@@ -2302,12 +2307,25 @@ func os_redirect:i32 fd:i32 p:i32 n:i32 cwd:i32 cwdn:i32
 	0
 end
 # Starts the first process, with texts that each end in 0. It can be called again once that ended. With no args it's the command in /etc/waxos/init
+# & that starts in HOME, unless cwd is given. HOME is /root, or / if that isn't there, & goes before env
+data t_home "HOME=/root\0"
 func os_boot:i32 args:i32 n:i32 env:i32 envz:i32 cwd:i32 cwdn:i32
-	fs_root i32.load cwd cwdn 1 fs_look =cwd
+	local home:i32 k:i32 e:i32
+	fs_root i32.load t_home 5 + 5 1 fs_look =home
+	home if home ld IN_KIND S_DIR != if 0 =home end end
+	n cwdn | ! if home =cwd else fs_root i32.load cwd cwdn 1 fs_look =cwd end
 	cwd ! if fs_root i32.load =cwd end
 	boot_env i32.load heap_drop
-	boot_env env envz copy_of i32.store
-	boot_env envz i32.store offset=4
+	home if:i32 10 else 6 end =k
+	k 1 + envz + heap_get =e
+	e
+	if
+		e t_home k memory.copy
+		e k + 0 i32.store8
+		e k + 1 + env envz memory.copy
+	end
+	boot_env e i32.store
+	boot_env k 1 + envz + i32.store offset=4
 	args n cwd start_first
 	boot_drop
 end

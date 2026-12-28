@@ -46,7 +46,7 @@ elif [ ! -d "$recipes" ]; then recipes=candles; fi
 # reads a layer's layer.sh, or a candle's candle.sh. Use it in a subshell, so one's settings don't reach another
 is_candle() { [ -f "$recipes/$1/candle.sh" ]; }
 load() {
-	needs= starts= tools= wa= init= version= source= wants= run=
+	needs= tools= wa= init= version= source= run=
 	build() { :; }
 	if is_candle "$1"; then . "$recipes/$1/candle.sh"; else . "layers/$1/layer.sh"; fi
 }
@@ -59,7 +59,7 @@ add() {
 	case " $order " in *" $1 "*) return ;; esac
 	[ -f "layers/$1/layer.sh" ] || is_candle "$1" || { echo "build.sh: no layer or candle $1" >&2; exit 1; }
 	if is_candle "$1"; then add waxwing; fi
-	for n in $(get "$1" needs) $(get "$1" starts); do add "$n"; done
+	for n in $(get "$1" needs); do add "$n"; done
 	order="$order $1"
 }
 # sets todo to the roots to build, each after those it's built with. $2 has the layers that led here
@@ -156,7 +156,7 @@ for layer in $todo; do
 	out=$roots/$layer
 	root=$out/root
 	rm -rf "$root"
-	mkdir -p "$root/tmp" "$root/bin" "$root/lib" "$root/src" "$root/etc/waxos/layers"
+	mkdir -p "$root/root" "$root/tmp" "$root/bin" "$root/lib" "$root/src" "$root/etc/waxos/layers"
 	: >"$out/had"
 	order=
 	add "$layer"
@@ -200,8 +200,8 @@ for layer in $todo; do
 	if [ $# -gt 0 ]; then
 		tars=$(sh layers/waxwing/user/wick -r "$root" build -c "$recipes" -s out/src -o out/candles "$@")
 		sh layers/waxwing/user/wick -r "$root" add $tars
-		first=${layer%%+*}
-		[ -z "$(get "$first" run)" ] || echo "wick run $first" >"$root/etc/waxos/init"
+		run=$(get "${layer%%+*}" run)
+		[ -z "$run" ] || echo "$run" >"$root/etc/waxos/init"
 	fi
 done
 rm -r "$tmp"

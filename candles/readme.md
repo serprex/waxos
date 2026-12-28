@@ -13,14 +13,13 @@ These also take recipes from another dir, such as a clone's, if `CANDLES` is set
 In waxwing:
 
 ```
-wick run sqlite                starts SQLite's prompt, as that's its run
 wick refresh                   gets the index of each chandlery
 wick chandlery main            lists the candles in that of main
 wick add sqlite                gets one from a chandlery, with those it needs, & installs it. It's how to update it too
 wick add sqlite-*.tar.gz       installs one that's a file
 wick build sqlite              builds it from its recipe in /src/candles, & prints the file it made
 wick test lua                  builds & tests it
-wick unbox perl                has it run without a box, for one that's there to work on all of waxwing. wick box perl undoes it
+wick rm lua                    removes it
 ```
 
 A chandlery is a site with an index of built candles. `/etc/wick/chandleries` has a line for each: its name, the URL of its index, & the public key that index is signed with. The first that has a candle is the one it comes from. By default there's one:
@@ -33,6 +32,6 @@ The candles themselves come from BitTorrent peers, on the local network or found
 
 `wick refresh` only takes an index with a good signature, & none older than the one it has. The index has a hash of each candle, so its signature is for them too, whoever they're from. A candle that's added as a file isn't checked.
 
-- [docs/candle.md](docs/candle.md): what a recipe sets, how it's built, & what its box lets it reach
+- [docs/candle.md](docs/candle.md): what a recipe sets, how it's built, & where its files go
 - [docs/build.md](docs/build.md): where builds get their sources, & put what they make
 - [docs/test.md](docs/test.md): how to write a candle's test

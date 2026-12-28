@@ -3,7 +3,7 @@
 #   ./run.sh                       Waxwing, the distro, & its sh
 #   ./run.sh -l LAYER              pick a layer, or a candle. build.sh builds them, & says what's in one
 #   ./run.sh -l lua                straight into the candle's run, here Lua's prompt. With -- sh it's sh, with the candle there
-#   ./run.sh -- wawk 'BEGIN { print 1 }'   run one command & power off, exiting with its status, or 127 if that's more
+#   ./run.sh -- wawk 'BEGIN { print 1 }'   run one command & power off, exiting with its status, or 127 if that's more. It starts in /, & sh in /root
 #   CPU=linux ./run.sh -r DIR      with this computer's own DIR in it, at its own path, where commands start. What they change there
 #                                  changes for real. -r DIR:AT has it at AT instead, as long as there's nothing there yet, & commands start
 #                                  where they do without it. There can be more than one -r, & the last DIR is where they start

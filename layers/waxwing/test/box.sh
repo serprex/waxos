@@ -156,3 +156,28 @@ bad 1 '' box -r b.root sh -c 'exec 3<>/fifo; chmod 600 /dev/fd/3'
 ok 0 'hi\n' box -r b.root sh -c 'exec 3<>/fifo; echo hi >&3; read -r a <&3; echo $a'
 ok 0 '' box b.root sh -c 'exec 3<>/fifo; chmod 600 /dev/fd/3'
 rm b.root/fifo
+# with -t there's a new dir, over what root has. What's given can be in it
+mkdir -p b.home/a b.home/b
+echo a >b.home/a/f
+echo b >b.home/b/f
+ok 0 '.\n..\n' box -r -t "$here" / ls -a "$here"
+ok 0 'a\na\nnew\n' box -r -t "$here/b.home" -d b.home/a / sh -c 'ls ..; cat f; echo new >g; cat g'
+ok 0 'new\n' cat b.home/a/g
+bad 1 '' box -r -t "$here/b.home" -d b.home/a / cat ../b/f
+bad 1 '' box -r -t "$here/b.home" -d b.home/a / sh -c 'echo x >/new'
+bad 1 '' box -r -t "$here/b.home" -v b.home/a:ro / sh -c 'echo x >"$1/b.home/a/h"' sh "$here"
+ok 0 '' box -r -t "$here/b.home" / sh -c 'echo x >"$1/b.home/x"' sh "$here"
+ok 0 'a\nb\n' ls b.home
+# one in the box can hide more, but not see what's hidden
+ok 0 '.\n..\n' box -r -t "$here/b.home" -d b.home/a / box -r -t "$here/b.home" / ls -a "$here/b.home"
+bad 1 '' box -r -t "$here/b.home" -d b.home/a / box -r / cat "$here/b.home/b/f"
+# without it a dir in / is as read only as that. It says so, unless that's what was asked for. This one isn't in /tmp, as -r has a new one
+ro=/box.test
+mkdir "$ro"
+echo a >"$ro/f"
+bad 126 '' box -r -d "$ro" / sh
+bad 126 '' box -r -v "$ro" / sh
+ok 0 'a\n' box -r -v "$ro:ro" / cat "$ro/f"
+ok 0 'a\n' box -d "$ro" / cat f
+ok 0 'a\n' box -r -t "$ro" -v "$ro/f" / cat "$ro/f"
+rm -r "$ro"

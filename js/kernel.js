@@ -145,12 +145,11 @@ export class Kernel {
     return e;
   }
 
-  // Runs the first process: args, or the command in /etc/waxos/init
-  start(args, cwd = "/", term = "dumb") {
+  // Runs the first process: args, or the command in /etc/waxos/init. With no cwd args start in /, & that in $HOME
+  start(args, cwd = "", term = "dumb") {
     const list = (a) => bytes(a.map((s) => s + "\0").join(""));
     const a = list(args);
     const env = list([
-      "HOME=/",
       "PATH=/bin",
       "TERM=" + term,
       "TMPDIR=/tmp",

@@ -177,3 +177,7 @@ ok 134 'h\n' ./a
 printf '#include <signal.h>\nint main(void) { psignal(SIGHUP, "me"); }\n' >p.c
 ok 0 '' c17 -o p p.c
 bad 0 '' ./p
+# sigprocmask that changes nothing still has one that waits come, in a loop with no other calls that would
+printf '#include <signal.h>\n#include <time.h>\n#include <unistd.h>\nstatic volatile sig_atomic_t rang;\nstatic void h(int s) { rang = 1; }\nint main(void) { sigset_t m; time_t t = time(NULL); sigemptyset(&m); signal(SIGALRM, h); alarm(1); while (!rang && time(NULL) - t < 5) sigprocmask(SIG_BLOCK, &m, NULL); return !rang; }\n' >m.c
+ok 0 '' c17 -o m m.c
+ok 0 '' ./m

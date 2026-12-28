@@ -131,7 +131,7 @@ if (isMainThread) {
   k.boot(new Uint8Array(tar));
   // args are strings with a char for each byte
   const latin = (a) => Buffer.from(a).toString("latin1");
-  let cwd = "/";
+  let cwd = "";
   for (const r of reals) {
     const i = r.lastIndexOf(":/");
     const name = i < 0 ? r : r.slice(0, i);

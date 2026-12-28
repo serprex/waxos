@@ -3,13 +3,9 @@
 #   wick add FILE ..       installs them, or puts others in their place. Those that need each other go together
 #   wick add NAME ..       gets them from the first chandlery that has them, with those they need, & installs them
 #   PEER=HOST:PORT wick add NAME ..   also asks that BitTorrent peer for them. In QEMU 10.0.2.2 is the computer it's on
-#   wick rm NAME ..        removes them, with all they kept
-#   wick ls                each one's name, version & what it wants
+#   wick rm NAME ..        removes them
+#   wick ls                each one's name & version
 #   wick check [NAME ..]   says which of their files aren't as they were
-#   wick unbox NAME [PATH]   puts its files in / too, or below PATH, as ~/.local, where its programs run without a box & can reach all. Then
-#                            it's updated there as well. They're found in PATH/bin, if that is in $PATH
-#   wick box NAME [PATH]     takes them away from there again
-#   wick run NAME [ARG ..]   starts what its recipe has as run, in its box. From / it starts in /tmp, as a box can't be given /
 #   wick build [-c RECIPES] [-s SOURCES] [-o DIR] NAME ..   builds them from their recipes, & prints their files. NAME can be the path of a recipe too
 #   wick test [-c RECIPES] [-s SOURCES] [-o DIR] NAME ..    builds them, & runs the test each has in its test/
 #   wick refresh           gets the index of each chandlery, a site that lists candles. They're in /etc/wick/chandleries, a name, a URL & a public key a line
@@ -18,18 +14,8 @@
 # build has recipes from /src/candles, & puts candles in /var/wick. Their sources are there too, each named by its SHA-256. fetch, if it's added, gets those that aren't
 # refresh needs fetch, & add NAME needs btget, both candles. A candle has to be what the index says, & the index has to be signed with the key of its
 # chandlery. It starts with "SLH-DSA-SHA2-128s HEX", a signature of all after that line, & then a number, which goes up so an old index can't be passed off as new
-# A candle runs in a box, with a / that has nothing but its own files & those of the layers & candles it needs. So two candles can't clash, &
-# one that's bad can only harm itself & what it wants: cwd is the dir it's started in & all below, net the network, screen the screen & its keys,
-# sound to play that, & keep a /var of its own, which stays when it's added again. That's its home too. A whole path, as /etc/resolv.conf, is that
-# file or dir, to read, & with rw: before it to write too. It can't write to the rest of its root, & each run has a new /tmp.
-# Those it starts are seen in there, each in a box of its own, which can't have more than this one.
-# In /candles/NAME:
-#   root       its /. Its files are hard links to those of the layers & candles they're from, if they're in the same file system
-#   keep       its /var
-#   unboxed    where else its files are, a path a line
-#   info       what it is: name, version, key, needs, starts, wants & run, then "file SHA256 MODE PATH" for each of its own files
-# /bin gets a script for each program in its bin, which starts it in its box. A candle is a ustar of .info & those files, packed with gzip.
-# add takes one that isn't packed too
+# A candle is a ustar of .info & its files, packed with gzip. add takes one that isn't packed too. .info has its name, version, key & needs, then
+# "file SHA256 MODE PATH" for each file. They're put in /, & .info is kept as /candles/NAME/info. A file that's there already, but for the candle's own, is refused
 set -e
 export LC_ALL=C
 die() { echo "wick: $*" >&2; exit 1; }
@@ -52,81 +38,20 @@ indexes=$top/var/wick/index
 get() { sed -n "s/^$2 //p" "$1"; }
 # where candles that are being added are unpacked. It's next to where they go, so that their files can be linked
 fresh=$c/.new.$$
-# where candle $1's info & its own files are
+# candle $1's info
 info_of() { if [ -f "$fresh/$1.info" ]; then echo "$fresh/$1.info"; else echo "$c/$1/info"; fi; }
-files_of() { if [ -d "$fresh/$1" ]; then echo "$fresh/$1"; else echo "$c/$1/root"; fi; }
 
-# sets all to the layers & candles whose files are $1's, as layer:NAME & candle:NAME. With $2 also those of the ones it starts
-closure() {
-	all= deep=$2
-	reach "$1"
-}
+# adds layer or candle $1 to all, & those it needs, as layer:NAME & candle:NAME. missing is one that isn't here
 reach() {
 	case " $all " in *" candle:$1 "* | *" layer:$1 "*) return ;; esac
 	if [ -f "$(info_of "$1")" ]; then
 		all="$all candle:$1"
-		for x in $(get "$(info_of "$1")" needs) ${deep:+$(get "$(info_of "$1")" starts)}; do reach "$x"; done
+		for x in $(get "$(info_of "$1")" needs); do reach "$x"; done
 	elif [ -f "$layers/$1" ]; then
 		all="$all layer:$1"
 		for x in $(get "$layers/$1" needs); do reach "$x"; done
 	else missing=$1; fi
 }
-# the candles that those in all start
-started() {
-	for x in $all; do
-		case $x in candle:*) get "$(info_of "${x#*:}")" starts ;; esac
-	done | tr ' ' '\n' | sort -u
-}
-# box's flags for candle $1, one a line. The candles are in $2
-flags_of() {
-	echo -r
-	# also those that the ones it starts do, as a box can't have what the one it's in lacks
-	closure "$1" 1
-	for s in $(started); do echo "-v$2/$s/root:/candles/$s/root:ro"; done
-	for x in $(get "$(info_of "$1")" wants); do
-		case $x in
-		cwd) echo -d. ;;
-		# echo takes -n itself
-		net) printf '%s\n' -n ;;
-		screen) echo -s ;;
-		sound) echo -a ;;
-		keep) echo "-v$2/$1/keep:/var" ;;
-		esac
-	done
-}
-# the paths candle $1 wants, without rw:
-paths_wanted() { get "$(info_of "$1")" wants | tr ' ' '\n' | sed -n 's/^rw://; /^\//p'; }
-# sh that puts the paths candle $1 wants before "$@", as flags for box. Those that aren't there are left out, & with cwd those in the current dir,
-# which are there already. $2 is the text of what goes before the path outside
-give() {
-	wants=$(get "$(info_of "$1")" wants)
-	case " $wants " in *" cwd "*) in=1 ;; *) in= ;; esac
-	for x in $wants; do
-		case $x in
-		rw:*) p=${x#rw:} ro= ;;
-		/*) p=$x ro=:ro ;;
-		*) continue ;;
-		esac
-		echo "[ ! -e $2$p ] ||${in:+ case $p/ in \"\$(pwd -P)\"/*) ;; *)} set -- -v$2$p:$p$ro \"\$@\"${in:+ ;; esac}"
-	done
-}
-# before there's a temporary dir, as exec would leave that behind
-if [ "$do" = run ]; then
-	[ $# -gt 0 ] || usage
-	n=$1
-	shift
-	[ -n "$n" ] && [ -f "$c/$n/info" ] || die "$n isn't here"
-	run=$(get "$c/$n/info" run)
-	[ -n "$run" ] || die "$n has no run"
-	[ "$(pwd -P)" != / ] || cd /tmp
-	set -- "$c/$n/root" $run "$@"
-	case " $(get "$c/$n/info" wants) " in *" keep "*) export HOME=/var ;; esac
-	eval "$(give "$n" '"$top"')"
-	flags=$(flags_of "$n" "$c")
-	IFS='
-'
-	exec box $flags "$@"
-fi
 t=${TMPDIR:-/tmp}/wick.$$
 mkdir "$t"
 trap 'rm -rf "${t:?}" "$fresh" "$c/.build.$$"' EXIT
@@ -135,25 +60,18 @@ trap 'exit 143' TERM
 
 installed() { [ ! -d "$c" ] || for f in "$c"/*/info; do [ ! -f "$f" ] || (f=${f%/info}; echo "${f##*/}"); done; }
 names_in() { sed -n 's/^file [^ ]* [^ ]* //p' "$1"; }
-# those of the names it reads that aren't path $1 or in it. With -v in_=1 those that are
-outside() { p=$1; shift; awk -v p="${p#/}/" "$@" '(index($0 "/", p) == 1) == in_'; }
-bins_in() { names_in "$1" | sed -n 's,^bin/\([^/]*\)$,\1,p'; }
+# those of the names it reads that aren't path $1 or in it
+outside() { awk -v p="${1#/}/" 'index($0 "/", p) != 1'; }
 
-# "file SHA256 MODE PATH" for each of candle $1's own files, where they are when it's unboxed to $2
-placed() { sed -n "/^file /{$([ "$2" = / ] || echo 's, usr/, ,;')p;}" "$(info_of "$1")"; }
-# what's wrong with the files in dir $2 that $t/list has, one a line, each path after $1
-compare() {
+# what's wrong with the files in dir $2 that info $1 lists, one a line, each path after $3. Leaves those there in $t/there, & of them the changed in $t/changed
+wrong() {
+	sed -n '/^file /p' "$1" >"$t/list"
 	(cd "$2/" && sed 's,^file [^ ]* [^ ]* ,./,' "$t/list" | xargs -r sh -c 'find "$@" -prune -type f' sh) 2>/dev/null | sed 's,^\./,,' >"$t/there"
-	awk -v there="$t/there" -v n="$1" 'BEGIN { while ((getline f <there) > 0) is[f] } !($4 in is) { print n $4 " is gone" }' "$t/list"
+	awk -v there="$t/there" -v before="$3" 'BEGIN { while ((getline f <there) > 0) is[f] } !($4 in is) { print before $4 " is gone" }' "$t/list"
 	[ ! -s "$t/there" ] || (cd "$2/" && xargs sha256 <"$t/there") >"$t/sums"
 	[ -s "$t/there" ] || : >"$t/sums"
 	awk 'NR == FNR { sum[$4] = $2; next } sum[$2] != $1 { print $2 }' "$t/list" "$t/sums" >"$t/changed"
-	while read -r f; do echo "$1$f has changed"; done <"$t/changed"
-}
-# what's wrong with candle $1's own files, one a line
-wrong() {
-	placed "$1" / >"$t/list"
-	compare "$1: " "$(files_of "$1")"
+	while read -r f; do echo "$3$f has changed"; done <"$t/changed"
 }
 
 # pax with ARG .. reads the tar in FILE, which may be packed with gzip. It's never all in memory, as there may be no room for that
@@ -173,7 +91,7 @@ unpack() {
 		NR == 1 && $0 != "0 .info" { bad = 1 }
 		!/^0 [A-Za-z0-9._+@%=:,\/[-]+$/ { bad = 1 }
 		{ s = "/" substr($0, 3) "/" }
-		s ~ /\/\.?\.?\// { bad = 1 }
+		s ~ /\/\.?\.?\// || s ~ /^\/candles\// { bad = 1 }
 		seen[$0]++ { bad = 1 }
 		END { exit bad || !NR }
 	' "$t/list" || die "$1: not a candle, or it has files it can't have"
@@ -185,73 +103,20 @@ unpack() {
 	awk '
 		$1 == "file" { if (!/^file [0-9a-f]+ (644|755) [^ ]+$/ || length($2) != 64) bad = 1; next }
 		/^name [a-z0-9][a-z0-9._+-]*$/ || /^version [A-Za-z0-9._+-]+$/ || /^key [0-9a-f]+$/ { n[$1]++; next }
-		/^(needs|starts)( [a-z0-9][a-z0-9._+-]*)*$/ { next }
-		$1 == "wants" {
-			for (i = 2; i <= NF; i++) {
-				if ($i ~ /^(cwd|net|screen|sound|keep)$/) continue
-				p = $i "/"
-				sub(/^rw:/, "", p)
-				if (p !~ /^\/[A-Za-z0-9._+@%=,\/-]+$/ || p ~ /\/\.?\.?\//) bad = 1
-				# none in another
-				for (q in paths) if (index(p, q) == 1 || index(q, p) == 1) bad = 1
-				paths[p]
-			}
-			next
-		}
-		/^run( [A-Za-z0-9._+@%=:,\/-]+)+$/ { n[$1]++; next }
+		/^needs( [a-z0-9][a-z0-9._+-]*)*$/ { next }
 		{ bad = 1 }
-		END { exit bad || n["name"] != 1 || n["version"] != 1 || n["key"] != 1 || n["run"] > 1 }
+		END { exit bad || n["name"] != 1 || n["version"] != 1 || n["key"] != 1 }
 	' "$t/info" || die "$1: its .info is wrong"
 	n=$(get "$t/info" name)
 	[ ! -e "$fresh/$n" ] || die "$n is given twice"
-	for p in $(sed -n 's/^wants //p' "$t/info" | tr ' ' '\n' | sed -n 's/^rw://; /^\//p'); do
-		[ -z "$(names_in "$t/info" | outside "$p" -v in_=1)" ] || die "$n wants $p, but has files of its own there"
-	done
 	{ echo "0 .info"; names_in "$t/info" | sed 's/^/0 /'; } | sort >"$t/want"
 	sort "$t/list" | cmp -s - "$t/want" || die "$1: its files aren't those its .info lists"
 	mv "$one" "$fresh/$n"
 	mv "$t/info" "$fresh/$n.info"
-	w=$(wrong "$n")
+	w=$(wrong "$fresh/$n.info" "$fresh/$n")
 	[ -z "$w" ] || die "$1 is broken: $w"
 	(cd "$fresh/$n" && for m in 644 755; do sed -n "s/^file [^ ]* $m //p" "../$n.info" | xargs -r chmod $m; done)
 	new="$new $n"
-}
-
-# whether those that want $1 can have path $2 too, which may have rw: before it
-covers() {
-	for w in $1; do
-		case $w in
-		rw:*) w=${w#rw:} ;;
-		/*) case $2 in rw:*) continue ;; esac ;;
-		*) continue ;;
-		esac
-		case ${2#rw:}/ in "$w"/*) return 0 ;; esac
-	done
-	return 1
-}
-# whether candle $1 can start those it says
-vet() {
-	closure "$1"
-	starts=$(started)
-	[ -n "$starts" ] || return 0
-	for x in $all; do
-		case $x in
-		layer:*) sed 1d "$layers/${x#*:}" ;;
-		*) names_in "$(info_of "${x#*:}")" ;;
-		esac
-	done >"$t/names"
-	grep -qx bin/sh "$t/names" || die "$1 needs sh, to start" $starts
-	wants=$(get "$(info_of "$1")" wants)
-	for s in $starts; do
-		i=$(info_of "$s")
-		[ -f "$i" ] || die "$1 starts $s, which isn't here"
-		for x in $(get "$i" wants); do
-			[ "$x" != keep ] || die "$1 starts $s, which wants keep. It can't have that there"
-			case " $wants " in *" $x "*) ;; *) covers "$wants" "$x" || die "$1 starts $s, which wants $x, but $1 doesn't" ;; esac
-		done
-		closure "$s" 1
-		case " $all " in *" candle:$1 "*) die "$1 starts $s, which leads back to $1" ;; esac
-	done
 }
 
 # puts the files of all in dir $1, but for those at the paths in $2. pax copies those it can't link, as when $1 is in another file system
@@ -259,143 +124,40 @@ gather() {
 	for x in $all; do
 		case $x in
 		layer:*) sed 1d "$layers/${x#*:}" >"$t/copy"; from=$top/ ;;
-		*) names_in "$(info_of "${x#*:}")" >"$t/copy"; from=$(files_of "${x#*:}") ;;
+		*) names_in "$(info_of "${x#*:}")" >"$t/copy"; from=$fresh/${x#*:} ;;
 		esac
 		for p in $2; do outside "$p" <"$t/copy" >"$t/copy2"; mv "$t/copy2" "$t/copy"; done
 		[ ! -s "$t/copy" ] || (cd "$from" && pax -r -w -l -p p "$1" <"$t/copy") || die "${x#*:} isn't whole"
 	done
 }
-# puts a script in dir $2 for each program of candle $1. $3 has more flags for box
-scripts() {
-	flags="$(flags_of "$1" /candles | tr '\n' ' ')$3"
-	home=
-	case " $(get "$(info_of "$1")" wants) " in *" keep "*) home='export HOME=/var
-' ;; esac
-	paths=$(give "$1" '')
-	for b in $(bins_in "$(info_of "$1")"); do
-		if [ -z "$paths" ]; then printf '#!/bin/sh\n# made by wick for %s\n%sexec box %s/candles/%s/root %s "$@"\n' "$1" "$home" "$flags" "$1" "$b"
-		else printf '#!/bin/sh\n# made by wick for %s\n%sset -- /candles/%s/root %s "$@"\n%s\nexec box %s"$@"\n' "$1" "$home" "$1" "$b" "$paths" "$flags"
-		fi >"$2/$b.new"
-		chmod 755 "$2/$b.new"
-		mv "$2/$b.new" "$2/$b"
-	done
-}
-# makes $1's root anew, & puts it in place of the one it has
-fill() {
-	rm -rf "${c:?}/.next.${1:?}" "${c:?}/.old.${1:?}"
-	r=$c/.next.$1/root
-	mkdir -p "$r/tmp"
-	closure "$1"
-	gather "$r" "$(paths_wanted "$1")"
-	for s in $(started); do
-		# what its scripts use, as there may be only sh
-		for b in box $([ -z "$(paths_wanted "$s")" ] || echo '['); do [ -f "$r/bin/$b" ] || ln "$top/bin/$b" "$r/bin/$b"; done
-		# they see its /tmp
-		scripts "$s" "$r/bin" '-v/tmp '
-	done
-	cp "$(info_of "$1")" "$c/.next.$1/info"
-	[ ! -f "$c/$1/unboxed" ] || cp "$c/$1/unboxed" "$c/.next.$1/"
-	case " $(get "$(info_of "$1")" wants) " in *" keep "*)
-		if [ -d "$c/$1/keep" ]; then mv "$c/$1/keep" "$c/.next.$1/"; else mkdir "$c/.next.$1/keep"; fi ;;
-	esac
-	[ ! -d "$c/$1" ] || mv "$c/$1" "$c/.old.$1"
-	mv "$c/.next.$1" "$c/$1"
-	rm -rf "${c:?}/.old.${1:?}"
-}
-# whether /bin/$2 is the script wick made for candle $1
-ours() { [ "$(sed -n 2p "$top/bin/$2")" = "# made by wick for $1" ]; }
-unlink_bins() {
-	bins_in "$c/$1/info" | while read -r b; do
-		if [ -f "$top/bin/$b" ] && ours "$1" "$b"; then rm -f "$top/bin/${b:?}"; fi
-	done
-}
 
-# the paths candle $1 is unboxed to
-paths_of() { [ ! -f "$c/$1/unboxed" ] || cat "$c/$1/unboxed"; }
-is_at() { paths_of "$1" | grep -Fqx -e "$2"; }
-# the dir that path $1 is
-dir_at() { if [ "$1" = / ]; then echo "$top"; else echo "$top$1"; fi; }
-# whether candle $1 can be unboxed to $2. $t/mine has the names of its files that are there now
+# which of the paths it reads are there. ARG .. are for find
+there() { (cd "$top/" && sed 's,^,./,' | xargs -r sh -c 'find "$@" -prune '"$*" sh) 2>/dev/null | sed 's,^\./,,'; }
+# whether the candles in new can go in /. What they have there now is taken away first
 can_place() {
-	placed "$1" "$2" | sed 's/^file [^ ]* [^ ]* //' | sort >"$t/names"
-	f=$(uniq -d "$t/names")
-	[ -z "$f" ] || die "$1 can't be unboxed to $2, as two of its files would be" $f
-	d=$(dir_at "$2")
-	while read -r f; do
-		if [ ! -e "$d/$f" ] && [ ! -h "$d/$f" ]; then continue; fi
-		if grep -Fqx -e "$f" "$t/mine"; then continue; fi
-		case $2$f in /bin/*) if ours "$1" "${f#bin/}"; then continue; fi ;; esac
-		die "$1 can't be unboxed to $2, as $d/$f is there already"
-	done <"$t/names"
-	closure "$1"
-	for x in $all; do
-		case $x in layer:* | "candle:$1") continue ;; esac
-		is_at "${x#*:}" / || is_at "${x#*:}" "$2" || die "$1 needs ${x#*:}, which has to be unboxed to $2 first"
-	done
+	for n in $new; do [ ! -f "$c/$n/info" ] || names_in "$c/$n/info"; done | sort -u >"$t/mine"
+	for n in $new; do names_in "$fresh/$n.info"; done | sort >"$t/names"
+	awk '{ while (sub(/\/[^\/]*$/, "")) if (!seen[$0]++) print }' "$t/names" | sort >"$t/dirs"
+	two=$({ uniq -d "$t/names"; comm -12 "$t/names" "$t/dirs"; } | sed 5q)
+	[ -z "$two" ] || die "more than one of these has" $two
+	way=$({ there <"$t/names"; there ! -type d <"$t/dirs"; } | sort | comm -23 - "$t/mine" | sed 5q)
+	[ -z "$way" ] || die "can't add$new, as $top/ already has" $way
 }
+# puts candle $1, which is in $fresh, in /. info goes first, so if it's stopped, check says what's missing & it can be added again
 place() {
-	d=$(dir_at "$2")
-	mkdir -p "$d/"
-	from=$c/$1/root
+	mkdir -p "$c/$1"
+	cp "$fresh/$1.info" "$c/$1/info"
 	names_in "$c/$1/info" >"$t/copy"
-	if [ "$2" = / ]; then set -- "$1" "$2"; else set -- "$1" "$2" -s ',^usr/,,'; fi
-	n=$1
-	shift 2
-	[ ! -s "$t/copy" ] || (cd "$from" && pax -r -w -l -p p "$@" "$d/" <"$t/copy") || die "can't unbox $n"
+	[ ! -s "$t/copy" ] || (cd "$fresh/$1" && pax -r -w -l -p p "$top/" <"$t/copy") || die "can't install $1"
 }
-# takes away the files of candle $1 that are at $2, & the dirs that leaves empty. With $3 also those that were changed
+# takes away candle $1's files, & the dirs that leaves empty. With $2 also those that were changed
 unplace() {
-	d=$(dir_at "$2")
-	sed -n "/^file /{$([ "$2" = / ] || echo 's, usr/, ,;')p;}" "$c/$1/info" >"$t/list"
-	compare "" "$d" >/dev/null
-	[ -z "$3" ] || : >"$t/changed"
-	while read -r f; do echo "wick: $d/$f has changed, so it stays" >&2; done <"$t/changed"
+	wrong "$c/$1/info" "$top" >/dev/null
+	[ -z "$2" ] || : >"$t/changed"
+	while read -r f; do echo "wick: $top/$f has changed, so it stays" >&2; done <"$t/changed"
 	awk -v changed="$t/changed" 'BEGIN { while ((getline f <changed) > 0) no[f] } !($0 in no)' "$t/there" >"$t/go"
-	[ ! -s "$t/go" ] || (cd "$d/" && xargs rm -f -- <"$t/go")
-	awk '{ while (sub(/\/[^\/]*$/, "")) if (!seen[$0]++) print }' "$t/go" | sort -r | while read -r f; do rmdir "$d/$f" 2>/dev/null || :; done
-}
-# sets n & p from what box & unbox are given. p is / or a whole path, as seen from $top
-where() {
-	[ $# = 1 ] || [ $# = 2 ] || usage
-	n=$1 p=/
-	[ -n "$n" ] && [ -f "$c/$n/info" ] || die "$n isn't here"
-	if [ $# = 2 ]; then
-		p=$(cd "$2" && pwd -P) || die "$2: no such dir"
-		at=$([ -z "$top" ] || (cd "$top" && pwd -P))
-		case $p/ in "$at"/*) p=${p#"$at"} ;; *) die "$p isn't in $top" ;; esac
-		p=${p:-/}
-	fi
-}
-unbox() {
-	where "$@"
-	name=$n
-	if is_at "$n" "$p"; then die "$n is unboxed to $p already"; fi
-	: >"$t/mine"
-	can_place "$n" "$p"
-	w=$(wrong "$n")
-	[ -z "$w" ] || die "$w. Add it again first"
-	place "$n" "$p"
-	echo "$p" >>"$c/$name/unboxed"
-	if [ -n "$(bins_in "$c/$name/info")" ]; then
-		case :$PATH: in *":${p%/}/bin:"*) ;; *) echo "wick: ${p%/}/bin isn't in \$PATH" >&2 ;; esac
-	fi
-}
-box_again() {
-	where "$@"
-	is_at "$n" "$p" || die "$n isn't unboxed to $p"
-	for u in $(installed); do
-		if [ "$u" = "$n" ]; then continue; fi
-		closure "$u"
-		case " $all " in *" candle:$n "*) ;; *) continue ;; esac
-		if is_at "$u" "$p" || { [ "$p" = / ] && [ -n "$(paths_of "$u")" ]; }; then die "$u needs $n, & is unboxed too"; fi
-	done
-	unplace "$n" "$p"
-	paths_of "$n" | grep -Fvx -e "$p" >"$t/paths" || :
-	if [ -s "$t/paths" ]; then cp "$t/paths" "$c/$n/unboxed"; else rm "$c/$n/unboxed"; fi
-	if [ "$p" = / ]; then
-		for b in $(bins_in "$c/$n/info"); do [ ! -e "$top/bin/$b" ] || die "/bin/$b is in the way, so $n has no script for it"; done
-		scripts "$n" "$top/bin"
-	fi
+	[ ! -s "$t/go" ] || (cd "$top/" && xargs rm -f -- <"$t/go")
+	awk '{ while (sub(/\/[^\/]*$/, "")) if (!seen[$0]++) print }' "$t/go" | sort -r | while read -r f; do rmdir "$top/$f" 2>/dev/null || :; done
 }
 
 # each chandlery's name, the URL of its index & its public key
@@ -440,7 +202,7 @@ listed() {
 		[ ! -f "$indexes/$n" ] || awk -v n="$1" 'NR > 1 && $1 == n' "$indexes/$n"
 	done <"$t/chandleries" | sed 1q
 }
-# gets candle $1 from a chandlery, & those it needs or starts that aren't here
+# gets candle $1 from a chandlery, & those it needs that aren't here
 obtain() {
 	listed "$1" >"$t/line"
 	[ -s "$t/line" ] || die "$1: no such file, & no candle in a chandlery. wick refresh gets their indexes anew"
@@ -453,7 +215,7 @@ obtain() {
 	unpack "$f"
 	rm "$f"
 	[ "$(get "$fresh/$1.info" key 2>/dev/null)" = "$key" ] || die "$1 isn't what the index says"
-	for x in $(get "$fresh/$1.info" needs) $(get "$fresh/$1.info" starts); do
+	for x in $(get "$fresh/$1.info" needs); do
 		[ -f "$layers/$x" ] || [ -f "$(info_of "$x")" ] || obtain "$x"
 	done
 }
@@ -470,58 +232,17 @@ add() {
 		*) obtain "$n" ;;
 		esac
 	done
-	: >"$t/bins"
 	for n in $new; do
-		missing=
-		closure "$n"
+		all= missing=
+		reach "$n"
 		[ -z "$missing" ] || die "$n needs $missing, which isn't here"
-		for b in $(bins_in "$fresh/$n.info"); do
-			if is_at "$n" / && bins_in "$c/$n/info" | grep -Fqx -e "$b"; then continue; fi
-			[ ! -e "$top/bin/$b" ] || ours "$n" "$b" || die "$n has a program $b, but /bin/$b is something else"
-			echo "$b" >>"$t/bins"
-		done
 	done
-	b=$(sort "$t/bins" | uniq -d)
-	[ -z "$b" ] || die "more than one of these has" $b
-	# those that are here & need or start one of the new ones get its new files
-	again=
-	for n in $(installed); do
-		case " $new " in *" $n "*) continue ;; esac
-		closure "$n" 1
-		for x in $new; do
-			case " $all " in *" candle:$x "*) again="$again $n"; break ;; esac
-		done
-	done
-	for n in $new $again; do vet "$n"; done
+	can_place
+	for n in $new; do [ ! -f "$c/$n/info" ] || unplace "$n" all; done
 	for n in $new; do
-		paths_of "$n" >"$t/paths"
-		while read -r p; do
-			names_in "$c/$n/info" | if [ "$p" = / ]; then cat; else sed 's,^usr/,,'; fi >"$t/mine"
-			can_place "$n" "$p"
-		done <"$t/paths"
+		place "$n"
+		echo "$n $(get "$c/$n/info" version)"
 	done
-	# files that come from a candle's root have to be as they were. The new ones were looked at when they were unpacked
-	for n in $new $again; do
-		closure "$n" 1
-		for x in $all; do
-			case $x in candle:*) ;; *) continue ;; esac
-			[ ! -d "$fresh/${x#*:}" ] || continue
-			w=$(wrong "${x#*:}")
-			[ -z "$w" ] || die "$w. Add ${x#*:} again too"
-		done
-	done
-	mkdir -p "$c"
-	for n in $new $again; do
-		if [ -f "$c/$n/info" ]; then unlink_bins "$n"; fi
-		paths_of "$n" >"$t/paths"
-		while read -r p; do unplace "$n" "$p" all; done <"$t/paths"
-		fill "$n"
-		is_at "$n" / || scripts "$n" "$top/bin"
-		name=$n
-		while read -r p; do place "$name" "$p"; done <"$t/paths"
-		n=$name
-	done
-	for n in $new; do echo "$n $(get "$c/$n/info" version)$(get "$c/$n/info" wants | sed 's/^/, wants /')"; done
 }
 remove() {
 	[ $# -gt 0 ] || usage
@@ -531,27 +252,19 @@ remove() {
 		for x in $(get "$c/$n/info" needs); do
 			case " $* " in *" $x "*) die "$n needs $x" ;; esac
 		done
-		for x in $(get "$c/$n/info" starts); do
-			case " $* " in *" $x "*) die "$n starts $x" ;; esac
-		done
 	done
 	for n in "$@"; do
-		unlink_bins "$n"
-		paths_of "$n" >"$t/paths"
-		while read -r p; do unplace "$n" "$p"; done <"$t/paths"
-		rm -rf "${c:?}/${n:?}"
+		[ -f "$c/$n/info" ] || continue
+		unplace "$n"
+		rm "${c:?}/${n:?}/info"
+		rmdir "${c:?}/${n:?}" || :
 	done
 }
 check() {
 	[ $# -gt 0 ] || set -- $(installed)
 	for n in "$@"; do
 		[ -f "$c/$n/info" ] || die "$n isn't here"
-		wrong "$n"
-		paths_of "$n" >"$t/paths"
-		while read -r p; do
-			placed "$n" "$p" >"$t/list"
-			compare "$n: ${p%/}/" "$(dir_at "$p")"
-		done <"$t/paths"
+		wrong "$c/$n/info" "$top" "$n: $top/"
 	done >"$t/all"
 	cat "$t/all"
 	[ ! -s "$t/all" ]
@@ -562,10 +275,10 @@ recipe() { if [ -f "$t/at/$1" ]; then cat "$t/at/$1"; else echo "$recipes/$1"; f
 # one setting of candle $1's recipe. NAME/test is NAME's test. It has NAME's version & source, & NAME as its tools, unless it sets others
 setting() {
 	(
-		version= source= needs= starts= tools= wants= run=
+		version= source= needs= tools= wants=
 		. "$(recipe "${1%/test}")/candle.sh"
 		case $1 in */test)
-			needs= starts= tools=${1%/test} wants= run=
+			needs= tools=${1%/test} wants=
 			. "$(recipe "${1%/test}")/test/candle.sh" ;;
 		esac
 		eval "printf '%s\n' \"\$$2\""
@@ -682,12 +395,9 @@ make() {
 			echo "name $of${test:+-test}"
 			echo "version $version"
 			echo "key $key"
-			# what a test wants is for when it runs
-			for x in needs starts $([ -n "$test" ] || echo wants) run; do
-				v=$(setting "$name" $x)
-				# in one line. A * in it stays as it is
-				[ -z "$v" ] || (set -f; echo "$x" $v)
-			done
+			# in one line
+			needs=$(setting "$name" needs)
+			[ -z "$needs" ] || echo needs $needs
 			find . -type f -exec sha256 {} + | sed 's,  \./, ,' | sort -k 2 | while read -r sum f; do
 				case $f in bin/*) m=755 ;; *) m=644 ;; esac
 				echo "file $sum $m $f"
@@ -741,10 +451,7 @@ add) add "$@" ;;
 rm) remove "$@" ;;
 ls)
 	[ $# = 0 ] || usage
-	for n in $(installed); do
-		echo "$n $(get "$c/$n/info" version) $(get "$c/$n/info" wants)" | sed 's/ $//'
-		paths_of "$n" | sed 's/^/  unboxed to /'
-	done ;;
+	for n in $(installed); do echo "$n $(get "$c/$n/info" version)"; done ;;
 build) suffix=; build "$@" ;;
 test) suffix=/test; build "$@" ;;
 check) check "$@" ;;
@@ -759,7 +466,5 @@ chandlery)
 		awk 'NR > 1 { print $1, $2, $4 }' "$indexes/$1" ;;
 	*) usage ;;
 	esac ;;
-unbox) unbox "$@" ;;
-box) box_again "$@" ;;
 *) usage ;;
 esac

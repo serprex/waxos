@@ -26,6 +26,13 @@ one() {
 	run sh -c 'mkdir -p /var/spool/at; cd /var/spool/at; echo "echo ran >/home/a/ran" >a.1.1; ln -s 1 lock'
 	have=$(run sh /lib/boot.sh sh -c 'n=0; until [ -f /home/a/ran ] || [ $n = 20 ]; do sleep 1; n=$((n + 1)); done; cat /home/a/ran')
 	[ "$have" = ran ] || bad "$cpu: a job from before gave $have"
+	# commands start in /, & what's in init in /root. A dir from before there was one has / as HOME
+	have=$(run sh -c 'echo ~; pwd; ls -A /root; echo "sh -c pwd" >/etc/waxos/init')
+	[ "$have" = "$(printf '%s\n' /root /)" ] || bad "$cpu: HOME & where it starts are $have"
+	have=$(run)
+	[ "$have" = /root ] || bad "$cpu: with no command it starts in $have"
+	have=$(run sh -c 'echo ~; pwd; rmdir /root')$(run sh -c 'echo ~; pwd')$(run)
+	[ "$have" = "$(printf '%s\n' /root // //)" ] || bad "$cpu: with no /root it said $have"
 	case $cpu in x86 | arm64 | riscv)
 		# a file that's more than what's kept in memory, 64 MB, with changes here & there
 		big='for k in 0 9 50 89; do echo "mark $k" | dd of=big bs=1048576 seek=$k conv=notrunc 2>/dev/null; done; cksum big'

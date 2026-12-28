@@ -147,7 +147,8 @@ int pthread_sigmask(int how, const sigset_t *restrict m, sigset_t *restrict old)
 	sigset_t was = mask;
 	if (m) {
 		setmask((how == SIG_BLOCK ? was | *m : how == SIG_UNBLOCK ? was & ~*m : *m) & ~NEVER);
-		if (was != mask) check();
+		// also if the mask is the same, as one that waits has to come before this returns
+		check();
 	}
 	if (old) *old = was;
 	return 0;

@@ -1,8 +1,10 @@
-# box [-anrs] [-d dir] [-v dir[:at][:ro]] .. root utility [arg ..]: runs utility where root is /, & nothing outside it can be reached: no files, & no processes.
+# box [-anrs] [-d dir] [-v dir[:at][:ro]] .. [-t at] .. root utility [arg ..]: runs utility where root is /, & nothing outside it can be reached: no files, & no processes.
 #   -d dir   dir, & all below it, is there too, at its own path, & is the current dir. It can't hide files that root has, as /bin does.
 #            If it's /, nothing is given, & the current dir is root
 #   -v dir[:at][:ro]   the same, but it's seen at the path at if that's given, & isn't the current dir. With ro it can't be written to.
 #            None of these can be in another. It can be a plain file too, which can also be in one of those dirs, but then has that one's rights
+#   -t at    at, a whole path, is a new dir, which is gone when all in the box have ended. What root has there is hidden, & the dirs of -d & a -v
+#            after it can be in it. So box -r -t /home -d . / sh reads all but the rest of /home, & only writes here
 #   -r       root can't be written to either. /tmp & /dev/shm are new dirs then, which are gone when all in the box have ended
 #   -n       it has the network. Without it there are only AF_UNIX sockets
 #   -s       it can have the screen, & hears of keys while it does
@@ -15,11 +17,12 @@ import func exec:i32 "waxos" "exec" argv:i32 len:i32 env:i32 envlen:i32 fds:i32 
 import func box:i32 "waxos" "box" how:i32 len:i32
 import func wstat:i32 "waxos" "stat" p:i32 n:i32 follow:i32 res:i32
 
-data spec "ansrd:v:\0"
-data m_use "usage: box [-anrs] [-d dir] [-v dir[:at][:ro]] .. root utility [arg ..]\0"
+data spec "ansrd:v:t:\0"
+data m_use "usage: box [-anrs] [-d dir] [-v dir[:at][:ro]] .. [-t at] .. root utility [arg ..]\0"
 data notfound ": not found\0"
 data m_hide "what it's given would hide the program's own files. cd to another, if it's the current one\0"
 data m_twice "a dir it's given is in another one, or two are at the same place\0"
+data m_ro "a dir it's given to write to is in root, which -r has read only. -t can have a new dir above it, as -t /home\0"
 data w_read "read\0"
 data w_write "write\0"
 data w_top "/\0"
@@ -97,6 +100,7 @@ func main
 	0 =optpos
 	while spec getopt :=c -1 != do
 		c 'v' == if optarg dir end
+		c 't' == if w_tmps adds optarg adds end
 	end
 	n =optind
 	inc optind
@@ -108,6 +112,7 @@ func main
 	if
 		e 10 == if m_twice 0 126 die end
 		e 55 == if m_hide 0 126 die end
+		e 69 == if m_ro 0 126 die end
 		cwd if:i32 cwd else root end e fail
 		126 proc_exit
 	end
