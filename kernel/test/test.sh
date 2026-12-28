@@ -169,12 +169,18 @@ mkdir -p "$t/prog/bin" "$t/slow.out" "$t/shake.out"
 "$host" wa kernel/test/thread.wa "$t/prog/bin/thread-test"
 "$host" wa kernel/test/range.wa "$t/prog/bin/range-test"
 "$host" wa kernel/test/past.wa "$t/prog/bin/past-test"
+# the same in a second memory
+sed '/^memory ram 1$/a\
+memory other 1
+/^func access/,/^end/ s/\.\(load\|store\)[0-9a-z_]*/& mem=other/g
+s/memory\.grow/& mem=other/' kernel/test/past.wa >"$t/past-other.wa"
+"$host" wa "$t/past-other.wa" "$t/prog/bin/past-test-other"
 cp "$t/main/bin/multi-test" "$t/prog/bin"
 cp kernel/test/link-types.wa "$t"
 # the same with a shared memory
 sed 's/^memory ram 1$/memory ram 1 0x1000 shared/' kernel/test/range.wa >"$t/range-shared.wa"
 "$host" wa "$t/range-shared.wa" "$t/prog/bin/range-test-shared"
-sed 's/^memory ram 2$/memory ram 2 0x1000 shared/' kernel/test/fork.wa >"$t/fork-shared.wa"
+sed 's/^memory [a-z]* [12]$/& 0x1000 shared/' kernel/test/fork.wa >"$t/fork-shared.wa"
 "$host" wa "$t/fork-shared.wa" "$t/prog/bin/fork-test-shared"
 awk -v t="$t" '/^== / { f = t "/" $2 ".wa"; print "include \"link-types.wa\"" >f; next } f { print >f }' kernel/test/link.txt
 plugins=$(sed -n 's/^== //p' kernel/test/link.txt)
@@ -217,7 +223,8 @@ for n in 1 33 2 65 64 32 40 31 63 3 100; do echo "past-test $n 5 1
 past-test $n 24 0
 range-test $n
 past-test $n 15 1"; done >>"$t/again"
-for k in $(seq 0 26); do for d in 0 1 2; do echo "past-test 2 $k $d"; done; done >>"$t/again"
+for k in $(seq 0 26); do for d in 0 1 2; do echo "past-test 2 $k $d
+past-test-other 2 $k $d"; done; done >>"$t/again"
 cp "$out/bin/wawk" "$t/prog/bin/awk"
 cp layers/wawk/test/run/*.awk layers/wawk/test/run/*.in "$t/prog/bin"
 cp kernel/test/math.awk "$t/prog/bin/math-test.awk"

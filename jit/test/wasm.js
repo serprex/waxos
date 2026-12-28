@@ -56,7 +56,7 @@ const [RETURN, HOST, TICK, STACK, MEMORY, TRAP, HELP] = [1, 2, 3, 4, 5, 6, 8];
 const [
   MEMINIT,
   DATADROP,
-  ,
+  MEMCOPY,
   ,
   TABINIT,
   ELEMDROP,
@@ -124,6 +124,8 @@ const OWN = 2;
 const BASE = 16;
 const SLOTS = 1 << 18;
 const FRAMES = 1 << 16;
+// pages that a memory after the first can grow by
+const SPARE = 256;
 
 class Trap extends Error {}
 class Thrown extends Error {}
@@ -209,9 +211,12 @@ class Program {
       top = Math.ceil((top + n) / 64) * 64;
       return a;
     };
-    const pages = mems.length ? u(mems[0]) : 0;
-    this.shared = mems.length && u(mems[0] + 4) & 2;
-    this.max = mems.length && u(mems[0] + 4) ? u(mems[0] + 8) : 65536;
+    this.mems = mems.map((m) => ({
+      pages: u(m),
+      shared: u(m + 4) & 2,
+      max: u(m + 4) ? u(m + 8) : 65536,
+    }));
+    const pages = this.mems[0]?.pages ?? 0;
     const at = {
       code: take(BASE + c.kept.length + 64),
       stack: take(SLOTS * 8),
@@ -219,11 +224,12 @@ class Program {
       funcs: take(funcs.length * 12),
       slots: take(globals.length * 16),
       tabs: take(tables.length * 16),
-      mems: take(16),
+      mems: take(mems.length * 16),
+      recs: take(mems.length * 16),
       itypes: take(types.length * 4),
       ifuncs: take(funcs.length * 4),
       itabs: take(tables.length * 4),
-      imems: take(4),
+      imems: take(mems.length * 4),
       igslot: take(globals.length * 4),
       casts: take((types.length + OWN) * 16),
     };
@@ -251,7 +257,15 @@ class Program {
     this.heapend = top;
     this.next = at.heap + 16;
     this.at = at;
-    this.mem = Math.ceil(top / 65536) * 65536;
+    // the first is last, as only what's there can grow
+    top = Math.ceil(top / 65536) * 65536;
+    this.mems.forEach((m, i) => {
+      if (!i) return;
+      m.max = Math.min(m.max, m.pages + SPARE);
+      m.at = take(m.max * 65536);
+    });
+    this.mem = top;
+    if (mems.length) this.mems[0].at = top;
     this.memory = new WebAssembly.Memory({ initial: this.mem / 65536 + pages });
     this.see();
     this.u8.set(c.kept, at.code + BASE);
@@ -289,7 +303,10 @@ class Program {
       GSLOT: at.igslot,
     };
     for (const k in lists) big(INSTS + I[k], lists[k]);
-    this.sized(pages);
+    mems.forEach((_, i) => {
+      w(at.imems + 4 * i, i);
+      this.sized(i, this.mems[i].pages);
+    });
     types.forEach((t, i) => w(at.itypes + 4 * i, u(t + 28) + OWN));
     tables.forEach((t, i) => {
       w(at.itabs + 4 * i, i);
@@ -364,8 +381,8 @@ class Program {
     const datas = c.list(O.DATAS, 16);
     this.datas = datas.map((a) => c.bytes(u(a + 8), u(a + 12)));
     datas.forEach((a, i) => {
-      if (u(a)) return;
-      this.meminit(i, at32(u(a + 4)), 0, u(a + 12));
+      if (u(a) & 1) return;
+      this.meminit(i, u(a) >>> 1, at32(u(a + 4)), 0, u(a + 12));
       this.datas[i] = new Uint8Array(0);
     });
     this.exports = new Map(
@@ -408,10 +425,15 @@ class Program {
 
   // ---- memory & tables
 
-  meminit(i, to, from, n) {
-    if (from + n > this.datas[i].length || to + n > this.pages * 65536)
-      throw new Trap(TRAPS[4]);
-    this.u8.set(this.datas[i].subarray(from, from + n), this.mem + to);
+  // where n bytes from a on are in memory k
+  bytes(k, a, n) {
+    if (a + n > this.mems[k].pages * 65536) throw new Trap(TRAPS[4]);
+    return this.mems[k].at + a;
+  }
+  meminit(i, k, to, from, n) {
+    const a = this.bytes(k, to, n);
+    if (from + n > this.datas[i].length) throw new Trap(TRAPS[4]);
+    this.u8.set(this.datas[i].subarray(from, from + n), a);
   }
   // where n items from i on are in table k
   tab(k, i, n) {
@@ -524,7 +546,13 @@ class Program {
     const give = (v) => this.big(s, v);
     switch (op) {
       case MEMINIT:
-        return this.meminit(i, arg(0), arg(1), arg(2));
+        return this.meminit(i, j, arg(0), arg(1), arg(2));
+      case MEMCOPY: {
+        const to = this.bytes(i, arg(0), arg(2));
+        const from = this.bytes(j, arg(1), arg(2));
+        this.u8.copyWithin(to, from, from + arg(2));
+        return;
+      }
       case DATADROP:
         this.datas[i] = new Uint8Array(0);
         return;
@@ -554,16 +582,16 @@ class Program {
       case NOTIFY: {
         const a = arg(0) + i;
         if (a % 4) throw new Trap(TRAPS[13]);
-        if (a + 4 > this.pages * 65536) throw new Trap(TRAPS[4]);
+        this.bytes(j, a, 4);
         return give(0); // nothing can wait
       }
       case MWAIT: {
-        const n = j ? 8 : 4;
+        const n = j & 1 ? 8 : 4;
         const a = arg(0) + i;
-        if (!this.shared) throw new Trap("expected shared memory");
+        if (!this.mems[j >>> 1].shared)
+          throw new Trap("expected shared memory");
         if (a % n) throw new Trap(TRAPS[13]);
-        if (a + n > this.pages * 65536) throw new Trap(TRAPS[4]);
-        const at = this.mem + a;
+        const at = this.bytes(j >>> 1, a, n);
         for (let k = 0; k < n; k++)
           if (this.u8[at + k] !== this.u8[s + 8 + k]) return give(1);
         if (this.d.getBigInt64(s + 16, true) < 0n)
@@ -679,14 +707,15 @@ class Program {
     this.u8 = new Uint8Array(this.memory.buffer);
     this.d = new DataView(this.memory.buffer);
   }
-  sized(pages) {
-    this.pages = pages;
-    this.big(INSTS + I.SHARED, this.at.mems);
-    // compiled code uses only one of them
-    for (const a of this.shared
-      ? [this.at.mems]
-      : [this.at.mems, INSTS + I.MEM]) {
-      this.big(a, this.mem);
+  // memory i has that many pages now. A shared one has them in a record of its own, & only what compiled code should look at is right
+  sized(i, pages) {
+    const m = this.mems[i];
+    const [item, rec] = [this.at.mems + 16 * i, this.at.recs + 16 * i];
+    m.pages = pages;
+    if (m.shared) this.big(item, rec);
+    if (!i) this.big(INSTS + I.SHARED, m.shared ? rec : item);
+    for (const a of m.shared ? [rec] : i ? [item] : [item, INSTS + I.MEM]) {
+      this.big(a, m.at);
       this.big(a + 8, pages * 65536);
     }
   }
@@ -841,9 +870,10 @@ class Program {
           throw new Trap("call stack exhausted");
         case MEMORY: {
           const n = x(X.A1);
-          const was = this.pages;
-          let ok = was + n <= this.max;
-          if (ok && n) {
+          const i = x(X.A0);
+          const was = this.mems[i].pages;
+          let ok = was + n <= this.mems[i].max;
+          if (ok && n && !i) {
             try {
               this.memory.grow(n);
               this.see();
@@ -851,7 +881,7 @@ class Program {
               ok = false;
             }
           }
-          if (ok) this.sized(was + n);
+          if (ok) this.sized(i, was + n);
           this.big(
             at.stack + 8 * (x(X.FRAME) + x(X.A2)),
             ok ? was : 0xffffffff,

@@ -17,6 +17,7 @@ import func clock_time_get:i32 "wasi_snapshot_preview1" "clock_time_get" id:i32 
 import func args_get:i32 "wasi_snapshot_preview1" "args_get" av:i32 buf:i32
 dataspan 0x1000 0x8000
 memory ram 1 0x80 shared
+memory other 1 0x80 shared
 export ram "memory"
 global sp:i32
 export sp "__stack_pointer"
@@ -90,6 +91,7 @@ func adder i:i32
 	i own
 	for n ADDS do
 		ups 1 i32.atomic.rmw.add drop
+		0 1 i32.atomic.rmw.add mem=other drop
 		bare bare i32.load 1 + i32.store
 		n 7 & ! if take locked locked i32.load 1 + i32.store give end
 	end
@@ -102,6 +104,7 @@ func count
 	for i 4 do i ref.func adder starts end
 	0 =i
 	for i 4 do i ended end
+	0 i32.load mem=other ups i32.load != if wrong end
 	ups i32.load say
 	locked i32.load say
 end
@@ -281,6 +284,10 @@ func grower i:i32
 		p 16 << i32.load p 16 << 0xfffc + i32.load | if wrong end
 		p 16 << 0xfffc + p i32.store
 		page p i32.atomic.store
+		# the same in the other memory
+		1 memory.grow mem=other =p
+		p 0 <s if wrong i done end
+		p 16 << 1 i32.atomic.rmw.add mem=other if wrong end
 	end
 	i done
 end
@@ -304,6 +311,9 @@ func grows
 	for i 4 do i i 2 <s if:funcref ref.func grower else ref.func user end starts end
 	0 =i
 	for i 4 do i ended end
+	memory.size mem=other memory.size != if wrong end
+	0 =i
+	for i GROWS 2 * do i 1 + 16 << i32.load mem=other 1 != if wrong end end
 	memory.size say
 end
 

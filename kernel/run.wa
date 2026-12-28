@@ -304,7 +304,8 @@ func helped:i32
 		w NEWSTRUCT != if ty itemlog =log end
 	end
 	switch $s w
-	case MEMINIT me_ x arg 0 arg 1 arg 2 data_in ! if t_memory =why end br $s
+	case MEMINIT me_ x y arg 0 arg 1 arg 2 data_in ! if t_memory =why end br $s
+	case MEMCOPY me_ I_MEMS x numbered me_ I_MEMS y numbered mem_copy =why br $s
 	case DATADROP me_ inst i32.load offset=(N_GONE) x + 1 i32.store8 br $s
 	case TABINIT me_ x y arg 0 arg 1 arg 2 elem_in ! if t_table =why end br $s
 	case ELEMDROP me_ x elem_drop br $s
@@ -321,12 +322,13 @@ func helped:i32
 		to if x r arg 1 arg 0 table_fill moved r give else -1 give end
 		br $s
 	case NOTIFY
-		x 3 word_at =why
+		me_ I_MEMS y numbered =y
+		y x 3 word_at =why
 		why if br $s end
-		elsewhere
+		y elsewhere
 		if
 			# with no other thread nobody waits there
-			me_ I_MEMS 0 numbered mem_rec =r
+			y mem_rec =r
 			r if:i32 r i32.load offset=(MR_USERS) 1 != else 0 end if e_todo =why else 0 give end
 			br $s
 		end
@@ -335,12 +337,14 @@ func helped:i32
 		why WAITS == if pr AF_NOTIFY i32.store offset=(PR_AFTER) end
 		br $s
 	case MWAIT
-		me_ I_MEMS 0 numbered mem_rec ! if t_unshared =why br $s end
-		x y 2 << 3 + word_at =why
+		me_ I_MEMS y 1 >>u numbered =r
+		y 1 & =y
+		r mem_rec ! if t_unshared =why br $s end
+		r x y 2 << 3 + word_at =why
 		why if br $s end
-		elsewhere
+		r elsewhere
 		if
-			me_ I_MEMS 0 numbered mem_at i64.load argsat i64.load i64.add =at_
+			r mem_at i64.load argsat i64.load i64.add =at_
 			y if:i32 at_ far_load8 argsat i64.load offset=8 i64.eq else at_ far_load arg 1 == end if e_todo =why else 1 give end
 			br $s
 		end
@@ -389,19 +393,32 @@ func helped:i32
 	why ! if helped_go end
 	why
 end
-# has arg 0 be the address of the word that notify or wait is about, which is off after it. Gives 0, or why it's a trap. low: how many bytes it has - 1
-func word_at:i32 off:i32 low:i32
+# has arg 0 be the address in memory m of the word that notify or wait is about, which is off after it. Gives 0, or why it's a trap.
+# low: how many bytes it has - 1
+func word_at:i32 m:i32 off:i32 low:i32
 	local a:i64
 	arg 0 i64.extend_i32_u off i64.extend_i32_u i64.add =a
 	a i32.wrap_i64 low & if T_UNALIGNED trapname return end
 	a i64.const 32 i64.shr_u i64.eqz ! if t_memory return end
-	a i32.wrap_i64 low + pr i32.load offset=(X_INST) I_MEMS 0 numbered mem_at i32.load offset=8 >=u if t_memory return end
+	a i32.wrap_i64 low + m mem_at i32.load offset=8 >=u if t_memory return end
 	argsat a i64.store
 	0
 end
-# whether that's not in the first instance's memory. os knows words by where they are in that one
-func elsewhere:i32
-	pr i32.load offset=(X_INST) I_MEMS 0 numbered mem_at our_mem !=
+# whether memory m isn't the first instance's. os knows words by where they are in that one
+func elsewhere:i32 m:i32
+	m mem_at our_mem !=
+end
+# copies arg 2 bytes from arg 1 in memory j to arg 0 in memory k. They can be the same one, as it can be imported twice. Gives 0, or why it's a trap
+func mem_copy:i32 k:i32 j:i32
+	local to:i64 from:i64
+	k mem_at =k
+	j mem_at =j
+	k arg 0 arg 2 mem_has j arg 1 arg 2 mem_has & ! if t_memory return end
+	k i64.load argsat i64.load32_u i64.add =to
+	j i64.load argsat i64.load32_u offset=8 i64.add =from
+	to arg 2 (NOWRITE NOUSE |) maps_ok from arg 2 NOUSE maps_ok & ! if t_memory return end
+	to from arg 2 far_copy
+	0
 end
 # the program goes on after what it wanted help for
 func helped_go

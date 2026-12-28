@@ -11,7 +11,7 @@ const V_FUNCS 304	# 12 bytes each: type, instance or -1, place or number
 const V_GSLOTS 316	# 8: globals' values
 const V_TABLES 328	# 16: address, length
 const V_TABX 340	# 16: type, whether there's a max, max, room
-const V_MEMS 352	# 16: address, length. See mem_at
+const V_MEMS 352	# 16: address, length, or for a shared one where its record is. See mem_at
 const V_MEMX 364	# 16: 1 if there's a max + SHAREDMEM, max in pages, a word of blocks.wa's, & a shared one's record or 0
 const V_INSTS 376	# 128: see N_M
 const V_TYPES 388	# TYPESZ: as the compiler has them, but heap types are numbers in this list
@@ -111,7 +111,6 @@ const MR_USERS 36	# how many programs have it. The last one frees it
 const MRSZ 48
 enum { HK_MISSING HK_OTHER HK_CAST }	# not done, with the import's name; can't be called; func, its type, the type it's called as
 enum { OB_NONE OB_MOD OB_INST OB_ERR }
-const X_MEMS 96
 const TRACED 2	# in F_MUT: the GC has to look at it. Only in V_TYPES
 const HOSTTYPE 1	# types 0 & 1 are for free cells & refs of the host's
 const MAXTABLE 0x1000000
@@ -183,6 +182,12 @@ func moved
 	pr V_TABLES 0 0 at_in phys i64.store offset=(X_TABLES)
 	pr V_MEMS 0 0 at_in phys i64.store offset=(X_MEMS)
 	pr V_CASTS 0 0 at_in phys i64.store offset=(X_TYPES)
+	while i V_MEMS many_in <u do
+		i mem_rec =m
+		m if V_MEMS i 16 at_in m phys i64.store end
+		i 1 + =i
+	end
+	0 =i
 	while i V_INSTS many_in <u do
 		i inst =a
 		a V_GSLOTS a i32.load offset=(N_GBASE) 8 at_in phys i64.store offset=(I_GLOBALS)
@@ -942,11 +947,11 @@ func start_values:i32 n:i32
 	0 =i
 	while i info O_DATAS many_ <u do
 		info O_DATAS list_ i 4 << + =p
-		p i32.load !
+		p i32.load 1 & !
 		if
 			n p i32.load offset=4 evalat =e
 			e if e return end
-			n i ev_val i32.wrap_i64 0 p i32.load offset=12 data_in ! if t_memory return end
+			n i p i32.load 1 >>u ev_val i32.wrap_i64 0 p i32.load offset=12 data_in ! if t_memory return end
 			a i32.load offset=(N_GONE) i + 1 i32.store8
 		end
 		i 1 + =i
@@ -954,12 +959,16 @@ func start_values:i32 n:i32
 	0
 end
 
-# n bytes of data segment i, from from on, to to in memory 0. 0 when they aren't all there
-func data_in:i32 at_:i32 i:i32 to:i32 from:i32 n:i32
+# whether n bytes at to are all in the memory that m, from mem_at, is of
+func mem_has:i32 m:i32 to:i32 n:i32
+	m i32.load offset=8 =m
+	n m <=u if:i32 to m n - <=u else 0 end
+end
+# n bytes of data segment i, from from on, to to in memory k. 0 when they aren't all there
+func data_in:i32 at_:i32 i:i32 k:i32 to:i32 from:i32 n:i32
 	local m:i32
-	at_ I_MEMS 0 numbered mem_at =m
-	n m i32.load offset=8 >u if 0 return end
-	to m i32.load offset=8 n - >u if 0 return end
+	at_ I_MEMS k numbered mem_at =m
+	m to n mem_has ! if 0 return end
 	at_ i from n data_at =from
 	from ! if 0 return end
 	m i64.load to i64.extend_i32_u i64.add from phys n far_copy
@@ -989,7 +998,7 @@ func elem_drop at_:i32 i:i32
 	e i32.load heap_drop
 	e i64.const 0 i64.store
 end
-# the same for table k
+# the same for an elem segment & table k
 func elem_in:i32 at_:i32 i:i32 k:i32 to:i32 from:i32 n:i32
 	local t:i32
 	V_TABLES at_ I_TABLES k numbered 16 at_in =t

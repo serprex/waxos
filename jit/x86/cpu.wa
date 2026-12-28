@@ -29,6 +29,7 @@ const X_INSTS 64
 const X_TICKS 72
 const X_SEEN 80
 const X_TABLES 88
+const X_MEMS 96
 const X_PLACE 104
 const X_FRAME 108
 const X_INST 112
@@ -1032,14 +1033,23 @@ end
 
 # Memory
 
-func needmem
-	memok if return end
-	sharedmem if 1 MOV R13 R12 I_SHARED rm 1 MOV R13 R13 0 rm else 1 MOV R13 R12 I_MEM rm end
-	dead ! =memok
+# r = where its address & length are, when farmem
+func memrec r:i32
+	memi ! if 1 MOV r R12 I_SHARED rm return end
+	1 MOV r R12 I_MEMS rm
+	0 MOV r r memi 2 << rm
+	0 SHL r 4 oneb
+	1 ADD r R15 X_MEMS rm
+	sharedmem if 1 MOV r r 0 rm end
 end
-# traps when r is more than memory's length. x is for where a shared one has it
+func needmem
+	memok memi 1 + == if return end
+	farmem if R13 memrec 1 MOV R13 R13 0 rm else 1 MOV R13 R12 I_MEM rm end
+	memthere
+end
+# traps when r is more than memory's length. x is for memrec
 func within r:i32 x:i32
-	sharedmem if 1 MOV x R12 I_SHARED rm 1 CMPR r x 8 rm else 1 CMPR r R12 I_LEN rm end
+	farmem if x memrec 1 CMPR r x 8 rm else 1 CMPR r R12 I_LEN rm end
 	IFA T_MEMORY trap
 end
 global disp:i32
@@ -1124,19 +1134,19 @@ func three r:i32 s:i32
 	0 MOV r RBP s 3 << 8 + rm
 	0 MOV RCX RBP s 3 << 16 + rm
 end
-# grows memory 0 by e pages. What it had goes in slot s
+# grows memory by e pages. What it had goes in slot s
 func m_grow e:i32 s:i32
 	RAX e load
 	1 MOVTO RAX R15 X_A1 rm
 	1 MOV RAX R12 I_MEMS rm
-	0 MOV RAX RAX 0 rm
+	0 MOV RAX RAX memi 2 << rm
 	1 MOVTO RAX R15 X_A0 rm
 	RAX s i64.extend_i32_u movi
 	1 MOVTO RAX R15 X_A2 rm
 	MEMORY away
 end
 func m_size r:i32
-	sharedmem if 1 MOV r R12 I_SHARED rm 1 MOV r r 8 rm else 1 MOV r R12 I_LEN rm end
+	farmem if r memrec 1 MOV r r 8 rm else 1 MOV r R12 I_LEN rm end
 	1 SHR r 16 oneb
 end
 

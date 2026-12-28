@@ -2,8 +2,7 @@
 # those are in x86/cpu.wa, or in risc.wa with arm64/cpu.wa or riscv/cpu.wa. main.wa next to those has all of one compiler.
 # `room n` gives where to put a module of n bytes, then `compile m n base` checks it & makes its code.
 # base is where in the code area the code will be. What it gives is the address of OUT, see there.
-# A bad module ends in `stop`, with bad = 1 & err the address of why. bad = 2 is for what isn't done yet:
-# waiting for & waking threads, 64 bit addresses, more than one memory.
+# A bad module ends in `stop`, with bad = 1 & err the address of why. bad = 2 is for what isn't done yet, as 64 bit addresses.
 #
 # One pass: a func is checked & its code written as it's read. k0 has to be able to build this, so it has no GC types or floats.
 
@@ -115,7 +114,7 @@ const SHAREDMEM 2
 const O_GLOBALS 48	# type, whether it can be set, its init
 const O_EXPORTS 56	# name: address & length, kind, index
 const O_ELEMS 64	# 0 active 1 passive 2 declared, table, offset, how many, whether they're inits, where they are, type
-const O_DATAS 72	# whether it's passive, offset, address, length
+const O_DATAS 72	# whether it's passive + 2 * its memory, offset, address, length
 const O_SCOPES 80	# func, its frame's slots, the scope around it or -1, its catches: how far into what O_CODE has, or 0. The funcs' come first, then each try's
 const O_START 88	# whether there's one, & its func
 const O_NIMP 96	# how many of the funcs, tables, memories & globals are imported
@@ -142,7 +141,8 @@ global nlocals:i32	# & how many there are
 global most:i32	# slots of the frame
 global used:i32	# a bit for each register with a value
 global lazy:i32	# how many values are LOC
-global memok:i32	# whether memory's address & length are in their registers
+global memi:i32	# which memory the op uses
+global memok:i32	# which one's address & length are in their registers, + 1, or 0
 global me:i32	# which scope this is: a func, not counting imported ones, or a try
 global extra:i32	# whether it has any of what gc.wa does
 global nset:i32	# how many are in SETS
@@ -1145,13 +1145,23 @@ end
 
 # Memory
 
+# the op uses memory i
 func havemem i:i32
 	O_MEMS i 12 item drop
-	i if todo end
+	i =memi
 end
-# whether memory 0 is shared. Its address & length are where I_SHARED says then, as another thread can have it grow
+# Whether that's shared. Its address & length are in a record of its own then, as another thread can have it grow. I_SHARED says where that is for memory 0,
+# & the item in X_MEMS for others
 func sharedmem:i32
-	O_MEMS 0 12 item i32.load offset=4 SHAREDMEM &
+	O_MEMS memi 12 item i32.load offset=4 SHAREDMEM &
+end
+# whether its address & length aren't in the instance's own record
+func farmem:i32
+	memi 0 != sharedmem |
+end
+# its address & length are in their registers from now on
+func memthere
+	dead if:i32 0 else memi 1 + end =memok
 end
 # an op's alignment, which goes in aligns, & its offset
 global aligns:i32
@@ -1193,18 +1203,20 @@ func access c:i32
 	end
 end
 func bulk copy:i32
-	local s:i32
-	byte if todo end
-	copy if byte if todo end end
-	0 havemem
+	local to:i32 from:i32 s:i32
+	num =to
+	to havemem
+	copy if num =from from havemem end
 	I32 want I32 want I32 want
 	wanted =s
-	copy if s m_copy else s m_fill end
+	copy ! if s m_fill return end
+	to from == if s m_copy return end
+	EXN gated
+	MEMCOPY s to from help
 end
 func memgrow
 	local e:i32
-	byte if todo end
-	0 havemem
+	num havemem
 	I32 pop =e
 	spillall
 	e sp slotat m_grow
@@ -1213,8 +1225,7 @@ func memgrow
 end
 func memsize
 	local r:i32
-	byte if todo end
-	0 havemem
+	num havemem
 	grab =r
 	r m_size
 	I32 r pushr
@@ -1234,7 +1245,7 @@ func notify
 	2 memarg =off
 	aligns 2 != check e_atomic
 	I32 want I32 want
-	NOTIFY wanted off i32.wrap_i64 0 help
+	NOTIFY wanted off i32.wrap_i64 memi help
 	I32 pushs
 end
 # memory.atomic.wait32 & wait64
@@ -1244,7 +1255,7 @@ func mwait wide_:i32
 	wide_ 2 + memarg =off
 	aligns wide_ 2 + != check e_atomic
 	I32 want wide_ if:i32 I64 else I32 end want I64 want
-	MWAIT wanted off i32.wrap_i64 wide_ help
+	MWAIT wanted off i32.wrap_i64 memi 1 << wide_ | help
 	I32 pushs
 end
 global seventh:i32	# which of the 7
@@ -2177,13 +2188,13 @@ func elem_
 	end
 end
 func data_
-	local a:i32 f:i32 n:i32
+	local a:i32 f:i32 m:i32 n:i32
 	num =f
 	f 2 >u check e_malformed
 	O_DATAS 16 add =a
-	f 2 == if num havemem end
-	a f 1 & i32.store
-	f 1 & ! if 0 havemem a I32 init i32.store offset=4 end
+	f 2 == if num =m end
+	a f 1 & m 1 << | i32.store
+	f 1 & ! if m havemem a I32 init i32.store offset=4 end
 	num =n
 	a pc i32.store offset=8
 	a n i32.store offset=12

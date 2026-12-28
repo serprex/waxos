@@ -486,10 +486,18 @@ function run({ module, wasm, args, env, pid, exec }) {
   };
   const instance = (h) =>
     objs[h - 1] instanceof WebAssembly.Instance ? objs[h - 1] : null;
-  const memory = (h) =>
-    Object.values(instance(h)?.exports ?? {}).find(
-      (e) => e instanceof WebAssembly.Memory,
-    );
+  // each instance's first exported memory, as listing exports is slow
+  const memories = new WeakMap();
+  const memory = (h) => {
+    const i = instance(h);
+    if (!i) return undefined;
+    let m = memories.get(i);
+    if (!m) {
+      m = Object.values(i.exports).find((e) => e instanceof WebAssembly.Memory);
+      if (m) memories.set(i, m);
+    }
+    return m;
+  };
 
   const waxos = {
     ...os.x,

@@ -391,8 +391,9 @@ function made(file, runs, want) {
     lines.push(`y ${f.slice(1)} 1`);
     m.add(`t:${line}`, [0, ...call, ...i64(v), 0x51, 0xad, 0x0b]);
   }
-  if (x.m) {
-    const d = new DataView(x.m.buffer);
+  // the memories are m, m1 & m2
+  names.filter((n) => /^m\d?$/.test(n)).forEach((name) => {
+    const d = new DataView(x[name].buffer);
     let h = 0n;
     for (let i = 0; i < d.byteLength; i += 8)
       h = BigInt.asUintN(64, h * 31n + d.getBigUint64(i, true));
@@ -414,7 +415,8 @@ function made(file, runs, want) {
       0x20,
       0,
       0x29,
-      3,
+      0x43,
+      ...uleb(+name.slice(1)),
       0,
       0x7c,
       0x21,
@@ -438,7 +440,7 @@ function made(file, runs, want) {
       0xad,
       0x0b,
     ]);
-  }
+  });
   fs.writeFileSync(path.join(out, "s", `${name}.wasm`), m.bytes());
   fs.writeFileSync(path.join(out, "s", name), lines.join("\n") + "\n");
   runs.push(`${name} 0`);
@@ -471,9 +473,10 @@ function make(files) {
           ? new Wasm(fs.readFileSync(path.join(dir, c.filename)))
           : null;
       for (const m of b?.imports ?? []) uses(named.get("as " + m.mod) ?? -1, i);
-      if (c.type === "module") {
+      // instances of a module that was only defined aren't made, but what imports from them has to know that
+      if (/^module(_instance)?$/.test(c.type)) {
         now = i;
-        if (c.name) named.set(c.name, i);
+        if (c.name ?? c.instance) named.set(c.name ?? c.instance, i);
       } else if (c.type === "register") {
         const from = c.name ? named.get(c.name) : now;
         uses(from, i);
