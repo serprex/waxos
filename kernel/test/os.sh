@@ -9,6 +9,8 @@ host=$PWD/boot/js/host.js out=$PWD/out/boot
 . boot/tape.sh
 ./boot/boot.sh "$host" "$out"
 export LC_ALL=C WAXBIN="$out/bin"
+./kernel/ops/hex.sh "$host" "$out"
+./boot/seed/k0.sh "$host" "$out"
 t=$(mktemp -d "$PWD/out/ostest.XXXXXX")
 trap 'rm -rf "$t"' EXIT
 accel="-accel kvm -cpu host"

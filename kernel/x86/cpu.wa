@@ -68,32 +68,38 @@ func random:i32 p:i32 n:i32
 	end
 	1
 end
-# counts cpu_ticks for 10 ms of the PIT's channel 2
+const APIC (0xfee00000 GUEST -)
+const TIMER_INT 32	# its interrupt's number
+
+# counts cpu_ticks & the APIC's for 10 ms of the PIT's channel 2. The other cores are reset first, as they need 10 ms after that: see cores_call
+global per_10ms:i32
 func clock_init
 	local t:i64
+	apic_on
+	APIC 0xc4500 i32.store offset=0x300
+	APIC 0x10000 i32.store offset=0x320
 	0x61 0x61 port_in 0xfc & port_out
 	0x43 0xb0 port_out	# that channel, low then high byte, once
 	0x42 11932 port_out	# of 1193182 a second
 	0x42 (11932 8 >>u) port_out
 	0x61 0x61 port_in 1 | port_out
+	APIC -1 i32.store offset=0x380
 	cpu_ticks =t
 	while 0x61 port_in 0x20 & ! do end
 	cpu_ticks t i64.sub i64.const 100 i64.mul =cpu_hz
+	-1 APIC i32.load offset=0x390 - =per_10ms
 	clock_wall =wall0
 	cpu_ticks =ticks0
 end
 
 # The timer, each core's own. Every 10 ms it adds 1 to ticked, which compiled code looks at in loops & calls
 
-const APIC (0xfee00000 GUEST -)
-const TIMER_INT 32	# its interrupt's number
 reserve ticked 8
 reserve idt 4096
 reserve idt_ptr 16
 # & ss = 0
 func lidt a:i32
 end
-global per_10ms:i32
 func on_int n:i32 at_:i32
 	at_ GUEST + =at_
 	idt n 4 << + =n
@@ -161,7 +167,7 @@ func apic_on
 	APIC 3 i32.store offset=0x3e0	# counts each 16th
 end
 func timer_init
-	local i:i32 t:i64
+	local i:i32
 	on_tick 5 + ticked GUEST + i32.store	# the address its inc has
 	faults_init
 	for i 256 do i fault_stubs i 4 << + on_other i 32 <u select on_int end
@@ -173,12 +179,6 @@ func timer_init
 	0x21 0xff port_out
 	0xa1 0xff port_out
 	apic_on
-	# how fast it is
-	APIC 0x10000 i32.store offset=0x320
-	APIC -1 i32.store offset=0x380
-	cpu_ticks =t
-	while cpu_ticks t i64.sub cpu_hz i64.const 100 i64.div_u i64.lt_u do end
-	-1 APIC i32.load offset=0x390 - =per_10ms
 	timer_on
 end
 func timer_on

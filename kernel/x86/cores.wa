@@ -56,25 +56,25 @@ end
 func to_others how:i32
 	APIC (0xc4000) how | i32.store offset=0x300
 end
-# Starts the other cores, once all else is set up. There are as many as it finds, but no more than one for each 32 MiB
-func cores_start
-	local n:i32 now_:i32 k:i32 most:i32 f:i32
-	ranges_init
-	0 core_at APIC i32.load offset=0x20 24 >>u i32.store offset=(C_ID)
+global called_at:i64
+const COMENS 20000000	# how long they have to come
+# clock_init has reset them, & they need 10 ms after that. They wait at GIVEN, so not long before cores_start, as two can share what a core has
+func cores_call
 	START 0 4096 memory.fill
 	START on_start 0x200 memory.copy
 	CAME 1 i32.store
-	0x500 to_others
-	10000 pause_
 	0x608 to_others
 	200 pause_
 	0x608 to_others
-	# they've all come once none did for 10 ms
-	loop $l
-		10000 pause_
-		CAME i32.load =now_
-		now_ n != if now_ =n br $l end
-	end
+	cpu_ticks =called_at
+end
+# Starts the other cores, once all else is set up. There are as many as it finds, but no more than one for each 32 MiB
+func cores_start
+	local n:i32 k:i32 most:i32 f:i32
+	ranges_init
+	0 core_at APIC i32.load offset=0x20 24 >>u i32.store offset=(C_ID)
+	while cpu_ticks called_at i64.sub ns_of i64.const COMENS i64.lt_u do relax end
+	CAME i32.load =n
 	heap_left 25 >>u =most
 	n most >u if most =n end
 	1 =k
@@ -83,6 +83,7 @@ func cores_start
 		GIVEN k 3 << + f GUEST + i32.store
 		k 1 + =k
 	end
+	k cores_wait
 	NCORES k i32.store
 end
 # what a core does first

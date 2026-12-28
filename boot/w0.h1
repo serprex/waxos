@@ -33,6 +33,8 @@
 =6fff8 :OPEN # less 10, what the end of each open block does, in its label's record:
             # 0 ends it, -1 ends the one it's in too, 1 goes back to the loop it's in, & more adds 1 to local OPEN - 2 before
 =100000 :TMP
+=140000 :NEXTS # for the name at e, at e >> 2: the one before it in its list, or 0. Names with the same hash are in a list
+=180000 :HEADS # the last one of each list, 256 for each kind
 =200000 :BUF  # 256K for each section
 =200008 :BUF8
 =600000 :SRC
@@ -52,10 +54,10 @@
 }
 =0 :fdread :fdwrite
 =2 :byte :leb :sec :count :close :fail :find :tok :next :skip :isnum :expr :val :num :str :strl :push :look :need :try
-	:named :param :addloc :sig :type :label :close1 :word :instr :code :func :import :memory :global :constd :teach :data :take :span :reserve :export :start
-03 { 2a
+	:named :param :addloc :sig :type :label :close1 :word :instr :code :func :import :memory :global :constd :teach :data :take :span :reserve :export :start :head
+03 { 2b
 	02 05 02 01 02 01 04 01 01 02 04 04 04 04 01 01 02 03 03 06
-	04 04 02 01 04 01 01 01 01 01 01 01 01 01 02 02 02 02 01 01 01 01
+	04 04 02 01 04 01 01 01 01 01 01 01 01 01 02 02 02 02 01 01 01 01 03
 }
 05 { 01 00 80 01 } # 128 pages
 =0 :S :O # section being written, where its next byte goes
@@ -79,7 +81,7 @@
 # numbers in WORDS
 =0 :Kfunc :Kimport :Kmemory :Kglobal :Kconst :Kdata :Kops :Kexport :Klocal :Kend :Kfixed :Kis :Kspan :Kreserve :Kwhen :Kunless
 
-0a { 2a
+0a { 2b
 # byte: writes a
 { 00 =0 :a
 	gget O get a store8 00 00
@@ -326,25 +328,40 @@ end }
 	get k +2 shl get c +1 add store 02 CNT
 	get e gget W store 02 00
 	get e gget N store 02 04
+	get k +2 sub +2 ltu
+	if void # locals & labels go away again, so each kind is one list
+		get e +2 shru +0 get e -10 add get c eqz select store 02 NEXTS
+	else gget I eqz if void
+		get e +2 shru get k call head load 02 00 store 02 NEXTS
+		get k call head get e store 02 00
+	end end
 end }
 # look: the index of the name of kind k, or -1. The first read only knows names from before. After it, only locals, labels & ops have to come before
-{ 01 04 i32 =0 :k :b :e :n :j
+{ 01 05 i32 =0 :k :b :e :n :j :x
 	get k +11 shl +NAMES add tee b
 	get k +2 shl +CNT +LIM get k +2 sub +3 ltu gget I eqz or select add load 02 00
 	+4 shl add set e
 	gget N set n
-	loop void
-		get e get b eq if void -1 return end
-		get e -10 add tee e load 02 04 get n ne brif 00
-		+0 set j
-		loop void
-			get e load 02 00 get j add load8 00 00
-			gget W get j add load8 00 00 ne brif 01
-			get j +1 add tee j get n ltu brif 00
+	get k +2 sub +2 ltu
+	if i32 +0 get e -10 add get e get b eq select
+	else get k call head load 02 00 end
+	set x
+	loop i32
+		get x eqz if void -1 return end
+		get x get e ltu get x load 02 04 get n eq and
+		if void
+			+0 set j
+			loop void
+				get j get n eq if void get x gset E get x get b sub +4 shru return end
+				get x load 02 00 get j add load8 00 00
+				gget W get j add load8 00 00 eq
+				get j +1 add set j
+				brif 00
+			end
 		end
+		get x +2 shru load 02 NEXTS set x
+		br 00
 	end
-	get e gset E
-	get e get b sub +4 shru
 end }
 # need: look, for a name there has to be. 0 on the first read when there isn't
 { 01 01 i32 =0 :k :i
@@ -808,6 +825,14 @@ end }
 	+0 +BUF store 02 00
 	+4 gget O +BUF sub store 02 00
 	+1 +0 +1 +8 call fdwrite drop
+end }
+# head: where the last name of kind k with the same hash as the word is kept
+{ 00 =0 :k
+	gget W load8 00 00 +3 mul
+	gget W gget N add +1 sub load8 00 00 +5 mul add
+	gget W gget N +1 shru add load8 00 00 +11 mul add
+	gget N add +0ff and
+	get k +8 shl add +2 shl +HEADS add
 end }
 }
 

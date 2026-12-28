@@ -1,8 +1,10 @@
 # What's private to each core, through page tables of its own. cores.wa in x86/, arm64/ & riscv/ include this. See cores.wa
 #
-# Core 0 has k0's, with memory 1:1. For each other core 3 pages of 2 MiB are copied, with its own page tables in the first.
+# Core 0 has k0's, with memory 1:1. Each other core has 3 pages of 2 MiB, with its own page tables in the first.
 # So these are its own, at the same addresses: 2 MiB from where RAM starts, with the page tables, where stop goes & the stack; 4 MiB from there, with
 # our globals; & what's declared here. Real RAM is still 1:1 elsewhere.
+# Core 0 fills the start of the first, & on_start copies the other two from core 0's, so that all cores do so at once. Till they have, core 0 changes
+# nothing there that matters: see cores_wait
 #
 # Who includes this has
 #   LOW             where RAM starts
@@ -19,6 +21,8 @@ const TABLES (LOW 0x200000 +)	# of who runs this
 const STACKTOP (LOW GUEST + 0x2ff000 +)	# where cores start, as the CPU has it
 const BORNAT (STACKTOP 3072 -)	# the frame & the place they start with are here
 reserve born 8
+const OWN 0x20000	# how much of the first page is copied. What comes after is stack
+const COREAT (TABLES OWN + 8 -)	# which core it is, for core_new to tell it
 
 # n pages of 2 MiB in a row, or 0. heap_add gives them back
 func frames:i32 n:i32
@@ -64,18 +68,21 @@ func core_new:i32 k:i32
 	local f:i32 i:i32
 	3 frames =f
 	f ! if 0 return end
-	# its own of what's set here
-	k =core
-	f TABLES FRAME memory.copy
-	f FRAME + LOW 0x400000 + FRAME memory.copy
-	f (FRAME 2 *) + 0x2000000 FRAME memory.copy
-	0 =core
+	f TABLES OWN memory.copy
+	f (COREAT TABLES -) + k i32.store
 	f tables_new
 	f 1 f i64.const (PAGEBITS) map_page
 	f 2 f FRAME + i64.const (PAGEBITS) map_page
 	f 24 f (FRAME 2 *) + i64.const (PAGEBITS) map_page
 	# its stack is in the first one
-	born stack_born if core_main unreachable end
+	born stack_born
+	if
+		COREAT i32.load =core
+		# it has copied all
+		LOOKS core_state
+		core_main
+		unreachable
+	end
 	f (BORNAT TABLES GUEST + -) + =i
 	i i64.const (STACKTOP) i64.store
 	i born i64.load32_u i64.store offset=8
@@ -83,4 +90,12 @@ func core_new:i32 k:i32
 end
 func pages_free
 	0x1000 COMPILEREND heap_add
+end
+# waits till the other cores, n with this one, have copied what they need of ours
+func cores_wait n:i32
+	local k:i32
+	1 =k
+	while k n <u do
+		k core_at i32.atomic.load offset=(C_STATE) RUNS == if relax else k 1 + =k end
+	end
 end

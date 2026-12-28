@@ -15,7 +15,7 @@ gamepads() {
 # qemu CPU SEED TAPE: gives the status waxos ended with. display=1 has a window & sound, & volume=FILE a disk for files that last
 qemu() {
 	cpu=$1 seed=$2 tape=$3 st=0
-	screen="-display none"
+	screen="-display none -vga none"
 	if [ -n "$display" ]; then
 		case $cpu in x86) qemu=x86_64 bus=pci ;; arm64) qemu=aarch64 bus=device ;; riscv) qemu=riscv64 bus=device ;; esac
 		# GTK's window can't hold the mouse on Wayland: it stops at the edges
