@@ -263,12 +263,13 @@ for m in prog 0 1 2 3; do for a in $cpus; do
 	else part $m "$t/progs" >"$t/once"; part $m "$t/again" >"$t/both"; fi
 	{
 		texts $a $(main_of $a)
+		os_of
 		echo "cd /bin"
 		[ $m != prog ] && echo shake || cat "$t/slow"
 		cat "$t/once" "$t/both"; printf "evict\ncache\n"; cat "$t/both"; printf "evict\ncache\n"
 		echo "awk 'BEGIN { exit 5 }'"
 		printf '\0'
-		tar --format=ustar -cf - kernel/*.wa kernel/*/*.wa jit/*.wa jit/*/*.wa os/*.wa boot/wa.w0 cover/*.wa cover/*/*.wa -C "$t/prog" bin
+		tar --format=ustar -cf - $kernel_src -C "$t/prog" bin
 	} >"$t/$m-$a.tape"
 done; done
 # push.wa's programs. Each has code of its own: a sum that has to come to its number + 1. Calls make
@@ -315,12 +316,13 @@ for a in $cpus; do
 	head -c ${mb}000000 /dev/zero >"$t/push/bin/pad"
 	{
 		texts $a $(main_of $a)
+		os_of
 		printf "cd /bin\n${fill}push-test 100 $n\ncache\nevict\ncache\n\0"
-		tar --format=ustar -cf - kernel/*.wa kernel/*/*.wa jit/*.wa jit/*/*.wa os/*.wa boot/wa.w0 cover/*.wa cover/*/*.wa -C "$t/push" bin
+		tar --format=ustar -cf - $kernel_src -C "$t/push" bin
 	} >"$t/push-$a.tape"
 done
 mkdir -p "$t/grow"
-tar -cf - kernel/*.wa kernel/*/*.wa jit/*.wa jit/*/*.wa os/*.wa boot/wa.w0 cover/*.wa cover/*/*.wa | tar -xf - -C "$t/grow"
+tar -cf - $kernel_src | tar -xf - -C "$t/grow"
 for a in $cpus; do
 	if [ $a != wasm ] && [ $a != waxos ]; then
 		mkdir -p "$t/$a/kernel/test" "$t/$a/kernel/wasm"
@@ -333,13 +335,14 @@ for a in $cpus; do
 		{ texts $a kernel/test/quits.wa; tar --format=ustar -cf - boot/wa.w0 -C "$t/$a" kernel; } >"$t/cache-$a.tape"
 		# the cores do what grow.wa says
 		printf 'const TESTGROW 1\ninclude "%s"\n' "$(main_of $a)" >"$t/grow/$a.wa"
-		{ texts $a $a.wa; printf '\0'; tar --format=ustar -cf - -C "$t/grow" $a.wa kernel jit os boot cover; } >"$t/grow-$a.tape"
+		{ texts $a $a.wa; os_of; printf '\0'; tar --format=ustar -cf - -C "$t/grow" $a.wa kernel jit layers boot cover; } >"$t/grow-$a.tape"
 	fi
 	{
 		texts $a $(main_of $a)
+		os_of
 		cat "$t/cmds"
 		printf '\0'
-		tar --format=ustar -cf - kernel/*.wa kernel/*/*.wa jit/*.wa jit/*/*.wa os/*.wa boot/wa.w0 cover/*.wa cover/*/*.wa -C "$t/main" bin
+		tar --format=ustar -cf - $kernel_src -C "$t/main" bin
 	} >"$t/main-$a.tape"
 done
 boots=

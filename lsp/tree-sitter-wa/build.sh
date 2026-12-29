@@ -14,5 +14,5 @@ mkdir -p parser
 obj=$PWD/parser/wa.o
 trap 'rm -f "$obj"' EXIT
 "$top/boot/k1.sh" env WAXBIN="$root/bin" C17ROOT="$root" \
-	waxrun c17 -c -I "$PWD/src" -o "$obj" "$PWD/src/wa.c"
+	boot/waxrun c17 -c -I "$PWD/src" -o "$obj" "$PWD/src/wa.c"
 lua dylink.lua "$obj" parser/wa.wasm

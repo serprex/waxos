@@ -2,7 +2,7 @@
 // From the page it gets { start }, { size: [rows, cols] }, { line: bytes }, or keys, { eof }, { intr: signal } & { shown: bytes }, & gives
 // { out: bytes }, { modes: [lines, echo, signals], chars }, { exit: status } & { error }. The page starts a new one to run it again
 // For waxos.screen & waxos.sound, start has the canvas & whether there's sound, & it gets { window: [width, height] },
-// { event: [kind, code, value] }, { ups } & { kill }, see SE_ & DV_ in os/layout.wa. It gives { screen: [width, height] or null }, { mouse: how },
+// { event: [kind, code, value] }, { ups } & { kill }, see SE_ & DV_ in layers/os/layout.wa. It gives { screen: [width, height] or null }, { mouse: how },
 // { sound, port } & { unsound: n }
 import { seed } from "./seed.js";
 
@@ -47,7 +47,7 @@ const ENODEV = 43;
 let canvas = null;
 let ctx = null;
 let room = [0, 0];
-// Shows k1's frame, see SC_ in os/layout.wa
+// Shows k1's frame, see SC_ in layers/os/layout.wa
 function screen(u8, op, a, b, c, d, e) {
   switch (op) {
     case 1:

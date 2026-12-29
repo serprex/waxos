@@ -115,6 +115,7 @@ fi
 # tape [ARG ..]: what the seed reads. ARG .. is the command
 tape() {
 	[ $cpu = waxos ] || texts_of $cpu $seedcpu ${profile:+src/waxos/kernel/profile/$cpu.wa}
+	os_of "$layer"
 	printf %s "$reals"
 	[ -z "$profile" ] || echo profile
 	[ -z "$start" ] || echo "cd $(word "$start")"

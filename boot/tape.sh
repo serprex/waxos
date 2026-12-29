@@ -17,17 +17,33 @@ texts_of() {
 	wa_of $1
 	printf '\0%s\0' "${3:-src/waxos/$(main_of $1)}"
 }
-# kernel_in DIR: copies the kernel's source there, which the seed builds it from
-kernel_in() {
+# os_of [LAYER]: the first of the kernel's commands, which says what layers it takes os from: those of a root, or os
+os_of() { echo "os $(if [ -n "$1" ]; then cat "out/waxos/$1/layers"; else echo os; fi)"; }
+# the least k1 is made from, with layers/os: patterns, so it goes without quotes
+kernel_src='kernel/*.wa kernel/*/*.wa jit/*.wa jit/*/*.wa layers/os/*.wa layers/os/layer layers/base/*.wa boot/wa.w0 boot/k1build.wa cover/*.wa cover/*/*.wa'
+# kernel_in DIR [LAYER]: copies the kernel's source there, which the seed builds it from, & what it makes os from: its source, & the layer files that
+# lead to it, of a root's layers or only layers/os
+# in a subshell, as callers have an l & a d too
+kernel_in() (
 	mkdir -p "$1/src/waxos/boot" "$1/src/waxos/cover"
-	cp -R kernel jit os "$1/src/waxos/"
-	cp boot/wa.w0 "$1/src/waxos/boot/"
+	cp -R kernel jit "$1/src/waxos/"
+	cp boot/wa.w0 boot/k1build.wa "$1/src/waxos/boot/"
 	cp -R cover/*.wa cover/main cover/compiler "$1/src/waxos/cover/"
-}
+	# k1build includes some of it
+	mkdir -p "$1/src/waxos/layers/base"
+	cp layers/base/*.wa "$1/src/waxos/layers/base/"
+	# k1 itself includes the layout.wa of layers/os, whatever os it's for
+	for l in os ${2:+$(sed -n 's/^layer //p' "out/waxos/$2/steps")}; do
+		d=layers/$l
+		mkdir -p "$1/src/waxos/$d"
+		if grep -q '^os ' $d/layer; then cp -R $d/. "$1/src/waxos/$d/"
+		else cp $d/layer "$1/src/waxos/$d/"; fi
+	done
+)
 # files_of LAYER: out/waxos/LAYER/files.tar, with the kernel's source & the root build.sh made
 files_of() {
 	rm -rf "out/waxos/$1/k1"
-	kernel_in "out/waxos/$1/k1"
+	kernel_in "out/waxos/$1/k1" "$1"
 	tar --format=ustar -cf "out/waxos/$1/files.tar" -C "$PWD/out/waxos/$1/k1" src -C "$PWD/out/waxos/$1/root" .
 	rm -r "out/waxos/$1/k1"
 }
@@ -35,6 +51,7 @@ files_of() {
 # commands & the tar. DIR has seed, k1.wasm & wa.wasm. Both are whole paths. COMMANDS are more for the one outside, each with a newline
 inner_of() {
 	texts_of linux x86 "$(main_of linux)"
+	os_of
 	cat <<EOF
 real $(word "$1") /in
 real $(word "$(dirname "$2")") /tape
@@ -42,5 +59,5 @@ ${3}terminal
 EOF
 	quoted /in/seed -m "${MEMORY:-1024}" /in/k1.wasm /in/wa.wasm "/tape/${2##*/}"
 	printf '\0'
-	tar --format=ustar -cf - kernel/*.wa kernel/*/*.wa jit/*.wa jit/*/*.wa os/*.wa boot/wa.w0 cover/*.wa cover/*/*.wa
+	tar --format=ustar -cf - $kernel_src
 }

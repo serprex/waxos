@@ -1,5 +1,5 @@
 #!/bin/sh
-# Tests that files last in dirs that seed.sh makes, also when waxos is killed. os/test/test.sh tests the volume by itself
+# Tests that files last in dirs that seed.sh makes, also when waxos is killed. layers/os/test/test.sh tests the volume by itself
 #   ./kernel/test/last.sh [x86 linux arm64 riscv wasm ..]     from the top dir. x86 & linux if none is given
 set -e
 export LC_ALL=C

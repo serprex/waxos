@@ -1,4 +1,4 @@
-// Runs waxos's programs in node, see node.js. The system itself is os/ in wasm: files, pipes, processes, signals & the terminal.
+// Runs waxos's programs in node, see node.js. The system itself is layers/os/ in wasm: files, pipes, processes, signals & the terminal.
 // This is its host, & only this thread calls it. It starts a worker for each program, see proc.js, does the calls they send,
 // shows what they write & passes on what's typed
 import {
@@ -18,7 +18,7 @@ import {
 
 // idle workers kept ready, as starting one takes a while
 const IDLE = 3;
-// events, as EV_ in os/ has them
+// events, as EV_ in layers/os/ has them
 const [START, EXEC, HALT, MODES, WANT, TICK, KILL, FORGET] = [
   1, 2, 3, 4, 5, 6, 7, 8,
 ];
@@ -43,11 +43,11 @@ export class Kernel {
   //   want()                      called when a program waits for input
   //   exit(status)                called when the first process ends
   //   modes(modes, chars)         called when a program changes the terminal's: [lines, echo, signals], & its characters,
-  //                               see TT_CHARS in os/layout.wa
+  //                               see TT_CHARS in layers/os/layout.wa
   //   size()                      the terminal's rows & columns, if it can tell
   //   real(u8, op, ...)           the computer's own files, if it has them, see real.js
   //   net(u8, op, ...)            its network, see net.js. Call net() when something may have happened there
-  // module is os/alone.wa's
+  // module is layers/os/init.wa's
   constructor(host, module) {
     this.host = host;
     this.idle = [];

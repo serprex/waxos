@@ -1,5 +1,5 @@
 #!/bin/sh
-# Tests the computer's own files, os/real.wa, with k1 on Linux & real.wa, or in node & js/real.js: what the layers' tests don't reach.
+# Tests the computer's own files, layers/os/real.wa, with k1 on Linux & real.wa, or in node & js/real.js: what the layers' tests don't reach.
 # Those can use them too, with CPU=linux ./run.sh -l posix/test -r DIR:/tmp -- sh /test/run.sh
 #   ./kernel/test/real.sh [wasm | waxos]      from the top dir. It builds the posix layer. wasm has k1 in node, & waxos has that in waxos on Linux
 set -e

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds wa, the assembler, & wawk from h0.wasm & source, with no other compiler, assembler or awk.
-#   ./boot/boot.sh HOST OUT      from the top dir. HOST NAME ARGS.. runs $WAXBIN/NAME: host.js does, or bin/waxrun in waxos
+#   ./boot/boot.sh HOST OUT      from the top dir. HOST NAME ARGS.. runs $WAXBIN/NAME, as host.js does
 # OUT/bin gets h0 h1 w0 wa & wawk, & OUT/path a wa & an awk that run them, to put in PATH.
 # Each step is built by those before it. Skipped when nothing has changed since the last time
 set -e

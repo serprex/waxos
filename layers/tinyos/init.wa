@@ -1,0 +1,162 @@
+# The least an os can be, to test k1 with: see test/test.sh. Each command runs one program from the tar, whose module "tiny" has
+#   write p n   writes to the console
+#   quit n      ends it
+# What it doesn't export k1 does without
+import func con_out "host" "out" fd:i32 p:i32 n:i32
+import func host_limit "host" "limits" h:i32 nice:i32 mem:i64 stack:i64 cpu:i32
+memory ram 4
+export ram "memory"
+dataspan 1024 0x10000
+const HEAPAT 0x10000
+include "../os/layout.wa"
+include "../../kernel/heap.wa"
+reserve heap_list 8
+func heap_lock end
+func heap_unlock end
+func heap_more:i32 n:i32
+	local at_:i32
+	n 0x1001f + 16 >>u =n
+	n memory.grow =at_
+	at_ -1 == if 0 return end
+	at_ 16 << n 16 << i32.store
+	at_ 16 << 16 + heap_drop
+	1
+end
+export init
+func init
+	HEAPAT memory.size 16 << heap_init
+end
+export new
+func new:i32 n:i32
+	n heap_new
+end
+export drop_ "drop"
+func drop_ p:i32
+	p heap_drop
+end
+export left_ "left"
+func left_:i32
+	heap_left
+end
+
+global tar_at:i32
+global tar_end:i32
+export tar
+func tar:i32 p:i32 n:i32
+	p =tar_at
+	p n + =tar_end
+	0
+end
+# where the file at path is, less the / it starts with, or 0
+global size:i32
+func find_file:i32 path:i32
+	local h:i32 i:i32 p:i32
+	tar_at =h
+	while h 512 + tar_end <=u if:i32 h i32.load8_u else 0 end do
+		0 =size
+		for i 11 do size 3 << h i + i32.load8_u offset=124 '0' - + =size end
+		h i32.load16_u './' == if:i32 h 2 + else h end =p
+		0 =i
+		while p i + i32.load8_u path i + i32.load8_u offset=1 == if:i32 p i + i32.load8_u else 0 end do i 1 + =i end
+		h 512 + =h
+		p i + i32.load8_u path i + i32.load8_u offset=1 | ! if h return end
+		h size 511 + -512 & + =h
+	end
+	0
+end
+
+# its program, & what's to be done: one of EV_, & the rest of it
+global args_:i32
+global argz:i32
+global env_:i32
+global envz_:i32
+global file:i32
+global todo:i32
+global todo_a:i32
+func halt n:i32
+	args_ heap_drop
+	env_ heap_drop
+	EV_HALT =todo
+	n =todo_a
+end
+func kept:i32 p:i32 n:i32
+	local a:i32
+	n heap_get =a
+	a p n memory.copy
+	a
+end
+data s_none "tiny: no such program\n"
+export boot
+func boot args:i32 n:i32 env:i32 envz:i32 cwd:i32 cwdn:i32
+	args n kept =args_
+	n =argz
+	env envz kept =env_
+	envz =envz_
+	args find_file =file
+	file ! if 2 s_none 22 con_out 127 halt return end
+	EV_START =todo
+	1 =todo_a
+end
+export event
+func event:i32:i32:i32
+	local k:i32
+	todo =k
+	0 =todo
+	k todo_a 0
+end
+export program
+func program p:i32 to:i32
+	to 0 PG_SZ memory.fill
+	to 1 st PG_PID
+	to file st PG_FILE
+	to size st PG_LEN
+	to args_ st PG_ARGS
+	to argz st PG_ARGZ
+	to env_ st PG_ENV
+	to envz_ st PG_ENVZ
+end
+export compiled
+func compiled p:i32 num:i32
+end
+export bind
+func bind pid:i32 h:i32
+	h 0 i64.const -1 i64.const -1 0 host_limit
+end
+export only
+func only pid:i32 h:i32
+end
+
+data t_module "tiny\0"
+export module_ "module"
+func module_:i32
+	t_module
+end
+data t_names "owrite s\0" "oquit i\0" "\0"
+export name
+func name:i32
+	t_names
+end
+export call
+func call:i32:i32:i32:i32 pid:i32 op:i32 a:i32 user:i64 sys:i64 h:i32
+	op ! if 1 a i32.load a i32.load offset=8 con_out OS_DONE 0 0 0 return end
+	a i32.load halt
+	OS_GONE 0 0 1
+end
+export exit_ "exit"
+func exit_:i32 pid:i32 status:i32 user:i64 sys:i64 h:i32
+	status halt
+	OS_GONE
+end
+export killed
+func killed:i32 pid:i32 sig:i32 user:i64 sys:i64 h:i32
+	sig 128 + halt
+	OS_GONE
+end
+export say
+func say pid:i32 p:i32 n:i32 user:i64 sys:i64
+	2 p n con_out
+end
+export tick
+func tick:i64
+	i64.const -1
+end

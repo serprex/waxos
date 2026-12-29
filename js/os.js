@@ -1,4 +1,4 @@
-// What kernel.js, which has os/ & so all files & processes, & proc.js, which runs programs, both need.
+// What kernel.js, which has layers/os/ & so all files & processes, & proc.js, which runs programs, both need.
 // A program's call is a message from its worker. The worker then sleeps on ctl, the few words it shares with the kernel, till
 // it's answered. A call's args, & what they point to, are in a buffer they also share: it's only ever used by one of them,
 // the kernel from when it gets the message to when it answers

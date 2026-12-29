@@ -4,7 +4,7 @@
 //   node js/node.js ROOT.tar.gz [CMD ARGS..]    with no command, runs the layer's init
 //   node js/node.js -r DIR ..           with this computer's own DIR in it, at its own path, where commands start. What they change
 //                                        there changes for real. -r DIR:AT has it at AT, & there can be more than one, as in run.sh
-// ROOT.tar.gz is a root, with os.wasm, from os/alone.wa, next to it
+// ROOT.tar.gz is a root, with os.wasm, from layers/os/init.wa, next to it
 import fs from "node:fs";
 import { spawnSync } from "node:child_process";
 import { gunzipSync } from "node:zlib";

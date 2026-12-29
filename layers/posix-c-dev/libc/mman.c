@@ -12,7 +12,7 @@ static unsigned ours[PAGESIZE / 32], used[PAGESIZE / 32];
 static unsigned top;   // after the last of ours
 WAX(mmap)(void *, unsigned, int, int, long long);
 WAX(msync)(int);
-// As in os/layout.wa: how a page can't be used, & what else than a file there can be
+// As in layers/os/layout.wa: how a page can't be used, & what else than a file there can be
 enum { NOWRITE = 1, NOUSE = 2 };
 enum { KEEP = -1, OWN = -2, NEW = -3 };
 

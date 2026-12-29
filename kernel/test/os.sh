@@ -1,8 +1,9 @@
 #!/bin/sh
-# Tests how k1 & os/alone.wa share memory:
-#   - an os that traps, or gives k1 an address it doesn't have, ends all with a message & 125. Each has its own tape, with os/alone.wa changed
+# Tests how k1 & layers/os/init.wa share memory:
+#   - an os that traps, or gives k1 an address it doesn't have, ends all with a message & 125. Each has its own tape, with layers/os/init.wa changed
 #   - a CPU fault while a program runs ends all with 125, & k1 says what registers had. Only x86 & linux do that
 #   - lists of parts to read & write, with an os whose memory grows as little as it can each time. As is, & with shake, which moves it
+#   - an os that lacks an export k1 can't do without, or isn't there, ends all the same way. For one that only lacks others see layers/tinyos/test
 #   ./kernel/test/os.sh [x86 linux wasm ..]     from the top dir
 set -e
 host=$PWD/boot/js/host.js out=$PWD/out/boot
@@ -59,25 +60,38 @@ cat >"$t/want" <<'E2'
 13 k1: os: bad address in call
 14 k1: os: bad address in call
 15 k1: os: bad address in call
+lacks k1: os: it has no export in call
+none k1: os: its source isn't in the tar in wa
+nolayer k1: os: it failed in k1build
+noos k1: os: it failed in k1build
 E2
 for k in bad small; do
 	mkdir "$t/$k"
-	cp -r kernel jit os boot cover "$t/$k"
-	mv "$t/$k/os/alone.wa" "$t/alone.wa"
+	cp -r kernel jit boot cover "$t/$k"
+	mkdir "$t/$k/layers"
+	cp -r layers/os layers/base "$t/$k/layers/"
+	mv "$t/$k/layers/os/init.wa" "$t/init.wa"
 	case $k in
 	bad) awk -v f="$t/bad.wa" '
 		/^# Does a call of process pid/ { while ((getline l <f) > 0) print l; n++ }
 		{ print }
 		/^func call:/ { c = 1 }
 		c && /^\tos_enter/ { print "\top OP_UMASK == if a i32.load bad_ end"; c = 0; n++ }
-		END { exit n != 2 }' "$t/alone.wa" ;;
+		END { exit n != 2 }' "$t/init.wa" ;;
 	small) awk '
 		/^\tn 0x20000 \+ 16 >>u =want/ { sub(/0x20000/, "0x1001f"); n++ }
 		/^\tpages 2 >>u want >u if/ { n++; next }
 		{ print }
-		END { exit n != 2 }' "$t/alone.wa" ;;
-	esac >"$t/$k/os/alone.wa"
+		END { exit n != 2 }' "$t/init.wa" ;;
+	esac >"$t/$k/layers/os/init.wa"
 done
+
+sed '/^export call$/d' layers/os/init.wa >"$t/bad/layers/os/lacks.wa"
+# layers of those names: with that os, with a source that isn't there, & with no os
+mkdir "$t/bad/layers/lacks" "$t/bad/layers/none" "$t/bad/layers/noos"
+echo 'os init.wa' | tee "$t/bad/layers/lacks/layer" >"$t/bad/layers/none/layer"
+echo 'include "../os/lacks.wa"' >"$t/bad/layers/lacks/init.wa"
+echo '# nothing' >"$t/bad/layers/noos/layer"
 
 # tape CPU KIND COMMANDS: makes $t/KIND-CPU-NAME.tape
 tape() {
@@ -86,8 +100,10 @@ tape() {
 	[ $1 != linux ] || d=boot/seed/x86
 	[ $1 = wasm ] || { cat boot/seed/k0.w0 $d/k0.w0; printf '\0\0'; }
 	wa_of $1
-	printf '\0%s\0%s\0' $(main_of $1) "$3"
-	tar --format=ustar -cf - -C "$t/$2" kernel jit os boot/wa.w0 cover -C "$t" bin
+	printf '\0%s\0' $(main_of $1)
+	case $3 in "os "*) ;; *) os_of ;; esac
+	printf '%s\0' "$3"
+	tar --format=ustar -cf - -C "$t/$2" kernel jit layers boot/wa.w0 boot/k1build.wa cover -C "$t" bin
 }
 # run CPU NAME: how it ended goes to NAME.st
 run() {
@@ -138,7 +154,10 @@ for a in $cpus; do
 	d=boot/seed/$a
 	[ $a != linux ] || d=boot/seed/x86
 	[ $a = wasm ] || { "$host" h0 <$d/seed.h0 >"$t/seed-$a"; chmod +x "$t/seed-$a"; }
-	while read -r n rest; do tape $a bad "/bin/os-test $n" >"$t/$a-$n.tape"; done <"$t/want"
+	while read -r n rest; do
+		case $n in lacks | none | nolayer | noos) cmd="os $n" ;; *) cmd="/bin/os-test $n" ;; esac
+		tape $a bad "$cmd" >"$t/$a-$n.tape"
+	done <"$t/want"
 	tape $a small "$(printf '/bin/os-test\n/bin/os-test\nshake\n/bin/os-test\n')" >"$t/$a-small.tape"
 	case $a in x86 | linux)
 		tape $a small '/bin/os-test w' >"$t/$a-fault.tape"

@@ -3,7 +3,7 @@
 import { mouse as mice } from "./mouse.js";
 import { pads as gamepads } from "./pad.js";
 
-// see SE_ in os/layout.wa
+// see SE_ in layers/os/layout.wa
 const [KEY, TEXT] = [1, 2];
 
 // Linux's number for each key, by its place on the keyboard

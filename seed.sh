@@ -42,11 +42,11 @@ trap 'rm -rf "${t:?}"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-texts_of $cpu $seedcpu >"$t/boot"
+{ texts_of $cpu $seedcpu; os_of "$layer"; } >"$t/boot"
 case $cpu in
 linux | wasm)
 	# only what the kernel is made from. All else is in root
-	kernel_in "$t/k1"
+	kernel_in "$t/k1" "$layer"
 	tar --format=ustar -cf "$t/files.tar" -C "$t/k1" src
 	if [ -e "$dir/root" ]; then echo "seed.sh: $dir/root is there already, & stays as it is" >&2
 	else

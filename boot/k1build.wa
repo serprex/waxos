@@ -1,0 +1,679 @@
+# Builds layers in waxos: makes the root of a system. From the top dir:
+#   k1build ROOT LAYER ..   builds them & all they need in the dir ROOT, which should be empty. / adds them to the system that runs.
+#                           wa has to be in PATH, & so does what the layers run
+#   k1build -n LAYER ..     only says "layer NAME" for each of those, in order, & "os FILE". k1 finds its os so, with no more than wa can do
+# What a layer is made of is in layers/LAYER/layer, a setting a line. Words have no blanks or quotes in them. FILE is named from the layer's dir,
+# TO from /, but without it:
+#   needs LAYER ..   layers that go first
+#   os FILE          the source of the os. A root has to have one
+#   wa FILE TO       builds TO from a .wa file
+#   add FILE TO      copies one of its files, with its mode
+#   copy FROM TO     copies one of the root's
+#   dir TO           makes a dir
+#   run CMD ..       runs a program of the system k1build is in, when all lines before are done. It starts in the layer's dir, & has these set, all whole paths:
+#                    $root the root being made, $out the dir it's in, for other files, & $host boot/waxrun, which runs a tool. With / as ROOT,
+#                    it can be a tool that a layer before has just added, as sh
+#   init CMD ..      what's run when waxos is given no command. The last layer's counts
+#   # ..             nothing
+# With a / at its end TO is a dir, where the file keeps its name, less the .wa it's built from. Then FILE can have one * in its last name.
+# These need no line:
+#   root/        its files go in /
+#   user/        those with no .wa are scripts, & go in /bin. All in /bin can be run
+#   the source   goes in /src/waxos/layers/LAYER, but not its test/
+#   *.sh         of a layer named LAYER/test go in /test, next to posix/test's run.sh
+include "../layers/base/wasi.wa"
+memory ram 4
+export ram "memory"
+dataspan 0x11000 0x18000
+import func spawn:i32 "waxos" "spawn" argv:i32 len:i32 env:i32 envlen:i32 fds:i32 n:i32 res:i32
+import func wait:i32 "waxos" "wait" pid:i32 nohang:i32 res:i32
+import func stat:i32 "waxos" "stat" p:i32 n:i32 follow:i32 res:i32
+import func chmod:i32 "waxos" "chmod" p:i32 n:i32 mode:i32
+import func umask:i32 "waxos" "umask" mask:i32
+import func open_new:i32 "waxos" "open" dir:i32 p:i32 n:i32 oflags:i32 rights:i32 flags:i32 mode:i32 res:i32
+import func path_create_directory:i32 "wasi_snapshot_preview1" "path_create_directory" fd:i32 p:i32 n:i32
+import func environ_sizes_get:i32 "wasi_snapshot_preview1" "environ_sizes_get" n:i32 size:i32
+import func environ_get:i32 "wasi_snapshot_preview1" "environ_get" list:i32 buf:i32
+import func getcwd:i32 "waxos" "getcwd" p:i32 n:i32 res:i32
+
+data t_tool "k1build\0"
+data t_n "-n\0"
+data t_none "\0"
+data t_slash "/\0"
+data t_space " \0"
+data t_layers "layers/\0"
+data t_layer "/layer\0"
+data t_host "/boot/waxrun\0"
+data t_tmp "/tmp\0"
+data t_root "/root/\0"
+data t_user "/user/\0"
+data t_bin "bin/\0"
+data t_test "test/\0"
+data t_isrun "run.sh\0"
+data t_run "layers/posix/test/run.sh\0"
+data t_torun "test/run.sh\0"
+data t_src "src/waxos/layers/\0"
+data t_lists "etc/waxos/layers/\0"
+data t_init "etc/waxos/init\0"
+data k_layer "layer \0"
+data k_needs "needs\0"
+data k_os "os\0"
+data k_wa "wa\0"
+data k_add "add\0"
+data k_copy "copy\0"
+data k_dir "dir\0"
+data k_run "run\0"
+data k_init "init\0"
+# the ends of names
+data e_wa ".wa\0"
+data e_sh ".sh\0"
+data e_test "/test\0"
+# the dirs all roots have
+data l_dirs "root/\0tmp/\0bin/\0lib/\0src/\0etc/waxos/layers/\0\0"
+# what walk leaves out
+data l_nosrc "test/\0\0"
+data l_nolist "src/\0test/\0etc/waxos/\0\0"
+# what a program that's run has set
+data v_root "root=\0"
+data v_out "out=\0"
+data v_host "host=\0"
+data m_use "usage: k1build ROOT LAYER .., or k1build -n LAYER ..\n\0"
+data m_none "there's no such layer\0"
+data m_loop "it needs itself\0"
+data m_what "what does this line say? \0"
+data m_two "there's another os already: \0"
+data m_noos "no layer here has an os\0"
+data m_big "its layer file is too long\0"
+data m_match "there's no \0"
+data m_run "this failed: \0"
+data m_replaces " replaces /\0"
+data m_room "no memory left\n\0"
+reserve child 12	# its pid, or what wait gives
+reserve st_in 8	# the dir a program starts in, as spawn takes it
+reserve ST 80	# what stat gives: dev i64 0, ino i64 8, & mode 16
+reserve ST2 80
+const FILEMAX 0x2000
+const MOST 8	# how many wa run at once
+
+global only_say:i32
+global live:i32	# whether ROOT is /
+global root:i32	# with a / at its end
+global heap:i32
+global os_is:i32	# the source of the os, once there's one
+global seen:i32	# the layers so far, a list: next, 1 while what it needs is done or 2, & its name
+global name:i32	# the layer whose steps these are
+global dir:i32	# its dir, with no / at the end
+global at:i32	# what's left of a line
+global had:i32	# the files in the root after the layer before, as walk gives them
+global running:i32	# how many wa do
+global bad:i32	# whether one failed
+global top:i32	# the dir we're in
+global env:i32	# what programs that are run have set, & how long that is
+global env_n:i32
+
+func fail why:i32 more:i32
+	2 t_tool puts
+	2 colon 2 write drop
+	2 name puts
+	2 colon 2 write drop
+	2 why puts
+	2 more puts
+	2 newline
+	1 proc_exit
+end
+func fail_file p:i32 e:i32
+	t_tool p e complain
+	1 proc_exit
+end
+# n bytes of 0. Nothing is freed
+func alloc:i32 n:i32
+	local p:i32 more:i32
+	heap =p
+	p n + 7 + -8 & =heap
+	heap 65535 + 16 >>u memory.size - =more
+	more 0 >s if more memory.grow -1 == if 2 m_room puts 1 proc_exit end end
+	p
+end
+# the first n bytes of a, & then the text b, as a new text
+func cat_n:i32 a:i32 n:i32 b:i32
+	local m:i32 p:i32
+	b strlen =m
+	n m + 1 + alloc =p
+	p a n memory.copy
+	p n + b m memory.copy
+	p
+end
+func cat:i32 a:i32 b:i32 a a strlen b cat_n end
+func ends:i32 p:i32 end_:i32
+	local n:i32 m:i32
+	p strlen =n
+	end_ strlen =m
+	n m <u if 0 return end
+	p n + m - end_ streq
+end
+# the next word of a line, or 0
+func word:i32
+	local p:i32
+	while at i32.load8_u ' ' == do inc at end
+	at i32.load8_u ! if 0 return end
+	at =p
+	while at i32.load8_u ' ' >u do inc at end
+	at i32.load8_u if at 0 i32.store8 inc at end
+	p
+end
+
+# Files
+
+# makes the dirs the path at p goes through
+func dirs p:i32
+	local i:i32
+	p 1 + =i
+	while i i32.load8_u do
+		i i32.load8_u '/' == if CWD p i p - path_create_directory drop end
+		inc i
+	end
+end
+func is_file:i32 p:i32 p p strlen 1 ST2 stat ! end
+# opens dest anew, to write
+func made:i32 dest:i32 mode:i32
+	local e:i32
+	CWD dest dest strlen 9 64 0 mode child open_new :=e
+	if dest e fail_file end
+	child i32.load
+end
+# what's done before a file is made: its dirs, & saying so when it's another layer's already
+func placing dest:i32
+	dest dirs
+	live if return end
+	dest is_file if
+		2 t_tool puts 2 colon 2 write drop 2 name puts
+		2 m_replaces puts 2 dest root strlen + puts 2 newline
+	end
+end
+func copied src:i32 dest:i32
+	local in:i32 out:i32 e:i32 n:i32
+	src src strlen 1 ST stat :=e
+	if src e fail_file end
+	# with / as ROOT it can be the same file
+	dest is_file if
+		ST i64.load ST2 i64.load i64.eq ST i64.load offset=8 ST2 i64.load offset=8 i64.eq & if return end
+	end
+	dest placing
+	src 0 open =in
+	in -1 == if src 8 i32.load fail_file end
+	dest ST i32.load offset=16 0x1ff & made =out
+	loop $l
+		0 BUF i32.store
+		4 BUFLEN i32.store
+		in 0 1 8 fd_read :=e
+		if src e fail_file end
+		8 i32.load =n
+		out BUF n write :=e
+		if dest e fail_file end
+		n br_if $l
+	end
+	in fd_close drop
+	out fd_close :=e
+	if dest e fail_file end
+end
+
+# Lists of texts: each is where the next is, or 0, & then the text
+
+# puts the text at t + 4 in the list whose first is at `first`, by its bytes
+func sorted first:i32 t:i32
+	while first i32.load if:i32 first i32.load 4 + t 4 + strcmp 0 <s else 0 end do first i32.load =first end
+	t first i32.load i32.store
+	first t i32.store
+end
+# The names in dir p, sorted. Those of dirs have a / at the end. Only files & dirs count. 0 when it isn't there
+func names:i32 p:i32
+	local fd:i32 e:i32 q:i32 stop:i32 n:i32 kind:i32 t:i32 first:i32 cookie:i64
+	p 2 open =fd
+	fd -1 ==
+	if
+		8 i32.load 44 != if p 8 i32.load fail_file end
+		0 return
+	end
+	4 alloc =first
+	loop $more
+		fd BUF BUFLEN cookie 8 fd_readdir :=e
+		if p e fail_file end
+		BUF =q
+		BUF 8 i32.load + =stop
+		block $out
+			loop $l
+				q 24 + stop >u br_if $out
+				q i32.load offset=16 =n
+				q 24 + n + stop >u br_if $out
+				q i64.load =cookie
+				q i32.load8_u offset=20 =kind
+				kind 4 ==
+				if:i32 1
+				else
+					kind 3 == n 1 == q i32.load8_u offset=24 '.' == & ! & n 2 == q i32.load16_u offset=24 '..' == & ! &
+				end
+				if
+					n 6 + alloc =t
+					t 4 + q 24 + n memory.copy
+					kind 3 == if t n + '/' i32.store8 offset=4 end
+					first t sorted
+				end
+				q 24 + n + =q
+				br $l
+			end
+		end
+		8 i32.load BUFLEN == br_if $more
+	end
+	fd fd_close drop
+	first i32.load
+end
+# whether the list l of texts, each after the other & then an empty one, has p
+func has:i32 l:i32 p:i32
+	while l i32.load8_u do
+		l p streq if 1 return end
+		l strlen l + 1 + =l
+	end
+	0
+end
+# a list item with the texts a & b as one
+func item:i32 a:i32 b:i32
+	local n:i32 p:i32
+	a strlen =n
+	n b strlen + 5 + alloc =p
+	p 4 + a n memory.copy
+	p 4 + n + b b strlen memory.copy
+	p
+end
+# Adds the files in dir top/rel & below it to the list whose last is `last`, named from top, & gives the new last. Their order is that of their bytes.
+# Dirs in the texts at `not` are left out
+func walk:i32 top:i32 rel:i32 not:i32 last:i32
+	local l:i32 p:i32
+	top rel cat names =l
+	while l do
+		l 4 + =p
+		p t_slash ends
+		if
+			rel p cat =p
+			not p has ! if top p not last walk =last end
+		else
+			rel p item =p
+			last p i32.store
+			p =last
+		end
+		l i32.load =l
+	end
+	last
+end
+# all files in dir top, which has a / at its end
+func files:i32 top:i32 not:i32
+	local first:i32
+	4 alloc =first
+	top t_none not first walk drop
+	first i32.load
+end
+# copies all files in dir top to dir `to` of the root
+func tree top:i32 to:i32 not:i32
+	local l:i32
+	root to cat =to
+	top not files =l
+	while l do
+		top l 4 + cat to l 4 + cat copied
+		l i32.load =l
+	end
+end
+
+# Programs
+
+# waits for one wa. It has said why it failed
+func one_ends
+	-1 0 child wait if 0 =running return end
+	child i32.load offset=4 if 1 =bad end
+	running 1 - =running
+end
+func all_end
+	while running do one_ends end
+	bad if 1 proc_exit end
+end
+# runs the args in the n bytes at p, in dir fd if that's not 0, with our environment or env
+func run p:i32 n:i32 fd:i32
+	local e:i32
+	st_in -1 i32.store
+	st_in fd i32.store offset=4
+	p n env 0 fd select env_n -1 fd select st_in fd 0 != child spawn :=e
+	if p e fail_file end
+end
+# has wa build dest from src, while others do
+func assembled src:i32 dest:i32
+	local p:i32 q:i32 n:i32
+	dest placing
+	running MOST == if one_ends end
+	src strlen 1 + =n
+	n 4 + dest strlen + alloc =p
+	p k_wa 3 memory.copy
+	p 3 + =q
+	q src n memory.copy
+	q n + dest dest strlen memory.copy
+	p n 4 + dest strlen + 0 run
+	inc running
+end
+# puts NAME= & its value in env
+func set v:i32 value:i32
+	local p:i32 n:i32
+	v value cat =value
+	value strlen 1 + =n
+	env_n n + alloc =p
+	p env env_n memory.copy
+	p env_n + value n memory.copy
+	p =env
+	env_n n + =env_n
+end
+# has root be a whole path, & sets env to what we have set & what's ours
+func env_make
+	local n:i32 p:i32
+	0x1000 alloc =top
+	top 0xfff child getcwd :=n
+	if t_slash n fail_file end
+	top child i32.load + 0 i32.store8
+	top t_slash streq if t_none =top end
+	root i32.load8_u '/' != if top t_slash cat root cat =root end
+	while root strlen 1 >u if:i32 root t_slash ends else 0 end do root strlen root + 1 - 0 i32.store8 end
+
+	0 4 environ_sizes_get drop
+	4 i32.load =env_n
+	0 i32.load 2 << alloc =p
+	env_n alloc =env
+	p env environ_get drop
+	v_root root set
+	root root strlen + =p
+	while p i32.load8_u '/' != do p 1 - =p end
+	v_out p root == if:i32 t_tmp else root p root - t_none cat_n end set
+	v_host top t_host cat set
+end
+# runs what's at `at`, as line p says
+func ran p:i32
+	local w:i32 args:i32 n:i32 m:i32 a:i32 fd:i32
+	all_end
+	runnable
+	word =w
+	w ! if m_what p fail end
+	while w do
+		w strlen 1 + =m
+		n m + alloc =a
+		a args n memory.copy
+		a n + w m memory.copy
+		a =args
+		n m + =n
+		word =w
+	end
+	dir 2 open =fd
+	args n fd run
+	child i32.load 0 child wait drop
+	fd fd_close drop
+	child i32.load offset=4 if m_run p fail end
+end
+# has all in /bin be programs, as far as the umask lets them
+func runnable
+	local l:i32 p:i32 x:i32 bin:i32
+	0 umask =x
+	x umask drop
+	0x49 x -1 ^ & =x
+	root t_bin cat =bin
+	bin t_none files =l
+	while l do
+		bin l 4 + cat =p
+		p is_file if
+			ST2 i32.load offset=16 x & x != if p p strlen ST2 i32.load offset=16 0xfff & x | chmod drop end
+		end
+		l i32.load =l
+	end
+end
+
+# Layers
+
+# does step k, one of wa & add, for src & dest
+func placed k:i32 src:i32 dest:i32
+	k k_wa streq if src dest assembled else src dest copied end
+end
+# The same for the files that a says, & b, as they are in a layer file
+func step_files k:i32 a:i32 b:i32
+	local src:i32 last:i32 star:i32 n:i32 m:i32 l:i32 p:i32 any_:i32
+	dir t_slash cat a cat =src
+	src =last
+	src =p
+	while p i32.load8_u do
+		p i32.load8_u '/' == if p 1 + =last end
+		inc p
+	end
+	root b cat =b
+	b t_slash ends ! if k src b placed return end
+	last p '*' memchr =star
+	star p == if k src b last k named placed return end
+	star last - =n
+	star 1 + strlen =m
+	src last src - t_none cat_n names =l
+	while l do
+		l 4 + =p
+		p t_slash ends ! p strlen n m + >=u & if:i32 p last n memeq p star 1 + ends & else 0 end
+		if
+			1 =any_
+			k src last src - p cat_n b p k named placed
+		end
+		l i32.load =l
+	end
+	any_ ! if m_match a fail end
+end
+# file p's path in dir b
+func named:i32 b:i32 p:i32 k:i32
+	b p cat =b
+	k k_wa streq if:i32 b e_wa ends else 0 end if b strlen b + 3 - 0 i32.store8 end
+	b
+end
+# does the step that line p says
+func step p:i32
+	local k:i32 a:i32 b:i32 fd:i32
+	p t_none cat =at
+	word =k
+	k ! if return end
+	k i32.load8_u '#' == k k_needs streq | if return end
+	only_say k k_os streq ! & if return end
+	k k_run streq
+	if
+		p ran
+		return
+	end
+	k k_init streq
+	if
+		while at i32.load8_u ' ' == do inc at end
+		at i32.load8_u ! if m_what p fail end
+		root t_init cat 0x1b6 made =fd
+		fd at puts
+		fd newline
+		fd fd_close drop
+		return
+	end
+	word =a
+	a ! if m_what p fail end
+	k k_os streq
+	if
+		word if m_what p fail end
+		os_is if m_two os_is fail end
+		dir t_slash cat a cat =os_is
+		only_say if 1 k_os puts 1 space 1 write drop 1 os_is puts 1 newline end
+		return
+	end
+	k k_dir streq
+	if
+		word if m_what p fail end
+		root a cat t_slash cat dirs
+		return
+	end
+	word =b
+	b ! if m_what p fail end
+	word if m_what p fail end
+	k k_copy streq
+	if
+		all_end
+		root a cat root b cat copied
+		return
+	end
+	k k_wa streq k k_add streq | ! if m_what p fail end
+	k a b step_files
+end
+# what goes in the root without a line that says so
+func implied
+	local l:i32 p:i32 d:i32
+	dir t_root cat t_none t_none tree
+	dir t_user cat =d
+	d names =l
+	while l do
+		l 4 + =p
+		p t_slash ends p e_wa ends | ! if d p cat root t_bin cat p cat copied end
+		l i32.load =l
+	end
+	name e_test ends
+	if
+		root t_torun cat =d
+		d is_file ! if t_run d copied end
+		dir t_slash cat =d
+		d names =l
+		while l do
+			l 4 + =p
+			p e_sh ends p t_isrun streq ! & if d p cat root t_test cat p cat copied end
+			l i32.load =l
+		end
+	end
+	t_src name cat t_slash cat =d
+	root d cat dirs
+	dir t_slash cat d l_nosrc tree
+end
+# Writes the list of what the layer added, wants being the layers it needs. Tests have none, as they aren't for running
+func listed wants:i32
+	local now:i32 l:i32 h:i32 c:i32 p:i32 fd:i32
+	live if return end
+	root l_nolist files =now
+	name e_test ends !
+	if
+		root t_lists cat name cat =p
+		p dirs
+		p 0x1b6 made =fd
+		fd k_needs puts
+		fd wants puts
+		fd newline
+		now =l
+		had =h
+		while l do
+			-1 =c
+			while h if:i32 h 4 + l 4 + strcmp :=c 0 <s else 0 end do h i32.load =h end
+			h if:i32 c 0 != else 1 end if fd l 4 + puts fd newline end
+			l i32.load =l
+		end
+		fd fd_close drop
+	end
+	now =had
+end
+# all of layer l, after what it needs
+func layer l:i32
+	local p:i32 text:i32 end_:i32 fd:i32 me:i32 was:i32 e:i32 wants:i32
+	name =was
+	l =name
+	seen =p
+	while p do
+		p 8 + l streq
+		if
+			p i32.load offset=4 1 == if m_loop t_none fail end
+			was =name
+			return
+		end
+		p i32.load =p
+	end
+	l strlen 9 + alloc =me
+	me seen i32.store
+	me 1 i32.store offset=4
+	me 8 + l l strlen 1 + memory.copy
+	me =seen
+	t_layers l cat =dir
+
+	dir t_layer cat =p
+	p 0 open =fd
+	fd -1 == if m_none t_none fail end
+	FILEMAX 1 + alloc =text
+	text =end_
+	loop $l
+		0 end_ i32.store
+		4 text FILEMAX + end_ - i32.store
+		fd 0 1 8 fd_read :=e
+		if p e fail_file end
+		end_ 8 i32.load + =end_
+		end_ text FILEMAX + == if m_big t_none fail end
+		8 i32.load br_if $l
+	end
+	fd fd_close drop
+	text =p
+	while p end_ <u do
+		p i32.load8_u 10 == if p 0 i32.store8 end
+		inc p
+	end
+
+	t_none =wants
+	text =p
+	while p end_ <u do
+		p t_none cat =at
+		word =e
+		e if:i32 e k_needs streq else 0 end if
+			word =e
+			e ! if m_what p fail end
+			while e do
+				wants t_space cat e cat =wants
+				# that changes at
+				at =fd
+				e layer
+				fd =at
+				word =e
+			end
+		end
+		p strlen p + 1 + =p
+	end
+	me 2 i32.store offset=4
+	t_layers l cat =dir
+	wants i32.load8_u ! if t_space =wants end
+
+	only_say if 1 k_layer puts 1 name puts 1 newline else implied end
+	text =p
+	while p end_ <u do
+		p step
+		p strlen p + 1 + =p
+	end
+	only_say ! if
+		all_end
+		wants listed
+	end
+	was =name
+end
+
+export _start
+func _start
+	local i:i32 d:i32
+	0x18000 getargs =heap
+	argc 3 <s if 2 m_use puts 2 proc_exit end
+	1 arg =root
+	root t_n streq =only_say
+	root t_slash streq =live
+	only_say ! if env_make end
+	root t_slash cat =root
+	only_say !
+	if
+		l_dirs =d
+		while d i32.load8_u do
+			root d cat dirs
+			d strlen d + 1 + =d
+		end
+	end
+	2 =i
+	while i argc <s do
+		i arg layer
+		inc i
+	end
+	2 arg =name
+	os_is ! if m_noos t_none fail end
+	only_say ! if runnable end
+end

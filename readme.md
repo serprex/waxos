@@ -42,8 +42,9 @@ With waxwing or a candle, `fetch` & `btget` are there too, so `wick` can get sou
 
 ## Layers
 
-What you get at the prompt comes from a layer picked at build time: a dir in `layers/` with a `layer.sh`, which `build.sh` reads & describes.
+What you get at the prompt comes from a layer picked at build time: a dir in `layers/`, which `build.sh` builds. `boot/k1build.wa` describes its `layer` file. From posix up, waxos can rebuild the layers it has: `cd /src/waxos && sh build.sh posix`.
 
+- os: files, processes, sockets, & the like, which all other layers run on
 - base: includes & dirs that all layers share
 - wawk: [awk](layers/wawk/readme.md), & `wa`, the assembler for `.wa`
 - wash: the shell, as `wash` & `sh`
@@ -54,7 +55,7 @@ What you get at the prompt comes from a layer picked at build time: a dir in `la
 - posix-xsi: XSI's utilities & C functions
 - posix-xsi-dev: SCCS, `cflow`, & `cxref`
 - waxwing: distro. `wick` builds & installs [candles](candles/readme.md), programs that aren't part of waxos, & `box` runs one apart from the rest. The default repository is [chandlery](https://github.com/serprex/chandlery).
-- self: what it takes to build the layers inside waxos
+- tinyos: the least an os can be, with nothing on top. For tests
 
 ## From nothing
 

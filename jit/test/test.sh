@@ -17,6 +17,7 @@ part() {
 	n=$t/$1.$2.$3
 	{
 		texts_of $k $b
+		os_of
 		echo "cd /"
 		# some throw or make objects so often that it takes too long to move all each time
 		if [ $3 = code ]; then

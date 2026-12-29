@@ -23,6 +23,6 @@ int fstatvfs(int fd, struct statvfs *o) {
 	struct stat st;
 	return fstat(fd, &st) ? -1 : statvfs("/", o);
 }
-// RLIMIT_ are the system's numbers, LM_ in os/layout.wa
+// RLIMIT_ are the system's numbers, LM_ in layers/os/layout.wa
 int getrlimit(int k, struct rlimit *l) { return __ret(__wax_limit(k, 0, l)); }
 int setrlimit(int k, const struct rlimit *l) { return __ret(__wax_limit(k, 1, (void *)l)); }

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Runs layers' tests: each NAME.sh here tests one utility. It's the init of LAYER/test, see build.sh
+# Runs layers' tests: each NAME.sh here tests one utility. It's the init of LAYER/test, see boot/k1build.wa
 #   ./run.sh -l posix/test                                   all of the posix layer's, in waxos. CPU=linux & wasm do it too
 #   ./run.sh -l posix/test -- sh /test/run.sh [-P N] [NAME ..]     only some
 # N run at a time, 8 if not given. -P 1 runs them in turn

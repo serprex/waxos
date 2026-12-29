@@ -1,4 +1,4 @@
-// The computer's own files, for os/real.wa, whose layout.wa says what each op does. Only node has them.
+// The computer's own files, for layers/os/real.wa, whose layout.wa says what each op does. Only node has them.
 // fs has no handles for names, so a handle for a file is its path, with its device & inode to tell whether it's still that file.
 // What moves in here has its path changed. What another program moves is gone, till it's looked up again
 import fs from "node:fs";

@@ -18,7 +18,7 @@ enum { NSIG = 32 };
 typedef struct { int pid, code, status, over; } Why; // as the host gives it
 static struct sigaction acts[NSIG];
 static unsigned known;              // those we asked the host about
-static unsigned char told[NSIG];    // what the host does with each: op_signal's how in os/os.wa
+static unsigned char told[NSIG];    // what the host does with each: op_signal's how in layers/os/os.wa
 int __over[TIMERS];
 unsigned char __timer[TIMERS];
 union sigval __sigval[TIMERS];

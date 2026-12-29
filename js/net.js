@@ -1,4 +1,4 @@
-// Node's sockets, for os/net.wa, whose layout.wa says what each op does. Node tells how things went later, but os asks & wants to know at once.
+// Node's sockets, for layers/os/net.wa, whose layout.wa says what each op does. Node tells how things went later, but os asks & wants to know at once.
 // So what came is kept here till it's asked for, & heard is called when there's something new. It isn't called while os does something
 import net_ from "node:net";
 import dgram from "node:dgram";

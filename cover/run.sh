@@ -21,7 +21,7 @@ mkdir -p "$out"
 sum_of() {
 	j=$1
 	[ $1 != linux ] || j=x86
-	cat $(ls kernel/*.wa kernel/$1/*.wa kernel/ops/*.wa jit/*.wa jit/$j/*.wa os/*.wa boot/wa.w0 cover/*.wa cover/*/*.wa | grep -v "^kernel/$1/ops.wa") | cksum
+	cat $(ls kernel/*.wa kernel/$1/*.wa kernel/ops/*.wa jit/*.wa jit/$j/*.wa layers/os/*.wa boot/wa.w0 cover/*.wa cover/*/*.wa | grep -v "^kernel/$1/ops.wa") | cksum
 }
 sum=$(sum_of $cpu)
 if [ "$(cat "$out/sum" 2>/dev/null)" != "$sum" ]; then

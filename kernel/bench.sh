@@ -10,7 +10,7 @@ l=posix-c-dev
 ./boot/boot.sh "$PWD/boot/js/host.js" "$PWD/out/boot"
 mkdir "$t/share"
 cp kernel/bench.c "$t/share"
-WAXBIN=$PWD/out/boot/bin boot/js/host.js wa os/alone.wa "$t/share/os.wasm"
+WAXBIN=$PWD/out/boot/bin boot/js/host.js wa layers/os/init.wa "$t/share/os.wasm"
 chmod +x "$t/share/os.wasm"
 # what runs in waxos. $1 is bench.c, as QEMU can't share a dir. $2 is where os.wasm is, if it's there
 cat >"$t/in.sh" <<'E1'

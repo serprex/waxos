@@ -1,4 +1,4 @@
-# What os/ wants of whoever runs programs, & core 0, which has os.
+# What layers/os/ wants of whoever runs programs, & core 0, which has os.
 #
 # Each program is a thread, but none has a stack of k1's. When one waits k1 returns from all it did for it, & what's left to do is in its record:
 # see PR_AFTER & PR_PHASE. What it wants of os it asks with a message. Core 0 takes the messages one at a time, so os has no locks: see os.wa.
@@ -249,21 +249,25 @@ func answer p:i32 state_:i32
 	p state_ i32.store offset=(PR_MSG MS_STATE +)
 	p TO_ANSWER 0 tell
 end
+# The calls of os that k1 has a part in. It finds them by name, as each os has a list of its own: see kc_init in sys.wa. An os can lack them, but
+# one with any of the waits needs thread_wait32, as it gets them all as that
+enum 1 { KC_FORK KC_THREAD KC_TEXIT KC_MMAP KC_TWAIT KC_TWAIT64 KC_MWAIT KC_MWAIT64 KC_TWAKE KC_GETPID KC_TSELF KC_SIGTAKE KCN }
 # What os can't do by itself, as it can't see p's memory: what thread_wait32, thread_wait64 & memory.atomic.wait compare, & the one that thread_exit makes 0.
 # Who wakes one that waits stores first, & then sends its message. So either the new value is there now, or its message comes after this one
 func mail_word p:i32
-	local m:i32 op:i32 a:i64 same:i32
+	local m:i32 k:i32 a:i64 same:i32
 	p PR_MSG + =m
-	m i32.load offset=(MS_OP) =op
+	m i32.load offset=(MS_OP) i32.load8_u offset=(kc_of) =k
+	k ! if return end
 	p i64.load offset=(PR_BASE) m i64.load32_u offset=(MS_ARGS) i64.add =a
 	# os only has one of these
-	oneof op { OP_TWAIT OP_TWAIT64 OP_MWAIT OP_MWAIT64 }
+	oneof k { KC_TWAIT KC_TWAIT64 KC_MWAIT KC_MWAIT64 }
 	if
-		oneof op { OP_TWAIT OP_MWAIT } if:i32 a far_load m i32.load offset=(MS_ARGS 8 +) == else a far_load8 m i64.load offset=(MS_ARGS 8 +) i64.eq end =same
-		m same oneof op { OP_MWAIT OP_MWAIT64 } if:i32 TW_DEAF else 0 end | i32.store offset=(MS_ARGS 8 +)
-		m OP_TWAIT i32.store offset=(MS_OP)
+		oneof k { KC_TWAIT KC_MWAIT } if:i32 a far_load m i32.load offset=(MS_ARGS 8 +) == else a far_load8 m i64.load offset=(MS_ARGS 8 +) i64.eq end =same
+		m same oneof k { KC_MWAIT KC_MWAIT64 } if:i32 TW_DEAF else 0 end | i32.store offset=(MS_ARGS 8 +)
+		m KC_TWAIT kc_op i32.store offset=(MS_OP)
 	end
-	op OP_TEXIT == m i32.load offset=(MS_ARGS) 0 != & if a 0 far_put end
+	k KC_TEXIT == m i32.load offset=(MS_ARGS) 0 != & if a 0 far_put end
 end
 # Whose message this is. What os says of that one goes with its answer, as its core can free it once it's told that it ended
 global asking:i32
@@ -287,7 +291,7 @@ func mail_do m:i32
 		m os_r i32.store offset=(MS_RES)
 		m os_n i32.store offset=(MS_N)
 		# what it's given is held for it, so it goes with the program if that ends now
-		m i32.load offset=(MS_OP) OP_MMAP == os_r ! & if p os_n i32.store offset=(PR_SEG) end
+		m i32.load offset=(MS_OP) i32.load8_u offset=(kc_of) KC_MMAP == os_r ! & if p os_n i32.store offset=(PR_SEG) end
 	end
 	asking_woke if OS_DONE =r end
 	p i32.load offset=(PR_DEAD) if OS_GONE =r end

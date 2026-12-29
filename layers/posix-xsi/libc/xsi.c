@@ -94,7 +94,7 @@ int getrusage(int who, struct rusage *u) {
 	*u = (struct rusage){ { t[0] / 1000000000, t[0] % 1000000000 / 1000 }, { t[1] / 1000000000, t[1] % 1000000000 / 1000 } };
 	return 0;
 }
-// PRIO_ are the system's numbers, as op_nice in os/os.wa has them. -1 can be a nice value too
+// PRIO_ are the system's numbers, as op_nice in layers/os/os.wa has them. -1 can be a nice value too
 static int niced(int which, id_t who, int how, int v) {
 	int n;
 	return __ret(__wax_nice(which, who, how, v, &n)) ? -1 : n;

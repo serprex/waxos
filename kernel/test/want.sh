@@ -7,7 +7,7 @@ root() {
 	ln -s "$t/$1/bin" "$t/$1.root/bin"
 	tar --format=ustar -cf "$t/$1.tar" -C "$t/$1.root" .
 }
-boot/js/host.js wa os/alone.wa "$t/os.wasm" || exit
+boot/js/host.js wa layers/os/init.wa "$t/os.wasm" || exit
 root prog
 # lists LIST: each line by itself, so many can run at a time. What line N says goes in LIST.out/N
 for list in slow shake; do

@@ -1,4 +1,4 @@
-// Sockets, see os/sock.wa. Addresses are as the host has them
+// Sockets, see layers/os/sock.wa. Addresses are as the host has them
 #include "wax.h"
 #include <fcntl.h>
 #include <limits.h>
@@ -79,7 +79,7 @@ static int name(int fd, int its, void *a, socklen_t *an) {
 int getsockname(int fd, struct sockaddr *restrict a, socklen_t *restrict an) { return name(fd, 0, a, an); }
 int getpeername(int fd, struct sockaddr *restrict a, socklen_t *restrict an) { return name(fd, 1, a, an); }
 
-// the host's number for an option, see OPT_ in os/sock.wa
+// the host's number for an option, see OPT_ in layers/os/sock.wa
 #define OPT(level, o) ((level) << 16 | (o))
 static int isopt(int level, int o) {
 	if (level >= 0 && level < 256 && o >= 0 && o < 65536) return 1;

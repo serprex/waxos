@@ -5,14 +5,14 @@
 //   read(n)              what was typed, n bytes at most, null if there won't be more. When tty() is 2, a number is a signal, or 0 for an empty line
 //   wait(ms)             a promise, for then or when there's something to read
 //   tty()                has a terminal give keys as they come. 0 if there's none, 2 if it does lines, echo & signals by itself, as the page
-//   modes(modes, chars)  what programs set for one that's 2: [lines, echo, signals], & its characters, see tty_chars in os/tty.wa
+//   modes(modes, chars)  what programs set for one that's 2: [lines, echo, signals], & its characters, see tty_chars in layers/os/tty.wa
 //   size()               its [rows, columns]
 //   quit(status)         k1 ended
 //   memory               how many MiB k1 has, 1024 at most & if not given
 //   real(u8, op, ..)     the computer's own files, see js/real.js. If it has them
-//   screen(u8, op, ..)   its screen, & sound(u8, op, ..) its sound: see SC_ & SN_ in os/layout.wa, but SC_PUT is
+//   screen(u8, op, ..)   its screen, & sound(u8, op, ..) its sound: see SC_ & SN_ in layers/os/layout.wa, but SC_PUT is
 //                        (frame, x, y, w, h) for part of the whole frame, & SN_PUT (s, at, n, 0) asks how much it can take, & 1 gives it that
-//   device()             what happened to those: 4 numbers, see DV_ in os/layout.wa, or nothing. wait has to end when there's something
+//   device()             what happened to those: 4 numbers, see DV_ in layers/os/layout.wa, or nothing. wait has to end when there's something
 //   file(u8, op, h, p, n)    files for them when it has neither, see DF_ in kernel/dev.wa
 //   net(u8, op, ..)      its network, see js/net.js. Also only if it has that. wait has to end when something happens there
 

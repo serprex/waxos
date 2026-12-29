@@ -177,7 +177,7 @@ local KINDS = {
 local function loadops(root)
 	local here = dirof(arg[0])
 	local src
-	for _, p in ipairs { os.getenv("WA_W0") or "", root .. "/boot/wa.w0", root .. "/src/wawk/wa.w0", here .. "../boot/wa.w0" } do
+	for _, p in ipairs { os.getenv("WA_W0") or "", root .. "/boot/wa.w0", root .. "/src/waxos/boot/wa.w0", here .. "../boot/wa.w0" } do
 		src = p ~= "" and readfile(p)
 		if src then break end
 	end

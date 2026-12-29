@@ -33,7 +33,7 @@ mv "$t/wa" "$t/bin/wa"
 WAXBIN=$t/bin "$host" wa $d/wa.w0 "$t/wa"
 same "wa by itself" "$t/wa" "$t/bin/wa"
 $d/test/run.sh "$host" wa || bad=1
-for f in $d/test/*.wa layers/*/user/*.wa; do
+for f in $d/k1build.wa $d/test/*.wa layers/*/user/*.wa; do
 	"$host" wa "$f" "$t/x" && valid "$f" "$t/x" || bad=1
 done
 rm -r "$t"

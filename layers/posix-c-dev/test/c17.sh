@@ -510,7 +510,7 @@ ok 0 '' c17 -o guard guard.c guard2.c
 ok 0 '123456612 13\n' ./guard
 
 # c17 makes itself again
-csrc=/src/posix-c-dev/c17
+csrc=/src/waxos/layers/posix-c-dev/c17
 mkdir c17src libc
 cp $csrc/*.[chly] c17src
 cp $csrc/../libc/hash.h libc

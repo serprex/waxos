@@ -1,5 +1,5 @@
 // Gamepads, for screen.js. A browser only says how they are now, so it's asked at each frame, & this tells what changed.
-// tell gets events as os/layout.wa has them: SE_PAD, SE_PADBUTTON & SE_AXIS
+// tell gets events as layers/os/layout.wa has them: SE_PAD, SE_PADBUTTON & SE_AXIS
 const [PAD, BUTTON, AXIS] = [10, 11, 12];
 
 // Linux's numbers, in the order of the browser's "standard" layout

@@ -1,4 +1,4 @@
-// The mouse, for screen.js. tell gets events as os/layout.wa has them: SE_MOVE, SE_TURN, SE_BUTTON, SE_WHEEL & SE_MOUSE
+// The mouse, for screen.js. tell gets events as layers/os/layout.wa has them: SE_MOVE, SE_TURN, SE_BUTTON, SE_WHEEL & SE_MOUSE
 const [MOVE, TURN, BUTTON, WHEEL, MOUSE] = [3, 4, 5, 6, 9];
 const [SEEN, HIDDEN, HELD] = [0, 1, 2];
 // Linux's numbers, by the bits of the browser's buttons
