@@ -134,9 +134,16 @@ static int ns(const struct timespec *t, long long *n) {
 	*n = t->tv_sec > 4000000000 ? 4000000000000000000 : t->tv_sec * 1000000000 + t->tv_nsec;
 	return 0;
 }
+// A signal that no handler here saw may have come since
+static int over(timer_t t) {
+	long long n[2];
+	if (!rings[t] && !__wax_timer(t, __timer[t] - 1, -2, 0, n) && n[0] >= 0) __over[t] = n[0] > INT_MAX ? INT_MAX : n[0];
+	return __over[t];
+}
 static int set(timer_t t, long long at, long long every, struct itimerspec *old) {
 	if (rings[t]) return ring_set(rings[t], at, every, old);
 	long long was[2];
+	if (!at) over(t);
 	if (__ret(__wax_timer(t, __timer[t] - 1, at, every, was))) return -1;
 	if (old) *old = spec(was[0], was[1]);
 	return 0;
@@ -154,7 +161,7 @@ int timer_settime(timer_t t, int fl, const struct itimerspec *restrict n, struct
 	return set(t, at, every, old);
 }
 int timer_gettime(timer_t t, struct itimerspec *now) { return bad(t) ? -1 : set(t, -1, 0, now); }
-int timer_getoverrun(timer_t t) { return bad(t) ? -1 : __over[t]; }
+int timer_getoverrun(timer_t t) { return bad(t) ? -1 : over(t); }
 int timer_delete(timer_t t) {
 	if (bad(t) || set(t, 0, 0, NULL)) return -1;
 	if (rings[t]) ring_end(rings[t]);

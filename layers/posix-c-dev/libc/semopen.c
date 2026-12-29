@@ -5,11 +5,16 @@
 #include <stdarg.h>
 #include <stdatomic.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
-// A named semaphore is a file in /dev/shm that's mapped, a page for each sem_open
+// A named semaphore is a file in /dev/shm that's mapped, once in each process
 int __shm_path(char *to, const char *pre, const char *name);
+// Those that are open, & how often. A file that's mapped keeps its number. L_MAPS is for these too
+typedef struct Open { struct Open *next; sem_t *s; dev_t dev; ino_t ino; unsigned n; } Open;
+static Open *opens;
 
 // Makes the file at path, with a semaphore in it from the start. Gives an errno
 static int make(const char *path, mode_t mode, unsigned n) {
@@ -24,6 +29,27 @@ static int make(const char *path, mode_t mode, unsigned n) {
 	unlink(new);
 	close(f);
 	return e;
+}
+// Maps the one in file f, or gives where it is already
+static sem_t *map(int f) {
+	struct stat st;
+	Open *o, *new;
+	if (fstat(f, &st) || !(new = malloc(sizeof *new))) return MAP_FAILED;
+	sem_t *s = mmap(NULL, sizeof *s, PROT_READ | PROT_WRITE, MAP_SHARED, f, 0), *mine = s;
+	if (s != MAP_FAILED) {
+		LOCK(L_MAPS);
+		for (o = opens; o && (o->dev != st.st_dev || o->ino != st.st_ino); o = o->next) ;
+		if (o) o->n++, s = o->s;
+		else {
+			*new = (Open){ opens, s, st.st_dev, st.st_ino, 1 };
+			opens = new;
+			new = NULL;
+		}
+		UNLOCK(L_MAPS);
+		if (s != mine) munmap(mine, sizeof *mine);
+	}
+	free(new);
+	return s;
 }
 sem_t *sem_open(const char *name, int flags, ...) {
 	char path[NAME_MAX + 10];
@@ -46,7 +72,7 @@ sem_t *sem_open(const char *name, int flags, ...) {
 			e = 0;
 		}
 		if ((f = open(path, O_RDWR | O_CLOEXEC)) >= 0) {
-			sem_t *s = mmap(NULL, sizeof *s, PROT_READ | PROT_WRITE, MAP_SHARED, f, 0);
+			sem_t *s = map(f);
 			e = s == MAP_FAILED ? errno : 0;
 			close(f);
 			if (e) break;
@@ -58,7 +84,18 @@ sem_t *sem_open(const char *name, int flags, ...) {
 	errno = e;
 	return SEM_FAILED;
 }
-int sem_close(sem_t *s) { return munmap(s, sizeof *s); }
+int sem_close(sem_t *s) {
+	Open **p = &opens, *o;
+	LOCK(L_MAPS);
+	while ((o = *p) && o->s != s) p = &o->next;
+	int last = o && !--o->n;
+	if (last) *p = o->next;
+	UNLOCK(L_MAPS);
+	if (!o) { errno = EINVAL; return -1; }
+	if (!last) return 0;
+	free(o);
+	return munmap(s, sizeof *s);
+}
 int sem_unlink(const char *name) {
 	char path[NAME_MAX + 10];
 	int e = __shm_path(path, "sem.", name);

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds waxos & boots it in QEMU, with the serial console on this terminal.
-#   ./run.sh                       Waxwing, the distro, & its sh
+#   ./run.sh                       waxwing+fetch+btget
 #   ./run.sh -l LAYER              pick a layer, or a candle. build.sh builds them, & says what's in one
 #   ./run.sh -l lua                straight into the candle's run, here Lua's prompt. With -- sh it's sh, with the candle there
 #   ./run.sh -- wawk 'BEGIN { print 1 }'   run one command & power off, exiting with its status, or 127 if that's more. It starts in /, & sh in /root
@@ -89,8 +89,9 @@ while getopts a:dg:l:npqr:w o; do
 	esac
 done
 shift $((OPTIND - 1))
-layers=${layers:-waxwing}
-[ -z "$web" ] || exec ./js/build.sh $layers
+# the page has no network, so it goes without fetch & btget
+[ -z "$web" ] || exec ./js/build.sh ${layers:-waxwing}
+layers=${layers:-waxwing+fetch+btget}
 layer=${layers# }
 case $layer in *" "*) echo "run.sh: only -w takes more than one layer" >&2; exit 2 ;; esac
 

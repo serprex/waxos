@@ -47,7 +47,8 @@ int clock_getcpuclockid(pid_t p, clockid_t *c) {
 }
 int clock_nanosleep(clockid_t c, int fl, const struct timespec *t, struct timespec *left) {
 	if (t->tv_nsec < 0 || t->tv_nsec > 999999999 || t->tv_sec < 0 || c == CLOCK_THREAD_CPUTIME_ID) return EINVAL;
-	if (c != CLOCK_REALTIME && c != CLOCK_MONOTONIC) return ENOTSUP;
+	if (c == CLOCK_PROCESS_CPUTIME_ID) return ENOTSUP;
+	if (c != CLOCK_REALTIME && c != CLOCK_MONOTONIC) return EINVAL;
 	long long at = t->tv_sec > 8000000000 ? 8000000000000000000 : t->tv_sec * 1000000000 + t->tv_nsec;
 	if (!(fl & TIMER_ABSTIME)) at += __now(c = CLOCK_MONOTONIC);
 	Sub s = { .id = c, .time = at, .abs = 1 };

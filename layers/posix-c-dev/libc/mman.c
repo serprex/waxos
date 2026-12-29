@@ -38,6 +38,7 @@ static char *at(unsigned i) { return (char *)(uintptr_t)(i * PAGESIZE); }
 static unsigned find(unsigned n) {
 	unsigned i, k = 0;
 	for (i = 0; i < top; i++) {
+		if (!k && !(i % 32) && !(ours[i / 32] & ~used[i / 32])) { i += 31; continue; }
 		k = bit(ours, i) && !bit(used, i) ? k + 1 : 0;
 		if (k == n) return i + 1 - n;
 	}
@@ -90,7 +91,8 @@ static int map(void **r, void *a, size_t len, int prot, int flags, int fd, off_t
 	if (flags & MAP_FIXED) {
 		i = (uintptr_t)a / PAGESIZE;
 		e = 0;
-		if (!fits(a, len)) e = EINVAL;
+		if ((uintptr_t)a % PAGESIZE) e = EINVAL;
+		else if (!fits(a, len)) e = ENOMEM;
 		else for (unsigned k = 0; k < n; k++) if (!bit(ours, i + k)) e = EINVAL;
 	} else e = (i = find(n)) ? 0 : ENOMEM;
 	if (!e) {

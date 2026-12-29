@@ -49,6 +49,7 @@ static void tell(int s) {
 	}
 	int how = acts[s].sa_handler == SIG_IGN ? 1 : acts[s].sa_handler == SIG_DFL ? 0 : s == SIGCHLD && acts[s].sa_flags & SA_NOCLDSTOP ? 3 : 2;
 	if (how >= 2) __watch();
+	if (s == SIGCHLD && (how == 1 || acts[s].sa_flags & SA_NOCLDWAIT)) how |= 4;
 	if (how != told[s]) __wax_signal(s, told[s] = how);
 	UNLOCK(L_SIGNALS);
 }

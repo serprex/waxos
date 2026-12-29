@@ -23,7 +23,8 @@ const SGSZ 32
 const BK_NEXT 0
 const BK_N 4	# how many entries it has
 const BK_BASE 8	# where the memory is
-const BKSZ 16
+const BK_CAP 16	# how many it has room for. Those past BK_N are all 0
+const BKSZ 32
 # An entry
 const PE_SEG 0	# or 0 for its own page
 const PE_AT 4	# which page of that. It can be past the end, & then it can't be used
@@ -258,10 +259,25 @@ end
 
 # the memory at base has a book with n entries at least. Gives 0 when there's no RAM
 func book_to:i32 base_:i64 n:i32
-	local a:i32 b:i32 p:i32
+	local a:i32 b:i32 p:i32 cap:i32
 	base_ has_book =b
-	b if:i32 b i32.load offset=(BK_N) n >=u else 0 end if 1 return end
-	n PESZ * BKSZ + heap_new =a
+	n =cap
+	b
+	if
+		b i32.load offset=(BK_N) n >=u if 1 return end
+		b i32.load offset=(BK_CAP) n >=u
+		if
+			MAPLOCK lock_
+			b n i32.store offset=(BK_N)
+			MAPLOCK unlock_
+			1 return
+		end
+		# more than it needs, as it's all copied each time
+		b i32.load offset=(BK_CAP) 1 << =cap
+		cap n <u if n =cap end
+	end
+	cap PESZ * BKSZ + heap_new =a
+	a ! if n =cap cap PESZ * BKSZ + heap_new =a end
 	a ! if 0 return end
 	MAPLOCK lock_
 	books =p
@@ -273,6 +289,7 @@ func book_to:i32 base_:i64 n:i32
 	end
 	a base_ i64.store offset=(BK_BASE)
 	a n i32.store offset=(BK_N)
+	a cap i32.store offset=(BK_CAP)
 	a books i32.load i32.store
 	books a i32.store
 	RANGESYNC 1 add_at drop

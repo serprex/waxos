@@ -5,7 +5,7 @@ It's also wasm itself, which is how it runs in a page & in node. There it compil
 POSIX layer's tools are WASI programs, written in [wawk](layers/wawk) (awk) or [`.wa`](boot/docs/wa.md), a macro assembly language for wasm.
 
 ```
-./run.sh                          Waxwing, the distro, & its sh
+./run.sh                          Waxwing, the distro, & its sh, with fetch & btget
 ./run.sh -l LAYER                 pick a layer, or a candle
 ./run.sh -- wawk 'BEGIN { print 1 }'   run one command & power off, exiting with its status
 ./run.sh -n                       only build; the root is in out/waxos/LAYER/root
@@ -26,7 +26,7 @@ CPU=linux ./run.sh -g FILE -a FILE   what programs show goes to a PPM file, & wh
 
 Only the candles `fetch` & `btget` are here. For the others, as Lua & Doom, have `CANDLES` be the whole path of `candles/` in a clone of [chandlery](https://github.com/serprex/chandlery)
 
-Or `wick refresh` & `wick add lua` in waxwing with `fetch` & `btget`, as `./run.sh -l fetch+btget` has.
+Or `wick refresh` & `wick add lua` in waxwing, as `./run.sh` has `fetch` & `btget`.
 
 `-d` needs QEMU's virtio-gpu, a window, & sound. In Arch: `qemu-hw-display-virtio-gpu-pci` (without `-pci` for ARM64 & RISC-V), `qemu-ui-sdl`, & `qemu-audio-pipewire`.
 

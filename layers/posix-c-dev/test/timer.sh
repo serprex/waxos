@@ -56,9 +56,11 @@ int main(int argc, char **argv) {
 	sigaddset(&set, SIGUSR1);
 	sigprocmask(SIG_BLOCK, &set, NULL);
 	nanosleep(&(struct timespec)MS(150), NULL);
+	// it stops first, so no other comes meanwhile
+	T(!timer_settime(t, 0, &(struct itimerspec){0}, &o) && o.it_interval.tv_nsec == 20000000);
 	many = 0;
 	sigprocmask(SIG_UNBLOCK, &set, NULL);
-	T(!timer_settime(t, 0, &(struct itimerspec){0}, &o) && o.it_interval.tv_nsec == 20000000 && many == 1 && timer_getoverrun(t) >= 4);
+	T(many == 1 && timer_getoverrun(t) >= 4);
 	sigprocmask(SIG_BLOCK, &set, NULL);
 	siginfo_t si;
 	i.it_interval.tv_nsec = 10000000;
@@ -67,12 +69,25 @@ int main(int argc, char **argv) {
 	nanosleep(&(struct timespec)MS(300), NULL);
 	T(sigwaitinfo(&set, &si) == SIGUSR1 && si.si_code == SI_TIMER && timer_getoverrun(t) >= 15);
 	timer_settime(t, 0, &(struct itimerspec){0}, NULL);
+	// one that nothing handles
+	T(!timer_create(CLOCK_MONOTONIC, &(struct sigevent){ .sigev_notify = SIGEV_SIGNAL, .sigev_signo = SIGCONT }, &u));
+	sigset_t cont;
+	sigemptyset(&cont);
+	sigaddset(&cont, SIGCONT);
+	sigprocmask(SIG_BLOCK, &cont, NULL);
+	timer_settime(u, 0, &i, NULL);
+	nanosleep(&(struct timespec)MS(300), NULL);
+	T(!timer_settime(u, 0, &(struct itimerspec){0}, NULL) && !timer_getoverrun(u));
+	sigprocmask(SIG_UNBLOCK, &cont, NULL);
+	T(timer_getoverrun(u) >= 15 && !timer_delete(u));
+	T(!timer_create(CLOCK_MONOTONIC, &(struct sigevent){ .sigev_notify = SIGEV_SIGNAL, .sigev_signo = SIGCONT }, &u) && !timer_getoverrun(u) && !timer_delete(u));
 	// at a time, past ones at once
 	struct timespec now;
 	T(!timer_create(CLOCK_REALTIME, NULL, &u) && u != t);
 	clock_gettime(CLOCK_REALTIME, &now);
 	i = (struct itimerspec){ .it_value = { now.tv_sec - 5, 0 } };
 	got = 0;
+	T(clock_nanosleep(99999, 0, &now, NULL) == EINVAL && clock_nanosleep(CLOCK_PROCESS_CPUTIME_ID, 0, &now, NULL) == ENOTSUP);
 	T(!timer_settime(u, TIMER_ABSTIME, &i, NULL));
 	UNTIL(got);
 	T(got == SIGALRM);

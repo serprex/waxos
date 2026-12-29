@@ -93,7 +93,18 @@ int main(int argc, char **argv) {
 	T(waitpid(p, &st, 0) == p && WEXITSTATUS(st) == 3);
 	UNTIL(many);
 	T(many == 1 && last.si_code == CLD_EXITED);
+	// one that isn't kept: wait waits till all ended, & has none to give
+	for (int k = 0; k < 3; k++) {
+		struct sigaction gone = { .sa_flags = SA_NOCLDWAIT, .sa_handler = k == 1 ? SIG_IGN : SIG_DFL };
+		if (!k) gone.sa_flags |= SA_SIGINFO, gone.sa_sigaction = info;
+		sigaction(SIGCHLD, &gone, NULL);
+		many = 0;
+		p = sh("sleep 0.1; exit 3");
+		T(wait(&st) == -1 && errno == ECHILD && kill(p, 0) == -1 && errno == ESRCH && many == !k);
+	}
 	signal(SIGCHLD, SIG_DFL);
+	p = sh("exit 3");
+	T(wait(&st) == p && WEXITSTATUS(st) == 3);
 
 	// who sent it
 	char b[20];

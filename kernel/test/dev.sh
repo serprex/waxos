@@ -149,7 +149,7 @@ inside() {
 	{
 		quoted sh -ec 'cd /tmp; printf %s "$1" >dev.c; c17 -o dev dev.c; set -m; ./dev events & sleep 1; kill -STOP %1; sleep 0.5; kill -CONT %1; wait %1' sh "$(cat kernel/test/dev.c)"
 		printf '\0'
-		cat out/waxos/waxwing/files.tar
+		cat out/waxos/waxwing+fetch+btget/files.tar
 	} >"$t/tape/tape"
 	{ sleep 3; printf '%s\n' 'key 42 1' 'key 42 0' 'text 66' 'move 32 12' 'button 272 1' 'button 272 0' 'wheel 0 120' 'key 35 1' 'key 35 0'; sleep 0.5; printf '%s\n' 'key 16 1' 'key 16 0'; } |
 		CPU=linux timeout 60 ./run.sh -q -r "$PWD/out/waxos/in:/in" -r "$t/tape:/tape" -- headless -g /tape/p.ppm /in/seed /in/k1.wasm /in/wa.wasm /tape/tape >"$t/inside.out" 2>&1 ||

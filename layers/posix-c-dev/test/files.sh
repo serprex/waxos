@@ -52,7 +52,10 @@ int main(void) {
 	T(read(d, b, 9) == 0);
 	T(dup3(d, d, 0) == -1 && errno == EINVAL && dup3(d, 40, O_CLOEXEC) == 40 && fcntl(40, F_GETFD) == FD_CLOEXEC && dup3(d, 40, O_CLOFORK) == 40 && fcntl(40, F_GETFD) == FD_CLOFORK);
 	T(pipe2(fd, O_APPEND) == -1 && errno == EINVAL && !posix_close(40, 0) && posix_close(40, 0) == -1 && errno == EBADF && posix_close(d, 99) == -1 && errno == EINVAL);
-	int f = open("x", O_RDWR | O_CREAT | O_NONBLOCK, 0640);
+	// one that's made only to be read can't be changed
+	int f = open("ro", O_RDONLY | O_CREAT, 0600);
+	T(f >= 0 && ftruncate(f, 9) == -1 && errno == EINVAL && write(f, "a", 1) == -1 && errno == EBADF && !close(f) && !unlink("ro"));
+	f = open("x", O_RDWR | O_CREAT | O_NONBLOCK, 0640);
 	T(f >= 0 && write(f, big, sizeof big) == sizeof big && lseek(f, 0, SEEK_SET) == 0 && read(f, big, 10) == 10 && mode("x") == 0640);
 
 	// modes & what open won't do

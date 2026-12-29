@@ -94,7 +94,9 @@ int main(int argc, char **argv) {
 		return bad;
 	}
 	// a shared one: what's written is seen both ways, at once
+	T(!futimens(f, (struct timespec[]){ { 5 }, { 5 } }));
 	T((p = mmap(NULL, 2 * P, RW, MAP_SHARED, f, 0)) != MAP_FAILED && !memcmp(p, "0123456789", 11));
+	T(!fstat(f, &s) && s.st_atime > 5 && s.st_mtime == 5);
 	T((q = mmap(NULL, P, PROT_READ, MAP_SHARED, f, 0)) != MAP_FAILED && q != p);
 	p[1] = 'y';
 	T(q[1] == 'y' && pread(f, b, 3, 0) == 3 && !memcmp(b, "0y2", 3));
@@ -125,6 +127,8 @@ int main(int argc, char **argv) {
 	T(mmap(p, P, RW, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0) == p && !*p && (*p = 1));
 	T(mmap(p, P, PROT_READ, MAP_SHARED | MAP_FIXED, f, 0) == p && *p == 'c');
 	FAILS(mmap(p + 1, P, RW, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0) == MAP_FAILED, EINVAL);
+	FAILS(mmap(p, -P, PROT_READ, MAP_SHARED | MAP_FIXED, f, 0) == MAP_FAILED, ENOMEM);
+	FAILS(mmap(p + 1, -P, PROT_READ, MAP_SHARED | MAP_FIXED, f, 0) == MAP_FAILED, EINVAL);
 	T(!munmap(p, P) && !close(f) && !unlink("file"));
 
 	// a call isn't given what the program can't use
@@ -167,6 +171,27 @@ int main(int argc, char **argv) {
 	T(!shm_unlink("/t.mman") && !strcmp(p, "from the child"));
 	FAILS(shm_unlink("/t.mman") == -1, ENOENT);
 	T(!munmap(p, P) && !close(f));
+
+	// many at once
+	enum { MANY = 64 };
+	static char *at[MANY];
+	T((f = open("many", O_RDWR | O_CREAT, 0600)) >= 0 && !ftruncate(f, 2 * P));
+	for (i = 0; i < MANY; i++) if ((at[i] = mmap(NULL, P, RW, MAP_SHARED, f, i % 2 * P)) == MAP_FAILED) break;
+	T(i == MANY);
+	*at[0] = 1, *at[1] = 2;
+	// a child has them all, & some change in it only
+	if (!fork()) {
+		for (i = 0; i < MANY && *at[i] == 1 + i % 2; i++) ;
+		if (i < MANY || munmap(at[2], P) || mprotect(at[3], P, PROT_READ) || faults(at[2], 0) != SIGSEGV || faults(at[3], 1) != SIGSEGV) _exit(1);
+		_exit(faults(at[4], 1));
+	}
+	T(!ended());
+	for (i = 0; i < MANY && *at[i] == 1 + i % 2; i++) ;
+	T(i == MANY);
+	for (i = 0; i < MANY; i += 2) T(!munmap(at[i], P));
+	T(faults(at[MANY - 2], 0) == SIGSEGV && *at[MANY - 1] == 2 && !faults(at[MANY - 1], 1));
+	for (i = 1; i < MANY; i += 2) T(!munmap(at[i], P));
+	T(!close(f) && !unlink("many"));
 
 	// Threads on other cores see it at once when pages change. This is last, as from here on there's more than one
 	pthread_t t[4];

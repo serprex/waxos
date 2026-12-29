@@ -45,7 +45,7 @@ int main(int argc, char **argv) {
 	FAILS(sem_open(name, O_CREAT, 0600, 1) == SEM_FAILED, ENAMETOOLONG);
 	T((a = sem_open("/t.a", O_CREAT | O_EXCL, 0600, 3)) != SEM_FAILED && val(a) == 3);
 	FAILS(sem_open("/t.a", O_CREAT | O_EXCL, 0600, 3) == SEM_FAILED, EEXIST);
-	T((b = sem_open("/t.a", O_CREAT, 0600, 9)) != SEM_FAILED && val(b) == 3 && !sem_wait(b) && val(a) == 2 && !sem_close(b));
+	T((b = sem_open("/t.a", O_CREAT, 0600, 9)) == a && val(b) == 3 && !sem_wait(b) && val(a) == 2 && !sem_close(b));
 	T(!sem_wait(a) && !sem_wait(a) && sem_trywait(a) == -1 && errno == EAGAIN);
 
 	// two programs take turns
@@ -67,8 +67,9 @@ int main(int argc, char **argv) {
 	// one that has no name any more is still there, & the next with that name is another
 	T(!sem_unlink("/t.a") && !sem_post(a) && val(a) == 1);
 	FAILS(sem_unlink("/t.a") == -1, ENOENT);
-	T((c = sem_open("/t.a", O_CREAT, 0600, 0)) != SEM_FAILED && !val(c) && val(a) == 1);
+	T((c = sem_open("/t.a", O_CREAT, 0600, 0)) != SEM_FAILED && c != a && !val(c) && val(a) == 1);
 	T(!sem_close(a) && !sem_close(b) && !sem_close(c) && !sem_unlink("/t.a") && !sem_unlink("/t.b"));
+	FAILS(sem_close(a) == -1, EINVAL);
 
 	// with no name, in memory a child has too
 	T((a = mmap(NULL, sizeof *a * 2, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0)) != MAP_FAILED);

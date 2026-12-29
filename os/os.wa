@@ -568,7 +568,8 @@ func op_open:i32 dir:i32 p:i32 n:i32 of:i32 rights:i32 flags_:i32 mode:i32 res:i
 		0 return
 	end
 	flags_ 1 & =made
-	rights 64 & 0 != of 9 & 0 != | made | =w
+	# one that's made or added to is to be written, unless it says it's only read
+	rights 64 & of 8 & | 0 != of 1 & made | rights 2 & ! & | =w
 	rights 2 & 0 != w ! | =r
 	made of 8 & 0 != & if EINVAL return end
 	0 =made
@@ -1028,6 +1029,7 @@ func op_exec:i32 argv:i32 n:i32 env:i32 envz:i32 list:i32 pairs:i32
 	os_me args_p st PC_ARGS
 	os_me args_n st PC_ARGZ
 	os_me 0 st PC_CAUGHT
+	os_me 0 st PC_KIDHOW
 	os_me SIGS_NONE pc_unpend
 	os_me -2 tm_stop
 	os_th ld PT_HOST 0 host_sig
@@ -1084,7 +1086,7 @@ func op_fork:i32 res:i32
 	p os_me ld PC_CAUGHT st PC_CAUGHT
 	t os_th ld PT_HELD st PT_HELD
 	t os_th ld PT_HELD st PT_KIDHELD
-	p os_me ld PC_NOSTOP st PC_NOSTOP
+	p os_me ld PC_KIDHOW st PC_KIDHOW
 	p pc_add
 	t h st PT_HOST
 	res p ld PC_PID i32.store
@@ -1558,18 +1560,21 @@ func op_files:i32 pid:i32 n:i32 res:i32
 end
 
 # Sets what signal n does: 0 the default, 1 nothing, 2 it's caught, 3 the same but not when one stops or goes on.
-# Gives what it did, or -1
+# With 4 more, processes me started aren't kept for wait once they end. That's for CHLD.
+# Gives what it did, without that 4, or -1
 func op_signal:i32 n:i32 how:i32
-	local b:i32 old:i32 c:i32
-	n 1 - 31 >=u how 3 >u | if -1 return end
+	local b:i32 old:i32 c:i32 gone:i32
+	n 1 - 31 >=u how 7 >u | if -1 return end
+	how 4 & if KIDS_NOWAIT =gone end
+	how 3 & =how
 	1 n << =b
 	os_me ld PC_CAUGHT =c
 	os_me ld PC_IGN b & if 1 =old
-	else c b & then 2 =old n SIG_CHLD == os_me ld PC_NOSTOP & if 3 =old end end
+	else c b & then 2 =old n SIG_CHLD == os_me ld PC_KIDHOW KIDS_NOSTOP & & if 3 =old end end
 	n SIG_KILL == n SIG_STOP == | if old return end
 	os_me os_me ld PC_IGN b -1 ^ & b 0 how 1 == select | st PC_IGN
 	os_me c b -1 ^ & b 0 how 2 >=u select | st PC_CAUGHT
-	n SIG_CHLD == if os_me how 3 == st PC_NOSTOP end
+	n SIG_CHLD == if os_me KIDS_NOSTOP 0 how 3 == select gone | st PC_KIDHOW end
 	how 1 == how ! b SIGS_NONE & 0 != & | if os_me b pc_unpend end
 	os_me pc_act
 	old
@@ -1644,14 +1649,18 @@ func op_hold:i32 mask_:i32 what:i32
 	old
 end
 # Timer id sends signal sig at a time, 0 to stop it & less to change nothing, & then after each every ns, or once with 0. Puts how
-# long it had left & its every at res
+# long it had left & its every at res. With -2 for the time it puts how often its last signal came too late there, or -1 if that isn't known
 func op_timer:i32 id:i32 sig:i32 at_:i64 every_:i64 res:i32
-	local t:i32 left:i64
+	local t:i32 left:i64 y:i32
 	id 63 >u sig 31 >u | every_ i64.const 0 i64.lt_s | if EINVAL return end
 	os_me ld PC_TIMERS =t
 	while t if:i32 t ld TM_ID id != else 0 end do t i32.load =t end
 	res i64.const 0 i64.store
 	res i64.const 0 i64.store offset=8
+	# sig's, if it was this timer's & nobody waits for it any more
+	os_me PC_WHYS + sig 4 << + =y
+	y i32.load offset=4 WHY_TIMER == y i32.load offset=8 id == & os_me ld PC_PEND 1 sig << & ! & ! if 0 =y end
+	at_ i64.const -2 i64.eq if res y if:i64 y i64.load32_u offset=12 else i64.const -1 end i64.store 0 return end
 	t
 	if
 		t ld8 TM_AT os_mono i64.sub =left
@@ -1661,7 +1670,8 @@ func op_timer:i32 id:i32 sig:i32 at_:i64 every_:i64 res:i32
 	end
 	at_ i64.const 0 i64.lt_s if 0 return end
 	os_me id tm_stop
-	at_ i64.eqz if 0 return end
+	# the next timer with this number starts at 0
+	at_ i64.eqz if y if y 0 i32.store offset=4 end 0 return end
 	TM_SZ heap_new =t
 	t ! if ENOMEM return end
 	t id st TM_ID
