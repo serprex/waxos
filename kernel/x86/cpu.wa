@@ -15,7 +15,7 @@ func port_in4:i32 port:i32
 end
 
 func cpu_ticks:i64
-	i64.const 0
+	0
 end
 func cmos:i32 i:i32
 	0x70 i port_out
@@ -28,22 +28,22 @@ func cmos_num:i32 i:i32
 end
 # ns since 1970 as the PC's battery clock has it, so only to the second
 func clock_wall:i64
-	local s:i32 y:i32 m:i32 d:i32 t:i64
+	local t:i64
 	# what's read while it changes is wrong, so till it's the same twice
 	loop $l
 		while 0xa cmos 0x80 & do end
-		0 cmos =s
-		9 cmos_num 2000 + =y
-		8 cmos_num =m
-		7 cmos_num =d
+		0 cmos let s
+		9 cmos_num 2000 + let y
+		8 cmos_num let m
+		7 cmos_num let d
 		# days since 1970, with years from March on
 		m 3 <u if y 1 - =y m 12 + =m end
 		y 365 * y 4 /u + y 100 /u - y 400 /u + m 3 - 153 * 2 + 5 /u + d + 719469 - =d
-		d i64.extend_i32_u i64.const 86400 i64.mul
-		4 cmos_num 3600 * 2 cmos_num 60 * + 0 cmos_num + i64.extend_i32_u i64.add =t
+		d i64.extend_i32_u 86400 *
+		4 cmos_num 3600 * 2 cmos_num 60 * + 0 cmos_num + i64.extend_i32_u + =t
 		0 cmos s != br_if $l
 	end
-	t i64.const 1000000000 i64.mul
+	t 1000000000 *
 end
 func has_rand:i32
 	0
@@ -55,13 +55,12 @@ reserve rand_buf 8
 func random_init
 end
 func random:i32 p:i32 n:i32
-	local len:i32 tries:i32
 	has_rand ! if 0 return end
 	while n do
 		# it can run out for a moment
-		0 =tries
+		0 let tries
 		while rand_buf rand8 ! do tries 1 + =tries tries 1000 >u if 0 return end end
-		8 n n 8 >u select =len
+		8 n n 8 >u select let len
 		p rand_buf len memory.copy
 		p len + =p
 		n len - =n
@@ -74,7 +73,6 @@ const TIMER_INT 32	# its interrupt's number
 # counts cpu_ticks & the APIC's for 10 ms of the PIT's channel 2. The other cores are reset first, as they need 10 ms after that: see cores_call
 global per_10ms:i32
 func clock_init
-	local t:i64
 	apic_on
 	APIC 0xc4500 i32.store offset=0x300
 	APIC 0x10000 i32.store offset=0x320
@@ -84,9 +82,9 @@ func clock_init
 	0x42 (11932 8 >>u) port_out
 	0x61 0x61 port_in 1 | port_out
 	APIC -1 i32.store offset=0x380
-	cpu_ticks =t
+	cpu_ticks let t
 	while 0x61 port_in 0x20 & ! do end
-	cpu_ticks t i64.sub i64.const 100 i64.mul =cpu_hz
+	cpu_ticks t - 100 * =cpu_hz
 	-1 APIC i32.load offset=0x390 - =per_10ms
 	clock_wall =wall0
 	cpu_ticks =ticks0
@@ -131,14 +129,14 @@ const FT_RIP 152
 func fault_back p:i32
 end
 func fault_show
-	local p:i32 why:i32
-	FAULTS i32.load offset=16 GUEST - =p
+	local why:i32
+	FAULTS i32.load offset=16 GUEST - let p
 	p i32.load offset=(FT_NUM) 14 == if p i64.load offset=(FT_RIP) p i64.load past =why end
 	why 2 == if p fault_back end
 	why
 	if
 		p leave_at i64.store offset=(FT_RIP)
-		p i64.const (PASTWHY) i64.store offset=(FT_RAX)
+		p (PASTWHY) i64.store offset=(FT_RAX)
 		p i64.const (PASTPLACE) i64.store offset=(FT_RCX)
 		p fault_back
 	end
@@ -150,15 +148,15 @@ func fault_show
 	125 quit
 end
 func faults_init
-	local i:i32 a:i32
+	local i:i32
 	for i 32 do
-		fault_stubs i 4 << + =a
+		fault_stubs i 4 << + let a
 		a 0x9090 0x006a (FAULTCODES) i >>u 1 & select i32.store16
 		a i 8 << 0x6a | i32.store16 offset=2
 		a 0xe9 i32.store8 offset=4
 		a on_fault a 9 + - i32.store offset=5
 	end
-	FAULTS i64.const FAULTSTACK i64.store
+	FAULTS FAULTSTACK i64.store
 	fault_at stack_born if fault_show end
 	FAULTS fault_at i64.load32_u i64.store offset=8
 end
@@ -190,9 +188,9 @@ func halt
 end
 # waits for ns, 10 ms at most, or less
 func idle ns:i64
-	ns i64.const 10000000 i64.gt_u if i64.const 10000000 =ns end
+	ns 10000000 >u if 10000000 =ns end
 	APIC TIMER_INT i32.store offset=0x320
-	APIC ns per_10ms i64.extend_i32_u i64.mul i64.const 10000000 i64.div_u i32.wrap_i64 1 + i32.store offset=0x380
+	APIC ns per_10ms i64.extend_i32_u * 10000000 /u i32.wrap_i64 1 + i32.store offset=0x380
 	halt
 	timer_on
 end

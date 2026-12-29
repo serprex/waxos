@@ -25,11 +25,11 @@ func modesof:i32 j:i32 JMODES j jobnum 1 - 40 * + end
 # puts back the shell's modes, but for TOSTOP & the characters, as stty may have set them. A job that was in front & has
 # just stopped keeps its own till fg
 func ourmodes
-	local n:i32 j:i32 q:i32 at:i32
+	local n:i32 q:i32 at:i32
 	ontty ! if return end
 	# the one that stopped last
 	for n NJOBS do block $n
-		n jobslot =j
+		n jobslot let j
 		j i32.load ! j i32.load offset=8 2 != | j i32.load offset=24 ! | br_if $n
 		j i32.load offset=20 at >s if j i32.load offset=20 =at j =q end
 	end end
@@ -39,8 +39,7 @@ func ourmodes
 end
 
 func keepmodes j:i32
-	local m:i32
-	j modesof =m
+	j modesof let m
 	m i32.load j i32.load offset=20 == if return end
 	T_NOW 0 TMODES memory.fill
 	tin T_NOW ttyget if return end
@@ -50,9 +49,9 @@ end
 
 # the current job, or with skip that one the previous: the last that stopped, else the last that started
 func curjob:i32 skip:i32
-	local n:i32 j:i32 best:i32 k:i32 top:i32
+	local n:i32 best:i32 k:i32 top:i32
 	for n NJOBS do block $n
-		n jobslot =j
+		n jobslot let j
 		j i32.load ! j skip == | br_if $n
 		# those that are done come last
 		j i32.load offset=20 j i32.load offset=8 :=k 2 == if:i32 2 else k ! end 24 << + =k
@@ -63,8 +62,7 @@ end
 
 # where text a is in p, or 0
 func find:i32 p:i32 a:i32
-	local n:i32
-	a strlen =n
+	a strlen let n
 	while p strlen n >=u do
 		p a n memeq if p return end
 		inc p
@@ -75,18 +73,18 @@ end
 # the job that w names: %% %+ % the current one, %- the one before, %text by its start & %?text by what's in it.
 # wash itself does %n
 func jobof:i32 w:i32
-	local c:i32 n:i32 j:i32
+	local n:i32
 	w i32.load8_u '%' != if 0 return end
 	inc w
-	w i32.load8_u =c
+	w i32.load8_u let c
 	c ! c '%' == | c '+' == | if 0 curjob return end
 	c '-' == if
 		0 curjob =n
-		n curjob =j
+		n curjob let j
 		j if:i32 j else n end return
 	end
 	for n NJOBS do block $n
-		n jobslot =j
+		n jobslot let j
 		j i32.load ! br_if $n
 		c '?' == if j J_TEXT + w 1 + find if j return end
 		else j J_TEXT + w w strlen memeq if j return end end
@@ -98,13 +96,13 @@ func puttext fd:i32 p:i32 n:i32 fd p n write drop end
 
 # [n] + pid state text
 func showjob fd:i32 j:i32 long:i32
-	local s:i32 k:i32 c:i32
+	local k:i32
 	fd '[' putch fd j jobnum putnum fd ']' putch fd ' ' putch
-	0 curjob =c
+	0 curjob let c
 	j c == if '+' =k else j c curjob == if '-' =k else ' ' =k end end
 	fd k putch fd ' ' putch
 	long if fd j i32.load putnum fd ' ' putch end
-	j i32.load offset=12 =s
+	j i32.load offset=12 let s
 	j i32.load offset=8 =k
 	k ! if fd j_run puts
 	else k 1 == then
@@ -129,10 +127,10 @@ end
 
 # says which jobs changed, & forgets those that are done. Gives whether there were any
 func telljobs:i32
-	local n:i32 j:i32 any:i32
+	local n:i32 any:i32
 	reap
 	for n NJOBS do block $n
-		n jobslot =j
+		n jobslot let j
 		j i32.load 0 != j i32.load offset=24 0 != & ! br_if $n
 		j 0 i32.store offset=24
 		1 =any
@@ -145,13 +143,12 @@ end
 # before the shell waits for a line: with set -b it tells of jobs as they end. gives keys to come from fd 0
 global told:i32
 func idle
-	local n:i32 any:i32
 	0 =told
 	TMEMORY =tmem
 	loop $l
 		opts O_B & ! if return end
-		0 =any
-		0 =n
+		0 let any
+		0 let n
 		for n NJOBS do n jobslot i32.load 0 != n jobslot i32.load offset=8 1 != & if 1 =any end end
 		any ! if return end
 		# waits for something typed, or any command to end
@@ -178,8 +175,8 @@ end
 
 # jobs [-l|-p] [job ..]
 func dojobs:i32
-	local i:i32 a:i32 how:i32 n:i32 st:i32
-	1 =i
+	local a:i32 how:i32 n:i32 st:i32
+	1 let i
 	block $opts
 		loop $l
 			i ba =a
@@ -220,9 +217,9 @@ end
 
 # the job for arg i of fg or bg, the current one when there's none, or 0 having said so. fg can have one that has just ended
 func argjob:i32 i:i32 ended:i32
-	local a:i32 j:i32
+	local j:i32
 	reap
-	i ba =a
+	i ba let a
 	a i32.load8_u ! if 0 curjob =j
 	else a i32.load8_u '%' == then a shjobof =j end
 	j if j i32.load offset=8 1 == ended ! & if 0 =j end end
@@ -232,8 +229,7 @@ end
 
 # gives the terminal the modes j had when it stopped. The shell is still in front then, as only that one may
 func itsmodes j:i32
-	local m:i32
-	j modesof =m
+	j modesof let m
 	j i32.load offset=8 2 == m i32.load j i32.load offset=20 == & if
 		tin m 4 + ttyset drop
 	end
@@ -241,8 +237,7 @@ end
 
 # lets j run on
 func goon j:i32
-	local g:i32
-	j i32.load offset=4 =g
+	j i32.load offset=4 let g
 	j i32.load offset=8 2 == if
 		j modesof 0 i32.store
 		j 0 i32.store offset=8
@@ -257,16 +252,16 @@ end
 
 # fg [job]
 func dofg:i32
-	local j:i32 st:i32 g:i32
+	local j:i32
 	firstarg 1 argjob :=j
 	! if 1 return end
 	out j J_TEXT + puts
 	out newline
-	j i32.load offset=4 =g
+	j i32.load offset=4 let g
 	j itsmodes
 	g if g front end
 	j goon
-	j 0 waitjob =st
+	j 0 waitjob let st
 	g if
 		infront
 		j i32.load 0 != st (128 SIGINT +) == | if err newline end
@@ -277,8 +272,8 @@ end
 
 # bg [job ..]
 func dobg:i32
-	local i:i32 j:i32 st:i32
-	firstarg =i
+	local j:i32 st:i32
+	firstarg let i
 	loop $l
 		i 0 argjob :=j
 		if

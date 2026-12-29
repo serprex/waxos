@@ -20,11 +20,10 @@ const SOCK_FLAGS 0x80800	# not to wait, & to be closed by exec
 
 # has epoll tell of h. Gives h, or an error
 func net_add:i32 h:i32
-	local e:i32
 	h 0 <s if h return end
 	net_ep -1 ==
 	if
-		S_EPOLL_CREATE 0x80000 0 0 0 0 0 sys =e
+		S_EPOLL_CREATE 0x80000 0 0 0 0 0 sys let e
 		e 0 <s if S_CLOSE h 0 0 0 0 0 sys drop e return end
 		e =net_ep
 	end
@@ -32,7 +31,7 @@ func net_add:i32 h:i32
 	sysbuf 0x80002005 i32.store
 	sysbuf h i32.store offset=4
 	sysbuf 0 i32.store offset=8
-	S_EPOLL_CTL net_ep 1 h sysbuf GUEST + 0 0 sys =e
+	S_EPOLL_CTL net_ep 1 h sysbuf GUEST + 0 0 sys let e
 	e if S_CLOSE h 0 0 0 0 0 sys drop e return end
 	h
 end
@@ -47,11 +46,10 @@ func net_option:i32 h:i32 opt:i32 v:i32 w:i32
 	S_SETSOCKOPT h opt 16 >>u opt 0xffff & sysbuf GUEST + 8 4 opt OPT_LINGER == select 0 sys
 end
 func net_state:i32 h:i32 p:i32
-	local r:i32
 	sysbuf h i32.store
 	sysbuf 0x2005 i32.store offset=4
 	S_POLL sysbuf GUEST + 1 0 0 0 0 sys drop
-	sysbuf i32.load16_u offset=6 =r
+	sysbuf i32.load16_u offset=6 let r
 	r 1 & if S_IOCTL h 0x541b p GUEST + 0 0 0 sys drop end
 	r 1 & r 4 & 1 >>u | r 0x10 & 2 >>u | r 8 & |
 end
@@ -59,10 +57,9 @@ data t_conf "/etc/resolv.conf\0"
 data t_conf2 "/run/systemd/resolve/resolv.conf\0"
 data t_stub "127.0.0.53"
 func net_file:i32 name:i32 p:i32 n:i32
-	local f:i32 r:i32
-	S_OPEN name GUEST + 0x80000 0 0 0 0 sys =f
+	S_OPEN name GUEST + 0x80000 0 0 0 0 sys let f
 	f 0 <s if f return end
-	S_READ f p GUEST + n 0 0 0 sys =r
+	S_READ f p GUEST + n 0 0 0 sys let r
 	S_CLOSE f 0 0 0 0 0 sys drop
 	r
 end
@@ -71,20 +68,19 @@ const CONFSZ 4096
 reserve conf_buf (CONFSZ)
 # the first word after nameserver in each line. Gives how many bytes that is
 func net_servers:i32 name:i32 p:i32 n:i32
-	local at_:i32 end_:i32 e:i32 k:i32 was:i32
-	name conf_buf CONFSZ net_file =k
+	name conf_buf CONFSZ net_file let k
 	k 0 <s if k return end
-	conf_buf =at_
-	at_ k + =end_
+	conf_buf let at_
+	at_ k + let end_
 	0 =k
 	while at_ end_ <u do
-		at_ =e
+		at_ let e
 		while e end_ <u if:i32 e i32.load8_u 10 != else 0 end do e 1 + =e end
 		e at_ - 10 >u if:i32 at_ t_server 10 cache_same at_ i32.load8_u offset=10 ' ' <=u & else 0 end
 		if
 			at_ 10 + =at_
 			while at_ e <u if:i32 at_ i32.load8_u ' ' <=u else 0 end do at_ 1 + =at_ end
-			k =was
+			k let was
 			while at_ e <u if:i32 at_ i32.load8_u ' ' >u k n <u & else 0 end do
 				p k + at_ i32.load8_u i32.store8
 				k 1 + =k
@@ -99,15 +95,13 @@ func net_servers:i32 name:i32 p:i32 n:i32
 end
 # Nothing in here can reach systemd's own server, on 127.0.0.53. The other file has those it asks
 func net_names:i32 p:i32 n:i32
-	local r:i32
-	t_conf p n net_servers =r
+	t_conf p n net_servers let r
 	r 10 >s if:i32 p t_stub 10 cache_same else 0 end if t_conf2 p n net_servers return end
 	r
 end
 
 func net_sys:i32 op:i32 h:i32 p:i32 n:i32 q:i32 r:i32
-	local to:i32
-	p GUEST + =to
+	p GUEST + let to
 	switch op
 	case NT_SOCK S_SOCKET n q SOCK_FLAGS | 0 0 0 0 sys net_add return
 	case NT_CLOSE S_CLOSE h 0 0 0 0 0 sys return

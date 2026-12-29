@@ -12,13 +12,13 @@ data mo_other "n!=1;\0"
 
 # whether the n texts in the list at off are all in the file, of size bytes at p, & end in 0
 func mo_list:i32 p:i32 size:i32 off:i32 n:i32
-	local i:i32 a:i32 len:i32 at_:i32
+	local i:i32
 	off size >u if 0 return end
 	n size off - 3 >>u >u if 0 return end
 	for i n do
-		p off + i 3 << + =a
-		a i32.load =len
-		a i32.load offset=4 =at_
+		p off + i 3 << + let a
+		a i32.load let len
+		a i32.load offset=4 let at_
 		at_ size >=u if 0 return end
 		len size at_ - >=u if 0 return end
 		p at_ + len + i32.load8_u if 0 return end
@@ -27,21 +27,20 @@ func mo_list:i32 p:i32 size:i32 off:i32 n:i32
 end
 # whether it's one we can use. mo_get wants one that is
 func mo_ok:i32 p:i32 size:i32
-	local n:i32
 	size 20 <u if 0 return end
 	p i32.load MO_MAGIC != p i32.load offset=4 0xffff0000 & | if 0 return end
-	p i32.load offset=8 =n
+	p i32.load offset=8 let n
 	n 0 <s if 0 return end
 	p size p i32.load offset=12 n mo_list p size p i32.load offset=16 n mo_list &
 end
 
 global mo_len:i32	# how long the text mo_find gave is
 func mo_find:i32 p:i32 id:i32
-	local low:i32 high:i32 mid:i32 c:i32
-	p i32.load offset=8 =high
+	local low:i32
+	p i32.load offset=8 let high
 	while low high <u do
-		low high + 1 >>u =mid
-		id p p i32.load offset=12 + mid 3 << + i32.load offset=4 p + strcmp =c
+		low high + 1 >>u let mid
+		id p p i32.load offset=12 + mid 3 << + i32.load offset=4 p + strcmp let c
 		c !
 		if
 			p p i32.load offset=16 + mid 3 << + =mid
@@ -55,9 +54,9 @@ end
 
 # what comes after name in text s, or 0. It isn't the end of a longer word
 func mo_after:i32 s:i32 name:i32
-	local n:i32 p:i32 was:i32
-	name strlen =n
-	s =p
+	local was:i32
+	name strlen let n
+	s let p
 	while p i32.load8_u do
 		was 'a' - 26 >=u if:i32 0 =was while was n <u if:i32 p was + i32.load8_u name was + i32.load8_u == else 0 end do inc was end was n == else 0 end
 		if p n + return end
@@ -105,10 +104,9 @@ func mo_unary:i32
 end
 # The operator that's next, as how tightly it binds, 16 times, + which one. 0 for none
 func mo_op:i32
-	local c:i32 d:i32
-	mo_peek =c
+	mo_peek let c
 	c ! if 0 return end
-	mo_p i32.load8_u offset=1 =d
+	mo_p i32.load8_u offset=1 let d
 	c '*' == if 0x70 return end
 	c '/' == if 0x71 return end
 	c '%' == if 0x72 return end
@@ -124,14 +122,13 @@ func mo_op:i32
 end
 # those that bind at least as tightly as least
 func mo_binary:i32 least:i32
-	local a:i32 b:i32 op:i32
-	mo_unary =a
+	mo_unary let a
 	loop $l
-		mo_op =op
+		mo_op let op
 		op ! op least <u | mo_bad | if a return end
 		# two chars for <= >= == != && ||
 		mo_p 1 + op 0x60 <u op 1 & & + =mo_p
-		op 4 >>u 1 + 4 << mo_binary =b
+		op 4 >>u 1 + 4 << mo_binary let b
 		# what isn't used may be a division by 0, as in n && 7 / n
 		op 0x71 == op 0x72 == | b ! & if 0 =a br $l end
 		switch $s op
@@ -154,14 +151,13 @@ func mo_binary:i32 least:i32
 	0
 end
 func mo_cond:i32
-	local c:i32 a:i32 b:i32
-	0x20 mo_binary =c
+	0x20 mo_binary let c
 	'?' mo_took ! if c return end
 	inc mo_deep
 	mo_deep 100 >u if 1 =mo_bad 0 return end
-	mo_cond =a
+	mo_cond let a
 	':' mo_took ! if 1 =mo_bad end
-	mo_cond =b
+	mo_cond let b
 	mo_deep 1 - =mo_deep
 	a b c select
 end
@@ -186,17 +182,17 @@ end
 
 # The text for id in the file at p, for a reader that takes codeset out_, or 0. If plural is set it's the form for n
 func mo_get:i32 p:i32 id:i32 plural:i32 n:i32 out_:i32
-	local head:i32 s:i32 e:i32 set_:i32 len:i32 k:i32
+	local k:i32
 	id mo_none_ streq if 0 return end
-	p mo_none_ mo_find =head
-	p id mo_find =s
+	p mo_none_ mo_find let head
+	p id mo_find let s
 	s ! if 0 return end
-	mo_len =len
+	mo_len let len
 	plural
 	if
 		head n mo_form =k
 		k 0 <s if 0 return end
-		s len + =e
+		s len + let e
 		while k do
 			s s strlen + 1 + =s
 			s e >u if 0 return end
@@ -205,9 +201,9 @@ func mo_get:i32 p:i32 id:i32 plural:i32 n:i32 out_:i32
 	end
 	head if head mo_charset mo_after =k end
 	k ! if s return end
-	k =e
+	k let e
 	while e i32.load8_u ' ' >u e i32.load8_u ';' != & do inc e end
-	k e iconvset =set_
+	k e iconvset let set_
 	out_ out_ out_ strlen + iconvset =k
 	set_ 0 <s k 0 <s | if 0 return end
 	# all we have are ASCII & UTF-8, so nothing has to be changed, or it can't be
@@ -222,10 +218,10 @@ data mo_none_ "\0"
 # locale, each as is & without its .codeset, then without its @modifier, then without its _territory too. cat is a category's name.
 # Gives 0 when there are no more. out has to have room for all of them & 8 bytes more
 func mo_path:i32 out:i32 k:i32 dir:i32 langs:i32 locale:i32 cat:i32 domain:i32
-	local p:i32 e:i32 c:i32 cut:i32 skip_:i32
-	langs =p
-	k 2 >>u =c
-	k 3 & =cut
+	local e:i32 skip_:i32
+	langs let p
+	k 2 >>u let c
+	k 3 & let cut
 	while
 		p locale != p i32.load8_u ! & if locale =p end
 		p =e
@@ -259,8 +255,7 @@ func mo_path:i32 out:i32 k:i32 dir:i32 langs:i32 locale:i32 cat:i32 domain:i32
 	1
 end
 func mo_add:i32 out:i32 s:i32
-	local n:i32
-	s strlen =n
+	s strlen let n
 	out s n memory.copy
 	out n +
 end

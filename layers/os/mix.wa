@@ -31,8 +31,7 @@ func ring_at:i32 m:i32 s:i32
 end
 # Opens sound s, with room for n frames. Gives 0 when there's no memory
 func ring_open:i32 m:i32 s:i32 rate:i32 chans:i32 n:i32
-	local g:i32
-	m s ring_at =g
+	m s ring_at let g
 	g 0 RI_SZ memory.fill
 	g n chans * 1 << heap_new st RI_BUF
 	g ld RI_BUF ! if 0 return end
@@ -51,12 +50,11 @@ func ring_drop m:i32 g:i32
 end
 # takes n bytes of what h's call has to write, at_ bytes in, or as many as there's room for. Gives how many
 func mix_put:i32 g:i32 h:i32 at_:i32 n:i32
-	local size:i32 all:i32 to:i32 k:i32
-	g ld RI_CHANS 1 << =size
-	g ld RI_ROOM size * =all
-	all g ld RI_N size * - =k
+	g ld RI_CHANS 1 << let size
+	g ld RI_ROOM size * let all
+	all g ld RI_N size * - let k
 	n k >u if k =n end
-	g ld RI_AT g ld RI_N + size * =to
+	g ld RI_AT g ld RI_N + size * let to
 	to all >=u if to all - =to end
 	all to - =k
 	k n >u if n =k end
@@ -67,8 +65,7 @@ func mix_put:i32 g:i32 h:i32 at_:i32 n:i32
 end
 # puts what SN_INFO has at a. held is how many of the last frames mixed aren't played yet
 func ring_info m:i32 g:i32 held:i32 a:i32
-	local n:i32
-	g ld RI_LAST m ld MX_MIXED held - - =n
+	g ld RI_LAST m ld MX_MIXED held - - let n
 	n 0 <s if 0 =n end
 	n g ld RI_RATE * MIXRATE 1 - + MIXRATE /u =n
 	n g ld RI_PLAYED >u if g ld RI_PLAYED =n end
@@ -79,25 +76,24 @@ func ring_info m:i32 g:i32 held:i32 a:i32
 end
 # sample k of ring g, on side c
 func ring_get:i32 g:i32 k:i32 c:i32
-	local chans:i32
-	g ld RI_CHANS =chans
+	g ld RI_CHANS let chans
 	g ld RI_AT k + =k
 	k g ld RI_ROOM >=u if k g ld RI_ROOM - =k end
 	k chans * c chans 1 - & + 1 << g ld RI_BUF + i32.load16_s
 end
 # adds n frames of ring g to mix_sums. Between two samples it's a straight line
 func ring_mix m:i32 g:i32 n:i32
-	local i:i32 c:i32 part:i32 a:i32 have:i32 at_:i32 p:i32
-	g ld RI_PART =part
-	g ld RI_N =have
-	mix_sums =p
+	local i:i32
+	g ld RI_PART let part
+	g ld RI_N let have
+	mix_sums let p
 	for i n do
 		have
 		if
 			g m ld MX_MIXED i + 1 + st RI_LAST
-			0 =c
+			0 let c
 			for c 2 do
-				g 0 c ring_get =a
+				g 0 c ring_get let a
 				part have 1 >u & if a g 1 c ring_get a - part * MIXRATE /s + =a end
 				p p i32.load a + i32.store
 				p 4 + =p
@@ -110,7 +106,7 @@ func ring_mix m:i32 g:i32 n:i32
 			have
 			if
 				have 1 - =have
-				g ld RI_AT 1 + =at_
+				g ld RI_AT 1 + let at_
 				at_ g ld RI_ROOM == if 0 =at_ end
 				g at_ st RI_AT
 				g g ld RI_PLAYED 1 + st RI_PLAYED
@@ -122,15 +118,15 @@ func ring_mix m:i32 g:i32 n:i32
 end
 # puts the next n frames in mix_out, MIXMOST at most
 func mix m:i32 n:i32
-	local g:i32 k:i32 v:i32
+	local k:i32
 	mix_sums 0 n 3 << memory.fill
 	for k SNDS do
-		m k ring_at =g
+		m k ring_at let g
 		g ld RI_BUF 0 != g ld RI_ON & if m g n ring_mix end
 	end
 	0 =k
 	for k n 1 << do
-		mix_sums k 2 << + i32.load =v
+		mix_sums k 2 << + i32.load let v
 		v 32767 >s if 32767 =v end
 		v -32768 <s if -32768 =v end
 		mix_out k 1 << + v i32.store16
@@ -139,15 +135,14 @@ func mix m:i32 n:i32
 end
 # How many frames are due at time t, most at most. They have to be mixed then
 func mix_due:i32 m:i32 t:i64 most:i32
-	local due:i64
-	t m ld8 MX_AT i64.sub i64.const (MIXRATE) i64.mul i64.const 1000000000 i64.div_u =due
+	t m ld8 MX_AT - (MIXRATE) * 1000000000 /u let due
 	# if nobody had time for longer than this, what's late is left out
-	due i64.const 0xffff i64.gt_u
+	due 0xffff >u
 	if
-		i64.const 0xffff =due
-		m t due i64.const 1000000000 i64.mul i64.const (MIXRATE) i64.div_u i64.sub st8 MX_AT
+		0xffff =due
+		m t due 1000000000 * (MIXRATE) /u - st8 MX_AT
 	end
-	due most i64.extend_i32_u i64.gt_u if most i64.extend_i32_u =due end
-	m m ld8 MX_AT due i64.const 1000000000 i64.mul i64.const (MIXRATE) i64.div_u i64.add st8 MX_AT
+	due most i64.extend_i32_u >u if most i64.extend_i32_u =due end
+	m m ld8 MX_AT due 1000000000 * (MIXRATE) /u + st8 MX_AT
 	due i32.wrap_i64
 end

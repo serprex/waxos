@@ -59,7 +59,7 @@ func in_list i:i32
 	vol_first i32.load !
 	if
 		vol_first i i32.store
-		os_mono i64.const VOLWAIT i64.add =vol_due
+		os_mono i64.const VOLWAIT + =vol_due
 		vol_due os_due
 	else
 		vol_last i32.load i st IN_DNEXT
@@ -69,10 +69,9 @@ func in_list i:i32
 end
 # it's no longer in the list
 func in_clean i:i32
-	local p:i32 n:i32
 	i ld IN_DPREV ! i vol_first i32.load != & if return end
-	i ld IN_DPREV =p
-	i ld IN_DNEXT =n
+	i ld IN_DPREV let p
+	i ld IN_DNEXT let n
 	p if p n st IN_DNEXT else vol_first n i32.store end
 	n if n p st IN_DPREV else vol_last p i32.store end
 	i 0 st IN_DPREV
@@ -83,11 +82,10 @@ end
 # ---- writing
 
 func vol_mix:i64 h:i64 p:i32 n:i32
-	local e:i32
-	p n + =e
+	p n + let e
 	while p e <u do
-		h p i64.load i64.xor i64.const 0x2545f4914f6cdd1d i64.mul =h
-		h h i64.const 29 i64.shr_u i64.xor =h
+		h p i64.load ^ i64.const 0x2545f4914f6cdd1d * =h
+		h h 29 >>u ^ =h
 		p 8 + =p
 	end
 	h
@@ -99,20 +97,18 @@ func vol_disk:i32 op:i32 p:i32 n:i32 at_:i64
 end
 # writes what's in the buffer, with 0s up to a multiple of 512
 func vol_out
-	local n:i32
-	vol_n 511 + -512 & =n
+	vol_n 511 + -512 & let n
 	n ! vol_err | if return end
 	vol_buf vol_n + 0 n vol_n - memory.fill
 	0 =vol_n
-	vol_at n i64.extend_i32_u i64.add vol_end i64.gt_u if ENOSPC =vol_err return end
+	vol_at n i64.extend_i32_u + vol_end >u if ENOSPC =vol_err return end
 	vol_sum vol_buf n vol_mix =vol_sum
 	DK_WRITE vol_buf n vol_at vol_disk =vol_err
-	vol_at n i64.extend_i32_u i64.add =vol_at
+	vol_at n i64.extend_i32_u + =vol_at
 end
 func vol_put p:i32 n:i32
-	local k:i32
 	while n 0 != vol_err ! & do
-		(VBUF) vol_n - =k
+		(VBUF) vol_n - let k
 		k n k n <u select =k
 		vol_buf vol_n + p k memory.copy
 		vol_n k + =vol_n
@@ -123,14 +119,14 @@ func vol_put p:i32 n:i32
 end
 # puts i's record, with all its data or the pages that changed
 func vol_inode i:i32 whole:i32
-	local kind:i32 n:i32 e:i32 end_:i32 size:i32
-	i ld IN_KIND =kind
+	local n:i32
+	i ld IN_KIND let kind
 	vol_rec i ld IN_INO st RC_INO
 	vol_rec kind i ld IN_MODE | st RC_KIND
 	vol_rec i ld IN_UID st RC_UID
 	vol_rec i ld IN_GID st RC_GID
 	# what's in /tmp doesn't last
-	i ld IN_TMP if:i32 0 else i ld IN_SIZE end =size
+	i ld IN_TMP if:i32 0 else i ld IN_SIZE end let size
 	vol_rec size st RC_SIZE
 	vol_rec i ld IN_HAVE st RC_HAVE
 	vol_rec i ld8 IN_ATIME st8 RC_ATIME
@@ -139,8 +135,8 @@ func vol_inode i:i32 whole:i32
 	kind S_REG == if i whole pg_put return end
 	kind S_LNK == if size =n end
 	kind S_CHR == if vol_rec i ld IN_BUF st RC_HAVE end
-	i ld IN_BUF =e
-	e size DE_SZ * + =end_
+	i ld IN_BUF let e
+	e size DE_SZ * + let end_
 	kind S_DIR ==
 	if
 		while e end_ != do
@@ -161,30 +157,29 @@ func vol_inode i:i32 whole:i32
 end
 # Writes a batch: what's in the list, or all there is, to the other half. Gives an errno. What it couldn't write stays in the list
 func vol_batch:i32 whole:i32
-	local i:i32 e:i32 end_:i32 at_:i64 len:i64
-	vol_next =at_
+	vol_next let at_
 	whole
 	if
-		vol_gen i64.const 1 i64.add =vol_gen
-		i64.const 0 =vol_seq
-		vol_gen i64.const 1 i64.and vol_half i64.mul =at_
+		vol_gen 1 + =vol_gen
+		0 =vol_seq
+		vol_gen 1 & vol_half * =at_
 		fs_root i32.load in_list
 		# their pages are only in the half that's left
-		orphans i32.load =i
+		orphans i32.load let i
 		while i do i in_list i ld IN_ONEXT =i end
 	end
 	0 =vol_n
 	0 =vol_err
-	i64.const 0 =vol_sum
-	at_ i64.const 512 i64.add =vol_at
-	vol_gen i64.const 1 i64.and i64.const 1 i64.add vol_half i64.mul =vol_end
-	vol_first i32.load =i
+	0 =vol_sum
+	at_ 512 + =vol_at
+	vol_gen 1 & 1 + vol_half * =vol_end
+	vol_first i32.load let i
 	while i 0 != vol_err ! & do
 		whole i ld IN_KIND S_DIR == & i ld IN_TMP ! &
 		if
 			# they come after it in the list
-			i ld IN_BUF =e
-			e i ld IN_SIZE DE_SZ * + =end_
+			i ld IN_BUF let e
+			e i ld IN_SIZE DE_SZ * + let end_
 			while e end_ != do e ld DE_IN in_list e DE_SZ + =e end
 		end
 		# one with no name is gone at the next start, but till then its pages have to be somewhere
@@ -192,7 +187,7 @@ func vol_batch:i32 whole:i32
 		i ld IN_DNEXT =i
 	end
 	vol_out
-	vol_at at_ i64.sub i64.const 512 i64.sub =len
+	vol_at at_ - 512 - let len
 	vol_head 0 512 memory.fill
 	vol_head i64.const VB_MAGIC i64.store
 	vol_head vol_gen i64.store offset=8
@@ -201,9 +196,9 @@ func vol_batch:i32 whole:i32
 	vol_head vol_sum i64.store offset=32
 	vol_head fs_ino i64.load32_u i64.store offset=40
 	vol_head fs_root i32.load i64.load32_u offset=(IN_INO) i64.store offset=48
-	vol_head i64.const 0 vol_head 56 vol_mix i64.store offset=56
+	vol_head 0 vol_head 56 vol_mix i64.store offset=56
 	vol_err ! if DK_WRITE vol_head 512 at_ vol_disk =vol_err end
-	vol_err ! if DK_FLUSH 0 0 i64.const 0 vol_disk =vol_err end
+	vol_err ! if DK_FLUSH 0 0 0 vol_disk =vol_err end
 	# what was read may be from before this was written
 	0 =far_n
 	vol_first i32.load =i
@@ -213,28 +208,27 @@ func vol_batch:i32 whole:i32
 	end
 	vol_err if vol_err return end
 	vol_at =vol_next
-	vol_seq i64.const 1 i64.add =vol_seq
+	vol_seq 1 + =vol_seq
 	while vol_first i32.load :=i do i in_clean end
 	0
 end
 # Writes what changed. Gives an errno
 func vol_save:i32
-	local start:i64 most:i64 e:i32
 	vol_on ! vol_first i32.load ! | if 0 return end
 	vol_whole !
 	if
-		vol_gen i64.const 1 i64.and vol_half i64.mul =start
-		vol_used i64.const 1 i64.shl i64.const VOLLOG i64.add =most
-		vol_next start i64.sub vol_used i64.sub most i64.lt_u
+		vol_gen 1 & vol_half * let start
+		vol_used 1 << VOLLOG + let most
+		vol_next start - vol_used - most <u
 		if
-			0 vol_batch =e
+			0 vol_batch let e
 			e ENOSPC != if e return end
 		end
 	end
 	# till that's done the last half is the one that counts, so a try that fails has to be done again as a whole
 	1 =vol_whole
-	1 vol_batch =e
-	e if vol_gen i64.const 1 i64.sub =vol_gen else 0 =vol_whole end
+	1 vol_batch let e
+	e if vol_gen 1 - =vol_gen else 0 =vol_whole end
 	e
 end
 global vol_whole:i32
@@ -242,11 +236,11 @@ data t_unsaved "waxos: can't write to the volume\n"
 # looks if it's time, for os_tick
 func vol_tick t:i64
 	vol_first i32.load ! if return end
-	t vol_due i64.ge_u
+	t vol_due >=u
 	if
 		vol_save
 		if
-			t i64.const VOLWAIT i64.add =vol_due
+			t i64.const VOLWAIT + =vol_due
 			vol_told ! if 2 t_unsaved 33 con_out end
 			1 =vol_told
 		else 0 =vol_told end
@@ -258,10 +252,9 @@ end
 
 # puts the next n bytes of a batch at p
 func vol_get p:i32 n:i32
-	local k:i32
 	while n 0 != vol_err ! & do
 		vol_got vol_n == if vol_in end
-		vol_n vol_got - =k
+		vol_n vol_got - let k
 		k n k n <u select =k
 		p vol_buf vol_got + k memory.copy
 		vol_got k + =vol_got
@@ -271,59 +264,56 @@ func vol_get p:i32 n:i32
 end
 # goes past the next n bytes, without reading what's not in the buffer
 func vol_skip n:i32
-	local k:i32
-	vol_n vol_got - =k
+	vol_n vol_got - let k
 	k n k n <u select =k
 	vol_got k + =vol_got
 	n k - =n
 	n ! if return end
-	vol_at n -512 & i64.extend_i32_u i64.add =vol_at
+	vol_at n -512 & i64.extend_i32_u + =vol_at
 	n 511 & if vol_in n 511 & =vol_got end
 end
 # fills the buffer
 func vol_in
-	local n:i64
 	0 =vol_got
 	0 =vol_n
-	vol_end vol_at i64.sub =n
-	n i64.eqz if EIO =vol_err return end
-	n i64.const VBUF i64.gt_u if i64.const VBUF =n end
+	vol_end vol_at - let n
+	n ! if EIO =vol_err return end
+	n VBUF >u if VBUF =n end
 	DK_READ vol_buf n i32.wrap_i64 vol_at vol_disk =vol_err
-	vol_at n i64.add =vol_at
+	vol_at n + =vol_at
 	n i32.wrap_i64 =vol_n
 end
 # has vol_get start with the records of the batch at at_, whose head is in vol_head
 func vol_seek at_:i64
-	at_ i64.const 512 i64.add =vol_at
-	vol_at vol_head i64.load offset=24 i64.add =vol_end
+	at_ 512 + =vol_at
+	vol_at vol_head i64.load offset=24 + =vol_end
 	0 =vol_n
 	0 =vol_got
 end
 # whether there's a whole batch at at_, as gen & seq say it should be
 func vol_good:i32 at_:i64 gen:i64 seq:i64
-	local sum:i64 stop_:i64
-	gen i64.const 1 i64.and i64.const 1 i64.add vol_half i64.mul =stop_
-	at_ i64.const 512 i64.add stop_ i64.gt_u if 0 return end
+	local sum:i64
+	gen 1 & 1 + vol_half * let stop_
+	at_ 512 + stop_ >u if 0 return end
 	DK_READ vol_head 512 at_ vol_disk if EIO =vol_err 0 return end
-	vol_head i64.load i64.const VB_MAGIC i64.ne if 0 return end
-	i64.const 0 vol_head 56 vol_mix vol_head i64.load offset=56 i64.ne if 0 return end
-	vol_head i64.load offset=8 gen i64.ne vol_head i64.load offset=16 seq i64.ne | if 0 return end
-	vol_head i64.load offset=24 stop_ at_ i64.sub i64.const 512 i64.sub i64.gt_u if 0 return end
+	vol_head i64.load i64.const VB_MAGIC != if 0 return end
+	0 vol_head 56 vol_mix vol_head i64.load offset=56 != if 0 return end
+	vol_head i64.load offset=8 gen != vol_head i64.load offset=16 seq != | if 0 return end
+	vol_head i64.load offset=24 stop_ at_ - 512 - >u if 0 return end
 	at_ vol_seek
-	while vol_at vol_end i64.lt_u vol_err ! & do
+	while vol_at vol_end <u vol_err ! & do
 		vol_in
 		vol_err ! if sum vol_buf vol_n vol_mix =sum end
 	end
 	vol_err if 0 return end
-	sum vol_head i64.load offset=32 i64.eq
+	sum vol_head i64.load offset=32 ==
 end
 
 # While files are read each inode is in a list by its number, with IN_DNEXT, & a dir's entries have numbers for inodes
 const VOLHASH 0x10000
 global vol_hash:i32
 func vol_find:i32 ino:i32
-	local i:i32
-	vol_hash ino (VOLHASH 1 -) & 2 << + i32.load =i
+	vol_hash ino (VOLHASH 1 -) & 2 << + i32.load let i
 	while i do
 		i ld IN_INO ino == if i return end
 		i ld IN_DNEXT =i
@@ -332,9 +322,8 @@ func vol_find:i32 ino:i32
 end
 # frees a dir's entries
 func vol_names i:i32
-	local e:i32 end_:i32
-	i ld IN_BUF =e
-	e i ld IN_SIZE DE_SZ * + =end_
+	i ld IN_BUF let e
+	e i ld IN_SIZE DE_SZ * + let end_
 	while e end_ != do e ld DE_NAME heap_drop e DE_SZ + =e end
 	i ld IN_CAP if i ld IN_BUF heap_drop end
 	i 0 st IN_BUF
@@ -344,26 +333,25 @@ end
 reserve vol_entry 8	# an entry's inode & name's length
 # does what the next record says. Gives 0 at the end
 func vol_take:i32
-	local i:i32 kind:i32 n:i32 have:i32 k:i32 p:i32 e:i32
 	# fewer bytes than a record has are the 0s after the last
-	vol_end vol_at i64.sub vol_n vol_got - i64.extend_i32_u i64.add i64.const RC_SZ i64.lt_u if 0 return end
+	vol_end vol_at - vol_n vol_got - i64.extend_i32_u + RC_SZ <u if 0 return end
 	vol_rec 4 vol_get
 	vol_err if 0 return end
 	# only 0s are left
 	vol_rec ld RC_INO ! if 0 return end
 	vol_rec 4 + (RC_SZ 4 -) vol_get
 	vol_err if 0 return end
-	vol_rec ld RC_KIND 0xf000 & =kind
-	vol_rec ld RC_N =n
-	vol_rec ld RC_HAVE =have
-	vol_rec ld RC_INO vol_find =i
+	vol_rec ld RC_KIND 0xf000 & let kind
+	vol_rec ld RC_N let n
+	vol_rec ld RC_HAVE let have
+	vol_rec ld RC_INO vol_find let i
 	i !
 	if
 		kind 0 in_new =i
 		i ! if ENOMEM =vol_err 0 return end
 		i kind S_REG == st IN_PAGED
 		i vol_rec ld RC_INO st IN_INO
-		vol_hash i ld IN_INO (VOLHASH 1 -) & 2 << + =p
+		vol_hash i ld IN_INO (VOLHASH 1 -) & 2 << + let p
 		i p i32.load st IN_DNEXT
 		p i i32.store
 		i 0 st IN_NLINK
@@ -376,7 +364,7 @@ func vol_take:i32
 	i vol_rec ld8 RC_CTIME st8 IN_CTIME
 	kind S_REG ==
 	if
-		vol_rec ld RC_LO =k
+		vol_rec ld RC_LO let k
 		k have >u if:i32 1 else n have k - >u end i ld IN_PAGED ! | if EIO =vol_err 0 return end
 		i k n have pg_take
 		i vol_rec ld RC_SIZE st IN_SIZE
@@ -408,14 +396,14 @@ func vol_take:i32
 			i ld IN_BUF ! if ENOMEM =vol_err 0 return end
 			i n st IN_CAP
 		end
-		0 =k
+		0 let k
 		for k n do
 			vol_entry 8 vol_get
 			vol_err if 0 return end
 			vol_entry i32.load offset=4 NAMEMAX >u if EIO =vol_err 0 return end
-			vol_entry i32.load offset=4 4 + heap_new =p
+			vol_entry i32.load offset=4 4 + heap_new let p
 			p ! if ENOMEM =vol_err 0 return end
-			i ld IN_BUF k DE_SZ * + =e
+			i ld IN_BUF k DE_SZ * + let e
 			e p st DE_NAME
 			e vol_entry i32.load st DE_IN
 			i k 1 + st IN_SIZE
@@ -427,21 +415,20 @@ func vol_take:i32
 end
 # All records were read. Has entries lead to inodes, counts names, & frees what has none: it was removed. Gives an errno
 func vol_tree:i32 root:i32
-	local i:i32 q:i32 e:i32 end_:i32 k:i32 next_:i32
 	root vol_find =root
 	root ! if EIO return end
 	root ld IN_KIND S_DIR != if EIO return end
 	root 1 st IN_NLINK
 	root root st IN_PARENT
 	# those that are still to be done are in a list, with IN_DPREV
-	root =q
+	root let q
 	while q do
-		q =i
+		q let i
 		i ld IN_DPREV =q
-		i ld IN_BUF =e
-		e i ld IN_SIZE DE_SZ * + =end_
+		i ld IN_BUF let e
+		e i ld IN_SIZE DE_SZ * + let end_
 		while e end_ != do
-			e ld DE_IN vol_find =k
+			e ld DE_IN vol_find let k
 			k ! if EIO return end
 			e k st DE_IN
 			k k ld IN_NLINK 1 + st IN_NLINK
@@ -456,11 +443,11 @@ func vol_tree:i32 root:i32
 			e DE_SZ + =e
 		end
 	end
-	0 =k
+	0 let k
 	for k VOLHASH do
-		vol_hash k 2 << + i32.load =i
+		vol_hash k 2 << + i32.load let i
 		while i do
-			i ld IN_DNEXT =next_
+			i ld IN_DNEXT let next_
 			i 0 st IN_DNEXT
 			i 0 st IN_DPREV
 			i -1 st IN_CUT
@@ -484,11 +471,11 @@ func vol_tree:i32 root:i32
 end
 # reads the half whose number is gen, & where it goes on. Gives 0 if it isn't there, & vol_err is why if something else is wrong
 func vol_load:i32 gen:i64
-	local at_:i64 ino:i32 root:i32
-	gen i64.const 1 i64.and vol_half i64.mul =at_
-	at_ gen i64.const 0 vol_good ! if 0 return end
+	local ino:i32 root:i32
+	gen 1 & vol_half * let at_
+	at_ gen 0 vol_good ! if 0 return end
 	gen =vol_gen
-	i64.const 0 =vol_seq
+	0 =vol_seq
 	(VOLHASH 4 *) heap_new =vol_hash
 	vol_hash ! if ENOMEM =vol_err 0 return end
 	loop $batch
@@ -498,7 +485,7 @@ func vol_load:i32 gen:i64
 		while vol_take do end
 		vol_err if 0 return end
 		vol_end =at_
-		vol_seq i64.const 1 i64.add =vol_seq
+		vol_seq 1 + =vol_seq
 		at_ gen vol_seq vol_good br_if $batch
 	end
 	vol_err if 0 return end
@@ -512,25 +499,25 @@ end
 # Looks for a volume, before there are files. Gives 1 if they come from it, 0 if there's none, or it's new, & less than 0 for an error: a disk
 # that has something else isn't written to
 func vol_open:i32
-	local k:i32 w:i32 used:i32 g:i64 gens:i64 other:i64
-	DK_SIZE vol_head 8 i64.const 0 host_disk 0 <s if 0 return end
-	vol_head i64.load i64.const 10 i64.shr_u i64.const 9 i64.shl =vol_half
-	vol_half i64.const VBUF i64.lt_u if (0 ENOSPC -) return end
+	local k:i32 used:i32 gens:i64 other:i64
+	DK_SIZE vol_head 8 0 host_disk 0 <s if 0 return end
+	vol_head i64.load 10 >>u 9 << =vol_half
+	vol_half VBUF <u if (0 ENOSPC -) return end
 	(VBUF 2 *) heap_new =vol_buf
 	vol_buf ! if (0 ENOMEM -) return end
 	(VBUF) vol_buf + =far_buf
 	0 =far_n
 	for k 2 do
-		DK_READ vol_head 512 k i64.extend_i32_u vol_half i64.mul vol_disk if (0 EIO -) return end
-		vol_head i64.load i64.const VB_MAGIC i64.eq
+		DK_READ vol_head 512 k i64.extend_i32_u vol_half * vol_disk if (0 EIO -) return end
+		vol_head i64.load i64.const VB_MAGIC ==
 		if
-			vol_head i64.load offset=8 =g
-			g gens i64.gt_u if gens =other g =gens else g =other end
+			vol_head i64.load offset=8 let g
+			g gens >u if gens =other g =gens else g =other end
 			1 =used
 		else
-			0 =w
+			0 let w
 			while w 512 <u do
-				vol_head w + i64.load i64.eqz ! if (0 EIO -) return end
+				vol_head w + i64.load ! ! if (0 EIO -) return end
 				w 8 + =w
 			end
 		end
@@ -538,20 +525,19 @@ func vol_open:i32
 	0 =vol_err
 	used if:i32 gens vol_load else 0 end if 1 return end
 	vol_err if 0 vol_err - return end
-	other i64.eqz ! if other vol_load if 1 return end end
+	other ! ! if other vol_load if 1 return end end
 	vol_err if 0 vol_err - return end
 	used if (0 EIO -) return end
 	0
 end
 # From here on what changes is kept. A new volume gets all there is, & then nothing needs the tar. Gives an errno
 func vol_start:i32 loaded:i32
-	local e:i32
 	vol_buf ! if 0 return end
 	loaded =vol_on
 	t_tmp 4 tmp_dir
 	t_devshm 8 tmp_dir
 	loaded if 0 return end
-	fs_root i32.load pg_all =e
+	fs_root i32.load pg_all let e
 	e if e return end
 	1 =vol_on
 	fs_root i32.load in_dirty

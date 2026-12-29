@@ -50,9 +50,8 @@ func q_buf:i32 q:i32 i:i32
 end
 # lends buffer i, of which n bytes count
 func q_lend q:i32 i:i32 n:i32
-	local lent:i32
 	q i 4 << + n i32.store offset=8
-	q i32.load offset=(Q_LENT) =lent
+	q i32.load offset=(Q_LENT) let lent
 	q lent q i32.load offset=(Q_MASK) & 1 << + i i32.store16 offset=(Q_AVAIL 4 +)
 	lent 1 + =lent
 	q lent i32.store offset=(Q_LENT)
@@ -66,8 +65,7 @@ func q_bell q:i32
 end
 # where the next that came back is in Q_USED, or 0. It's seen with q_next
 func q_back:i32 q:i32
-	local seen:i32
-	q i32.load offset=(Q_SEEN) =seen
+	q i32.load offset=(Q_SEEN) let seen
 	q i32.load16_u offset=(Q_USED 2 +) seen 0xffff & == if 0 return end
 	# what the device wrote before that is read after it
 	store_sync
@@ -78,8 +76,8 @@ func q_next q:i32
 end
 # Makes device v's queue number k. how: Q_. Gives 0 if it can't
 func q_new:i32 v:i32 k:i32 how:i32
-	local q:i32 i:i32
-	QSZ heap_get =q
+	local i:i32
+	QSZ heap_get let q
 	q ! if 0 return end
 	q 0 QSZ memory.fill
 	for i QN do
@@ -109,16 +107,14 @@ func q_pair:i32 q:i32
 end
 # asks it. It's n bytes, & there's room for that many in the answer
 func q_ask q:i32 n:i32 room:i32
-	local i:i32
-	q i32.load offset=(Q_LENT) 1 << q i32.load offset=(Q_MASK) & =i
+	q i32.load offset=(Q_LENT) 1 << q i32.load offset=(Q_MASK) & let i
 	q i 1 + 4 << + room i32.store offset=8
 	q i n q_lend
 	q q_bell
 end
 # where the next answer is, or 0
 func q_answer:i32 q:i32
-	local e:i32
-	q q_back =e
+	q q_back let e
 	e ! if 0 return end
 	q q_next
 	q e i32.load q i32.load offset=(Q_MASK) & 1 + q_buf
@@ -129,12 +125,12 @@ func q_waits:i32 q:i32
 end
 # waits for all of them, & gives where the last is, or 0 if they don't come
 func q_all:i32 q:i32
-	local late:i64 a:i32 last:i32
-	now i64.const 1000000000 i64.add =late
+	local last:i32
+	now 1000000000 + let late
 	while q q_waits do
-		q q_answer =a
+		q q_answer let a
 		a if a =last
-		else now late i64.gt_u if 0 return end relax end
+		else now late >u if 0 return end relax end
 	end
 	last
 end
@@ -199,12 +195,11 @@ func net_failed:i32
 end
 # Sends the packet at p, of n bytes. Gives 0 if it's too long, or if all buffers are still to be sent
 func packet_put:i32 p:i32 n:i32
-	local i:i32 e:i32
 	n PACKETMAX >u if 0 return end
-	net_out i32.load offset=(Q_LENT) =i
+	net_out i32.load offset=(Q_LENT) let i
 	i net_out i32.load offset=(Q_MASK) >u
 	if
-		net_out q_back =e
+		net_out q_back let e
 		e ! if 0 return end
 		e i32.load net_out i32.load offset=(Q_MASK) & =i
 		net_out q_next
@@ -220,8 +215,7 @@ func packets_wait:i32
 end
 # Where the next one is, as q_back. When there's none the card gets told that we saw all, so that the next one interrupts
 func net_next:i32
-	local e:i32
-	net_in q_back =e
+	net_in q_back let e
 	e if e return end
 	net_dev vio_ack
 	# one may have come before that
@@ -233,11 +227,11 @@ func packet_have:i32
 end
 # Puts the next packet at p, as much of it as fits in n bytes, & gives its length, or 0 if there's none
 func packet_take:i32 p:i32 n:i32
-	local e:i32 i:i32 len:i32
+	local len:i32
 	loop $again
-		net_next =e
+		net_next let e
 		e ! if 0 return end
-		e i32.load net_in i32.load offset=(Q_MASK) & =i
+		e i32.load net_in i32.load offset=(Q_MASK) & let i
 		e i32.load offset=4 =len
 		len QBUF >u if QBUF =len end
 		net_in q_next

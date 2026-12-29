@@ -23,7 +23,7 @@ reserve snd_name (DEVNAME)
 reserve dev_line 256	# text, & what's written to the files
 
 func host_screen:i32 op:i32 h:i32 a:i32 b:i32 c:i32 d:i32 e:i32
-	local r:i32 i:i32 to:i32
+	local i:i32
 	switch op
 	case SC_OPEN
 		a b * 2 << heap_new =frame
@@ -31,7 +31,7 @@ func host_screen:i32 op:i32 h:i32 a:i32 b:i32 c:i32 d:i32 e:i32
 		a =frame_w
 		b =frame_h
 		0 =frame_filed
-		SC_OPEN a b 0 0 0 dev_screen =r
+		SC_OPEN a b 0 0 0 dev_screen let r
 		r -52 ==
 		if
 			scr_name i32.load8_u if 1 =frame_filed 0 return end
@@ -45,7 +45,7 @@ func host_screen:i32 op:i32 h:i32 a:i32 b:i32 c:i32 d:i32 e:i32
 		0 =frame
 		0 return
 	case SC_PUT
-		a b frame_w * + 2 << frame + =to
+		a b frame_w * + 2 << frame + let to
 		c frame_w == e c 2 << == &
 		if h 0 to c d * 2 << 1 parts_copy
 		else
@@ -75,27 +75,26 @@ data t_255 "\n255\n"
 data s_make "k1: can't write \0"
 # makes the file with that name, or says it can't & gives something less than 0
 func dev_make:i32 name:i32
-	local f:i32
-	DF_MAKE 0 name name text_len dev_file =f
+	DF_MAKE 0 name name text_len dev_file let f
 	f 0 <s if 2 =term_fd s_make say name say s_line say 1 =term_fd end
 	f
 end
 func frame_out
-	local f:i32 p:i32 q:i32 y:i32 x:i32 from:i32 row:i32
-	frame_w 3 * heap_new =row
+	local y:i32
+	frame_w 3 * heap_new let row
 	row ! if return end
-	scr_name dev_make =f
+	scr_name dev_make let f
 	f 0 <s if row heap_drop return end
 	dev_line t_p6 3 memory.copy
-	dev_line 3 + frame_w dev_tens =p
+	dev_line 3 + frame_w dev_tens let p
 	p ' ' i32.store8
 	p 1 + frame_h dev_tens =p
 	p t_255 5 memory.copy
 	DF_WRITE f dev_line p 5 + dev_line - dev_file drop
-	frame =from
+	frame let from
 	for y frame_h do
-		row =q
-		0 =x
+		row let q
+		0 let x
 		for x frame_w do
 			q from i32.load16_u i32.store16
 			q from i32.load8_u offset=2 i32.store8 offset=2
@@ -121,24 +120,24 @@ func mix_from h:i32 at_:i32 p:i32 n:i32
 	h at_ p n 1 parts_copy
 end
 func host_sound:i32 op:i32 s:i32 a:i32 b:i32 c:i32
-	local g:i32 r:i32 room:i32
+	local room:i32
 	op SN_PUT !=
 	if
-		op s a b c dev_sound =r
+		op s a b c dev_sound let r
 		r -52 != if r return end
 	end
-	mixer s ring_at =g
+	mixer s ring_at let g
 	switch op
 	case SN_OPEN
 		snd_name i32.load8_u !
 		if
 			# we only hear each 10 ms that some was played
-			a 25 /u =r
+			a 25 /u let r
 			c r <u if r =c end
 			HELDMOST a * MIXRATE /u 1 + =room
 		else snd_file !
 		then
-			snd_name dev_make =r
+			snd_name dev_make let r
 			r 0 <s if -29 return end
 			r 1 + =snd_file
 			DF_WRITE r wav_head 44 dev_file drop
@@ -169,13 +168,12 @@ end
 
 # passes on what happened. Called every few ms
 func dev_poll
-	local n:i32 k:i32
 	while dev_line dev_next do dev_line os_device end
 	mixer ld MX_OPENS ! snd_file ! | if return end
-	mixer now -1 mix_due =n
+	mixer now -1 mix_due let n
 	n ! if return end
 	while n do
-		n MIXMOST n MIXMOST <u select =k
+		n MIXMOST n MIXMOST <u select let k
 		mixer k mix
 		DF_WRITE snd_file 1 - mix_out k 2 << dev_file drop
 		n k - =n
@@ -185,17 +183,16 @@ func dev_poll
 end
 # how long core 0 can sleep, if it could for ns
 func dev_sleep:i64 ns:i64
-	local left:i64
-	show_at i64.eqz !
+	show_at ! !
 	if
-		show_at now i64.sub =left
+		show_at now - let left
 		# the device is late
-		left i64.const 0 i64.le_s if i64.const 1000000 =left end
-		ns left i64.gt_u if left =ns end
+		left 0 <=s if 1000000 =left end
+		ns left >u if left =ns end
 	end
 	mixer ld MX_OPENS ! snd_file ! | if ns return end
 	# less than 0 is over, but for a time that's never
-	ns i64.const 0 i64.lt_s ns i64.const -1000000000000 i64.gt_s & if ns return end
-	ns i64.const 5000000 i64.gt_u if i64.const 5000000 return end
+	ns 0 <s ns i64.const -1000000000000 >s & if ns return end
+	ns 5000000 >u if 5000000 return end
 	ns
 end

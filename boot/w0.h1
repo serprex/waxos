@@ -27,6 +27,7 @@
 =820 :HEAD  # how wasm files start
 =830 :ORDER # the order of the sections
 =1000 :WORDS
+=1100 :OPS # the instructions
 =1800 :STK  # values in ( )
 =2000 :TYP  # where each func type is
 =10000 :NAMES # 128K for each kind: start, length & value of each name, & what follows an op
@@ -57,7 +58,7 @@
 	:named :param :addloc :sig :type :label :close1 :word :instr :code :func :import :memory :global :constd :teach :data :take :span :reserve :export :start :head
 03 { 2b
 	02 05 02 01 02 01 04 01 01 02 04 04 04 04 01 01 02 03 03 06
-	04 04 02 01 04 01 01 01 01 01 01 01 01 01 02 02 02 02 01 01 01 01 03
+	04 04 02 01 04 01 01 01 01 01 01 01 01 01 02 01 01 02 01 01 01 01 03
 }
 05 { 01 00 80 01 } # 128 pages
 =0 :S :O # section being written, where its next byte goes
@@ -79,7 +80,7 @@
 07 { 02 { "memory" } 02 00 { "_start" } 00 start }
 
 # numbers in WORDS
-=0 :Kfunc :Kimport :Kmemory :Kglobal :Kconst :Kdata :Kops :Kexport :Klocal :Kend :Kfixed :Kis :Kspan :Kreserve :Kwhen :Kunless
+=0 :Kfunc :Kimport :Kmemory :Kglobal :Kconst :Kdata :Kexport :Klocal :Kend :Kfixed :Kis :Kspan :Kreserve :Kwhen :Kunless
 
 0a { 2b
 # byte: writes a
@@ -546,7 +547,8 @@ end }
 		return
 	end
 	get k 'L eq if void call label return end
-	get k 'z eq if void +0 call byte +0 call byte return end
+	get k 'z eq if void +0 call byte 'Z set k end # memory.copy has 2 zeros
+	get k 'Z eq if void +0 call byte return end
 	get k 'J eq if void call num +40 call leb return end
 	get k 'M eq
 	if void # loads & stores
@@ -656,10 +658,10 @@ end }
 	call next
 	get e get v call num get k select store 02 08
 end }
-# teach: adds the ops in the table at a. Its words end in a space, & the table in a 0
-{ 01 05 i32 =0 :a :s :o :k :w :n
-	gget W set w
-	gget N set n
+# teach: adds the ops in the table at OPS. =xxK gives the words after it opcodes from hex xx, & kind K, which says what follows them.
+# Words end in a space, & the table in a 0
+{ 01 04 i32 =0 :a :s :o :k
+	+OPS set a
 	loop void
 		get a set s
 		loop void
@@ -685,11 +687,9 @@ end }
 		end
 		get a +1 add tee a load8 00 00 brif 00
 	end
-	get w gset W
-	get n gset N
 end }
-# data, & with t ops
-{ 01 03 i32 =0 :t :q :e :p
+# data
+{ 01 03 i32 =0 :q :e :p
 	call next
 	+5 call push
 	gget E set e
@@ -715,7 +715,6 @@ end }
 	gget O get q sub set e
 	get p eqz if void get e call take end
 	get q call close
-	get t if void gget O get e sub call teach end
 	call count
 end }
 # take: n bytes of dataspan
@@ -781,6 +780,7 @@ end }
 		end
 		+0 gset S
 		+BUF gset O
+		call teach
 		call next
 		loop void
 			gget N
@@ -791,8 +791,7 @@ end }
 				gget T +Kglobal eq if void call global br 02 end
 				gget T +Kconst eq if void +0 call constd br 02 end
 				gget T +Kunless eq if void +1 call constd br 02 end
-				gget T +Kdata eq if void +0 call data br 02 end
-				gget T +Kops eq if void +1 call data br 02 end
+				gget T +Kdata eq if void call data br 02 end
 				gget T +Kspan eq if void call span br 02 end
 				gget T +Kreserve eq if void call reserve br 02 end
 				gget T +Kexport eq if void call export br 02 end
@@ -836,9 +835,23 @@ end }
 end }
 }
 
-0b { 04
+0b { 05
 	00 +HEAD end { 00 "asm" 01 00 00 00 }
 	00 +ORDER end { 01 02 03 05 06 07 0c 0a 0b }
 	00 +ALIGN end { 02 03 02 03 00 00 01 01 00 00 01 01 02 02 02 03 02 03 00 01 00 01 02 }
-	00 +WORDS end { "func import memory global const data ops export local end fixed = dataspan reserve when const? " }
+	00 +WORDS end { "func import memory global const data export local end fixed = dataspan reserve when const? " }
+	00 +OPS end {
+		"=00- unreachable =02B block loop if =05l else =0bE end =0cL br br_if =0f- return =1a- drop select "
+		"=28M i32.load i64.load f32.load f64.load i32.load8_s i32.load8_u i32.load16_s i32.load16_u "
+		"i64.load8_s i64.load8_u i64.load16_s i64.load16_u i64.load32_s i64.load32_u "
+		"i32.store i64.store f32.store f64.store i32.store8 i32.store16 i64.store8 i64.store16 i64.store32 "
+		"=42J i64.const =45- ! == != <s <u >s >u <=s <=u >=s >=u "
+		"i64.eqz i64.eq i64.ne i64.lt_s i64.lt_u i64.gt_s i64.gt_u i64.le_s i64.le_u i64.ge_s i64.ge_u "
+		"=67- i32.clz i32.ctz i32.popcnt + - * /s /u %s %u & | ^ << >>s >>u "
+		"=79- i64.clz i64.ctz i64.popcnt i64.add i64.sub i64.mul i64.div_s i64.div_u i64.rem_s i64.rem_u "
+		"i64.and i64.or i64.xor i64.shl i64.shr_s i64.shr_u =a7- i32.wrap_i64 =ac- i64.extend_i32_s i64.extend_i32_u "
+		"=b5- f32.convert_i64_u f32.demote_f64 =b9- f64.convert_i64_s f64.convert_i64_u f64.promote_f32 "
+		"i32.reinterpret_f32 i64.reinterpret_f64 f32.reinterpret_i32 f64.reinterpret_i64 "
+		"=fc0az memory.copy =fc0bZ memory.fill =04t then =03w while =04o do =03f for =7cr f64 f32 i64 i32 " 00
+	}
 }

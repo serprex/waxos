@@ -78,37 +78,35 @@ const RLIMIT_NOFILE 7
 reserve range_fds (NRANGES 4 *)
 # lets us have as much of it as we may. Gives how much it was
 func limit_most:i64 what:i32
-	local was_:i64
 	S_GETRLIMIT what info_ GUEST + 0 0 0 0 sys drop
-	info_ i64.load =was_
+	info_ i64.load let was_
 	info_ info_ i64.load offset=8 i64.store
 	S_SETRLIMIT what info_ GUEST + 0 0 0 0 sys drop
 	was_
 end
 # makes range i. Gives 0 if it can't be
 func range_make:i32 i:i32
-	local f:i32
 	# never to be run, & without that flag for a Linux that doesn't know it
-	S_MEMFD s_memory GUEST + 9 0 0 0 0 sys =f
+	S_MEMFD s_memory GUEST + 9 0 0 0 0 sys let f
 	f 0 <s if S_MEMFD s_memory GUEST + 1 0 0 0 0 sys =f end
 	f 0 <s if 0 return end
 	range_fds i 2 << + f i32.store
 	S_MMAP i range_at i64.const (1 RANGEBITS <<) 3 0x4011 f 0 sys64 !
 end
 func ranges_map:i32
-	local most:i64 ram_:i64 fds:i64 n:i32 i:i32
+	local i:i32
 	S_SYSINFO info_ GUEST + 0 0 0 0 0 sys drop
 	# half of the RAM, as for a tmpfs. It's told in units
-	info_ i64.load offset=32 info_ i64.load32_u offset=104 i64.mul i64.const 17 i64.shr_u =ram_
+	info_ i64.load offset=32 info_ i64.load32_u offset=104 * 17 >>u let ram_
 	# ulimit -v is about addresses, & these are far more than what gets used. So the soft limit is for what's used, & is lifted
-	RLIMIT_AS limit_most i64.const 16 i64.shr_u =most
+	RLIMIT_AS limit_most 16 >>u let most
 	# programs' files need some of them too
 	RLIMIT_NOFILE limit_most drop
-	info_ i64.load i64.const 1 i64.shr_u =fds
-	while i NRANGES <u if:i32 i i64.extend_i32_u fds i64.lt_u else 0 end if:i32 i range_make else 0 end do i 1 + =i end
+	info_ i64.load 1 >>u let fds
+	while i NRANGES <u if:i32 i i64.extend_i32_u fds <u else 0 end if:i32 i range_make else 0 end do i 1 + =i end
 	i 16 <u if 2 =term_fd s_ranges say 125 quit end
 	i =nranges
-	most ram_ most ram_ i64.lt_u select i32.wrap_i64 =n
+	most ram_ most ram_ <u select i32.wrap_i64 let n
 	ranges_left n i32.store
 	pages_map
 	n
@@ -116,12 +114,11 @@ end
 
 # has the file of the range at a be n pages long. Gives 0 if it's done
 func range_size:i32 a:i64 n:i32
-	S_FTRUNCATE a range_of range_list - RSZ /u 2 << range_fds + i64.load32_u n i64.extend_i32_u i64.const 16 i64.shl 0 0 0 0 sys64
+	S_FTRUNCATE a range_of range_list - RSZ /u 2 << range_fds + i64.load32_u n i64.extend_i32_u 16 << 0 0 0 0 sys64
 end
 func range_more:i32 a:i64 have:i32 n:i32
-	local ok:i32
 	RANGELOCK lock_
-	ranges_left i32.load n have - >=u =ok
+	ranges_left i32.load n have - >=u let ok
 	ok if ranges_left ranges_left i32.load n have - - i32.store end
 	RANGELOCK unlock_
 	ok ! if have return end
@@ -137,9 +134,8 @@ end
 func random_init
 end
 func random:i32 p:i32 n:i32
-	local r:i32
 	while n do
-		S_GETRANDOM p GUEST + n 0 0 0 0 sys =r
+		S_GETRANDOM p GUEST + n 0 0 0 0 sys let r
 		r 0 <s r EINTR_ != & if 0 return end
 		r 0 >s if p r + =p n r - =n end
 	end
@@ -149,13 +145,13 @@ end
 # The clock
 
 func cpu_ticks:i64
-	i64.const 0
+	0
 end
 reserve timespec 16
 # ns that clock n has
 func clock_of:i64 n:i32
 	S_CLOCK n timespec GUEST + 0 0 0 0 sys drop
-	timespec i64.load i64.const 1000000000 i64.mul timespec i64.load offset=8 i64.add
+	timespec i64.load 1000000000 * timespec i64.load offset=8 +
 end
 func clock_wall:i64
 	0 clock_of
@@ -164,19 +160,18 @@ global clock_t:i64	# when clock_init was, in cpu_ticks & by Linux's clock
 global clock_ns:i64
 # sets cpu_hz from the time since clock_init, which is long enough for that now
 func clock_again
-	local t:i64 took:i64
-	1 clock_of clock_ns i64.sub =took
-	cpu_ticks clock_t i64.sub =t
+	1 clock_of clock_ns - let took
+	cpu_ticks clock_t - let t
 	# in us, as the product has to fit
-	t i64.const 1000000 i64.mul took i64.const 1000 i64.div_u i64.div_u =cpu_hz
+	t 1000000 * took 1000 /u /u =cpu_hz
 end
 # counts cpu_ticks for 1 ms. It's about right till clock_again
 func clock_init
 	local took:i64
 	1 clock_of =clock_ns
 	cpu_ticks =clock_t
-	while 1 clock_of clock_ns i64.sub :=took i64.const 1000000 i64.lt_u do end
-	cpu_ticks clock_t i64.sub i64.const 1000000000 i64.mul took i64.div_u =cpu_hz
+	while 1 clock_of clock_ns - :=took 1000000 <u do end
+	cpu_ticks clock_t - 1000000000 * took /u =cpu_hz
 	clock_wall =wall0
 	cpu_ticks =ticks0
 end
@@ -207,9 +202,9 @@ reserve sig_at 8
 func signal n:i32 code_:i32
 	sigact code_ phys i64.store
 	# with what it was, on that stack, a call it comes in goes on, & we have the code to return. Not when a process stops
-	sigact i64.const 0x1c000005 i64.store offset=8
+	sigact 0x1c000005 i64.store offset=8
 	sigact on_back phys i64.store offset=16
-	sigact i64.const -1 i64.store offset=24
+	sigact -1 i64.store offset=24
 	S_SIGACTION n sigact GUEST + 0 8 0 0 sys drop
 end
 # signal n adds 1 to what's at at_
@@ -238,15 +233,15 @@ end
 # Compiled code went past the end of its memory, which is a trap of wasm's, or a signal that ends k1. After any other fault, which is a bug in k1 or
 # in what it compiled, it says where
 func signalled
-	local n:i32 uc:i32 why:i32
-	SIGS i32.load offset=16 =n
-	SIGS i32.load offset=20 GUEST - =uc
+	local why:i32
+	SIGS i32.load offset=16 let n
+	SIGS i32.load offset=20 GUEST - let uc
 	n SIGBUS_ == n SIGSEGV_ == | if uc i64.load offset=(UC_RIP) uc i64.load offset=(UC_CR2) past =why end
 	why 2 == if uc GUEST + sig_back end
 	why
 	if
 		uc leave_at i64.store offset=(UC_RIP)
-		uc i64.const (PASTWHY) i64.store offset=(UC_RAX)
+		uc (PASTWHY) i64.store offset=(UC_RAX)
 		uc i64.const (PASTPLACE) i64.store offset=(UC_RCX)
 		uc GUEST + sig_back
 	end
@@ -265,10 +260,10 @@ func signalled
 end
 func timer_init
 	sigact sigstack phys i64.store
-	sigact i64.const 0 i64.store offset=8
-	sigact i64.const 0x8000 i64.store offset=16
+	sigact 0 i64.store offset=8
+	sigact 0x8000 i64.store offset=16
 	S_SIGALTSTACK sigact GUEST + 0 0 0 0 0 sys drop
-	SIGS i64.const SIGSTACK i64.store
+	SIGS SIGSTACK i64.store
 	sig_at stack_born if signalled end
 	SIGS sig_at i64.load32_u i64.store offset=8
 	SIGHUP_ on_sig signal
@@ -294,20 +289,19 @@ end
 # Waits for ns, or till there's a signal, mail, a key or something from outside. With ns -1 it's for as long as it takes.
 # Signals are held back from when it looks for mail till it sleeps, or one that comes between would do nothing
 func wait_ ns:i64
-	local keys:i32
 	0 timer_set
-	sigact i64.const (1 SIGALRM_ 1 - << 1 SIGWINCH_ 1 - << |) i64.store
+	sigact (1 SIGALRM_ 1 - << 1 SIGWINCH_ 1 - << |) i64.store
 	S_SIGMASK 0 sigact GUEST + 0 8 0 0 sys drop
 	core core_at i32.load resized i32.load | !
 	if
-		term_on in_ended ! & in_at in_n == & term_room & =keys
-		timespec ns i64.const 1000000000 i64.div_u i64.store
-		timespec ns i64.const 1000000000 i64.rem_u i64.store offset=8
-		sigwas i64.const 0 i64.store
+		term_on in_ended ! & in_at in_n == & term_room & let keys
+		timespec ns 1000000000 /u i64.store
+		timespec ns 1000000000 %u i64.store offset=8
+		sigwas 0 i64.store
 		# a fd of -1 isn't looked at
 		polled keys 1 - i32.store
 		polled net_ep i32.store offset=8
-		S_PPOLL polled GUEST + 2 ns i64.const -1 i64.eq if:i32 0 else timespec GUEST + end sigwas GUEST + 8 0 sys drop
+		S_PPOLL polled GUEST + 2 ns -1 == if:i32 0 else timespec GUEST + end sigwas GUEST + 8 0 sys drop
 	end
 	S_SIGMASK 1 sigact GUEST + 0 8 0 0 sys drop
 	timer_on
@@ -315,8 +309,8 @@ end
 # until ns are over, 1 s at most, or less
 func idle ns:i64
 	# it may have been over before this
-	ns i64.const 0 i64.lt_s ns i64.const -1000000000000 i64.gt_s & if return end
-	ns i64.const 1000000000 i64.gt_u if i64.const 1000000000 =ns end
+	ns 0 <s ns i64.const -1000000000000 >s & if return end
+	ns 1000000000 >u if 1000000000 =ns end
 	ns wait_
 end
 
@@ -347,10 +341,9 @@ data polled "\0\0\0\0\x01\0\0\0\0\0\0\0\x01\0\0\0"	# two of struct pollfd, to re
 global net_ep:i32 = -1 end	# epoll's fd, see net.wa. Only core 0 has one
 
 func serial_flush
-	local p:i32 r:i32
-	out_buf =p
+	out_buf let p
 	while out_n do
-		S_WRITE term_fd p GUEST + out_n 0 0 0 sys =r
+		S_WRITE term_fd p GUEST + out_n 0 0 0 sys let r
 		r EAGAIN_ ==
 		if
 			sigact term_fd i32.store
@@ -396,7 +389,6 @@ func serial_start
 	sigact i32.load16_u sigact i32.load16_u offset=2 os_resized
 end
 func serial_have:i32
-	local n:i32
 	resized i32.load
 	if
 		resized 0 i32.store
@@ -406,7 +398,7 @@ func serial_have:i32
 	in_ended if 0 return end
 	polled 0 i32.store
 	S_POLL polled GUEST + 1 0 0 0 0 sys 0 <=s if 0 return end
-	S_READ 0 in_buf GUEST + 0x4000 0 0 0 sys =n
+	S_READ 0 in_buf GUEST + 0x4000 0 0 0 sys let n
 	n EINTR_ == n EAGAIN_ == | if 0 return end
 	n 0 <=s
 	if

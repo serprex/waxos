@@ -139,6 +139,7 @@ local WORDS = {
 	["case"] = "case VALUE, in a switch",
 	["default"] = "The switch's body for any other value",
 	["local"] = "local name:type ..",
+	["let"] = "let name\nA local of the type of what's on the stack, set to that. It lasts to the end of its block",
 	["oneof"] = "oneof v { A B .. }\n1 if v, one token, is one of the constants, else 0",
 	["macro"] = "macro NAME params.. { body }\n@param is the arg, @@ a number new to each expansion",
 	["include"] = 'include "file"\nFrom this file\'s directory, once',
@@ -154,7 +155,7 @@ local WORDS = {
 	["global"] = "global NAME:type [fixed] [= code.. end]",
 	["string"] = 'string NAME TYPE "text"\nA global holding one array of the text\'s bytes',
 	["data"] = "data NAME [mem=M] [at=offset] items..\ndata NAME passive items..\nItems are strings or bytes. at= alone takes code up to its end",
-	["ops"] = "ops NAME [at=offset] \"=6a- i32.add ..\"\nData that's also a table of ops: opcodes from 6a on, & the kind of what follows them",
+	["ops"] = "ops NAME [at=offset] \"=6a- :ii:i i32.add ..\"\nData that's also a table of ops: opcodes from 6a on, the kind of what follows them, & the types they take & give",
 	["reserve"] = "reserve NAME bytes\nRoom in dataspan with no data in it",
 	["dataspan"] = "dataspan from to\nWhere data & reserves without at= go",
 	["tag"] = "tag NAME params\nAn exception tag",
@@ -172,7 +173,7 @@ local KINDS = {
 	["-"] = "", B = "BT", l = "", G = "TG", L = "L", b = "BRT", F = "F", T = "T", Y = "TRY", V = "VT", X = "X", g = "G", M = "M", Z = "ME", z = "MM", a = "MA", ["."] = "",
 	["0"] = "M", ["1"] = "M", ["2"] = "M", ["3"] = "M", ["4"] = "M", x = "TB", y = "TBB", k = "TBT", u = "TBE", v = "E", R = "TE", [","] = "DA", [";"] = "DM",
 	I = "I32", J = "I64", Q = "F32", D = "F64", W = "V128", H = "H", P = "TF", A = "TT", N = "TN", d = "TD", C = "R", q = "BC", j = "LN", m = "ML",
-	U = "SHUF", i = "TI", n = "DL", S = "TS",
+	U = "SHUF", i = "TI", n = "DL", S = "TS", ["+"] = "",
 }
 local function loadops(root)
 	local here = dirof(arg[0])
@@ -181,13 +182,14 @@ local function loadops(root)
 		src = p ~= "" and readfile(p)
 		if src then break end
 	end
-	local ops = src and ("\n" .. src):match("\nops d_ops[^\n]*\n(.-\\0\")")
+	local ops = src and ("\n" .. src):match("\ndata d_ops[^\n]*\n(.-\\0\")")
 	if not ops then io.stderr:write("lsp.lua: no wa.w0, so no ops. Set WA_W0\n"); return end
 	local kind
 	for text in ops:gmatch('"([^"]*)"') do
 		for w in text:gsub("\\0", ""):gmatch("%S+") do
 			local k = w:match("^=%x%x+(.)$")
 			if k then kind = KINDS[k]
+			elseif w:find("^:.") then -- the types of those after it
 			elseif kind then OPS[w] = kind end
 		end
 	end
@@ -317,6 +319,7 @@ local function parse(path, text)
 	local function inside(i, j, sig)
 		local from, to = toks[i].l, j < #toks and math.max(toks[i].l, toks[j + 1].l - 1) or #f.lines
 		local k = i
+		local open = { false } -- a false for each block, & the lets in it
 		while k <= j do
 			local p = t(k)
 			local islocal = p == "local"
@@ -329,7 +332,20 @@ local function parse(path, text)
 					k = k + 1
 				end
 				if not islocal then k = math.max(k, i + 3) end
+			elseif p == "let" and k < j then
+				add("local", k + 1, t(k + 1), "let " .. t(k + 1), "", { let = k, from = toks[k].l, to = to })
+				local s = f.scoped[#f.scoped]
+				open[#open + 1] = s
+				k = k + 2
 			else
+				-- a let lasts until its block's end
+				if p == "end" or p == "else" or p == "case" or p == "default" then
+					while open[#open] do table.remove(open).to = toks[k].l end
+					if p == "end" then table.remove(open) end
+					if p == "end" and #open == 0 then open[1] = false end
+				elseif OPENER[base(p)] or base(p) == "if" then
+					if p ~= "then" then open[#open + 1] = false end
+				end
 				if OPENER[base(p)] and t(k + 1):sub(1, 1) == "$" then
 					add("label", k + 1, t(k + 1), p .. " " .. t(k + 1), "", { from = toks[k].l, to = to })
 				end
@@ -559,12 +575,36 @@ local function wanted(f, i)
 	if a and (a.t == "catch" or a.t == "catch_ref") then return "tag" end
 end
 
+local MAKES = { ["ref.cast"] = true, ["struct.new"] = true, ["struct.new_default"] = true, ["array.new"] = true, ["array.new_default"] = true }
+local chaintype
+-- The type of the ref a let at token i gets, when the op before it says
+local function lettype(f, i)
+	i = i - 1
+	if f.toks[i] and f.toks[i].t == "ref.as_non_null" then i = i - 1 end
+	local a, b = f.toks[i], f.toks[i - 1]
+	if not a or not b then return end
+	if MAKES[b.t] then return "&" .. a.t:gsub("^[&?]", "") end
+	if OPS[a.t] or not a.t:find("^[%a_][%w_.]*$") then return end
+	local names = {}
+	for n in a.t:gmatch("[^.]+") do names[#names + 1] = n end
+	local ty = chaintype(f, names, a.l)
+	if ty then return "&" .. ty end
+	local fn = find(f.path, a.t, { func = true })[1]
+	return fn and fn.detail:match("^func [%w_]+:([&?][%w_]+)")
+end
+
 local function variable(f, name, l)
-	return scoped(f, name, l, "local") or find(f.path, name, VAR)[1]
+	local s = scoped(f, name, l, "local")
+	if s and s.let and not s.ty then
+		local i = s.let
+		s.let = nil
+		s.ty = lettype(f, i)
+	end
+	return s or find(f.path, name, VAR)[1]
 end
 
 -- The type a.b has, for a chain of names
-local function chaintype(f, names, l)
+function chaintype(f, names, l)
 	local s = variable(f, names[1], l)
 	for k = 2, #names do
 		local ty = s and s.ty and s.ty:match("^[&?](.+)")
@@ -646,7 +686,7 @@ local function resolve(f, l, c)
 		m = find(path, s, ANY[k])
 		if #m > 0 then return m, tok end
 	end
-	if s:find(".", 1, true) then
+	if s:find(".", 2, true) and s:sub(1, 1) ~= "." then
 		-- names up to the one under the cursor
 		local names = {}
 		for at, name in s:gmatch("()([^.]+)") do

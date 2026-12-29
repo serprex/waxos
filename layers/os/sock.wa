@@ -44,8 +44,7 @@ reserve so_first 4
 reserve port_last 4	# the last we picked
 
 func so_new:i32 family:i32 type_:i32
-	local s:i32
-	SO_SZ heap_new =s
+	SO_SZ heap_new let s
 	s ! if ENOMEM fs_fail return end
 	s family st SO_FAMILY
 	s type_ st SO_TYPE
@@ -56,8 +55,7 @@ func so_new:i32 family:i32 type_:i32
 end
 # has it no name but its family
 func name_none s:i32
-	local inet:i32
-	s ld SO_FAMILY =inet
+	s ld SO_FAMILY let inet
 	s inet i32.store16 offset=(SO_ME 4 +)
 	s inet i32.store16 offset=(SO_IT 4 +)
 	s inet AF_UNIX == if:i32 2 else inet AF_INET == if:i32 16 else 28 end end st SO_ME
@@ -65,9 +63,8 @@ func name_none s:i32
 end
 # joins two that are new: what one writes the other reads
 func so_join:i32 a:i32 b:i32
-	local p:i32 q:i32
-	PI_SZ heap_new =p
-	PI_SZ heap_new =q
+	PI_SZ heap_new let p
+	PI_SZ heap_new let q
 	p ! q ! | if p heap_drop q heap_drop ENOMEM fs_fail return end
 	p 1 st PI_R p 1 st PI_W p 2 st PI_HELD
 	q 1 st PI_R q 1 st PI_W q 2 st PI_HELD
@@ -86,7 +83,6 @@ func so_let q:i32
 end
 # lets go of its end of the pipes: how is SHUT_IN | SHUT_WRITE
 func so_shut s:i32 how:i32
-	local q:i32
 	how s ld SO_SHUT -1 ^ & =how
 	s s ld SO_SHUT how | st SO_SHUT
 	s ld SO_H
@@ -95,15 +91,14 @@ func so_shut s:i32 how:i32
 		s pc_wake
 		return
 	end
-	how SHUT_IN & if s ld SO_RP =q q 0 st PI_R q pc_wake end
-	how SHUT_WRITE & if s ld SO_WP =q q 0 st PI_W q pc_wake end
+	how SHUT_IN & if s ld SO_RP let q q 0 st PI_R q pc_wake end
+	how SHUT_WRITE & if s ld SO_WP let q q 0 st PI_W q pc_wake end
 end
 # nothing has it open
 func so_close s:i32
-	local o:i32 next_:i32
 	so_first i32.load s == if so_first s ld SO_NEXT i32.store
 	else
-		so_first i32.load =o
+		so_first i32.load let o
 		while o ld SO_NEXT s != do o ld SO_NEXT =o end
 		o s ld SO_NEXT st SO_NEXT
 	end
@@ -115,9 +110,9 @@ func so_close s:i32
 	end
 	s net_drop
 	# those nobody took, & those who still wait to be in the queue
-	s ld SO_Q =o
+	s ld SO_Q let o
 	while o do
-		o ld SO_QNEXT =next_
+		o ld SO_QNEXT let next_
 		o so_close
 		next_ =o
 	end
@@ -144,8 +139,7 @@ func so_close s:i32
 end
 # an open file for it, as the lowest fd, or -1. If that can't be done s goes too
 func so_open:i32 s:i32 nb:i32
-	local f:i32
-	OF_SOCK of_new =f
+	OF_SOCK of_new let f
 	f ! if s so_close -1 return end
 	f s st OF_SO
 	f 1 st OF_R
@@ -172,8 +166,8 @@ func ad_get p:i32 family:i32
 	0 =ad_scope
 	family AF_INET ==
 	if
-		i64.const 0 =ad_hi
-		p i64.load32_u offset=4 i64.const 32 i64.shl i64.const 0xffff0000 i64.or =ad_lo
+		0 =ad_hi
+		p i64.load32_u offset=4 32 << i64.const 0xffff0000 | =ad_lo
 	else
 		p i64.load offset=8 =ad_hi
 		p i64.load offset=16 =ad_lo
@@ -197,7 +191,7 @@ func ad_put at_:i32 family:i32
 	family AF_INET ==
 	if
 		at_ 16 i32.store
-		at_ ad_lo i64.const 32 i64.shr_u i64.store32 offset=8
+		at_ ad_lo 32 >>u i64.store32 offset=8
 	else
 		at_ 28 i32.store
 		at_ ad_hi i64.store offset=12
@@ -206,20 +200,20 @@ func ad_put at_:i32 family:i32
 	end
 end
 func is4:i32 hi:i64 lo:i64
-	hi i64.eqz lo i32.wrap_i64 0xffff0000 == &
+	hi ! lo i32.wrap_i64 0xffff0000 == &
 end
 # whether it's 0.0.0.0 or ::
 func is_any:i32 hi:i64 lo:i64
-	hi i64.eqz lo i64.eqz lo i64.const 0xffff0000 i64.eq | &
+	hi ! lo ! lo i64.const 0xffff0000 == | &
 end
 # whether it's this computer's: 127.x or ::1
 func is_loop:i32 hi:i64 lo:i64
-	hi lo is4 if lo i64.const 32 i64.shr_u i32.wrap_i64 0xff & 127 == return end
-	hi i64.eqz lo i64.const 0x100000000000000 i64.eq &
+	hi lo is4 if lo 32 >>u i32.wrap_i64 0xff & 127 == return end
+	hi ! lo i64.const 0x100000000000000 == &
 end
 # whether one bound to a gets what's sent to b
 func ad_covers:i32 ah:i64 al:i64 only:i32 bh:i64 bl:i64
-	ah bh i64.eq al bl i64.eq & if 1 return end
+	ah bh == al bl == & if 1 return end
 	ah al is_any ! if 0 return end
 	ah al is4 if bh bl is4 return end
 	bh bl is4 only & !
@@ -227,12 +221,12 @@ end
 # The best socket for ad_: one that listens there, itself before one for all addresses. Or with me, another that's in the way
 # when me is bound to it
 func ad_find:i32 me:i32 type_:i32
-	local s:i32 hit:i32 hi:i64 lo:i64 port:i32 scope:i32 same:i32
-	ad_hi =hi
-	ad_lo =lo
-	ad_port =port
-	ad_scope =scope
-	so_first i32.load =s
+	local hit:i32
+	ad_hi let hi
+	ad_lo let lo
+	ad_port let port
+	ad_scope let scope
+	so_first i32.load let s
 	while s do
 		s ld SO_TYPE type_ == s ld SO_FAMILY AF_UNIX != &
 		if:i32
@@ -244,7 +238,7 @@ func ad_find:i32 me:i32 type_:i32
 			s (SO_ME 4 +) + s ld SO_FAMILY ad_get
 			ad_port port ==
 			if
-				ad_hi hi i64.eq ad_lo lo i64.eq & =same
+				ad_hi hi == ad_lo lo == & let same
 				ad_hi ad_lo s OPT_V6ONLY so_on hi lo ad_covers
 				me if:i32 hi lo me OPT_V6ONLY so_on ad_hi ad_lo ad_covers else 0 end |
 				if hit ! same | if s =hit end end
@@ -280,10 +274,9 @@ func ad_bind:i32 s:i32
 end
 # binds s to ad_ in here, outside, or both
 func so_bind:i32 s:i32
-	local e:i32 any_:i32
 	ad_hi ad_lo is_loop if s ad_bind return end
-	ad_hi ad_lo is_any =any_
-	s net_bind =e
+	ad_hi ad_lo is_any let any_
+	s net_bind let e
 	e net_none if any_ if s ad_bind return end EADDRNOTAVAIL return end
 	s e net_waits
 end
@@ -300,17 +293,16 @@ func ad_home
 end
 # Gives s a port & an address of its own if it has none, to talk to ad_
 func ad_ours:i32 s:i32
-	local hi:i64 lo:i64 e:i32
 	ad_home
 	s ld SO_BOUND !
 	if
 		0 =ad_port
-		s ad_bind =e
+		s ad_bind let e
 		e ! if s (OURS_PORT OURS_ADDR |) st SO_OURS end
 		e return
 	end
-	ad_hi =hi
-	ad_lo =lo
+	ad_hi let hi
+	ad_lo let lo
 	s (SO_ME 4 +) + s ld SO_FAMILY ad_get
 	ad_hi ad_lo is_any
 	if
@@ -344,11 +336,11 @@ func opt_fits:i32 s:i32 opt:i32
 	1
 end
 func op_sockget:i32 f:i32 opt:i32 res:i32
-	local s:i32 v:i32 b:i32 t:i64
+	local v:i32
 	f ! if os_err return end
-	f ld OF_SO =s
+	f ld OF_SO let s
 	s opt opt_fits ! if ENOPROTOOPT return end
-	opt opt_bit =b
+	opt opt_bit let b
 	b if s ld SO_OPTS b & 0 != =v
 	else opt OPT_TYPE == then s ld SO_TYPE =v
 	else opt OPT_ERROR ==
@@ -368,19 +360,18 @@ func op_sockget:i32 f:i32 opt:i32 res:i32
 		res s ld SO_LINGER i32.store offset=4
 	else opt OPT_SNDTIME == opt OPT_RCVTIME == |
 	then
-		opt OPT_SNDTIME == if:i64 s ld8 SO_STIME else s ld8 SO_RTIME end =t
-		t i64.const 1000000000 i64.div_u i32.wrap_i64 =v
-		res t i64.const 1000000000 i64.rem_u i64.const 1000 i64.div_u i64.store32 offset=4
+		opt OPT_SNDTIME == if:i64 s ld8 SO_STIME else s ld8 SO_RTIME end let t
+		t 1000000000 /u i32.wrap_i64 =v
+		res t 1000000000 %u 1000 /u i64.store32 offset=4
 	else ENOPROTOOPT return end
 	res v i32.store
 	0
 end
 func op_sockset:i32 f:i32 opt:i32 v:i32 w:i32
-	local s:i32 b:i32 t:i64
 	f ! if os_err return end
-	f ld OF_SO =s
+	f ld OF_SO let s
 	s opt opt_fits ! if ENOPROTOOPT return end
-	opt opt_bit =b
+	opt opt_bit let b
 	b
 	if
 		opt OPT_V6ONLY == s ld SO_BOUND & if EINVAL return end
@@ -400,7 +391,7 @@ func op_sockset:i32 f:i32 opt:i32 v:i32 w:i32
 	opt OPT_SNDBUF == opt OPT_RCVBUF == | if 0 return end
 	opt OPT_SNDTIME == opt OPT_RCVTIME == | ! if ENOPROTOOPT return end
 	v 0 <s w 1000000 >=u | if EDOM return end
-	v i64.extend_i32_u i64.const 1000000000 i64.mul w i64.extend_i32_u i64.const 1000 i64.mul i64.add =t
+	v i64.extend_i32_u 1000000000 * w i64.extend_i32_u 1000 * + let t
 	opt OPT_SNDTIME == if s t st8 SO_STIME else s t st8 SO_RTIME end
 	0
 end
@@ -416,9 +407,8 @@ func so_kind:i32 family:i32 type_:i32 proto:i32
 	0
 end
 func op_sock:i32 family:i32 type_:i32 proto:i32 res:i32
-	local s:i32
 	family AF_UNIX == family AF_INET == | family AF_INET6 == | ! if EAFNOSUPPORT return end
-	family type_ proto so_kind =s
+	family type_ proto so_kind let s
 	s if s return end
 	family type_ SOCK_NB -1 ^ & so_new =s
 	s ! if os_err return end
@@ -428,15 +418,14 @@ func op_sock:i32 family:i32 type_:i32 proto:i32 res:i32
 	0
 end
 func op_sockpair:i32 family:i32 type_:i32 proto:i32 res:i32
-	local a:i32 b:i32 fd:i32 kind:i32
 	family AF_INET == family AF_INET6 == | if EOPNOTSUPP return end
 	family AF_UNIX != if EAFNOSUPPORT return end
-	family type_ proto so_kind =a
+	family type_ proto so_kind let a
 	a if a return end
-	type_ SOCK_NB -1 ^ & =kind
+	type_ SOCK_NB -1 ^ & let kind
 	family kind so_new =a
 	a ! if os_err return end
-	family kind so_new =b
+	family kind so_new let b
 	b !
 	if:i32 0
 	else kind SOCK_STREAM == if:i32 a b so_join
@@ -448,7 +437,7 @@ func op_sockpair:i32 family:i32 type_:i32 proto:i32 res:i32
 		1
 	end end
 	! if a so_close b if b so_close end ENOMEM return end
-	a type_ SOCK_NB & so_open =fd
+	a type_ SOCK_NB & so_open let fd
 	fd -1 == if b so_close os_err return end
 	b type_ SOCK_NB & so_open =b
 	b -1 == if os_me fd fd_shut os_err return end
@@ -468,12 +457,11 @@ func un_path:i32 p:i32 n:i32
 end
 # the socket bound to the path in a sockaddr_un, or 0 with an errno. A stream has to listen
 func un_find:i32 p:i32 n:i32 type_:i32
-	local s:i32 i:i32
 	p n un_path =n
 	n -1 == if 0 return end
-	os_me ld PC_CWD p 2 + n 1 fs_look =i
+	os_me ld PC_CWD p 2 + n 1 fs_look let i
 	i ! if 0 return end
-	so_first i32.load =s
+	so_first i32.load let s
 	while s if:i32 s ld SO_IN i != else 0 end do s ld SO_NEXT =s end
 	s ! if ECONNREFUSED fs_fail return end
 	s ld SO_TYPE type_ != if EPROTOTYPE fs_fail return end
@@ -481,15 +469,14 @@ func un_find:i32 p:i32 n:i32 type_:i32
 	s
 end
 func op_bind:i32 f:i32 p:i32 n:i32
-	local s:i32 k:i32 i:i32
 	f ! if os_err return end
-	f ld OF_SO =s
+	f ld OF_SO let s
 	s ld SO_FAMILY AF_UNIX ==
 	if
-		p n un_path =k
+		p n un_path let k
 		k -1 == if os_err return end
 		s ld SO_BOUND s ld SO_STATE | if EINVAL return end
-		os_me ld PC_CWD p 2 + k S_SOCK 0x1ff os_me ld PC_UMASK -1 ^ & fs_make =i
+		os_me ld PC_CWD p 2 + k S_SOCK 0x1ff os_me ld PC_UMASK -1 ^ & fs_make let i
 		i ! if EADDRINUSE os_err os_err EEXIST == select return end
 		i in_hold
 		s i st SO_IN
@@ -498,28 +485,27 @@ func op_bind:i32 f:i32 p:i32 n:i32
 		s (SO_ME 6 +) + p 2 + k memory.copy
 		0 return
 	end
-	p n s ld SO_FAMILY ad_given =k
+	p n s ld SO_FAMILY ad_given let k
 	k if k return end
 	s ld SO_BOUND s ld SO_STATE | if EINVAL return end
 	ad_hi ad_lo is4 s OPT_V6ONLY so_on & if EINVAL return end
 	s so_bind
 end
 func op_listen:i32 f:i32 most:i32
-	local s:i32 e:i32
 	f ! if os_err return end
-	f ld OF_SO =s
+	f ld OF_SO let s
 	s ld SO_TYPE SOCK_STREAM != if EOPNOTSUPP return end
 	s ld SO_STATE SS_NEW != s ld SO_STATE SS_LISTENS != & if EINVAL return end
 	s ld SO_BOUND !
 	if
 		s ld SO_FAMILY AF_UNIX == if EDESTADDRREQ return end
 		s (SO_ME 4 +) + s ld SO_FAMILY ad_get
-		s so_bind =e
+		s so_bind let e
 		s ld SO_BOUND ! if e return end
 	end
 	most 1 <s if 1 =most end
 	most BACKLOG >s if BACKLOG =most end
-	s ld SO_H if s NT_LISTEN 0 most 0 0 net_do real_e =e e if e return end end
+	s ld SO_H if s NT_LISTEN 0 most 0 0 net_do real_e let e e if e return end end
 	s most st SO_QMOST
 	s SS_LISTENS st SO_STATE
 	s so_queue
@@ -528,16 +514,14 @@ end
 
 # s is the last in l's queue
 func so_enqueue l:i32 s:i32
-	local e:i32
-	l SO_Q + =e
+	l SO_Q + let e
 	while e i32.load do e i32.load SO_QNEXT + =e end
 	e s i32.store
 	l l ld SO_QN 1 + st SO_QN
 end
 # joins c to l, which listens: makes the other end & puts it in l's queue
 func so_meet:i32 c:i32 l:i32
-	local s:i32
-	l ld SO_FAMILY SOCK_STREAM so_new =s
+	l ld SO_FAMILY SOCK_STREAM so_new let s
 	s ! if 0 return end
 	c s so_join ! if s so_close 0 return end
 	c 0 st SO_TO
@@ -559,11 +543,10 @@ func so_meet:i32 c:i32 l:i32
 end
 # lets in those who wait for room in l's queue, who came first before others
 func so_queue l:i32
-	local c:i32 hit:i32
 	loop $l
 		l ld SO_QN l ld SO_QMOST >=u if return end
-		0 =hit
-		so_first i32.load =c
+		0 let hit
+		so_first i32.load let c
 		while c do
 			c ld SO_TO l == if c =hit end
 			c ld SO_NEXT =c
@@ -576,15 +559,15 @@ end
 func so_joins:i32 s:i32
 	os_th 1 st PT_ST2
 	s pc_key
-	i64.const 0 pc_wait
+	0 pc_wait
 end
 func op_connect:i32 f:i32 p:i32 n:i32
-	local s:i32 e:i32 l:i32 unix:i32 later:i32
+	local l:i32 later:i32
 	f ! if os_err return end
-	f ld OF_SO =s
+	f ld OF_SO let s
 	s ld SO_TYPE SOCK_DGRAM == if s p n dg_connect return end
-	s ld SO_FAMILY AF_UNIX == =unix
-	s ld SO_ERR =e
+	s ld SO_FAMILY AF_UNIX == let unix
+	s ld SO_ERR let e
 	e if s 0 st SO_ERR e return end
 	s ld SO_STATE SS_JOINED == if EISCONN 0 os_th ld PT_ST2 ! select return end
 	s ld SO_STATE SS_LISTENS == if EOPNOTSUPP return end
@@ -629,10 +612,10 @@ func op_connect:i32 f:i32 p:i32 n:i32
 	s so_joins
 end
 func op_accept:i32 f:i32 flags_:i32 res:i32 addr:i32
-	local l:i32 s:i32 fd:i32
+	local s:i32
 	f ! if os_err return end
 	flags_ SOCK_NB -1 ^ & if EINVAL return end
-	f ld OF_SO =l
+	f ld OF_SO let l
 	l ld SO_TYPE SOCK_STREAM != if EOPNOTSUPP return end
 	l ld SO_STATE SS_LISTENS != if EINVAL return end
 	l ld SO_Q ! if l net_accept =s end
@@ -647,7 +630,7 @@ func op_accept:i32 f:i32 flags_:i32 res:i32 addr:i32
 	end
 	# a place for it first, so that it stays in the queue when there's none
 	OF_SOCK of_new =f
-	os_me f fd_add =fd
+	os_me f fd_add let fd
 	fd -1 == if os_err return end
 	f s st OF_SO
 	f 1 st OF_R
@@ -663,10 +646,9 @@ func op_accept:i32 f:i32 flags_:i32 res:i32 addr:i32
 	0
 end
 func op_shutdown:i32 f:i32 how:i32
-	local s:i32
 	f ! if os_err return end
 	how 2 >u if EINVAL return end
-	f ld OF_SO =s
+	f ld OF_SO let s
 	s ld SO_STATE SS_JOINED != if ENOTCONN return end
 	s ld SO_TYPE SOCK_DGRAM ==
 	if
@@ -685,9 +667,8 @@ func op_shutdown:i32 f:i32 how:i32
 end
 # our name, or the other end's
 func op_sockname:i32 f:i32 its:i32 res:i32 addr:i32
-	local s:i32
 	f ! if os_err return end
-	f ld OF_SO =s
+	f ld OF_SO let s
 	its 0 != s ld SO_STATE SS_JOINED != & if ENOTCONN return end
 	s SO_IT SO_ME its select + =s
 	res s i32.load i32.store
@@ -705,12 +686,11 @@ global src_port:i32
 func dg_wants:i32 s:i32
 	s ld SO_STATE SS_JOINED != if 1 return end
 	s (SO_IT 4 +) + s ld SO_FAMILY ad_get
-	ad_hi src_hi i64.eq ad_lo src_lo i64.eq & ad_port src_port == &
+	ad_hi src_hi == ad_lo src_lo == & ad_port src_port == &
 end
 # the first message goes
 func dg_drop s:i32
-	local m:i32
-	s ld SO_MSGS =m
+	s ld SO_MSGS let m
 	s m ld MG_NEXT st SO_MSGS
 	s s ld SO_HELD m ld MG_LEN MG_DATA + - st SO_HELD
 	m heap_drop
@@ -728,8 +708,7 @@ func dg_add r:i32 m:i32
 end
 # the n bytes that me's call has become r's last message, from nobody yet. Gives it, or 0
 func dg_put:i32 r:i32 n:i32
-	local m:i32
-	MG_DATA n + heap_new =m
+	MG_DATA n + heap_new let m
 	m ! if ENOMEM fs_fail return end
 	m n st MG_LEN
 	0 m MG_DATA + n from_call
@@ -738,20 +717,19 @@ func dg_put:i32 r:i32 n:i32
 end
 # 0.0.0.0 or ::, as s has it
 func ad_any s:i32
-	i64.const 0 =ad_hi
-	i64.const 0xffff0000 i64.const 0 s ld SO_FAMILY AF_INET == select =ad_lo
+	0 =ad_hi
+	i64.const 0xffff0000 0 s ld SO_FAMILY AF_INET == select =ad_lo
 end
 # what s sends to ad_ comes from src_. Gives s a port if it has none, or an errno
 func dg_from:i32 s:i32
-	local hi:i64 lo:i64 port:i32 e:i32
-	ad_hi =hi
-	ad_lo =lo
-	ad_port =port
+	ad_hi let hi
+	ad_lo let lo
+	ad_port let port
 	s ld SO_BOUND !
 	if
 		s ad_any
 		0 =ad_port
-		s ad_bind =e
+		s ad_bind let e
 		e if e return end
 		s OURS_PORT st SO_OURS
 	end
@@ -773,9 +751,9 @@ func dg_from:i32 s:i32
 end
 # n is -1 when no address is given. nb: not to wait
 func dg_send:i32 s:i32 len:i32 nb:i32 p:i32 n:i32 res:i32
-	local r:i32 m:i32 e:i32
+	local r:i32
 	s ld SO_SHUT SHUT_WRITE & if EPIPE return end
-	s ld SO_ERR =e
+	s ld SO_ERR let e
 	e if s 0 st SO_ERR e return end
 	n -1 == s ld SO_STATE SS_JOINED != & if EDESTADDRREQ return end
 	s ld SO_FAMILY AF_UNIX ==
@@ -798,7 +776,7 @@ func dg_send:i32 s:i32 len:i32 nb:i32 p:i32 n:i32 res:i32
 			r pc_key
 			os_th ld8 PT_DUE pc_wait return
 		end
-		r len dg_put =m
+		r len dg_put let m
 		m ! if os_err return end
 		s ld SO_BOUND if m MG_FROM + s SO_ME + NAMESZ memory.copy end
 	else
@@ -821,7 +799,7 @@ func dg_send:i32 s:i32 len:i32 nb:i32 p:i32 n:i32 res:i32
 			# with no room it's lost
 			r dg_full !
 			if
-				r len dg_put =m
+				r len dg_put let m
 				m ! if os_err return end
 				src_hi =ad_hi
 				src_lo =ad_lo
@@ -840,11 +818,10 @@ func dg_send:i32 s:i32 len:i32 nb:i32 p:i32 n:i32 res:i32
 end
 # addr is 0 when only how many bytes is asked for
 func dg_recv:i32 s:i32 all:i32 flags_:i32 nb:i32 res:i32 addr:i32
-	local m:i32 k:i32
 	s net_pull
-	s ld SO_ERR =k
+	s ld SO_ERR let k
 	k if s 0 st SO_ERR k return end
-	s ld SO_MSGS =m
+	s ld SO_MSGS let m
 	m !
 	if
 		s ld SO_SHUT SHUT_READ & if res 0 i32.store 0 return end
@@ -866,7 +843,6 @@ func dg_recv:i32 s:i32 all:i32 flags_:i32 nb:i32 res:i32 addr:i32
 end
 # connect only says who it's for, & can be done again. With AF_UNSPEC it's for nobody
 func dg_connect:i32 s:i32 p:i32 n:i32
-	local r:i32 e:i32
 	n 2 <u if EINVAL return end
 	p i32.load16_u AF_UNSPEC ==
 	if
@@ -879,13 +855,13 @@ func dg_connect:i32 s:i32 p:i32 n:i32
 	end
 	s ld SO_FAMILY AF_UNIX ==
 	if
-		p n SOCK_DGRAM un_find =r
+		p n SOCK_DGRAM un_find let r
 		r ! if os_err return end
 		r ld SO_TO 0 != r ld SO_TO s != & if EPERM return end
 		s r st SO_TO
 		s SO_IT + r SO_ME + NAMESZ memory.copy
 	else
-		p n s ld SO_FAMILY ad_given =e
+		p n s ld SO_FAMILY ad_given let e
 		e if e return end
 		s ad_reach =e
 		e if e return end
@@ -908,10 +884,9 @@ func dg_unhome s:i32
 	s s ld SO_OURS OURS_PORT & st SO_OURS
 end
 func dg_ready:i32 s:i32 write_:i32
-	local r:i32
 	write_
 	if
-		s ld SO_TO =r
+		s ld SO_TO let r
 		r ! if s ld SO_FAR if:i32 s net_ready 10 & ! else 0 end if s pc_key 0 return end 1 return end
 		r dg_full ! if 1 return end
 		r pc_key
@@ -920,7 +895,7 @@ func dg_ready:i32 s:i32 write_:i32
 	s ld SO_SHUT SHUT_READ SHUT_WRITE | == =ready_gone
 	s net_pull
 	s ld SO_ERR if 2 =ready_gone 1 return end
-	s ld SO_MSGS =r
+	s ld SO_MSGS let r
 	r if r ld MG_LEN =ready_n 1 return end
 	s ld SO_SHUT SHUT_READ & if 1 return end
 	s pc_key
@@ -931,31 +906,30 @@ end
 
 # Whether me's call has waited for as long as it may, or 0 for always. It waits till PT_DUE
 func so_late:i32 s:i32 most:i64
-	most i64.eqz if 0 return end
-	os_th ld8 PT_DUE i64.eqz if os_th os_mono most i64.add st8 PT_DUE end
-	os_th ld8 PT_DUE os_mono i64.le_u
+	most ! if 0 return end
+	os_th ld8 PT_DUE ! if os_th os_mono most + st8 PT_DUE end
+	os_th ld8 PT_DUE os_mono <=u
 end
 # an errno if s can't move any now
 func so_moves:i32 s:i32
-	local e:i32
-	s ld SO_ERR =e
+	s ld SO_ERR let e
 	e if s 0 st SO_ERR e return end
 	s ld SO_STATE SS_JOINED != if ENOTCONN return end
 	0
 end
 # all is how many bytes there's room for
 func op_recv:i32 f:i32 all:i32 flags_:i32 res:i32 addr:i32
-	local s:i32 q:i32 e:i32 sum:i32 nb:i32 head:i32 size:i32 end_:i32
+	local end_:i32
 	f ! if os_err return end
-	f ld OF_SO =s
+	f ld OF_SO let s
 	flags_ MSG_OOB & if EOPNOTSUPP return end
-	f ld OF_NB flags_ MSG_DONTWAIT & | =nb
+	f ld OF_NB flags_ MSG_DONTWAIT & | let nb
 	s ld SO_TYPE SOCK_DGRAM == if s all flags_ nb res addr dg_recv return end
-	s so_moves =e
+	s so_moves let e
 	e if e return end
-	s ld SO_RP =q
+	s ld SO_RP let q
 	# PT_ST is how much MSG_WAITALL has so far
-	os_th ld8 PT_ST i32.wrap_i64 =sum
+	os_th ld8 PT_ST i32.wrap_i64 let sum
 	s ld SO_H
 	if
 		s all sum flags_ MSG_PEEK & 0 != net_take =sum
@@ -963,8 +937,8 @@ func op_recv:i32 f:i32 all:i32 flags_:i32 res:i32 addr:i32
 		net_end =end_
 		s =q
 	else
-		q ld PI_HEAD =head
-		q ld PI_SIZE =size
+		q ld PI_HEAD let head
+		q ld PI_SIZE let size
 		q sum all sum - pipe_take sum + =sum
 		flags_ MSG_PEEK & if q head st PI_HEAD q size st PI_SIZE end
 		q ld PI_W ! =end_
@@ -983,18 +957,16 @@ end
 # p is an address of len bytes, or len is -1. Only datagrams look at it
 # n is how many bytes, & p & len are who they're for
 func op_send:i32 f:i32 n:i32 flags_:i32 p:i32 len:i32 res:i32
-	local s:i32 e:i32 nb:i32
 	f ! if os_err return end
-	f ld OF_SO =s
+	f ld OF_SO let s
 	flags_ MSG_OOB & if EOPNOTSUPP return end
-	f ld OF_NB flags_ MSG_DONTWAIT & | if:i32 1 else s s ld8 SO_STIME so_late end =nb
+	f ld OF_NB flags_ MSG_DONTWAIT & | if:i32 1 else s s ld8 SO_STIME so_late end let nb
 	s ld SO_TYPE SOCK_DGRAM == if s n nb p len res dg_send return end
-	s n nb res st_send =e
+	s n nb res st_send let e
 	flags_ MSG_NOSIGNAL & if:i32 e else e sigpipe end
 end
 func st_send:i32 s:i32 n:i32 nb:i32 res:i32
-	local e:i32
-	s so_moves =e
+	s so_moves let e
 	e if e return end
 	s ld SO_SHUT SHUT_WRITE & if EPIPE return end
 	s ld SO_H if s n nb res net_write return end
@@ -1002,8 +974,8 @@ func st_send:i32 s:i32 n:i32 nb:i32 res:i32
 end
 # for op_ready. There ready_gone is 1 when no bytes can go either way any more, & 2 with an error
 func so_ready:i32 s:i32 write_:i32
-	local q:i32 state_:i32
-	s ld SO_STATE =state_
+	local q:i32
+	s ld SO_STATE let state_
 	s ld SO_ERR if 2 =ready_gone 1 return end
 	s ld SO_TYPE SOCK_DGRAM == if s write_ dg_ready return end
 	state_ SS_NEW == if write_ ! =ready_gone 1 return end

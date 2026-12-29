@@ -95,12 +95,12 @@ func ones r:i32
 end
 # r = lo & hi
 func vconst r:i32 lo:i64 hi:i64
-	lo hi i64.or i64.eqz if r zero return end
-	lo hi i64.and i64.const -1 i64.eq if r ones return end
+	lo hi | ! if r zero return end
+	lo hi & -1 == if r ones return end
 	RAX lo movi
 	1 TOX r RAX rr
-	hi i64.eqz if return end
-	lo hi i64.eq if PSHUFD r r 0x44 vvb return end
+	hi ! if return end
+	lo hi == if PSHUFD r r 0x44 vvb return end
 	RAX hi movi
 	1 (0x0f22 P66 | P3A |) r RAX rr	# pinsrq
 	1 db
@@ -113,10 +113,9 @@ func each r:i32 v:i32
 end
 # xmm r = value e. Changes rax too, when it's a constant
 func vload r:i32 e:i32
-	local a:i32
 	e i32.load offset=(E_SRC) REG ==
 	if
-		e reg 15 & =a
+		e reg 15 & let a
 		a r != if MOVAPS r a vv end
 		return
 	end
@@ -145,10 +144,9 @@ end
 
 # r = the compare ? x : y
 func m_vecselect r:i32 x:i32 y:i32
-	local end_:i32
 	r 15 & =r
 	r x vload
-	flagged hop =end_
+	flagged hop let end_
 	r y vload
 	end_ land
 end
@@ -156,17 +154,15 @@ func m_vecget r:i32 i:i32
 	0 MOVUPS r 15 & RAX i global_ rm
 end
 func m_vecset e:i32 i:i32
-	local v:i32
-	e 0 vreg =v
+	e 0 vreg let v
 	0 MOVUPSTO v RAX i global_ rm
 end
 
 # r = x op y, or op x when there's no y
 func two op:i32 r:i32 x:i32 y:i32
-	local m:i32
 	y ! if op r x r vreg vv
 	else op SWAP & then
-		x 1 vreg =m
+		x 1 vreg let m
 		# y goes where it may be
 		m r == if MOVAPS 1 m vv 1 =m end
 		r y vload
@@ -179,8 +175,7 @@ func two op:i32 r:i32 x:i32 y:i32
 end
 # the low or high half of x, with its lanes made twice as wide by op, in xmm d
 func half op:i32 d:i32 x:i32 high:i32
-	local m:i32
-	x d vreg =m
+	x d vreg let m
 	high if PSHUFD d m 0xee vvb d =m end
 	op d m vv
 end
@@ -192,8 +187,7 @@ func extmul r:i32 x:i32 y:i32 high:i32 ext:i32 mul:i32
 end
 # the same from 32 bits, where the mul takes every other lane
 func extmul64 r:i32 x:i32 y:i32 high:i32 mul:i32
-	local way:i32
-	high if:i32 0xfa else 0x50 end =way
+	high if:i32 0xfa else 0x50 end let way
 	PSHUFD 0 x 0 vreg way vvb
 	PSHUFD 1 y 1 vreg way vvb
 	mul 0 1 vv
@@ -201,8 +195,7 @@ func extmul64 r:i32 x:i32 y:i32 high:i32 mul:i32
 end
 # r = 0 - x
 func negate op:i32 r:i32 x:i32
-	local m:i32
-	x 1 vreg =m
+	x 1 vreg let m
 	0 zero
 	op 0 m vv
 	MOVAPS r 0 vv
@@ -221,8 +214,7 @@ func setcc r:i32 c:i32
 	0 (MOVZX8 BYTE |) r r rr
 end
 func alltrue eq:i32 r:i32 x:i32
-	local m:i32
-	x 1 vreg =m
+	x 1 vreg let m
 	0 zero
 	eq 0 m vv
 	PTEST 0 0 vv
@@ -296,10 +288,9 @@ func popcnt r:i32 x:i32
 end
 # r = each two lanes of x added
 func pairs k:i32 r:i32 x:i32
-	local m:i32
 	k 0x7c ==
 	if
-		x 1 vreg =m
+		x 1 vreg let m
 		0 ones
 		PABSB 0 0 vv	# 1 in each
 		PMADDUBSW 0 m vv	# the first is unsigned, the second signed
@@ -329,9 +320,8 @@ func q15 r:i32 x:i32 y:i32
 	PXOR r 0 vv
 end
 func mul64 r:i32 x:i32 y:i32
-	local m:i32
 	r x vload
-	y 1 vreg =m
+	y 1 vreg let m
 	MOVAPS 0 r vv
 	PSRLQ 0 32 shiftn
 	PMULUDQ 0 m vv
@@ -352,9 +342,8 @@ func abs64 r:i32 x:i32
 end
 # r = x & y as i8, multiplied & each two added to an i16, which can wrap round
 func dot8 r:i32 x:i32 y:i32
-	local a:i32 b:i32
-	x 2 vreg =a
-	y 1 vreg =b
+	x 2 vreg let a
+	y 1 vreg let b
 	PMOVSXBW 0 a vv
 	PMOVSXBW 3 b vv
 	PMADDWD 0 3 vv
@@ -391,9 +380,8 @@ end
 # x86's give the second value when one is a NaN or both are 0. So it's done both ways, & what differs is put right.
 # At the end a NaN loses all but its top bits
 func minmaxv d:i32 r:i32 x:i32 y:i32 max:i32
-	local m:i32
 	r x vload
-	y 1 vreg =m
+	y 1 vreg let m
 	MOVAPS 0 m vv
 	max if:i32 MAXP else MINP end d | 0 r vv
 	max if:i32 MAXP else MINP end d | r m vv
@@ -516,7 +504,7 @@ func putin:i32 log:i32
 	(0x0f22 P66 | P3A |)
 end
 func lanes k:i32 r:i32 x:i32 y:i32 n:i32
-	local log:i32 m:i32
+	local log:i32
 	# from 0x15 on: get signed, unsigned & replace for i8 & i16, get & replace for the others
 	k 0x1b <u if k 0x15 - 3 /u =log else k 0x1b - 1 >>u 1 & 2 + =log end
 	y
@@ -527,7 +515,7 @@ func lanes k:i32 r:i32 x:i32 y:i32 n:i32
 		n db
 		return
 	end
-	x 0 vreg =m
+	x 0 vreg let m
 	log 3 == (0x0f00 P66 | P3A |) laneout log + i32.load8_u | m r rr
 	n db
 	k 0x15 == if 0 (MOVSX8 BYTE |) r r rr end
@@ -536,12 +524,12 @@ end
 # r = the 16 lanes at p of x & y
 reserve pick 32
 func m_shuffle r:i32 x:i32 y:i32 p:i32
-	local i:i32 b:i32 ofx:i32 ofy:i32 m:i32
+	local i:i32 ofx:i32 ofy:i32
 	r 15 & =r
 	# pshufb gives 0 where the top bit is 1
 	pick 0x80 32 memory.fill
 	while i 16 <u do
-		p i + text1 =b
+		p i + text1 let b
 		pick b 0x10 & + i + b 15 & i32.store8
 		b 0x10 & if 1 =ofy else 1 =ofx end
 		i 1 + =i
@@ -558,8 +546,7 @@ func m_shuffle r:i32 x:i32 y:i32 p:i32
 	end
 end
 func swizzle r:i32 x:i32 y:i32
-	local m:i32
-	y 1 vreg =m
+	y 1 vreg let m
 	# has the top bit of all from 16 on be 1
 	0 0x70707070 each
 	PADDUSB 0 m vv
@@ -572,11 +559,10 @@ end
 data widens 0x20 0x30 0x23 0x33 0x25 0x35	# pmovsx & pmovzx, from op 1 on
 # r = what's at e + off, n bytes. x has the other lanes, when it's one, & lane says which
 func m_vecload k:i32 r:i32 e:i32 off:i64 n:i32 x:i32 lane_:i32
-	local log:i32
 	r 15 & =r
 	x if r x vload end
 	e off n address
-	n i32.ctz =log
+	n i32.ctz let log
 	x
 	if
 		log 3 == log putin r disp mem
@@ -593,23 +579,22 @@ func m_vecload k:i32 r:i32 e:i32 off:i64 n:i32 x:i32 lane_:i32
 	k 0x5c <u if r log splat end
 end
 func m_vecstore k:i32 e:i32 off:i64 n:i32 v:i32 lane_:i32
-	local m:i32 log:i32
-	v 0 vreg =m
+	v 0 vreg let m
 	e off n address
 	k 11 == if 0 MOVUPSTO m disp mem return end
-	n i32.ctz =log
+	n i32.ctz let log
 	log 3 == (0x0f00 P66 | P3A |) laneout log + i32.load8_u | m disp mem
 	lane_ db
 end
 
 # r = op k of x, & of y & z if it has those. n is which lane
 func m_vec k:i32 r:i32 x:i32 y:i32 z:i32 n:i32
-	local op:i32 m:i32
+	local op:i32
 	k 0x15 >=u k 0x22 <=u & if k y if:i32 r 15 & else r end x y n lanes return end
 	# those that give an i32
 	switch k
 	case 0x53	# any_true
-		x 0 vreg =m
+		x 0 vreg let m
 		PTEST m m vv
 		r IFNE setcc
 		return
@@ -619,7 +604,7 @@ func m_vec k:i32 r:i32 x:i32 y:i32 z:i32 n:i32
 	case 0xc3 PCMPEQQ r x alltrue return
 	case 0x64 0 PMOVMSKB r x 0 vreg rr return	# bitmask
 	case 0x84
-		x 0 vreg =m
+		x 0 vreg let m
 		m if MOVAPS 0 m vv end
 		PACKSSWB 0 0 vv
 		0 PMOVMSKB r 0 rr
@@ -696,7 +681,7 @@ func m_vec k:i32 r:i32 x:i32 y:i32 z:i32 n:i32
 	case 0x51 PXOR =op br $one
 	case 0x52 case 0x109 case 0x10a case 0x10b case 0x10c	# x where z has a 1, else y
 		r x vload
-		y 1 vreg =m
+		y 1 vreg let m
 		PXOR r m vv
 		PAND r z 0 vreg vv
 		PXOR r m vv

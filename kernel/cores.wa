@@ -54,25 +54,24 @@ end
 
 # Adds the letter at m, whose first word is for the next one, to core k's mail. urgent: even if it runs a program
 func mail_add k:i32 m:i32 urgent:i32
-	local c:i32 old:i32 state:i32
-	k core_at =c
+	k core_at let c
 	loop $l
-		c i32.load =old
+		c i32.load let old
 		m old i32.store
 		c old m cas old != br_if $l
 	end
 	# it says what it does & then looks for mail, we add mail & then see what it does. So one of us sees the other.
 	# Both look with an atomic load, as a plain one could be done before the atomic op it comes after
-	c i32.atomic.load offset=(C_STATE) =state
+	c i32.atomic.load offset=(C_STATE) let state
 	state HALTS == state RUNS == urgent & | if c i32.load offset=(C_ID) core_wake end
 end
 # all this core's mail, the oldest first
 func mail_take:i32
-	local m:i32 list:i32 next:i32
+	local list:i32
 	core core_at i32.load ! if 0 return end
-	core core_at 0 swap =m
+	core core_at 0 swap let m
 	while m do
-		m i32.load =next
+		m i32.load let next
 		m list i32.store
 		m =list
 		next =m
@@ -86,17 +85,16 @@ end
 const LOOKNS 50000
 const ASKNS 5000	# the same, for an answer while others wait for their turn
 func core_look most:i64
-	local t:i64 c:i32
-	core core_at =c
-	cpu_ticks =t
-	while cpu_ticks t i64.sub ns_of most i64.lt_u do
+	core core_at let c
+	cpu_ticks let t
+	while cpu_ticks t - ns_of most <u do
 		c i32.load if return end
 		relax
 	end
 end
 # with nothing to do
 func core_rest
-	i64.const (LOOKNS) core_look
+	(LOOKNS) core_look
 	HALTS core_state
 	core core_at i32.atomic.load ! if core_halt end
 	LOOKS core_state
@@ -116,8 +114,8 @@ const TO_NOSIG 128
 const TO_URGENT (TO_GONE TO_STOP | TO_ANSWER | TO_WOKE |)
 # Sets these bits, & clears those. The program can be gone right after, unless it waits for more
 func tell p:i32 bits:i32 clear:i32
-	local old:i32 k:i32
-	p i32.load offset=(PR_CORE) =k
+	local old:i32
+	p i32.load offset=(PR_CORE) let k
 	k core == if p bits told return end
 	loop $l
 		p i32.load offset=(PR_TOLD) =old
@@ -131,7 +129,6 @@ func tell p:i32 bits:i32 clear:i32
 end
 # on the program's own core
 func told p:i32 bits:i32
-	local a:i32
 	bits TO_SIG & if p 1 i32.store offset=(PR_SIG) end
 	bits TO_NOSIG & if p 0 i32.store offset=(PR_SIG) end
 	bits TO_STOP & if p 1 i32.store offset=(PR_STOPPED) end
@@ -140,7 +137,7 @@ func told p:i32 bits:i32
 	bits (TO_GONE TO_CONT |) & if p host_unpark end
 	bits (TO_ANSWER TO_WOKE |) &
 	if
-		core core_at C_ASLEEP + =a
+		core core_at C_ASLEEP + let a
 		a a i32.load p i32.load offset=(PR_WEIGHT) - i32.store
 		# it goes on at once if its time isn't up
 		p p slice_left ready_add

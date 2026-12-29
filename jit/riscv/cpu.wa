@@ -124,10 +124,9 @@ func small:i32 v:i32
 end
 # has code at a jump to `to`, or call it: a jal & a nop, or auipc & jalr when that's too far
 func jumpat a:i32 to:i32 calls:i32
-	local d:i32 r:i32 was:i32
-	to a - =d
-	calls LINK * =r
-	o =was
+	to a - let d
+	calls LINK * let r
+	o let was
 	a =o
 	d 0x100000 + 0x200000 <u
 	if
@@ -174,20 +173,19 @@ end
 
 # r = v
 func movi w:i32 r:i32 v:i64
-	local n:i32 low:i32 k:i64
 	w ! if v i64.extend32_s =v end
-	v i32.wrap_i64 =n
-	n 20 << 20 >>s =low
-	v n i64.extend_i32_s i64.eq
+	v i32.wrap_i64 let n
+	n 20 << 20 >>s let low
+	v n i64.extend_i32_s ==
 	if
 		n small if ADDI r 0 n ins return end
 		LUI r n upper
 		low if ADDIW r r low ins end
 		return
 	end
-	v low i64.extend_i32_s i64.sub =v
-	v i64.ctz =k
-	1 r v k i64.shr_s movi
+	v low i64.extend_i32_s - =v
+	v i64.ctz let k
+	1 r v k >>s movi
 	SLLI r r k i32.wrap_i64 ins
 	low if ADDI r r low ins end
 end
@@ -204,7 +202,7 @@ func adds d:i32 n:i32 v:i32
 	d n v i64.extend_i32_s add64
 end
 func add64 d:i32 n:i32 v:i64
-	v i64.const 2048 i64.add i64.const 4096 i64.lt_u if ADDI d n v i32.wrap_i64 ins return end
+	v 2048 + 4096 <u if ADDI d n v i32.wrap_i64 ins return end
 	1 FAR v movi
 	ADD d n FAR ins
 end
@@ -222,14 +220,14 @@ func index d:i32 n:i32 m:i32 s:i32
 end
 # d = n + the low half of m
 func zindex d:i32 n:i32 m:i32
-	T0 m i64.const 0 zadd
+	T0 m 0 zadd
 	d n T0 0 index
 end
 # d = the low half of n, + v
 func zadd d:i32 n:i32 v:i64
 	SLLI d n 32 ins
 	SRLI d d 32 ins
-	v i64.eqz ! if d d v add64 end
+	v ! ! if d d v add64 end
 end
 func shri d:i32 n:i32 s:i32
 	SRLI d n s ins
@@ -299,9 +297,8 @@ end
 data amos 0 0 12 8 4 1	# from bit 27 on, for A_ADD & up
 # r = what was there. v, or what op k makes of both, goes there. For A_CMPXCHG only if x was there
 func m_rmw k:i32 c:i32 r:i32 e:i32 x:i32 v:i32 off:i64 n:i32
-	local again:i32 no:i32 long:i32
 	e off n aligned
-	v i32.load16_u wide =long
+	v i32.load16_u wide let long
 	v T1 orzero =v
 	k A_CMPXCHG == if x T3 inreg =x end
 	n 4 <u if k r x v n partly return end
@@ -309,9 +306,9 @@ func m_rmw k:i32 c:i32 r:i32 e:i32 x:i32 v:i32 off:i64 n:i32
 	if
 		# only as many bytes of it count
 		long n 4 == & if T3 x signed T3 =x end
-		o =again
+		o let again
 		LR n T2 ZERO amo
-		NE T2 x hop =no
+		NE T2 x hop let no
 		SC n T4 v amo
 		NE T4 ZERO 0 again branch
 		no land
@@ -324,7 +321,7 @@ func m_rmw k:i32 c:i32 r:i32 e:i32 x:i32 v:i32 off:i64 n:i32
 end
 # the same for 1 or 2 bytes, at T0. There's none for those, so it's done on the 4 they're in
 func partly k:i32 r:i32 x:i32 v:i32 n:i32
-	local again:i32 no:i32
+	local no:i32
 	# T5 is how far up they are. Shifts of 32 bits only look at 5 of it. T4 has 1s there
 	SLLI T5 T0 3 ins
 	ANDI T0 T0 -4 ins
@@ -332,7 +329,7 @@ func partly k:i32 r:i32 x:i32 v:i32 n:i32
 	(SLL W |) T4 T4 T5 ins
 	(SLL W |) T1 v T5 ins
 	k A_CMPXCHG == if (SLL W |) T3 x T5 ins AND T3 T3 T4 ins end
-	o =again
+	o let again
 	LR 4 T2 ZERO amo
 	k A_CMPXCHG == if AND FAR T2 T4 ins NE FAR T3 hop =no end
 	k A_XCHG >=u if 1 FAR T1 mov
@@ -379,15 +376,14 @@ func m_if list:i32 a:i32
 	p_k PX T0 orzero PY T1 orzero list a branch
 end
 func m_set r:i32
-	local x:i32 y:i32 c:i32
-	PX T0 orzero =x
-	conds p_k + i32.load8_u =c
+	PX T0 orzero let x
+	conds p_k + i32.load8_u let c
 	p_k 2 <u
 	if
 		# their difference is 0?
-		PY i32.load offset=(E_SRC) CON == PY con i64.const 2047 i64.add i64.const 4096 i64.lt_u &
+		PY i32.load offset=(E_SRC) CON == PY con 2047 + 4096 <u &
 		if
-			PY con i64.eqz ! if ADDI T0 x 0 PY con i32.wrap_i64 - ins T0 =x end
+			PY con ! ! if ADDI T0 x 0 PY con i32.wrap_i64 - ins T0 =x end
 		else
 			SUB T0 x PY T1 orzero ins
 			T0 =x
@@ -395,7 +391,7 @@ func m_set r:i32
 		p_k if SLTU r 0 x ins else SLTIU r x 1 ins end
 		return
 	end
-	PY T1 orzero =y
+	PY T1 orzero let y
 	c 8 & if x y =x =y end
 	c 2 & if:i32 SLTU else SLT end r x y ins
 	# the rest are these with the answer the other way round
@@ -403,9 +399,8 @@ func m_set r:i32
 end
 # r = the compare ? x : y
 func m_select r:i32 x:i32 y:i32
-	local yes:i32
 	r x load
-	p_k PX T0 orzero PY T1 orzero hop =yes
+	p_k PX T0 orzero PY T1 orzero hop let yes
 	r y load
 	yes land
 end
@@ -413,10 +408,9 @@ end
 global few:i32 = 4 end
 # goes where one of the n + 1 m_case after this says, by the value e. The last is for all from n on
 func m_table e:i32 n:i32
-	local ok:i32
-	T0 e T0 inreg i64.const 0 zadd
+	T0 e T0 inreg 0 zadd
 	1 T1 n i64.extend_i32_u movi
-	LT_U T0 T1 hop =ok
+	LT_U T0 T1 hop let ok
 	1 T0 T1 mov
 	ok land
 	AUIPC T1 0 upper	# the first m_case is 24 from here
@@ -452,18 +446,17 @@ func arithop:i32 k:i32
 	SRL
 end
 func m_arith k:i32 w:i32 r:i32 x:i32 y:i32
-	local op:i32 n:i32 v:i64
-	x T0 orzero =n
+	x T0 orzero let n
 	k 13 >=u if k 14 == w r n y rotate return end
-	k arithop =op
+	k arithop let op
 	# and, or & xor have none for 32 bits, nor need it
 	w ! k 7 <u k 9 >u | & if op W | =op end
 	y i32.load offset=(E_SRC) CON ==
 	if
-		y con =v
+		y con let v
 		k 9 >u if op TOI & r n v i32.wrap_i64 32 w << 1 - & ins return end
-		k 1 == if i64.const 0 v i64.sub =v op SUB ADD ^ ^ =op end
-		k 2 != v i64.const 2048 i64.add i64.const 4096 i64.lt_u &
+		k 1 == if 0 v - =v op SUB ADD ^ ^ =op end
+		k 2 != v 2048 + 4096 <u &
 		if op TOI & r n v i32.wrap_i64 ins return end
 		k arithop op W & | =op
 	end
@@ -471,12 +464,12 @@ func m_arith k:i32 w:i32 r:i32 x:i32 y:i32
 end
 # r = n turned by y, to the right or left. One shift goes to T2, the other to r, & they're put together
 func rotate right:i32 w:i32 r:i32 n:i32 y:i32
-	local c:i32 size:i32 s:i32
-	32 w << =size
+	local s:i32
+	32 w << let size
 	w ! if W =s end
 	y i32.load offset=(E_SRC) CON ==
 	if
-		y con i32.wrap_i64 =c
+		y con i32.wrap_i64 let c
 		right if 0 c - =c end
 		c size 1 - & =c
 		c ! if 1 r n mov return end
@@ -498,7 +491,6 @@ global s_clz:i32
 global s_ctz:i32
 # they're of T0
 func counts
-	local n:i32
 	o =s_popcnt
 	# how many 1s, adding up 2, 4 & 8 bits at a time
 	1 T1 i64.const 0x5555555555555555 movi
@@ -520,7 +512,7 @@ func counts
 	ret
 	o =s_clz
 	# all below the highest 1 become 1s, & the rest is counted
-	1 =n
+	1 let n
 	while n 64 <u do
 		SRLI T2 T0 n ins
 		OR T0 T0 T2 ins
@@ -565,7 +557,7 @@ func extend n:i32
 end
 # op k on what's in T0 & T1, or float registers 0 & 1. w is for i64's, d for f64's
 func op_ k:i32 w:i32 d:i32
-	local f:i32 s:i32 a:i32 b:i32
+	local f:i32 s:i32
 	d if F =f end
 	w ! if W =s end
 	switch k
@@ -589,7 +581,7 @@ func op_ k:i32 w:i32 d:i32
 		FLE f | T0 1 0 ins
 		return
 	case 0x67	# clz
-		T0 T0 i64.const 0 zadd
+		T0 T0 0 zadd
 		s_clz 1 stub
 		T0 T0 -32 adds
 		return
@@ -605,7 +597,7 @@ func op_ k:i32 w:i32 d:i32
 		s_ctz 1 stub
 		return
 	case 0x69	# popcnt
-		T0 T0 i64.const 0 zadd
+		T0 T0 0 zadd
 		s_popcnt 1 stub
 		return
 	case 0x7b
@@ -614,8 +606,8 @@ func op_ k:i32 w:i32 d:i32
 	case 0x6d case 0x7f	# div_s
 		nonzero
 		# the lowest number / -1 gives itself here
-		1 T2 i64.const -1 movi
-		NE T1 T2 hop =a
+		1 T2 -1 movi
+		NE T1 T2 hop let a
 		SLLI T2 T2 w if:i32 63 else 31 end ins
 		EQ T0 T2 T_OVERFLOW traps
 		a land
@@ -642,13 +634,13 @@ func op_ k:i32 w:i32 d:i32
 	case 0x8d case 0x8e case 0x8f case 0x90
 	case 0x9b case 0x9c case 0x9d case 0x9e	# ceil floor trunc nearest, by way of an int
 		# from 2^23 or 2^52 on there's no fraction. That's not < for a NaN either, which needs its quiet bit
-		d T2 d if:i64 i64.const 0x4330000000000000 else i64.const 0x4b000000 end movi
+		d T2 d if:i64 i64.const 0x4330000000000000 else 0x4b000000 end movi
 		d 2 T2 tofloat
 		FSGNJX f | 1 0 0 ins
 		FLT f | 1 2 fcmp
-		NE T2 ZERO hop =a
+		NE T2 ZERO hop let a
 		FMIN f | 0 0 0 ins
-		EQ ZERO ZERO hop =b
+		EQ ZERO ZERO hop let b
 		a land
 		# 3 is up, 2 down, 1 toward 0, 0 nearest
 		TOINT f | d if:i32 0x9e else 0x90 end k - 12 << | T2 0 d 1 << ins
@@ -675,9 +667,9 @@ func op_ k:i32 w:i32 d:i32
 		FEQ f | T0 0 0 ins
 		FEQ f | 1 1 fcmp
 		AND T2 T2 T0 ins
-		NE T2 ZERO hop =a
+		NE T2 ZERO hop let a
 		FADD f | 0 0 1 ins
-		EQ ZERO ZERO hop =b
+		EQ ZERO ZERO hop let b
 		a land
 		k 0x96 == k 0xa4 == | if:i32 FMIN else FMAX end f | 0 0 1 ins
 		b land
@@ -696,7 +688,7 @@ func op_ k:i32 w:i32 d:i32
 		d ! if STOD 0 0 0 ins end
 		nonan
 		2 toint
-		T2 T0 i64.const 0 zadd
+		T2 T0 0 zadd
 		NE T0 T2 T_OVERFLOW traps
 		T0 T0 signed
 		return
@@ -714,7 +706,7 @@ func op_ k:i32 w:i32 d:i32
 		nonan
 		(FLT F |) i64.const 0xbff0000000000000 under	# -1
 		3 toint
-		1 T2 i64.const -1 movi
+		1 T2 -1 movi
 		EQ T0 T2 T_OVERFLOW traps
 		return
 	case 0xf0 case 0xf1 case 0xf2 case 0xf3 case 0xf4 case 0xf5 case 0xf6 case 0xf7	# trunc_sat, in the same order
@@ -746,7 +738,7 @@ func op_ k:i32 w:i32 d:i32
 		T0 T0 signed
 		return
 	case 0xad	# i64 from u32
-		T0 T0 i64.const 0 zadd
+		T0 T0 0 zadd
 		return
 	end
 end

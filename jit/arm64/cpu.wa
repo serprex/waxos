@@ -178,18 +178,18 @@ end
 
 # r = v. As few movz, movn & movk as it takes
 func movi w:i32 r:i32 v:i64
-	local k:i32 h:i32 n:i32 fill:i32 op:i32 end_:i32
-	32 w << =end_
+	local k:i32 n:i32 fill:i32
+	32 w << let end_
 	while k end_ <u do
-		v k i64.extend_i32_u i64.shr_u i32.wrap_i64 0xffff & =h
+		v k i64.extend_i32_u >>u i32.wrap_i64 0xffff & let h
 		n h ! + h 0xffff == - =n
 		k 16 + =k
 	end
-	MOVZ =op
+	MOVZ let op
 	n 0 <s if 0xffff =fill MOVN =op end
 	0 =k
 	while k end_ <u do
-		v k i64.extend_i32_u i64.shr_u i32.wrap_i64 0xffff & =h
+		v k i64.extend_i32_u >>u i32.wrap_i64 0xffff & let h
 		h fill !=
 		if
 			op MOVK != if h fill ^ =h end
@@ -228,7 +228,7 @@ func zindex d:i32 n:i32 m:i32
 end
 # d = the low half of n, + v
 func zadd d:i32 n:i32 v:i64
-	v i64.eqz if 0 d n mov return end
+	v ! if 0 d n mov return end
 	1 FAR v movi
 	1 ADDU d FAR n ins
 end
@@ -237,8 +237,7 @@ func shri d:i32 n:i32 s:i32
 end
 # op on r & [n + d], d being a multiple of its size
 func mem op:i32 r:i32 n:i32 d:i32
-	local s:i32
-	op 30 >>u =s
+	op 30 >>u let s
 	d s >>u 4096 <u if 0 op r n d s >>u insi return end
 	0 FAR d i64.extend_i32_u movi
 	0 op 0x1000000 ^ BYREG | r n FAR ins
@@ -287,7 +286,7 @@ func m_astore c:i32 e:i32 v:i32 off:i64 n:i32
 end
 # r = what was there. v, or what op k makes of both, goes there. For A_CMPXCHG only if x was there
 func m_rmw k:i32 c:i32 r:i32 e:i32 x:i32 v:i32 off:i64 n:i32
-	local again:i32 no:i32
+	local no:i32
 	e off n aligned
 	v T2 orzero =v
 	k A_CMPXCHG ==
@@ -296,7 +295,7 @@ func m_rmw k:i32 c:i32 r:i32 e:i32 x:i32 v:i32 off:i64 n:i32
 		x T3 inreg =x
 		n 8 != if 1 UBFM T3 x 0 n 8 * 1 - bits T3 =x end
 	end
-	o =again
+	o let again
 	LDAXR n T1 ZERO excl
 	k A_CMPXCHG == if NE T1 x hop =no end
 	k A_XCHG <u if 1 k atomop T4 T1 v ins T4 =v end
@@ -311,8 +310,7 @@ end
 
 # all that C's funcs keep, on the stack
 func kept op:i32
-	local r:i32
-	19 =r
+	19 let r
 	while r 31 <u do
 		# registers r & r + 1
 		1 op r 19 - 15 << | r 1 + 10 << | r SP 0 ins
@@ -335,15 +333,14 @@ end
 
 # does the compare, giving the BCOND for it with no target. When z, it may be a CBZ or CBNZ with no flags set
 func flagged:i32 z:i32
-	local r:i32 v:i64
-	PX T0 inreg =r
+	PX T0 inreg let r
 	PY i32.load offset=(E_SRC) CON ==
 	if
-		PY con =v
-		z p_k 2 <u & v i64.eqz & if CBZ p_w 31 << | p_k 24 << | r | return end
-		v i64.const 4096 i64.lt_u
+		PY con let v
+		z p_k 2 <u & v ! & if CBZ p_w 31 << | p_k 24 << | r | return end
+		v 4096 <u
 		if p_w SUBSI ZERO r v i32.wrap_i64 insi
-		else i64.const 0 v i64.sub i64.const 4096 i64.lt_u then p_w ADDSI ZERO r 0 v i32.wrap_i64 - insi
+		else 0 v - 4096 <u then p_w ADDSI ZERO r 0 v i32.wrap_i64 - insi
 		else
 			p_w T1 v movi
 			p_w SUBS ZERO r T1 ins
@@ -363,18 +360,17 @@ func m_set r:i32
 end
 # r = the compare ? x : y
 func m_select r:i32 x:i32 y:i32
-	local w:i32 c:i32
-	x i32.load16_u y i32.load16_u | wide =w
+	x i32.load16_u y i32.load16_u | wide let w
 	r x load
 	y T2 inreg =y
-	0 flagged 15 & =c
+	0 flagged 15 & let c
 	w CSEL c 12 << | r r y ins
 end
 # br_tables with up to this many runs of cases are compares, & larger ones an m_table
 global few:i32 = 4 end
 # goes where one of the n + 1 m_case after this says, by the value e. The last is for all from n on
 func m_table e:i32 n:i32
-	T0 e T0 inreg i64.const 0 zadd
+	T0 e T0 inreg 0 zadd
 	T1 n mov32
 	1 SUBS ZERO T0 T1 ins
 	1 CSEL IFLO 12 << | T0 T0 T1 ins
@@ -392,23 +388,23 @@ func m_wrap r:i32 end
 
 # n & a number v whose bits are one run of 1s, which may go round the end. Gives 0 when they aren't
 func logic:i32 w:i32 op:i32 d:i32 n:i32 v:i64
-	local size:i32 low:i32 ones:i32 x:i64
-	32 w << =size
-	w ! if v i64.const 0xffffffff i64.and =v end
-	v i64.eqz if 0 return end
-	v i64.popcnt i32.wrap_i64 =ones
+	local low:i32
+	32 w << let size
+	w ! if v i64.const 0xffffffff & =v end
+	v ! if 0 return end
+	v i64.popcnt i32.wrap_i64 let ones
 	ones size == if 0 return end
 	# is it a run, or are the 0s one?
-	v =x
-	x x i64.ctz i64.shr_u =x
-	x x i64.const 1 i64.add i64.and i64.eqz
+	v let x
+	x x i64.ctz >>u =x
+	x x 1 + & !
 	if v i64.ctz i32.wrap_i64 =low
 	else
-		v i64.const -1 i64.xor =x
-		w ! if x i64.const 0xffffffff i64.and =x end
+		v -1 ^ =x
+		w ! if x i64.const 0xffffffff & =x end
 		x i64.ctz i32.wrap_i64 =low
-		x x i64.ctz i64.shr_u =x
-		x x i64.const 1 i64.add i64.and i64.eqz ! if 0 return end
+		x x i64.ctz >>u =x
+		x x 1 + & ! ! if 0 return end
 		low size + ones - =low
 	end
 	w op d n size low - size 1 - & ones 1 - bits
@@ -433,18 +429,17 @@ func m_shladd r:i32 b:i32 x:i32 s:i32
 	0 ADD s 10 << | r b T0 inreg x T1 inreg ins
 end
 func m_arith k:i32 w:i32 r:i32 x:i32 y:i32
-	local v:i64 c:i32 n:i32 m:i32 last:i32
-	x T0 inreg =n
+	x T0 inreg let n
 	y i32.load offset=(E_SRC) CON ==
 	if
-		y con =v
-		v i32.wrap_i64 =c
-		32 w << 1 - =last
+		y con let v
+		v i32.wrap_i64 let c
+		32 w << 1 - let last
 		k 2 <u
 		if
-			k if i64.const 0 v i64.sub =v 0 c - =c end
-			v i64.const 4096 i64.lt_u if w ADDI r n c insi return end
-			i64.const 0 v i64.sub i64.const 4096 i64.lt_u if w SUBI r n 0 c - insi return end
+			k if 0 v - =v 0 c - =c end
+			v 4096 <u if w ADDI r n c insi return end
+			0 v - 4096 <u if w SUBI r n 0 c - insi return end
 			w T1 v movi
 			w ADD r n T1 ins
 			return
@@ -462,7 +457,7 @@ func m_arith k:i32 w:i32 r:i32 x:i32 y:i32
 			return
 		end
 	end
-	y T1 inreg =m
+	y T1 inreg let m
 	k 13 ==
 	if
 		w SUB T1 ZERO m ins
@@ -495,7 +490,7 @@ end
 data fconds IFE IFNE IFMI IFGT IFLS IFGE	# with a NaN only != is so
 # op k on what's in T0 & T1, or float registers 0 & 1. w is for i64's, d for f64's
 func op_ k:i32 w:i32 d:i32
-	local f:i32 ok:i32
+	local f:i32
 	d if F =f end
 	switch k
 	case 0x5b case 0x5c case 0x5d case 0x5e case 0x5f case 0x60
@@ -520,7 +515,7 @@ func op_ k:i32 w:i32 d:i32
 		w nonzero
 		# the lowest number / -1 doesn't fit. Only that - 1 overflows
 		w ADDSI ZERO T1 1 insi
-		IFNE hopif =ok
+		IFNE hopif let ok
 		w SUBSI ZERO T0 1 insi
 		IFVS T_OVERFLOW trap
 		ok land

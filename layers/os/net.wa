@@ -31,9 +31,8 @@ func net_opt s:i32 opt:i32
 end
 # has the host make one for s, if it hasn't yet. Gives an errno
 func net_new:i32 s:i32
-	local h:i32
 	s ld SO_H if 0 return end
-	NT_SOCK 0 0 s ld SO_FAMILY s ld SO_TYPE 0 host_net =h
+	NT_SOCK 0 0 s ld SO_FAMILY s ld SO_TYPE 0 host_net let h
 	h 0 <s if h real_e return end
 	s h net_has
 	s OPT_REUSE net_opt
@@ -52,7 +51,7 @@ end
 func net_waits:i32 s:i32 e:i32
 	e EAGAIN != if e return end
 	s pc_key
-	i64.const 0 pc_wait
+	0 pc_wait
 end
 # binds the host's to ad_
 func net_put:i32 s:i32
@@ -67,10 +66,10 @@ func net_name s:i32 its:i32
 end
 # Binds s to ad_ outside, with a port the host picks if that's 0. It has to be free in here too. Gives an errno
 func net_bind:i32 s:i32
-	local e:i32 k:i32
+	local k:i32
 	ad_port if s s ld SO_TYPE ad_find if EADDRINUSE return end end
 	loop $l
-		s net_new =e
+		s net_new let e
 		e ! if s net_put =e end
 		e EAGAIN == if e return end
 		e if s net_drop e return end
@@ -95,12 +94,12 @@ func net_bind:i32 s:i32
 end
 # Has the host have one for s, that's bound as s is. Gives an errno, & leaves ad_ as it is
 func net_ours:i32 s:i32
-	local hi:i64 lo:i64 port:i32 scope:i32 e:i32
+	local e:i32
 	s ld SO_HB if 0 return end
-	ad_hi =hi
-	ad_lo =lo
-	ad_port =port
-	ad_scope =scope
+	ad_hi let hi
+	ad_lo let lo
+	ad_port let port
+	ad_scope let scope
 	s ld SO_BOUND
 	if
 		s (SO_ME 4 +) + s ld SO_FAMILY ad_get
@@ -136,9 +135,8 @@ end
 
 # s is connected to someone outside
 func net_joined s:i32
-	local any_:i32
 	s (SO_ME 4 +) + s ld SO_FAMILY ad_get
-	ad_hi ad_lo is_any =any_
+	ad_hi ad_lo is_any let any_
 	s 0 net_name
 	s 1 net_name
 	s SS_JOINED st SO_STATE
@@ -147,8 +145,7 @@ func net_joined s:i32
 end
 # Connects s to ad_. Gives an errno: EINPROGRESS when a stream has to wait for it
 func net_connect:i32 s:i32
-	local e:i32
-	s net_ours =e
+	s net_ours let e
 	e if e return end
 	net_at s ld SO_FAMILY ad_put
 	s NT_CONNECT (net_at 4 +) net_at i32.load 0 0 net_do real_e =e
@@ -200,13 +197,12 @@ func net_ready:i32 s:i32
 end
 # Reads from s till me's call has all bytes it wants. sum are there already. Gives how many it has then, & net_end if there won't be more
 func net_take:i32 s:i32 all:i32 sum:i32 peek:i32
-	local v:i32 k:i32
 	0 =net_end
-	via =v
+	via let v
 	v ! if s os_err st SO_ERR 1 =net_end sum return end
 	loop $l
 		sum all >=u if sum return end
-		s NT_RECV v all sum - via_most peek 0 net_do =k
+		s NT_RECV v all sum - via_most peek 0 net_do let k
 		k 0 >s
 		if
 			sum v k to_call
@@ -224,13 +220,12 @@ func net_take:i32 s:i32 all:i32 sum:i32 peek:i32
 end
 # As pipe_write, for s
 func net_write:i32 s:i32 all:i32 nb:i32 res:i32
-	local sum:i32 v:i32 k:i32
-	via =v
+	via let v
 	v ! if os_err return end
-	os_th ld8 PT_ST i32.wrap_i64 =sum
+	os_th ld8 PT_ST i32.wrap_i64 let sum
 	loop $l
 		sum all >=u if res sum i32.store 0 return end
-		all sum - via_most =k
+		all sum - via_most let k
 		sum v k from_call
 		s NT_SEND v k 0 0 net_do =k
 		k 0 >s if sum k + =sum br $l end
@@ -245,10 +240,9 @@ func net_write:i32 s:i32 all:i32 nb:i32 res:i32
 end
 # Sends all len bytes to ad_, or with to 0 to who s is connected to. There are less than VIASZ
 func net_dgram:i32 s:i32 len:i32 nb:i32 to:i32 res:i32
-	local e:i32 v:i32
-	s net_ours =e
+	s net_ours let e
 	e if s e net_waits return end
-	via =v
+	via let v
 	v ! if os_err return end
 	0 v len from_call
 	net_at s ld SO_FAMILY ad_put
@@ -265,13 +259,12 @@ func net_dgram:i32 s:i32 len:i32 nb:i32 to:i32 res:i32
 end
 # has the next datagram from outside be the first in s's queue, if that's empty
 func net_pull s:i32
-	local b:i32 m:i32 n:i32
 	s ld SO_H ! s ld SO_MSGS 0 != | s ld SO_STATE SS_JOINED == s ld SO_FAR ! & | if return end
-	s net_ready =b
-	b 8 & if s NT_ERR 0 0 0 0 net_do real_e =n n if s n st SO_ERR return end end
+	s net_ready let b
+	b 8 & if s NT_ERR 0 0 0 0 net_do real_e let n n if s n st SO_ERR return end end
 	b 1 & ! if return end
-	net_bytes i32.load =n
-	MG_DATA n + heap_get =m
+	net_bytes i32.load let n
+	MG_DATA n + heap_get let m
 	m ! if return end
 	m 0 MG_DATA memory.fill
 	s NT_RECV m MG_DATA + n 0 m MG_FROM + net_do =b
@@ -287,10 +280,10 @@ end
 
 # The host calls this when something may have happened outside
 func os_net
-	local h:i32 s:i32 e:i32
+	local s:i32
 	net_n i32.load ! if return end
 	while
-		NT_NEXT 0 0 0 0 0 host_net =h
+		NT_NEXT 0 0 0 0 0 host_net let h
 		h 0 >=s
 	do
 		so_first i32.load =s
@@ -299,7 +292,7 @@ func os_net
 		if
 			s ld SO_STATE SS_WAITS == if:i32 s net_ready 14 & else 0 end
 			if
-				s NT_ERR 0 0 0 0 net_do real_e =e
+				s NT_ERR 0 0 0 0 net_do real_e let e
 				e
 				if
 					s net_drop

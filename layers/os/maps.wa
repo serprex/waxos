@@ -11,8 +11,7 @@ reserve mapped 4
 reserve mf_page 4	# room for a page, once it's needed
 
 func map_of:i32 i:i32
-	local m:i32
-	mapped i32.load =m
+	mapped i32.load let m
 	while m if:i32 m ld MF_IN i != else 0 end do m ld MF_NEXT =m end
 	m
 end
@@ -26,13 +25,12 @@ func mf_read i:i32 at_:i32 n:i32
 end
 # whether the file has n bytes as those at p, from at_ on
 func mf_same:i32 i:i32 at_:i32 p:i32 n:i32
-	local k:i32 a:i32 m:i32
 	while n do
-		n =m
-		pg_zeros =a
+		n let m
+		pg_zeros let a
 		at_ i ld IN_HAVE <u if i at_ n in_piece =a a ! if 0 return end piece_n =m
 		else m PGN >u then PGN =m end
-		0 =k
+		0 let k
 		while k m <u do
 			p k + i32.load8_u a k + i32.load8_u != if 0 return end
 			k 1 + =k
@@ -45,19 +43,18 @@ func mf_same:i32 i:i32 at_:i32 p:i32 n:i32
 end
 # The file gets what programs wrote in n bytes from at_ on. Gives an errno
 func map_pull:i32 i:i32 at_:i64 n:i32
-	local m:i32 a:i32 end_:i32 k:i32 e:i32
-	i map_of =m
-	m ! at_ i i64.load32_u offset=(IN_SIZE) i64.ge_u | if 0 return end
-	at_ i32.wrap_i64 =a
-	i ld IN_SIZE =end_
+	i map_of let m
+	m ! at_ i i64.load32_u offset=(IN_SIZE) >=u | if 0 return end
+	at_ i32.wrap_i64 let a
+	i ld IN_SIZE let end_
 	n end_ a - <u if a n + =end_ end
 	while a end_ <u do
-		MFPAGE a (MFPAGE 1 -) & - =k
+		MFPAGE a (MFPAGE 1 -) & - let k
 		k end_ a - >u if end_ a - =k end
 		SG_GET m ld MF_ID a mf_page i32.load k host_seg drop
 		i a mf_page i32.load k mf_same !
 		if
-			i a i64.extend_i32_u mf_page i32.load k in_write =e
+			i a i64.extend_i32_u mf_page i32.load k in_write let e
 			e if e return end
 		end
 		a k + =a
@@ -66,11 +63,10 @@ func map_pull:i32 i:i32 at_:i64 n:i32
 end
 # n bytes from at_ on were written to the file, so programs see them
 func map_push i:i32 at_:i32 n:i32
-	local m:i32 k:i32
-	i map_of =m
+	i map_of let m
 	m ! if return end
 	while n do
-		MFPAGE at_ (MFPAGE 1 -) & - =k
+		MFPAGE at_ (MFPAGE 1 -) & - let k
 		k n >u if n =k end
 		i at_ k mf_read
 		SG_PUT m ld MF_ID at_ mf_page i32.load k host_seg drop
@@ -80,33 +76,31 @@ func map_push i:i32 at_:i32 n:i32
 end
 # The file was had bytes long. If there's more now, what programs wrote past the end isn't in it. Gives an errno
 func map_sized:i32 i:i32 had:i32
-	local m:i32 end_:i32
-	i map_of =m
+	i map_of let m
 	m ! if 0 return end
 	SG_SIZE m ld MF_ID 0 0 i ld IN_SIZE mf_pages host_seg if ENOMEM return end
-	had mf_pages 16 << =end_
+	had mf_pages 16 << let end_
 	end_ i ld IN_SIZE >u end_ ! | if i ld IN_SIZE =end_ end
 	end_ had >u if i had end_ had - map_push end
 	0
 end
 func maps_pull:i32
-	local m:i32 e:i32
-	mapped i32.load =m
+	local e:i32
+	mapped i32.load let m
 	while m do
-		m ld MF_IN i64.const 0 -1 map_pull e | =e
+		m ld MF_IN 0 -1 map_pull e | =e
 		m ld MF_NEXT =m
 	end
 	e if:i32 EIO else 0 end
 end
 # those that no program has any more
 func maps_sweep
-	local at_:i32 m:i32 i:i32
-	mapped =at_
-	while at_ i32.load =m m do
+	mapped let at_
+	while at_ i32.load let m m do
 		SG_USERS m ld MF_ID 0 0 0 host_seg 1 ==
 		if
-			m ld MF_IN =i
-			i i64.const 0 -1 map_pull drop
+			m ld MF_IN let i
+			i 0 -1 map_pull drop
 			SG_DROP m ld MF_ID 0 0 0 host_seg drop
 			at_ m ld MF_NEXT i32.store
 			m heap_drop
@@ -117,21 +111,20 @@ end
 # mmap: fd's file gets a segment, if it has none. os_used says which, * 2, + 1 when it can't be written to. That's held for who asked.
 # The rest is for the host to do. Without an fd one that asks us can't do any of it
 func op_mmap:i32 how:i32 fd:i32 at_:i64
-	local f:i32 i:i32 m:i32 id:i32
 	fd 0 <s if how fd MAP_NEW == | if:i32 ENOTSUP else 0 end return end
-	os_me fd fd_get =f
+	os_me fd fd_get let f
 	f ! if os_err return end
 	f ld OF_T OF_FILE != if ENODEV return end
-	f ld OF_IN =i
+	f ld OF_IN let i
 	i ld IN_KIND S_REG != i ld IN_H | if ENODEV return end
 	f ld OF_R ! if EACCES return end
 	how (NOWRITE NOUSE |) & f ld OF_W | ! if EACCES return end
-	i map_of =m
+	i map_of let m
 	m !
 	if
 		mf_page i32.load ! if mf_page MFPAGE heap_new i32.store end
 		mf_page i32.load ! if ENOMEM return end
-		SG_NEW 0 0 0 i ld IN_SIZE mf_pages host_seg =id
+		SG_NEW 0 0 0 i ld IN_SIZE mf_pages host_seg let id
 		id 0 <s if 0 id - return end
 		MF_SZ heap_new =m
 		m ! if SG_DROP id 0 0 0 host_seg drop ENOMEM return end

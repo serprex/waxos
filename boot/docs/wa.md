@@ -108,8 +108,9 @@ from the start. An item is a func's name, or `=` & code up to `end`. An `elem` i
 `custom` makes a custom section. They come last, but for the name section, or with `before=` go before one of `type import func table memory tag
 global export start elem code data`, even if the module has no such section.
 
-`ops` is data that also adds instructions, for those `wa` doesn't have: `ops more "=fd100- i8x16.relaxed_swizzle \0"`.
+`ops` is data that also adds instructions, for those `wa` doesn't have: `ops more "=fd100- :vv:v i8x16.relaxed_swizzle \0"`.
 `=fd100` is the first one's opcode in hex, with its prefix, & those after it count up. Then comes a char for what follows them, `-` being nothing.
+`:vv:v` is what those after it take & give, `i I f F v` being i32, i64, f32, f64 & v128, & `a` an address. Without it, what comes after such an op in a func isn't checked.
 The table at the top of `wa.w0` has the rest. For loads & stores it's `0` to `4`, for one aligned to 2 to that. Each word ends in a space, & the last is `\0`.
 
 `object` makes a module for a linker, in place of a program. Its memory is imported from `env`, & `data` & `reserve` are
@@ -143,14 +144,18 @@ needed often, & don't write to it. `strlit` makes a new array each time, but tak
 Instructions are written as in the text format, `local.get x`, `struct.get node next`, `br_if $done`, operands after the op.
 Ops with no `$label` use numbers for depth. On top of those:
 
-- i32 ops have short names: `+ - * /s /u %s %u & | ^ << >>s >>u == != <s <u >s >u <=s <=u >=s >=u`, & `!` is `i32.eqz`. So `a 1 +` is `a 1 i32.add`
-- `5` `-1` `0x10` `1_000` `'a'` push an i32, `1.5` `1e22` `0x1.8p3` an f64. `f64.const` & `f32.const` also take `inf`, `nan` & `nan:0x4`, which has the NaN's bits. `'ab'`, up to 4 bytes, is the number a load of
+- Ops have short names, & go by the types they're given: see below
+- `5` `-1` `0x10` `1_000` `'a'` push an i32, or an i64 where one is wanted, `1.5` `1e22` `0x1.8p3` an f64. `f64.const` & `f32.const` also take `inf`, `nan` & `nan:0x4`, which has the NaN's bits. `'ab'`, up to 4 bytes, is the number a load of
   those bytes gives: `p i32.load16_u '--' ==`
 - `x` gets local or global x, or calls function x, or pushes the address of reserve x, or of data x.
   A local hides data of the same name, a global or function can't share its name
-- `x.f` gets field f of the struct in local or global x, by x's type. `x.f.g` goes on to field g of that, & so on
+- `x.f` gets field f of the struct in local or global x, by x's type. `x.f.g` goes on to field g of that, & so on.
+  `.f` gets it from the ref on the stack: `v ref.cast &str .s`. `=.f` sets it, `n v =.next` being `n v struct.set node next`
 - `=x` sets local or global x, `:=x` tees local x
-- `local x:i32 y:?node` declares locals, anywhere in a function
+- `local x:i32 y:?node` declares locals, anywhere in a function. One of type `&T` has to be set before it's read, & what's set in a block isn't after it
+- `let x` declares local x with the type of what's on the stack, & sets it to that: `v ref.cast &str let s`
+  It lasts to the end of the block it's in, or its `else` or next `case`. After that, another `let` can have the name, or use its local if that's of the same type.
+  The name section leaves out a local that has had more than one name
 - `block:i32 $l`, `loop $l`, `if:i32:i32`, `block:NAME`: label & types are optional. NAME is a func type, for blocks with params
 - `else cond then .. end` is else if: `then` is an if that takes up the rest of the else, & its `end` also ends the outer if
 - `while $l cond do .. end` is a loop that runs while cond is true: `loop $l cond if .. br $l end end`. `$l` is optional, `br $l` in the body goes round again
@@ -164,7 +169,7 @@ Ops with no `$label` use numbers for depth. On top of those:
 - `throw TAG`, & `try_table:types.. $l catch TAG $c catch_all $c .. end`, also `catch_ref` & `catch_all_ref`.
   A catch's label counts from outside the try_table
 - `ref.cast &T` / `ref.cast ?T`, same for `ref.test`, `br_on_cast $l ?eq &T`
-- `select.t type` is typed select
+- `select` also does for refs of one type. `select.t type` says which
 - `call_indirect TABLE TYPE`. Ops on tables always name theirs: `table.get t`, `table.copy TO FROM`, `table.init TABLE ELEM`, `elem.drop ELEM`,
   `array.new_elem TYPE ELEM`
 - `memory.size`, `memory.grow`, `memory.fill` & `memory.init DATA` take `mem=M`, & `memory.copy` takes `mem=TO,FROM`. `data.drop DATA`
@@ -175,6 +180,24 @@ Ops with no `$label` use numbers for depth. On top of those:
 - `typeidx T` & `datalen D` push an i32 of a type's index & a data segment's length
 - `strlit T "text"` makes an array T (of bytes, or wider) from a data segment holding the text.
   To name the text use a const: `const HI "hi"`, then `strlit bytes HI`
+
+### Types
+
+`wa` follows what's on the stack, so a wrong type is an error with its line: `+ wants i64, got i32`. In code after a `br`, `return` & the like there can be anything.
+
+| | i32, i64 | f32, f64 | refs |
+|---|---|---|---|
+| `+ - *` | yes | yes | |
+| `== !=` | yes | yes | `==` is `ref.eq`, `!=` that & `!` |
+| `/s /u %s %u & \| ^ << >>s >>u <s <u >s >u <=s <=u >=s >=u` | yes | | |
+| `/ < > <= >=` | | yes | |
+| `!` | `eqz` | | `ref.is_null` |
+
+- Both sides have to be of one type, also for shifts: `x n <<` with x an i64 wants n as one. Nothing is converted, as `i64.extend_i32_s` & `_u` differ
+- The number in `x 1 +` or `1 x -` is an i64 when x is. That also goes for `=x`, args, results, & `br`, but not for a number that came out of a block, `select` or local.
+  One over 0x7fffffff has to be written with `i64.const`
+- An int is never made a float: `x 2.0 *`, not `x 2 *`. For an f32 it's `x f32.const 2 *`
+- Names with a type in them, as `i64.add`, only take that
 
 The module gets a name section with the names of all that has one, labels & locals too, so engine errors &
 stack traces read in the source's names.

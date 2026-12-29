@@ -35,29 +35,26 @@ func pg_at:i32 i:i32 k:i32
 end
 
 func kp_in b:i32
-	local n:i32
-	kept_first i32.load =n
+	kept_first i32.load let n
 	b n st KP_NEXT
 	b 0 st KP_PREV
 	n if n b st KP_PREV else kept_last b i32.store end
 	kept_first b i32.store
 end
 func kp_out b:i32
-	local p:i32 n:i32
-	b ld KP_PREV =p
-	b ld KP_NEXT =n
+	b ld KP_PREV let p
+	b ld KP_NEXT let n
 	p if p n st KP_NEXT else kept_first n i32.store end
 	n if n p st KP_PREV else kept_last p i32.store end
 end
 # Drops the one that wasn't used for longest. Gives 0 when none can go. What allocates memory may call this, so an address of a block
 # only counts until then, but that of a dirty one stays
 func kp_evict:i32
-	local b:i32 at_:i64
-	kept_last i32.load =b
+	kept_last i32.load let b
 	b ! if 0 return end
 	b kp_out
-	b ld8 KP_LOC =at_
-	b ld KP_IN b ld KP_K pg_at at_ i64.const KP_FAR i64.or i64.store
+	b ld8 KP_LOC let at_
+	b ld KP_IN b ld KP_K pg_at at_ i64.const KP_FAR | i64.store
 	kept_n 1 - =kept_n
 	b heap_drop
 	1
@@ -82,29 +79,29 @@ global far_n:i32
 global far_next:i64	# where the last read ended. When the next starts there, more is read at once
 # puts n bytes from at_ on the disk at p. Gives an errno
 func far_read:i32 at_:i64 p:i32 n:i32
-	local k:i32 start:i64 len:i64 most:i64
+	local len:i64
 	while n do
-		at_ far_at i64.lt_u at_ far_at far_n i64.extend_i32_u i64.add i64.ge_u |
+		at_ far_at <u at_ far_at far_n i64.extend_i32_u + >=u |
 		if
-			at_ i64.const -512 i64.and =start
-			i64.const 0x2000 =len
+			at_ -512 & let start
+			0x2000 =len
 			# what's between two pages of a file is at most a record's head
-			at_ far_next i64.sub i64.const 512 i64.lt_u if i64.const VBUF =len end
-			vol_half i64.const 1 i64.shl start i64.sub =most
-			len most i64.gt_u if most =len end
-			len i64.eqz if EIO return end
+			at_ far_next - 512 <u if VBUF =len end
+			vol_half 1 << start - let most
+			len most >u if most =len end
+			len ! if EIO return end
 			0 =far_n
-			DK_READ far_buf len i32.wrap_i64 start vol_disk =k
+			DK_READ far_buf len i32.wrap_i64 start vol_disk let k
 			k if k return end
 			start =far_at
 			len i32.wrap_i64 =far_n
 		end
-		far_at far_n i64.extend_i32_u i64.add at_ i64.sub i32.wrap_i64 =k
+		far_at far_n i64.extend_i32_u + at_ - i32.wrap_i64 let k
 		k n k n <u select =k
-		p far_buf at_ far_at i64.sub i32.wrap_i64 + k memory.copy
+		p far_buf at_ far_at - i32.wrap_i64 + k memory.copy
 		p k + =p
 		n k - =n
-		at_ k i64.extend_i32_u i64.add =at_
+		at_ k i64.extend_i32_u + =at_
 	end
 	at_ =far_next
 	0
@@ -112,11 +109,10 @@ end
 
 # i's map has room for n pages
 func pg_room:i32 i:i32 n:i32
-	local a:i32 cap:i32
 	n i ld IN_CAP <=u if 1 return end
-	i ld IN_CAP 2 * =cap
+	i ld IN_CAP 2 * let cap
 	cap n cap n >u select =cap
-	cap 3 << fs_new =a
+	cap 3 << fs_new let a
 	a ! if n =cap cap 3 << fs_new =a end
 	a ! if ENOSPC fs_fail return end
 	a i ld IN_BUF i ld IN_CAP 3 << memory.copy
@@ -127,26 +123,25 @@ func pg_room:i32 i:i32 n:i32
 end
 # The block for page k of i, for which the map has room. fresh: all of it will be written, so what it had doesn't matter. Gives 0 when it can't
 func pg_get:i32 i:i32 k:i32 fresh:i32
-	local v:i64 b:i32 n:i32 e:i32
-	i k pg_at i64.load =v
-	v i64.eqz ! v i64.const KP_FAR i64.and i64.eqz &
+	i k pg_at i64.load let v
+	v ! ! v i64.const KP_FAR & ! &
 	if
-		v i32.wrap_i64 =b
+		v i32.wrap_i64 let b
 		b ld KP_DIRTY ! if b kp_out b kp_in end
 		b return
 	end
 	while kept_n kept_most >=u if:i32 kp_evict else 0 end do end
-	(KP_DATA PGN +) fs_new =b
+	(KP_DATA PGN +) fs_new let b
 	b ! if ENOSPC fs_fail return end
-	v i64.const KP_FAR i64.const -1 i64.xor i64.and =v
+	v i64.const KP_FAR -1 ^ & =v
 	b i st KP_IN
 	b k st KP_K
 	b v st8 KP_LOC
-	v i64.eqz fresh | !
+	v ! fresh | !
 	if
-		i ld IN_HAVE k 12 << - =n
+		i ld IN_HAVE k 12 << - let n
 		n PGN >u if PGN =n end
-		v b KP_DATA + n far_read =e
+		v b KP_DATA + n far_read let e
 		e if b heap_drop e fs_fail return end
 	end
 	i k pg_at b i64.extend_i32_u i64.store
@@ -156,30 +151,28 @@ func pg_get:i32 i:i32 k:i32 fresh:i32
 end
 # page k of i isn't needed any more
 func pg_drop i:i32 k:i32
-	local v:i64 b:i32
-	i k pg_at i64.load =v
-	i k pg_at i64.const 0 i64.store
-	v i64.eqz v i64.const KP_FAR i64.and i64.eqz ! | if return end
-	v i32.wrap_i64 =b
+	i k pg_at i64.load let v
+	i k pg_at 0 i64.store
+	v ! v i64.const KP_FAR & ! ! | if return end
+	v i32.wrap_i64 let b
 	b ld KP_DIRTY if dirt_n 1 - =dirt_n else b kp_out end
 	kept_n 1 - =kept_n
 	b heap_drop
 end
 # i has n bytes
 func pg_have i:i32 n:i32
-	vol_used n i64.extend_i32_u i64.add i i64.load32_u offset=(IN_HAVE) i64.sub =vol_used
+	vol_used n i64.extend_i32_u + i i64.load32_u offset=(IN_HAVE) - =vol_used
 	i n st IN_HAVE
 end
 # & that's less than it had
 func pg_cut i:i32 n:i32
-	local k:i32 end_:i32 v:i64
-	n pgs =k
-	i ld IN_HAVE pgs =end_
+	n pgs let k
+	i ld IN_HAVE pgs let end_
 	while k end_ <u do i k pg_drop k 1 + =k end
 	n (PGN 1 -) &
 	if
-		i n 12 >>u pg_at i64.load =v
-		v i64.eqz ! v i64.const KP_FAR i64.and i64.eqz &
+		i n 12 >>u pg_at i64.load let v
+		v ! ! v i64.const KP_FAR & ! &
 		if v i32.wrap_i64 KP_DATA + n (PGN 1 -) & + 0 PGN n (PGN 1 -) & - memory.fill end
 	end
 	i n pg_have
@@ -187,36 +180,35 @@ func pg_cut i:i32 n:i32
 end
 # i will get longer, so what's past its end has to be 0 on the disk too
 func pg_tail:i32 i:i32
-	local h:i32 b:i32
-	i ld IN_HAVE =h
+	i ld IN_HAVE let h
 	h (PGN 1 -) & ! if 1 return end
-	i h 12 >>u pg_at i64.load i64.eqz if 1 return end
-	i h 12 >>u 0 pg_get =b
+	i h 12 >>u pg_at i64.load ! if 1 return end
+	i h 12 >>u 0 pg_get let b
 	b if b kp_dirty end
 	b 0 !=
 end
 func pg_free i:i32
-	local k:i32 n:i32
-	i ld IN_HAVE pgs =n
+	local k:i32
+	i ld IN_HAVE pgs let n
 	for k n do i k pg_drop end
 	i 0 pg_have
 end
 
 # as in_write. All n bytes are known to fit in 32 bits
 func pg_write:i32 i:i32 at_:i32 own:i32 n:i32
-	local sum:i32 k:i32 off:i32 b:i32 e:i32
+	local sum:i32
 	vol_on at_ n + i ld IN_HAVE >u &
 	if
-		vol_used at_ n + i ld IN_HAVE - i64.extend_i32_u i64.add vol_half vol_half i64.const 4 i64.shr_u i64.sub i64.gt_u
+		vol_used at_ n + i ld IN_HAVE - i64.extend_i32_u + vol_half vol_half 4 >>u - >u
 		if ENOSPC return end
 	end
 	while sum n <u do
-		vol_on dirt_n dirt_most >=u & if vol_save =e e if e return end end
-		at_ (PGN 1 -) & =off
-		PGN off - =k
+		vol_on dirt_n dirt_most >=u & if vol_save let e e if e return end end
+		at_ (PGN 1 -) & let off
+		PGN off - let k
 		k n sum - k n sum - <u select =k
-		at_ k + i ld IN_HAVE >u =e
-		0 =b
+		at_ k + i ld IN_HAVE >u let e
+		0 let b
 		i at_ 12 >>u 1 + pg_room if:i32 e if:i32 i pg_tail else 1 end else 0 end if i at_ 12 >>u k PGN == pg_get =b end
 		b !
 		if
@@ -244,17 +236,16 @@ end
 
 # whether page k of i goes in the batch. If whole all do that aren't 0s
 func pg_goes:i32 i:i32 k:i32 whole:i32
-	local v:i64
-	i k pg_at i64.load =v
-	v i64.eqz if 0 return end
+	i k pg_at i64.load let v
+	v ! if 0 return end
 	whole if 1 return end
-	v i64.const KP_FAR i64.and i64.eqz if:i32 v i32.wrap_i64 ld KP_DIRTY else 0 end
+	v i64.const KP_FAR & ! if:i32 v i32.wrap_i64 ld KP_DIRTY else 0 end
 end
 # Puts i's records, & notes where each page is then. vol_rec has all but what's in them
 func pg_put i:i32 whole:i32
-	local k:i32 end_:i32 e:i32 lo:i32 have:i32 n:i32 some:i32 at_:i64 v:i64 b:i32 from:i32
-	i ld IN_HAVE =have
-	have pgs =end_
+	local k:i32 some:i32 from:i32
+	i ld IN_HAVE let have
+	have pgs let end_
 	vol_rec 0 st RC_LO
 	vol_rec 0 st RC_N
 	whole
@@ -275,25 +266,25 @@ func pg_put i:i32 whole:i32
 		while k end_ <u if:i32 i k whole pg_goes ! else 0 end do k 1 + =k end
 		k end_ <u
 		if
-			k =e
+			k let e
 			while e end_ <u if:i32 i e whole pg_goes else 0 end do e 1 + =e end
-			k 12 << =lo
+			k 12 << let lo
 			vol_rec lo st RC_LO
 			vol_rec e end_ == if:i32 have lo - else e k - 12 << end st RC_N
 			vol_rec RC_SZ vol_put
 			1 =some
 			while k e <u vol_err ! & do
-				vol_at vol_n i64.extend_i32_u i64.add =at_
-				have k 12 << - =n
+				vol_at vol_n i64.extend_i32_u + let at_
+				have k 12 << - let n
 				n PGN >u if PGN =n end
-				i k pg_at i64.load =v
-				v i64.const KP_FAR i64.and i64.eqz
+				i k pg_at i64.load let v
+				v i64.const KP_FAR & !
 				if
-					v i32.wrap_i64 =b
+					v i32.wrap_i64 let b
 					b at_ st8 KP_NEW
 					b KP_DATA + =from
 				else
-					v i64.const KP_FAR i64.xor pg_copy n far_read =vol_err
+					v i64.const KP_FAR ^ pg_copy n far_read =vol_err
 					pg_copy =from
 				end
 				whole if i ld IN_MAP2 k 3 << + at_ i64.store end
@@ -307,42 +298,42 @@ func pg_put i:i32 whole:i32
 end
 # the batch counts, so its pages are where that has them. ok is 0 if it doesn't
 func pg_done i:i32 whole:i32 ok:i32
-	local k:i32 end_:i32 e:i32 v:i64 b:i32 m:i32
-	i ld IN_MAP2 =m
+	local k:i32
+	i ld IN_MAP2 let m
 	i 0 st IN_MAP2
 	ok ! if m heap_drop return end
 	i -1 st IN_CUT
-	i ld IN_HAVE pgs =end_
+	i ld IN_HAVE pgs let end_
 	for k end_ do
-		i k pg_at =e
-		e i64.load =v
-		v i64.eqz !
+		i k pg_at let e
+		e i64.load let v
+		v ! !
 		if
-			v i64.const KP_FAR i64.and i64.eqz
+			v i64.const KP_FAR & !
 			if
-				v i32.wrap_i64 =b
+				v i32.wrap_i64 let b
 				whole b ld KP_DIRTY | if b b ld8 KP_NEW st8 KP_LOC end
 				b kp_clean
 			else whole
-			then e m k 3 << + i64.load i64.const KP_FAR i64.or i64.store end
+			then e m k 3 << + i64.load i64.const KP_FAR | i64.store end
 		end
 	end
 	m heap_drop
 end
 # What vol_take does for a file: n bytes from lo on are next in the batch, & then it has have
 func pg_take i:i32 lo:i32 n:i32 have:i32
-	local b:i32 k:i32 at_:i64
+	local k:i32
 	have i ld IN_HAVE <u if i have pg_cut end
 	i have pgs pg_room ! if ENOMEM =vol_err return end
 	lo (PGN 1 -) & lo n + (PGN 1 -) & 0 != lo n + have != & | !
 	if
-		vol_at vol_n vol_got - i64.extend_i32_u i64.sub =at_
+		vol_at vol_n vol_got - i64.extend_i32_u - let at_
 		n vol_skip
 		while n do
 			i lo 12 >>u pg_drop
-			i lo 12 >>u pg_at at_ i64.const KP_FAR i64.or i64.store
+			i lo 12 >>u pg_at at_ i64.const KP_FAR | i64.store
 			n PGN <u if n =k else PGN =k end
-			at_ k i64.extend_i32_u i64.add =at_
+			at_ k i64.extend_i32_u + =at_
 			lo k + =lo
 			n k - =n
 		end
@@ -350,7 +341,7 @@ func pg_take i:i32 lo:i32 n:i32 have:i32
 		# a volume from before there were pages can have any part of a file
 		i 1 st IN_MAP2
 		while n 0 != vol_err ! & do
-			i lo 12 >>u 0 pg_get =b
+			i lo 12 >>u 0 pg_get let b
 			b ! if os_err =vol_err return end
 			b kp_dirty
 			PGN lo (PGN 1 -) & - =k
@@ -368,21 +359,19 @@ end
 # Where i's data from at_ on is, which is less than IN_HAVE. piece_n is how much of n is there. Gives 0 when it can't be read
 global piece_n:i32
 func in_piece:i32 i:i32 at_:i32 n:i32
-	local off:i32 b:i32
-	i ld IN_HAVE at_ - =off
+	i ld IN_HAVE at_ - let off
 	n off n off <u select =piece_n
 	i ld IN_PAGED ! if i ld IN_BUF at_ + return end
 	at_ (PGN 1 -) & =off
 	piece_n PGN off - >u if PGN off - =piece_n end
-	i at_ 12 >>u pg_at i64.load i64.eqz if pg_zeros off + return end
-	i at_ 12 >>u 0 pg_get =b
+	i at_ 12 >>u pg_at i64.load ! if pg_zeros off + return end
+	i at_ 12 >>u 0 pg_get let b
 	b if:i32 b KP_DATA + off + else 0 end
 end
 # puts n bytes from at_ on at p, with 0s after its data. Gives an errno
 func in_copy:i32 i:i32 at_:i32 p:i32 n:i32
-	local a:i32
 	while n 0 != at_ i ld IN_HAVE <u & do
-		i at_ n in_piece =a
+		i at_ n in_piece let a
 		a ! if os_err return end
 		p a piece_n memory.copy
 		p piece_n + =p
@@ -401,8 +390,7 @@ data t_devshm "/dev/shm"
 reserve fs_tmp 4	# /tmp, when / is a real dir. It's in place of what's there
 # The dir at p, in the volume, is one from now on. What it had is gone
 func tmp_dir p:i32 n:i32
-	local i:i32
-	fs_root i32.load p n 0 fs_look =i
+	fs_root i32.load p n 0 fs_look let i
 	i ! if p n S_DIR 0x3ff os_now fs_put =i end
 	i ! if return end
 	i ld IN_KIND S_DIR != if return end
@@ -412,32 +400,31 @@ func tmp_dir p:i32 n:i32
 end
 # Has all files below dir d in pages, & their data & links' targets no longer in the tar. Gives an errno
 func pg_all:i32 d:i32
-	local e:i32 end_:i32 i:i32 r:i32 a:i32 n:i32 cap:i32 mtime:i64 ctime_:i64
 	d ld IN_TMP if 0 return end
-	d ld IN_BUF =e
-	e d ld IN_SIZE DE_SZ * + =end_
+	d ld IN_BUF let e
+	e d ld IN_SIZE DE_SZ * + let end_
 	while e end_ != do
-		e ld DE_IN =i
-		i ld IN_KIND S_DIR == if i pg_all =r r if r return end end
+		e ld DE_IN let i
+		i ld IN_KIND S_DIR == if i pg_all let r r if r return end end
 		i ld IN_KIND S_LNK == i ld IN_CAP ! &
 		if
-			i ld IN_BUF i ld IN_SIZE copy_of =a
+			i ld IN_BUF i ld IN_SIZE copy_of let a
 			a ! if ENOMEM return end
 			i a st IN_BUF
 			i i ld IN_SIZE st IN_CAP
 		end
 		i ld IN_KIND S_REG == i ld IN_PAGED ! &
 		if
-			i ld IN_BUF =a
-			i ld IN_HAVE =n
-			i ld IN_CAP =cap
-			i ld8 IN_MTIME =mtime
-			i ld8 IN_CTIME =ctime_
+			i ld IN_BUF let a
+			i ld IN_HAVE let n
+			i ld IN_CAP let cap
+			i ld8 IN_MTIME let mtime
+			i ld8 IN_CTIME let ctime_
 			i 0 in_have
 			i 0 st IN_BUF
 			i 0 st IN_CAP
 			i 1 st IN_PAGED
-			i 0 a n pg_write =r
+			i 0 a n pg_write let r
 			cap if a heap_drop end
 			r if r return end
 			i mtime st8 IN_MTIME

@@ -138,11 +138,10 @@ reserve ticks 8
 
 # prefixes & opcode. w is 1 for 64 bits. r is the register, m the other one or an address's
 func head w:i32 op:i32 r:i32 m:i32
-	local x:i32
 	op P66 & if 0x66 db end
 	op PF3 & if 0xf3 db end
 	op PF2 & if 0xf2 db end
-	w 3 << r 3 >>u 2 << | m 3 >>u | =x
+	w 3 << r 3 >>u 2 << | m 3 >>u | let x
 	op BYTE & x | if x 0x40 | db end
 	op 0xff00 & if 0x0f db end
 	op P3A & if 0x3a db end
@@ -156,9 +155,8 @@ func rr w:i32 op:i32 r:i32 m:i32
 end
 # op on a register & [m + d]
 func rm w:i32 op:i32 r:i32 m:i32 d:i32
-	local mode:i32
 	w op r m head
-	d 128 + 256 <u if:i32 0x40 else 0x80 end =mode
+	d 128 + 256 <u if:i32 0x40 else 0x80 end let mode
 	d ! m 7 & 5 != & if 0 =mode end
 	mode r 7 & 3 << | m 7 & | db
 	m 7 & 4 == if 0x24 db end
@@ -172,10 +170,9 @@ func rmi w:i32 sub:i32 m:i32 d:i32 v:i32
 end
 # op on a register & [b + (x << s) + d]
 func rx w:i32 op:i32 r:i32 b:i32 x:i32 s:i32 d:i32
-	local mode:i32
 	# the top bit of x goes one above that of b
 	w op r b x 3 >>u 4 << | head
-	d 128 + 256 <u if:i32 0x40 else 0x80 end =mode
+	d 128 + 256 <u if:i32 0x40 else 0x80 end let mode
 	d ! b 7 & 5 != & if 0 =mode end
 	mode r 7 & 3 << | 4 | db
 	s 6 << x 7 & 3 << | b 7 & | db
@@ -228,9 +225,9 @@ func seti r:i32 v:i32
 end
 # mov r, v
 func movi r:i32 v:i64
-	v i64.const 32 i64.shr_u i64.eqz
+	v 32 >>u !
 	if r v i32.wrap_i64 seti
-	else v v i64.extend32_s i64.eq then
+	else v v i64.extend32_s == then
 		1 0xc7 0 r rr
 		v i32.wrap_i64 dd
 	else
@@ -247,9 +244,8 @@ func link list:i32
 end
 # has all jumps in list l go to a
 func m_patch l:i32 a:i32
-	local next:i32
 	while l do
-		l i32.load =next
+		l i32.load let next
 		l a l - 4 - i32.store
 		next =l
 	end
@@ -363,9 +359,8 @@ func nextline
 end
 # a new frame in the list, with the place in ecx. s_pushat is for m_call: the place is n bytes on
 func push_
-	local n:i32
 	nextline
-	0 =n
+	0 let n
 	while n 2 <u do
 		s_pushat n 2 << + o i32.store
 		0 MOV RCX RSP 0 rm
@@ -389,13 +384,12 @@ func push_
 end
 # takes the last frame off & gives in rcx where to go on, or leaves when that's not compiled
 func pop_
-	local no:i32 same_:i32
 	nextline
 	o =s_pop
 	1 MOV RAX R15 X_FTOP rm
 	0 MOV RCX RAX -12 rm
 	untop
-	IFAE hop =no
+	IFAE hop let no
 	0 MOV RDX RAX -8 rm
 	0 MOV RSI RAX -4 rm
 	1 SUB RAX 12 ri
@@ -404,7 +398,7 @@ func pop_
 	1 LEA RBP RBP RDX 3 0 rx
 	# mostly it's from the same instance
 	0 CMPR RSI R12 0 rm
-	IFE hop =same_
+	IFE hop let same_
 	RSI setinst
 	same_ land
 	1 ADD RCX R15 X_CODE rm
@@ -416,14 +410,13 @@ func pop_
 end
 # calls func eax of Core, with the args at rdx & the place after in ecx. Leaves when it's the host's or not compiled
 func callf_
-	local host:i32 no:i32
 	o =s_callf
 	1 LEA RAX RAX RAX 1 0 rx	# a func is 3 u32: type, instance, place
 	1 MOV RSI R15 X_FUNCS rm
 	1 LEA RSI RSI RAX 2 0 rx
 	0 MOV RDI RSI 4 rm
 	0 CMPR RDI -1 ri
-	IFE hop =host
+	IFE hop let host
 	1 MOV R8 RDX rr
 	CALLN s_push near
 	1 MOV RBP R8 rr
@@ -431,7 +424,7 @@ func callf_
 	RDI setinst
 	0 MOV RCX RSI 8 rm
 	untop
-	IFAE hop =no
+	IFAE hop let no
 	goplace
 	host land
 	o =s_host
@@ -468,8 +461,7 @@ func outof why:i32
 end
 # compares the tick counter with what we saw last. Gives where it does, for a loop to jump to
 func m_tick:i32
-	local a:i32
-	o =a
+	o let a
 	tickat
 	if
 		1 MOV RAX R15 X_SEEN rm
@@ -543,14 +535,13 @@ func m_enter:i32 np:i32
 end
 # after its last op: its frame's size is known, & what's done less often goes here
 func m_leave
-	local n:i32 k:i32
 	size most 3 << i32.store
 	stacks i32.load o m_patch
 	RCX entry place seti
 	JMP s_stack near
-	ticks i32.load =n
+	ticks i32.load let n
 	while n do
-		n i32.load =k
+		n i32.load let k
 		o 64 + needs
 		n o n - 4 - i32.store
 		s_tick leave
@@ -558,7 +549,7 @@ func m_leave
 		JMP n 4 + near
 		k =n
 	end
-	0 =k
+	0 let k
 	while k NTRAPS <u do
 		TRAPS k 2 << + i32.load :=n
 		if n o m_patch k 8 << TRAP | outof end
@@ -570,8 +561,7 @@ end
 
 # the register with e if it's not an xmm one, or -1
 func gprof:i32 e:i32
-	local r:i32
-	e regof =r
+	e regof let r
 	r 15 >s if -1 return end
 	r
 end
@@ -583,23 +573,21 @@ func inslot w:i32 op:i32 r:i32 e:i32
 end
 # op on a register & value e, which isn't a constant, or a float in an xmm register
 func oper w:i32 op:i32 r:i32 e:i32
-	local m:i32
-	e gprof =m
+	e gprof let m
 	m -1 != if w op r m rr else w op r e inslot end
 end
 # xmm r = e, a float, or its bits
 func fload r:i32 e:i32
-	local w:i32 m:i32
 	r 15 & =r
-	e i32.load16_u wide =w
+	e i32.load16_u wide let w
 	e i32.load offset=(E_SRC) CON ==
 	if
-		e con i64.eqz if 0 XORPS r r rr return end
+		e con ! if 0 XORPS r r rr return end
 		RAX e load
 		w TOX r RAX rr
 		return
 	end
-	e regof =m
+	e regof let m
 	m 15 >s
 	if
 		m 15 & r != if 0 FMOVE r m 15 & rr end
@@ -613,14 +601,13 @@ func m_load r:i32 e:i32
 end
 # r = e
 func load r:i32 e:i32
-	local v:i64 m:i32
 	r 15 >u if r e fload return end
-	e regof =m
+	e regof let m
 	m 15 >s if e i32.load16_u wide FROMX m 15 & r rr return end
 	e i32.load offset=(E_SRC) CON ==
 	if
-		e i64.load offset=(E_VAL) =v
-		e i32.load16_u wide ! if v i64.const 0xffffffff i64.and =v end
+		e i64.load offset=(E_VAL) let v
+		e i32.load16_u wide ! if v i64.const 0xffffffff & =v end
 		r v movi
 		return
 	end
@@ -633,21 +620,20 @@ func m_store r:i32 s:i32
 end
 # puts e in slot s
 func m_put e:i32 s:i32
-	local v:i64 r:i32 w:i32
 	# an i32 or f32 only needs the low half
-	e i32.load16_u =w
+	e i32.load16_u let w
 	w I32 == w F32 == | ! =w
 	e i32.load offset=(E_SRC) CON ==
 	if
-		e con =v
-		w if:i32 v v i64.extend32_s i64.eq else 1 end
+		e con let v
+		w if:i32 v v i64.extend32_s == else 1 end
 		if
 			w 0xc7 0 RBP s 3 << rm
 			v i32.wrap_i64 dd
 			return
 		end
 	end
-	e regof =r
+	e regof let r
 	r -1 == if RAX =r RAX e load end
 	r 15 >u if r s m_store return end
 	w MOVTO r RBP s 3 << rm
@@ -666,8 +652,7 @@ func m_ret
 end
 # jumps to code at a, or to what list gets patched with
 func m_go list:i32 a:i32
-	local d:i32
-	a o 2 + - =d
+	a o 2 + - let d
 	a 0 != d -128 >=s & if 0xeb db d db return end
 	JMP db
 	list a m_case
@@ -679,19 +664,17 @@ end
 # the same when what's in PX & PY says so. No flags are left from before
 data conds IFE IFNE IFL IFB IFG IFA IFLE IFBE IFGE IFAE
 func m_if list:i32 a:i32
-	local c:i32 d:i32
-	flagged =c
-	a o 2 + - =d
+	flagged let c
+	a o 2 + - let d
 	a 0 != d -128 >=s & if 0x70 c | db d db return end
 	c jcc
 	a if a o - 4 - dd else list link end
 end
 # does the compare, giving x86's condition for it
 func flagged:i32
-	local r:i32
-	PX gprof =r
+	PX gprof let r
 	r -1 == if RAX =r RAX PX load end
-	p_k 2 <u PY i32.load offset=(E_SRC) CON == & if:i32 PY con i64.eqz else 0 end
+	p_k 2 <u PY i32.load offset=(E_SRC) CON == & if:i32 PY con ! else 0 end
 	if p_w TEST r r rr
 	else p_w CMPR r PY alu end
 	conds p_k + i32.load8_u
@@ -703,19 +686,18 @@ func m_set r:i32
 end
 # r = the compare ? x : y
 func m_select r:i32 x:i32 y:i32
-	local c:i32 w:i32
-	x i32.load16_u wide y i32.load16_u wide | =w
+	x i32.load16_u wide y i32.load16_u wide | let w
 	r 15 >u
 	if
 		RDX x load
-		flagged 1 ^ =c
+		flagged 1 ^ let c
 		RCX y load
 		w CMOV c | RDX RCX rr
 		w TOX r 15 & RDX rr
 		return
 	end
 	r x load
-	flagged 1 ^ =c
+	flagged 1 ^ let c
 	y i32.load offset=(E_SRC) CON ==
 	if
 		RDX y load
@@ -727,13 +709,12 @@ const? FEW 8
 global few:i32 = FEW end
 # goes where one of the n + 1 m_case after this says, by the value e. The last is for all from n on
 func m_table e:i32 n:i32
-	local from:i32
 	RAX e load
 	RCX n seti
 	0 CMPR RAX RCX rr
 	0 (CMOV IFA |) RAX RCX rr
 	1 LEA RCX 5 head 0x0d db 0 dd	# lea rcx, [rip + ..], the first m_case
-	o =from
+	o let from
 	1 MOVSXD RDX RCX RAX 2 0 rx
 	1 LEA RAX RCX RAX 2 4 rx	# they count from their end
 	1 ADD RAX RDX rr
@@ -746,11 +727,10 @@ end
 
 # x op= e, op being the x86 one for a register & what's read
 func alu w:i32 op:i32 r:i32 e:i32
-	local v:i64
 	e i32.load offset=(E_SRC) CON !=
 	if w op r e oper return end
-	e con =v
-	v v i64.extend32_s i64.eq
+	e con let v
+	v v i64.extend32_s ==
 	if w op r v i32.wrap_i64 ri
 	else
 		RCX v movi
@@ -759,32 +739,30 @@ func alu w:i32 op:i32 r:i32 e:i32
 end
 # i32 r = b + (x << s)
 func m_shladd r:i32 b:i32 x:i32 s:i32
-	local m:i32 n:i32
-	b gprof =m
+	b gprof let m
 	m -1 == if RAX =m m b load end
-	x gprof =n
+	x gprof let n
 	n -1 == if RCX =n n x load end
 	0 LEA r m n s 0 rx
 end
 data ariths ADD SUB 0 0 0 0 0 AND OR XOR 4 7 5 0 1
 func m_arith k:i32 w:i32 r:i32 x:i32 y:i32
-	local op:i32 v:i64 m:i32 n:i32
-	ariths k + i32.load8_u =op
-	x gprof =m
+	ariths k + i32.load8_u let op
+	x gprof let m
 	# from another register it's done in one
 	m -1 != m r != &
 	if
 		y i32.load offset=(E_SRC) CON ==
 		if
-			y con =v
-			k 1 == if i64.const 0 v i64.sub =v end
-			v v i64.extend32_s i64.eq
+			y con let v
+			k 1 == if 0 v - =v end
+			v v i64.extend32_s ==
 			if
 				k 2 <u if w LEA r m v i32.wrap_i64 rm return end
 				k 2 == if w 0x69 r m rr v i32.wrap_i64 dd return end
 			end
 		else k ! then
-			y gprof =n
+			y gprof let n
 			n -1 != if w LEA r m n 0 0 rx return end
 		end
 	end
@@ -807,8 +785,8 @@ func m_arith k:i32 w:i32 r:i32 x:i32 y:i32
 		return
 	end
 	y i32.load offset=(E_SRC) CON != if w IMUL r y oper return end
-	y con =v
-	v v i64.extend32_s i64.eq
+	y con let v
+	v v i64.extend32_s ==
 	if
 		w 0x69 r r rr
 		v i32.wrap_i64 dd
@@ -822,8 +800,7 @@ end
 
 # puts e in rax, rcx, xmm0 or xmm1. bits is 1 when a float is wanted as an int
 func input e:i32 n:i32 bits:i32
-	local t:i32
-	e i32.load16_u =t
+	e i32.load16_u let t
 	t F32 == t F64 == | bits ! & if n 16 + =n end
 	n e load
 end
@@ -834,21 +811,20 @@ func farithop:i32 k:i32
 end
 # xmm r = x op y, with one of those
 func farith op:i32 p:i32 r:i32 x:i32 y:i32
-	local m:i32
 	r x fload
 	r 15 & =r
-	y regof =m
+	y regof let m
 	m -1 == y i32.load offset=(E_SRC) CON != & if 0 op p | r y inslot return end
 	m 16 <s if 17 y fload 17 =m end
 	0 op p | r m 15 & rr
 end
 # quotient or, for rem, what's left. x86 faults on the lowest number / -1
 func divs w:i32 rem:i32
-	local ok:i32 end_:i32
+	local end_:i32
 	w TEST RCX RCX rr
 	IFE T_ZERO trap
 	w CMPR RCX -1 ri
-	IFNE hop =ok
+	IFNE hop let ok
 	rem
 	if
 		0 XOR RAX RAX rr
@@ -871,16 +847,15 @@ func divu w:i32 rem:i32
 end
 # min & max: op is for numbers that differ, same for those that are equal, as 0 & -0 are. A NaN is added, to get a quiet one
 func minmax d:i32 op:i32 same:i32
-	local nan_:i32 ne:i32 e1:i32 e2:i32 p:i32
-	d if:i32 PF2 else PF3 end =p
+	d if:i32 PF2 else PF3 end let p
 	0 UCOMI d if:i32 P66 else 0 end | 0 1 rr
-	IFP hop =nan_
-	IFNE hop =ne
+	IFP hop let nan_
+	IFNE hop let ne
 	0 same 0 1 rr
-	ALWAYS hop =e1
+	ALWAYS hop let e1
 	ne land
 	0 op p | 0 1 rr
-	ALWAYS hop =e2
+	ALWAYS hop let e2
 	nan_ land
 	0 FADD p | 0 1 rr
 	e1 land
@@ -934,12 +909,11 @@ func f_i32 signed:i32
 	IFNE T_OVERFLOW trap
 end
 func f_i64s
-	local ok:i32
 	nonan
 	toint
 	# it's the lowest int for all that don't fit. Only that - 1 overflows
 	1 CMPR RAX 1 ri
-	IFNO hop =ok
+	IFNO hop let ok
 	i64.const 0xc3e0000000000000 setx1
 	0 (UCOMI P66 |) 0 1 rr
 	IFNE T_OVERFLOW trap
@@ -947,15 +921,14 @@ func f_i64s
 end
 # from 2^63 on it's taken off first, & put back as a bit
 func f_i64u
-	local big:i32 end_:i32
 	nonan
 	i64.const TWO63 setx1
 	0 (UCOMI P66 |) 0 1 rr
-	IFAE hop =big
+	IFAE hop let big
 	toint
 	1 TEST RAX RAX rr
 	IFS T_OVERFLOW trap
-	ALWAYS hop =end_
+	ALWAYS hop let end_
 	big land
 	0 (FSUB PF2 |) 0 1 rr
 	toint
@@ -966,10 +939,9 @@ func f_i64u
 end
 # the same, with what doesn't fit as the nearest that does, & a NaN as 0
 func sat_i32 signed:i32
-	local end_:i32
 	0 XOR RAX RAX rr
 	0 (UCOMI P66 |) 0 0 rr
-	IFP hop =end_
+	IFP hop let end_
 	signed if:i64 i64.const 0x41dfffffffc00000 else i64.const 0x41efffffffe00000 end setx1
 	0 (FMIN PF2 |) 0 1 rr
 	signed if i64.const 0xc1e0000000000000 setx1 else 0 XORPS 1 1 rr end
@@ -978,40 +950,38 @@ func sat_i32 signed:i32
 	end_ land
 end
 func sat_i64s
-	local nan_:i32 ok:i32 low:i32
 	0 XOR RAX RAX rr
 	0 (UCOMI P66 |) 0 0 rr
-	IFP hop =nan_
+	IFP hop let nan_
 	toint
 	1 CMPR RAX 1 ri
-	IFNO hop =ok
+	IFNO hop let ok
 	# too large: the lowest int - 1 is the highest
 	0 XORPS 1 1 rr
 	0 (UCOMI P66 |) 0 1 rr
-	IFBE hop =low
+	IFBE hop let low
 	1 DEC RAX one
 	nan_ land
 	ok land
 	low land
 end
 func sat_i64u
-	local low:i32 big:i32 e1:i32 fits_:i32 e2:i32
 	0 XOR RAX RAX rr
 	0 XORPS 1 1 rr
 	0 (UCOMI P66 |) 0 1 rr
-	IFBE hop =low	# a NaN too
+	IFBE hop let low	# a NaN too
 	i64.const TWO63 setx1
 	0 (UCOMI P66 |) 0 1 rr
-	IFAE hop =big
+	IFAE hop let big
 	toint
-	ALWAYS hop =e1
+	ALWAYS hop let e1
 	big land
 	0 (FSUB PF2 |) 0 1 rr
 	toint
 	1 TEST RAX RAX rr
-	IFNS hop =fits_
+	IFNS hop let fits_
 	1 OR RAX -1 ri
-	ALWAYS hop =e2
+	ALWAYS hop let e2
 	fits_ land
 	1 BTC RAX 63 oneb
 	low land
@@ -1020,11 +990,10 @@ func sat_i64u
 end
 # xmm0 = rax, a u64, as a float. From 2^63 on it's halved first, keeping a 1 that falls off, & doubled after
 func u64_f p:i32
-	local big:i32 end_:i32
 	1 TEST RAX RAX rr
-	IFS hop =big
+	IFS hop let big
 	1 FROMINT p | 0 RAX rr
-	ALWAYS hop =end_
+	ALWAYS hop let end_
 	big land
 	0 MOV RCX RAX rr
 	1 SHR1 RAX one
@@ -1036,20 +1005,19 @@ func u64_f p:i32
 end
 # op k, r = x k y. y is 0 when there's one value
 func m_num k:i32 r:i32 x:i32 y:i32
-	local bits:i32 w:i32 d:i32 p:i32
 	r 15 >u
 	if
 		k 0x92 - 4 <u if k 0x92 - farithop PF3 r x y farith return end
 		k 0xa0 - 4 <u if k 0xa0 - farithop PF2 r x y farith return end
 	end
-	oneof k { 0x8b 0x8c 0x98 0x99 0x9a 0xa6 } =bits
+	oneof k { 0x8b 0x8c 0x98 0x99 0x9a 0xa6 } let bits
 	x 0 bits input
 	y if y 1 bits input end
 	# is it one of f64's own ops, where f32 has the same?
-	k 0x61 >=u k 0x66 <=u & k 0x99 >=u k 0xa6 <=u & | k 0xb7 >=u k 0xba <=u & | =d
-	d if:i32 PF2 else PF3 end =p
+	k 0x61 >=u k 0x66 <=u & k 0x99 >=u k 0xa6 <=u & | k 0xb7 >=u k 0xba <=u & | let d
+	d if:i32 PF2 else PF3 end let p
 	# i64's?
-	k 0x79 >=u k 0x8a <=u & =w
+	k 0x79 >=u k 0x8a <=u & let w
 	block $int
 	switch $float k
 	case 0x5b case 0x61	# ==
@@ -1232,12 +1200,12 @@ global disp:i32
 func address e:i32 off:i64 size:i32
 	RAX e load
 	needmem
-	off size beyond if T_MEMORY m_trap i64.const 0 =off end
-	off i64.const 0x7ffffff0 i64.ge_u
+	off size beyond if T_MEMORY m_trap 0 =off end
+	off 0x7ffffff0 >=u
 	if
 		RCX off movi
 		1 ADD RAX RCX rr
-		i64.const 0 =off
+		0 =off
 	end
 	off i32.wrap_i64 =disp
 	checks ! if return end
@@ -1248,7 +1216,7 @@ end
 # the same, but adr says which register. An i32 in one has 0 in its top half
 func addressin e:i32 off:i64 size:i32
 	RAX =adr
-	e i32.load16_u I32 == e gprof -1 != & checks ! & off size beyond ! & off i64.const 0x7ffffff0 i64.lt_u &
+	e i32.load16_u I32 == e gprof -1 != & checks ! & off size beyond ! & off 0x7ffffff0 <u &
 	if
 		e gprof =adr
 		needmem
@@ -1271,9 +1239,8 @@ func fmem op:i32 wide_:i32 r:i32
 	0 op wide_ if:i32 PF2 else PF3 end | r 15 & disp memat
 end
 func m_write c:i32 e:i32 v:i32 off:i64 n:i32
-	local r:i32
 	e off n addressin
-	v regof =r
+	v regof let r
 	r 15 >s c 0x38 - 2 <u & if MOVUPSTO c 0x39 == r fmem return end
 	c 1 << (loads_ 0x50 -) + i32.load16_u =c
 	v gprof =r
@@ -1293,7 +1260,6 @@ func inmem r:i32
 	RAX RDX within
 end
 func m_copy s:i32
-	local up:i32 end_:i32
 	RSI s three
 	RDI inmem
 	RSI inmem
@@ -1303,13 +1269,13 @@ func m_copy s:i32
 	1 MOV RAX RDI rr
 	1 SUB RAX RSI rr
 	1 CMPR RAX RCX rr
-	IFAE hop =up
+	IFAE hop let up
 	0xfd db	# std
 	1 LEA RDI RDI RCX 0 -1 rx
 	1 LEA RSI RSI RCX 0 -1 rx
 	0xf3 db 0xa4 db	# rep movsb
 	0xfc db	# cld
-	ALWAYS hop =end_
+	ALWAYS hop let end_
 	up land
 	0xf3 db 0xa4 db
 	end_ land
@@ -1381,7 +1347,7 @@ func m_astore c:i32 e:i32 v:i32 off:i64 n:i32
 end
 # r = what was there. v, or what op k makes of both, goes there. For A_CMPXCHG only if x was there
 func m_rmw k:i32 c:i32 r:i32 e:i32 x:i32 v:i32 off:i64 n:i32
-	local again:i32 was:i32
+	local was:i32
 	r e off n aligned
 	k A_AND <u k A_XCHG == |
 	if
@@ -1398,7 +1364,7 @@ func m_rmw k:i32 c:i32 r:i32 e:i32 x:i32 v:i32 off:i64 n:i32
 			CMPXCHG RDX r n locked
 		else
 			c RAX r loadat
-			o =again
+			o let again
 			1 MOV RDX RAX rr
 			v i32.load16_u wide k A_AND == if:i32 AND else k A_OR == then:i32 OR else XOR end RDX v alu
 			CMPXCHG RDX r n locked
@@ -1529,8 +1495,7 @@ func m_getglobal r:i32 i:i32
 	1 MOV r RAX i global_ rm
 end
 func m_setglobal e:i32 i:i32
-	local d:i32
-	i global_ =d
+	i global_ let d
 	RDX e load
 	1 MOVTO RDX RAX d rm
 end

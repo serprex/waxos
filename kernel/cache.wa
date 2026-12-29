@@ -58,7 +58,6 @@ const TEXTS (cache_mods MSZ +)
 const c_texts 4	# how many are in TEXTS
 
 func cache_init
-	local m:i32
 	cache_mods 0 (NMODS MSZ *) memory.fill
 	cache_hash 0 1024 memory.fill
 	FILES FILES i32.store offset=(M_PREV)
@@ -67,7 +66,7 @@ func cache_init
 	TEXTS TEXTS i32.store offset=(M_NEXT)
 	cache_words 0 i32.store offset=(c_texts)
 	cache_words 0 i32.store offset=(c_free)
-	(cache_mods NMODS MSZ * +) =m
+	(cache_mods NMODS MSZ * +) let m
 	while m MSZ - :=m TEXTS >u do
 		m cache_words i32.load offset=(c_free) i32.store offset=(M_CHAIN)
 		cache_words m i32.store offset=(c_free)
@@ -75,21 +74,19 @@ func cache_init
 end
 
 func cache_unlink m:i32
-	local p:i32 n:i32
-	m i32.load offset=(M_PREV) =p
-	m i32.load offset=(M_NEXT) =n
+	m i32.load offset=(M_PREV) let p
+	m i32.load offset=(M_NEXT) let n
 	p n i32.store offset=(M_NEXT)
 	n p i32.store offset=(M_PREV)
 	m i32.load offset=(M_LIST) TEXTS == if cache_words cache_words i32.load offset=(c_texts) 1 - i32.store offset=(c_texts) end
 end
 # so that it isn't found again
 func cache_hide m:i32
-	local p:i32 l:i32
-	m i32.load offset=(M_LIST) =l
+	m i32.load offset=(M_LIST) let l
 
 	l TEXTS ==
 	if
-		m i32.load offset=(M_HASH) 24 >>u 2 << (cache_hash M_CHAIN -) + =p
+		m i32.load offset=(M_HASH) 24 >>u 2 << (cache_hash M_CHAIN -) + let p
 		while p i32.load offset=(M_CHAIN) m != do p i32.load offset=(M_CHAIN) =p end
 		p m i32.load offset=(M_CHAIN) i32.store offset=(M_CHAIN)
 	end
@@ -105,8 +102,7 @@ end
 # Frees the one that wasn't used for longest: of module_new's if there are any, as those are often used once.
 # Gives 0 if all have users. Also for when other memory is short
 func cache_evict:i32
-	local m:i32
-	TEXTS i32.load offset=(M_PREV) =m
+	TEXTS i32.load offset=(M_PREV) let m
 	m TEXTS == if FILES i32.load offset=(M_PREV) =m end
 	m FILES == if 0 return end
 	m cache_unlink
@@ -116,9 +112,8 @@ func cache_evict:i32
 end
 
 func cache_sum:i32 a:i32 n:i32
-	local h:i32 e:i32
-	n =h
-	a n + =e
+	n let h
+	a n + let e
 	while a 4 + e <=u do
 		h a i32.load ^ 0x9e3779b1 * =h
 		h h 15 >>u ^ =h
@@ -131,8 +126,7 @@ func cache_sum:i32 a:i32 n:i32
 	h
 end
 func cache_same:i32 a:i32 b:i32 n:i32
-	local e:i32
-	a n + =e
+	a n + let e
 	while a 4 + e <=u do
 		a i32.load b i32.load != if 0 return end
 		a 4 + =a
@@ -148,18 +142,16 @@ end
 
 # One more user
 func cache_use m:i32
-	local n:i32
-	m i32.load offset=(M_USERS) =n
+	m i32.load offset=(M_USERS) let n
 	n ! if m cache_unlink end
 	m n 1 + i32.store offset=(M_USERS)
 end
 # One less
 func cache_drop m:i32
-	local n:i32 l:i32
-	m i32.load offset=(M_USERS) 1 - =n
+	m i32.load offset=(M_USERS) 1 - let n
 	m n i32.store offset=(M_USERS)
 	n if return end
-	m i32.load offset=(M_LIST) =l
+	m i32.load offset=(M_LIST) let l
 	l ! if m cache_put return end
 	l i32.load offset=(M_NEXT) =n
 	m l i32.store offset=(M_PREV)
@@ -175,21 +167,18 @@ end
 
 # the file's module with this number, or 0 when it's gone
 func cache_num:i32 num:i32
-	local m:i32
-	num (NMODS 1 -) & MSZ * cache_mods + =m
+	num (NMODS 1 -) & MSZ * cache_mods + let m
 	m i32.load offset=(M_NUM) num == m i32.load offset=(M_LIST) FILES == & if:i32 m else 0 end
 end
 # These give a module with one more user, or 0
 func cache_file:i32 num:i32
-	local m:i32
-	num cache_num =m
+	num cache_num let m
 	m if m cache_use end
 	m
 end
 func cache_text:i32 a:i32 n:i32
-	local m:i32 h:i32
-	a n cache_sum =h
-	h 24 >>u 2 << i32.load offset=(cache_hash) =m
+	a n cache_sum let h
+	h 24 >>u 2 << i32.load offset=(cache_hash) let m
 	while m do
 		m i32.load offset=(M_HASH) h == m i32.load offset=(M_TLEN) n == &
 		if
@@ -203,11 +192,10 @@ end
 # A module that's BUSY, with one user & no code yet. It's of the n bytes at a, or with a 0 of a file.
 # Those have to stay until cache_gone. Gives 0 when there are too many: then nothing was made, & the bytes are still the caller's
 func cache_new:i32 a:i32 n:i32
-	local m:i32 h:i32
 	cache_words i32.load offset=(c_free) ! if cache_evict ! if 0 return end end
-	cache_words i32.load offset=(c_free) =m
+	cache_words i32.load offset=(c_free) let m
 	cache_words m i32.load offset=(M_CHAIN) i32.store offset=(c_free)
-	m i32.load offset=(M_NUM) NMODS + (NMODS -1 *) & =h
+	m i32.load offset=(M_NUM) NMODS + (NMODS -1 *) & let h
 	m 0 MSZ memory.fill
 	m h m cache_mods - MSZ /u | i32.store offset=(M_NUM)
 	m 1 i32.store offset=(M_USERS)
@@ -238,8 +226,7 @@ end
 
 # The file with this number was written to or removed. Those who run it keep the old one
 func cache_forget num:i32
-	local m:i32
-	num cache_num =m
+	num cache_num let m
 	m ! if return end
 	m i32.load offset=(M_USERS) if m cache_hide return end
 	m cache_unlink

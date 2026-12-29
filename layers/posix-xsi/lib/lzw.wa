@@ -45,9 +45,8 @@ global freeent:i32
 
 # puts code at bitpos, then grows the code size if the table needs it
 func putcode code:i32
-	local p:i32 v:i32
-	zout 3 + bitpos 3 >>u + =p
-	code bitpos 7 & << =v
+	zout 3 + bitpos 3 >>u + let p
+	code bitpos 7 & << let v
 	p p i32.load8_u v | i32.store8
 	p 1 + p 1 + i32.load8_u v 8 >>u | i32.store8
 	p 2 + p 2 + i32.load8_u v 16 >>u | i32.store8
@@ -57,8 +56,7 @@ end
 
 # skips to the end of this group of 8 codes, counted from base
 func align
-	local g:i32
-	nbits 8 * =g
+	nbits 8 * let g
 	bitpos base - g 1 - + g /u g * base + =bitpos
 	bitpos =base
 end
@@ -73,7 +71,6 @@ end
 
 # compresses n bytes at in into new memory: gives its length, the bytes at zout
 func lzw:i32 in:i32 n:i32
-	local i:i32 c:i32 ent:i32 fcode:i32 h:i32 disp:i32 maxmax:i32
 	htab ! if
 		(HSIZE 4 *) alloc =htab
 		(HSIZE 4 *) alloc =codetab
@@ -87,19 +84,19 @@ func lzw:i32 in:i32 n:i32
 	9 =nbits
 	511 =maxcode
 	257 =freeent
-	1 maxbits << =maxmax
+	1 maxbits << let maxmax
 	n ! if 3 return end
-	in i32.load8_u =ent
-	1 =i
+	in i32.load8_u let ent
+	1 let i
 	while $w i n <s do
-		in i + i32.load8_u =c
-		c maxbits << ent + =fcode
-		c 8 << ent ^ =h
+		in i + i32.load8_u let c
+		c maxbits << ent + let fcode
+		c 8 << ent ^ let h
 		block $miss
 			block $hit
 				htab h 4 * + i32.load fcode == br_if $hit
 				htab h 4 * + i32.load 0 <s br_if $miss
-				HSIZE h - =disp
+				HSIZE h - let disp
 				h ! if 1 =disp end
 				loop $probe
 					h disp - =h
@@ -128,32 +125,31 @@ end
 
 # uncompresses the n bytes at in to the output. Gives 0, or 1 when they aren't .Z
 func unlzw:i32 in:i32 n:i32
-	local prefix:i32 suffix:i32 stack:i32 bits:i32 bmode:i32 maxmax:i32 total:i32 code:i32 incode:i32
-	local old:i32 fin:i32 sp:i32 g:i32 p:i32
+	local fin:i32
 	n 3 <s if 1 return end
 	in i32.load16_u '\x1f\x9d' != if 1 return end
-	in i32.load8_u offset=2 =bits
-	bits 128 & =bmode
+	in i32.load8_u offset=2 let bits
+	bits 128 & let bmode
 	bits 31 & =bits
 	bits 9 <s bits 16 >s | if 1 return end
-	131072 alloc =prefix
-	65536 alloc =suffix
-	65536 alloc =stack
-	1 bits << =maxmax
+	131072 alloc let prefix
+	65536 alloc let suffix
+	65536 alloc let stack
+	1 bits << let maxmax
 	bits =maxbits
 	9 =nbits
 	511 =maxcode
 	bmode if:i32 257 else 256 end =freeent
-	n 3 - 8 * =total
+	n 3 - 8 * let total
 	0 =bitpos
 	0 =base
-	-1 =old
+	-1 let old
 	loop $l
 		freeent maxcode >s if grow end
 		bitpos nbits + total >s if 0 return end
-		in 3 + bitpos 3 >>u + =p
+		in 3 + bitpos 3 >>u + let p
 		p i32.load8_u p i32.load8_u offset=1 8 << | p i32.load8_u offset=2 16 << |
-		bitpos 7 & >>u 1 nbits << 1 - & =code
+		bitpos 7 & >>u 1 nbits << 1 - & let code
 		bitpos nbits + =bitpos
 		old 0 <s if
 			code 256 >=s if 1 return end
@@ -169,8 +165,8 @@ func unlzw:i32 in:i32 n:i32
 			256 =freeent
 			br $l
 		end
-		code =incode
-		0 =sp
+		code let incode
+		0 let sp
 		code freeent >=s if
 			code freeent >s if 1 return end
 			stack sp + fin i32.store8
@@ -236,11 +232,11 @@ func saved name:i32 in:i32 out:i32
 end
 
 func compress1 p:i32
-	local fd:i32 n:i32 in:i32 z:i32 out:i32 dst:i32
+	local fd:i32 n:i32 out:i32
 	p ! if
 		0 lzw_stdin readall :=n
 		0 <s if return end
-		slurped n lzw =z
+		slurped n lzw let z
 		zout z putn
 		lzw_stdin n z saved
 		return
@@ -254,11 +250,11 @@ func compress1 p:i32
 	fd p readall =n
 	fd closein
 	n 0 <s if return end
-	slurped =in
-	in n lzw =z
+	slurped let in
+	in n lzw let z
 	tostdout if zout z putn p n z saved return end
 	z n >=s force ! & if 2 =status return end
-	p lzw_dotz cat2 =dst
+	p lzw_dotz cat2 let dst
 	dst create :=out
 	0 <s if return end
 	out zout z write :=fd
@@ -270,14 +266,14 @@ func compress1 p:i32
 end
 
 func uncompress1 p:i32
-	local fd:i32 n:i32 src:i32 dst:i32 out:i32 k:i32
+	local fd:i32 n:i32 src:i32 dst:i32 out:i32
 	p ! if
 		0 lzw_stdin readall :=n
 		0 <s if return end
 		slurped n unlzw if lzw_bad warn 2 lzw_stdin puts 2 newline 1 =status end
 		return
 	end
-	p strlen =k
+	p strlen let k
 	k 2 >=s if:i32 p k 2 - + lzw_dotz streq else 0 end if
 		p =src
 		p strdup =dst
@@ -312,7 +308,7 @@ end
 
 # mode: 0 compress, 1 uncompress, 2 zcat
 func lzw_main mode:i32
-	local c:i32 v:i64
+	local c:i32
 	init
 	16 =maxbits
 	mode 2 == if 1 =tostdout
@@ -322,7 +318,7 @@ func lzw_main mode:i32
 			c 'v' == if 1 =verbose end
 			c 'c' == if 1 =tostdout end
 			c 'b' == if
-				optarg needed =v
+				optarg needed let v
 				v i64.const 9 i64.lt_s v i64.const 16 i64.gt_s | if lzw_bits optarg 2 die end
 				v i32.wrap_i64 =maxbits
 			end

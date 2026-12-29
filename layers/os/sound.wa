@@ -9,12 +9,12 @@ func snd_at:i32 v:i32 s:i32
 	v AV_SOUNDS + s SD_SZ * +
 end
 func snd_seen v:i32
-	local s:i32 a:i32 on:i32
+	local s:i32
 	for s SNDS do
-		v s snd_at =a
+		v s snd_at let a
 		a ld SD_OF
 		if
-			a ld SD_OF of_live a ld SD_HUSH ! & =on
+			a ld SD_OF of_live a ld SD_HUSH ! & let on
 			on a ld SD_ON !=
 			if
 				a on st SD_ON
@@ -29,21 +29,21 @@ func snd_close v:i32 s:i32
 end
 # room is how many frames can wait, of what's written & not heard yet. how is as for op_screen
 func op_sound:i32 rate:i32 chans:i32 room:i32 how:i32 res:i32
-	local v:i32 s:i32 a:i32 f:i32 e:i32
-	av_mine =v
+	local s:i32
+	av_mine let v
 	v ld AV_HEAD ! box 0 != & if box ld BX_MAY MAY_SOUND & ! if EACCES return end end
 	rate 8000 - 40000 >u chans 1 - 1 >u | how -5 & | if EINVAL return end
 	room rate >u if rate =room end
 	room SNDLEAST <u if SNDLEAST =room end
 	while s SNDS <u if:i32 v s snd_at ld SD_OF else 0 end do s 1 + =s end
 	s SNDS == if EBUSY return end
-	v OF_SOUND how av_file =f
+	v OF_SOUND how av_file let f
 	f ! if os_err return end
-	v SN_OPEN s rate chans room av_sound =e
+	v SN_OPEN s rate chans room av_sound let e
 	e 0 <s if f heap_drop v av_drop e real_e return end
 	f 1 st OF_W
 	f s 1 + st OF_SND
-	v s snd_at =a
+	v s snd_at let a
 	a f st SD_OF
 	a rate st SD_RATE
 	a chans st SD_CHANS
@@ -68,11 +68,10 @@ func snd_key:i32 f:i32
 	f ld OF_AV K_SOUND +
 end
 func snd_write:i32 f:i32 n:i32 res:i32
-	local sum:i32 e:i32
 	n f snd_of ld SD_CHANS 2 * %u if EINVAL return end
 	# PT_ST is how much went in so far
-	os_th ld8 PT_ST i32.wrap_i64 =sum
-	f ld OF_AV SN_PUT f ld OF_SND 1 - os_th ld PT_HOST sum n sum - av_sound =e
+	os_th ld8 PT_ST i32.wrap_i64 let sum
+	f ld OF_AV SN_PUT f ld OF_SND 1 - os_th ld PT_HOST sum n sum - av_sound let e
 	e 0 <s if e real_e return end
 	sum e + =sum
 	sum n == if res sum i32.store 0 return end
@@ -82,13 +81,12 @@ end
 func snd_sync:i32 f:i32
 	f snd_waits ! if 0 return end
 	f snd_key pc_key
-	i64.const 0 pc_wait
+	0 pc_wait
 end
 # as op_ready, but only once a quarter is free, or a program would wake for each few samples
 func snd_ready:i32 f:i32
-	local room:i32 left:i32
-	f snd_of ld SD_ROOM =room
-	room f snd_waits - =left
+	f snd_of ld SD_ROOM let room
+	room f snd_waits - let left
 	left 0 <s if 0 =left end
 	left f snd_of ld SD_CHANS * 1 << =ready_n
 	left 2 << room >=u if 1 return end
@@ -97,10 +95,9 @@ func snd_ready:i32 f:i32
 end
 # rate, channels & room, then what SN_INFO gives
 func op_sndinfo:i32 f:i32 p:i32
-	local a:i32
 	f ! if os_err return end
 	f ld OF_SND ! if EINVAL return end
-	f snd_of =a
+	f snd_of let a
 	p 0 32 memory.fill
 	f ld OF_AV SN_INFO f ld OF_SND 1 - p 12 + 0 0 av_sound real_e =f
 	p a ld SD_RATE i32.store
@@ -124,17 +121,16 @@ func mix_from h:i32 at_:i32 p:i32 n:i32
 end
 # host_sound for v
 func av_sound:i32 v:i32 op:i32 s:i32 a:i32 b:i32 c:i32
-	local m:i32 g:i32
 	v ld AV_HEAD ! if op s a b c host_sound return end
-	v AV_MIX + =m
-	m s ring_at =g
+	v AV_MIX + let m
+	m s ring_at let g
 	switch op
 	case SN_OPEN
 		m s a b c ring_open ! if (0 ENOMEM -) return end
 		m ld MX_OPENS 1 ==
 		if
 			m os_mono st8 MX_AT
-			os_mono i64.const HEADWAIT i64.add os_due
+			os_mono HEADWAIT + os_due
 		end
 		c return
 	case SN_CLOSE m g ring_drop
@@ -146,23 +142,22 @@ func av_sound:i32 v:i32 op:i32 s:i32 a:i32 b:i32 c:i32
 end
 # mixes what's due of all of them, & has os_tick called again while one plays
 func head_tick
-	local v:i32 m:i32 q:i32 n:i32 k:i32
-	av =v
+	av let v
 	while v ld AV_NEXT :=v do
-		v AV_MIX + =m
+		v AV_MIX + let m
 		m ld MX_OPENS
 		if
-			v ld AV_OUT =q
+			v ld AV_OUT let q
 			# what isn't read yet has to have room
-			m os_mono q ld PI_R if:i32 q pipe_room 2 >>u else -1 end mix_due =n
+			m os_mono q ld PI_R if:i32 q pipe_room 2 >>u else -1 end mix_due let n
 			while n do
-				n MIXMOST n MIXMOST <u select =k
+				n MIXMOST n MIXMOST <u select let k
 				m k mix
 				q ld PI_R if q 0 mix_out k 2 << pipe_put drop end
 				n k - =n
 			end
 			v K_SOUND + pc_wake
-			os_mono i64.const HEADWAIT i64.add os_due
+			os_mono HEADWAIT + os_due
 		end
 	end
 end

@@ -64,7 +64,7 @@ Each step is built by the one before:
 
 - `h0.wasm` turns hex into bytes, & is built from `h0.h0` by itself
 - `h1.h0` adds names & lengths
-- `w0.h1` reads `.w0`, the core of `.wa`, the layers' assembly language: no macros, GC types or `x.f`. It learns its instructions from the source
+- `w0.h1` reads `.w0`, the core of `.wa`, the layers' assembly language: no macros, GC types or `x.f`, & only i32 has short ops
 - `wa.w0` is `wa`, which reads [all of `.wa`](boot/docs/wa.md). It builds wawk & the layers
 - `layers/posix-c-dev/c17/c.awk` compiles a part of C to `.wa`. It builds yacc & lex, which write c17's parser & scanner, & then c17, which builds itself again. `layers/posix-c-dev/ld/link.wa` is the linker, in `.wa`: c17 has it in it, & the tool `ld` links the first c17. This is how c17 is always built, so no C compiler is needed
 
