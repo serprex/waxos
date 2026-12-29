@@ -1,0 +1,59 @@
+# What's needed until something is done, as a command, a line or a func, & then freed at once. Needs heap.wa.
+# What's in an arena doesn't move, so addresses in it can be kept.
+#   arena top room back     makes one: top is a global, where the next byte goes, & room & back are funcs, by any names:
+#     t n room -> t         room for n bytes from top on. The bytes from t to top are still being made, so they may move to stay in one piece. Gives
+#                           where they start now. With top for t nothing moves. The program's oom is called when there's no memory
+#     m back                frees all since top was m, but for what's in m's chunk
+# Memory comes in chunks: 0 the one before, 4 its end
+const? ACHUNK 16384
+
+# a chunk after c, with n bytes or more. 0 when there's no memory
+func achunk:i32 c:i32 n:i32
+	n (ACHUNK 16 -) <u if:i32 (ACHUNK 16 -) else n end let room
+	room 8 + tryalloc let k
+	k ! if
+		n =room
+		room 8 + tryalloc =k
+		k ! if 0 return end
+	end
+	k c i32.store
+	k k 8 + room + i32.store offset=4
+	k
+end
+
+# frees the chunks from c back to the one m is in, & gives that. 0 when it's in none
+func aback:i32 c:i32 m:i32
+	while c if:i32 m c 8 + <u m c i32.load offset=4 >u | else 0 end do
+		c i32.load let last
+		c free
+		last =c
+	end
+	c
+end
+
+macro arena top room back {
+	global @top:i32
+	global end_@top:i32
+	global chunk_@top:i32
+	func @room:i32 t:i32 n:i32
+		end_@top @top - n >=u if t return end
+		n 0x7ffe0000 >u if oom end
+		@top t - let k
+		# twice what's there, so a long one doesn't move often
+		chunk_@top k n + k + achunk let c
+		c ! if chunk_@top k n + achunk =c end
+		c ! if oom end
+		c =chunk_@top
+		c i32.load offset=4 =end_@top
+		c 8 + t k memory.copy
+		c 8 + k + =@top
+		c 8 +
+	end
+	func @back m:i32
+		m chunk_@top 8 + <u m end_@top >u | if
+			chunk_@top m aback =chunk_@top
+			chunk_@top if:i32 chunk_@top i32.load offset=4 else 0 end =end_@top
+		end
+		chunk_@top if:i32 m else 0 end =@top
+	end
+}

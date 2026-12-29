@@ -2,31 +2,44 @@
 #   line               a line from stdin, written with an L before it. E alone is the end of the file, & I alone ^C
 #   line -e text       the same, for a line that starts as text & can be edited
 #   line -r sh cmd     runs sh -c -- cmd, which ^C ends
-memory memory 2
+memory memory 3
 export memory
 include "../../base/wasi.wa"
+include "../../base/heap.wa"
+include "../../base/vec.wa"
 include "../../base/signal.wa"
 include "term.wa"
 import func exec:i32 "waxos" "exec" argv:i32 len:i32 env:i32 envlen:i32 fds:i32 n:i32
 
 dataspan 1024 4096
 macro dec v { @v 1 - =@v }
-const TEXT (BUF 1 +)
-const MAXLINE 16000
-const TM (BUF 32768 +)
+# the letter to write, then the line, tn_ bytes, with room for more
+global text:i32
 data m_dashc "-c\0--\0"
+data m_nomem "mailx: out of memory\n\0"
 data m_cantrun "mailx: can't run the command\n\0"
 
 global tn_:i32
+func oom
+	2 m_nomem puts
+	2 proc_exit
+end
+
+func more n:i32
+	text tn_ 1 + vset
+	text n 8 + vroom =text
+end
+
 func say c:i32
-	BUF c i32.store8
-	tn_ '\n' i32.store8 offset=(TEXT)
-	1 BUF tn_ 2 + write drop
+	text c i32.store8
+	text tn_ + '\n' i32.store8 offset=1
+	1 text tn_ 2 + write drop
 	0 proc_exit
 end
 
 func putarg p:i32 n:i32
-	TEXT tn_ + p n memory.copy
+	n more
+	text tn_ + 1 + p n memory.copy
 	tn_ n + =tn_
 end
 
@@ -35,19 +48,19 @@ func run
 	2 arg 2 arg strlen 1 + putarg
 	m_dashc 6 putarg
 	3 arg 3 arg strlen 1 + putarg
-	TEXT tn_ 0 -1 0 0 exec drop
+	text 1 + tn_ 0 -1 0 0 exec drop
 	2 m_cantrun puts
 	127 proc_exit
 end
 
 func edit
-	TM =tmem
+	TMEM alloc =tmem
 	0 =tin
 	# stdout is what mailx reads
 	2 =tout
 	traw if 'E' say end
 	2 arg 2 arg strlen putarg
-	TEXT tn_ tputn
+	text 1 + tn_ tputn
 	loop $l
 		-1 tkey tedit let k
 		k 13 == k 10 == | if 10 tput tcook 'L' say end
@@ -56,18 +69,19 @@ func edit
 		k 127 == k 8 == | tn_ 0 != & if
 			loop $c
 				dec tn_
-				tn_ 0 != tn_ i32.load8_u offset=(TEXT) 0xc0 & 0x80 == & br_if $c
+				tn_ 0 != text tn_ + i32.load8_u offset=1 0xc0 & 0x80 == & br_if $c
 			end
 			8 tput ' ' tput 8 tput
 		end
 		k 21 == if
 			while tn_ do
 				dec tn_
-				tn_ i32.load8_u offset=(TEXT) 0xc0 & 0x80 != if 8 tput ' ' tput 8 tput end
+				text tn_ + i32.load8_u offset=1 0xc0 & 0x80 != if 8 tput ' ' tput 8 tput end
 			end
 		end
-		k 32 >=u k 256 <u & k 127 != & tn_ MAXLINE <u & if
-			tn_ k i32.store8 offset=(TEXT)
+		k 32 >=u k 256 <u & k 127 != & if
+			1 more
+			text tn_ + k i32.store8 offset=1
 			inc tn_
 			k tput
 		end
@@ -76,7 +90,10 @@ func edit
 end
 
 func main
-	(BUF BUFLEN +) getargs ! if 2 proc_exit end
+	(BUF BUFLEN +) getargs let at
+	at ! if oom end
+	at heapinit
+	0 more
 	argc 1 >s if
 		1 arg i32.load8_u offset=1 let a
 		a 'r' == argc 4 == & if run end
@@ -86,13 +103,14 @@ func main
 	SIGINT SIG_CATCH signal drop
 	loop $l
 		# a byte at a time, as what comes after the line is for others
-		0 TEXT tn_ + i32.store
+		1 more
+		0 text tn_ + 1 + i32.store
 		4 1 i32.store
 		0 0 1 8 fd_read let e
 		e 27 == if 0 =tn_ 'I' say end
 		e 0 != 8 i32.load ! | if tn_ if:i32 'L' else 'E' end say end
-		tn_ i32.load8_u offset=(TEXT) '\n' == if 'L' say end
-		tn_ MAXLINE <u if inc tn_ end
+		text tn_ + i32.load8_u offset=1 '\n' == if 'L' say end
+		inc tn_
 		br $l
 	end
 end

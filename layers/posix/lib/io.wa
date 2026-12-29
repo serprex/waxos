@@ -1,10 +1,15 @@
 # Shared by the posix tools: buffered output, buffered readers, options, numbers & errors.
 # Start main with init, end it with done.
 # Memory past wasi.wa's: texts & reserves from 1024 to 4096, OBUF the output buffer,
-# HEAP & up for the args & then alloc, which grows memory as needed
-memory memory 5
+# HEAP & up for the args & then heap.wa's. alloc is an arena on that: heap can be set back to what it was, which frees all since then
+memory memory 4
 export memory
 include "../../base/wasi.wa"
+const ALLOC 0
+include "../../base/heap.wa"
+include "../../base/vec.wa"
+include "../../base/arena.wa"
+arena heap heaproom heapback
 
 import func fd_seek:i32 "wasi_snapshot_preview1" "fd_seek" fd:i32 off:i64 whence:i32 res:i32
 import func fd_fdstat_get:i32 "wasi_snapshot_preview1" "fd_fdstat_get" fd:i32 res:i32
@@ -39,7 +44,6 @@ data m_oom "out of memory\0"
 # the tool's name, for messages: the last part of argv[0]
 global tool:i32
 global status:i32
-global heap:i32
 # what goes to stdout, at OBUF
 global ofd:i32
 global olen:i32
@@ -52,8 +56,9 @@ global numok:i32
 global numend:i32
 
 func init
-	HEAP getargs =heap
-	heap ! if 2 m_oom puts 2 newline 1 proc_exit end
+	HEAP getargs let at
+	at ! if oom end
+	at heapinit
 	1 =ofd
 	1 =optind
 	argv i32.load =tool
@@ -65,14 +70,20 @@ func init
 	# after the name is known, as die says it
 end
 
-# n bytes from the heap, zeroed
+func oom
+	2 tool if:i32 tool else m_none end puts
+	2 colon 2 write drop
+	2 m_oom puts
+	2 newline
+	1 proc_exit
+end
+
+# n bytes, zeroed
 func alloc:i32 n:i32
-	heap let p
-	heap n 7 + -8 & + =heap
-	memory.size 16 << let have
-	heap have >u if
-		heap have - 65535 + 16 >>u memory.grow -1 == if m_oom 0 1 die end
-	end
+	# where it was set back to
+	heap heapback
+	heap n 7 + -8 & heaproom let p
+	p n 7 + -8 & + =heap
 	p 0 n memory.fill
 	p
 end
@@ -328,23 +339,30 @@ func now:i64 id:i32
 	NUMBUF i64.load
 end
 
-# reads all of fd into the heap. Gives how many bytes, at slurped, or -1 with the errno at 8
+# reads all of fd into memory from alloc, & puts a 0 after it. Gives how many bytes, at slurped, or -1 with the errno at 8
 global slurped:i32
 func slurp:i32 fd:i32
-	local e:i32
-	heap =slurped
+	0 alloc let t
+	4096 let n
+	# as much as a file has, so it isn't moved
+	fd NUMBUF fd_filestat_get ! if
+		NUMBUF i64.load offset=32 let size
+		NUMBUF i32.load8_u offset=16 4 == size i64.const 0x40000000 <u & if size i32.wrap_i64 n + =n end
+	end
 	while
-		65536 alloc drop
-		heap 65536 - =heap
+		t n heaproom =t
+		4096 =n
 		0 heap i32.store
-		4 65536 i32.store
-		fd 0 1 8 fd_read :=e
-		if -1 return end
+		4 end_heap heap - 8 - i32.store
+		fd 0 1 8 fd_read if t =heap -1 return end
 		heap 8 i32.load + =heap
 		8 i32.load
 	do end
-	heap slurped -
-	heap 7 + -8 & =heap
+	t =slurped
+	heap t - =n
+	heap 0 i32.store8
+	heap 8 + -8 & =heap
+	n
 end
 
 # waits ns nanoseconds. Polls one subscription, at NUMBUF: type 0 at 8, clock 1 at 16, the time at 24.

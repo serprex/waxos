@@ -9,7 +9,7 @@ ok 0 '20000 20000\n' sh -c 'for a; do :; done; echo $# $a' sh $(l 20000 1)
 # commands' output & a subshell's text, which are read where sh had its args
 ok 0 '319999\n' sh -c 'x=$(awk "BEGIN { for (i = 0; i < 5000; i++) printf \"%063d\n\", i }"); echo ${#x}'
 ok 0 '319999 5\n' sh -c 'x=$(awk "BEGIN { for (i = 0; i < 5000; i++) printf \"%063d\n\", i }"); y=5; (echo ${#x} $y)'
-bad 2 '' sh -c 'x=$(awk "BEGIN { for (i = 0; i < 40000; i++) printf \"%063d\n\", i }"); echo ${#x}'
+ok 0 '2559999\n' sh -c 'x=$(awk "BEGIN { for (i = 0; i < 40000; i++) printf \"%063d\n\", i }"); echo ${#x}'
 mkdir many
 (cd many && for i in $(l 1100 5); do : >$i; done)
 ok 0 '1100\n' sh -c 'ls many | wc -l | tr -d " "'

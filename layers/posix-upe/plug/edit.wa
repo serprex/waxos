@@ -1,21 +1,23 @@
 # Editing the line being typed, with set -o vi: POSIX's subset of vi's commands, over the history.
 # Keys: arrows, home, end & delete work too. The line stays on one row of the terminal: a longer one is shown in part.
-const EMAX 4096
-reserve EB 4096
+# It's in eb, a vec, as are the next ones. en is how long it is, & it always has room for a few bytes more
+global eb:i32
 # as it was before the last change, & before any on this line
-reserve EUNDO 4096
-reserve EORIG 4096
+global eundo:i32
+global eorig:i32
 # what was deleted or yanked last
-reserve EYANK 4096
+global eyk:i32
 # the new line, while one from the history is shown
-reserve ENEW 4096
-# the last text searched for
-reserve EFIND 256
+global enew:i32
+# what's inserted n times
+global eagn:i32
+# the last text searched for, with a 0 after it
+global efind:i32
 # keys of the last change, for ., & of the command now, i32s
-reserve ELAST 1024
-reserve EKEYS 1024
-# the prompt's last line
-reserve EPROMPT 256
+global elast:i32
+global ekeys:i32
+# the prompt's last line, in prtext
+global eprompt:i32
 global epn:i32
 global en:i32
 global ec:i32
@@ -53,7 +55,7 @@ end
 
 func eclass:i32 i:i32 big:i32
 	i en >=s if 0 return end
-	EB i + i32.load8_u wclass =i
+	eb i + i32.load8_u wclass =i
 	big if i 0 != return end
 	i
 end
@@ -63,7 +65,7 @@ func enext:i32 i:i32
 	i en >=s if en return end
 	loop $l
 		inc i
-		i en <s if EB i + i32.load8_u 192 & 128 == br_if $l end
+		i en <s if eb i + i32.load8_u 192 & 128 == br_if $l end
 	end
 	i
 end
@@ -71,7 +73,7 @@ func eprev:i32 i:i32
 	i 0 <=s if 0 return end
 	loop $l
 		dec i
-		i if EB i + i32.load8_u 192 & 128 == br_if $l end
+		i if eb i + i32.load8_u 192 & 128 == br_if $l end
 	end
 	i
 end
@@ -80,7 +82,7 @@ end
 func ewidth:i32 i:i32 j:i32
 	local w:i32
 	while i j <s do
-		EB i + i32.load8_u let c
+		eb i + i32.load8_u let c
 		c 192 & 128 != w + c 32 <u c 127 == | + =w
 		inc i
 	end
@@ -99,16 +101,16 @@ func edraw
 	ec eleft <s if ec =eleft end
 	while eleft ec ewidth room >=s do eleft enext =eleft end
 	'\r' tput
-	EPROMPT epn tputn
+	eprompt epn tputn
 	eleft let i
 	while i en <s if:i32 w room <s else 0 end do
-		EB i + i32.load8_u let c
+		eb i + i32.load8_u let c
 		c 32 <u c 127 == | if '^' tput c 64 ^ tput w 2 + =w
 		else c tput w c 192 & 128 != + =w end
 		inc i
 	end
 	# the rest of a character
-	while i en <s if:i32 EB i + i32.load8_u 192 & 128 == else 0 end do EB i + i32.load8_u tput inc i end
+	while i en <s if:i32 eb i + i32.load8_u 192 & 128 == else 0 end do eb i + i32.load8_u tput inc i end
 	'K' tesc
 	ec i ewidth =w
 	while w 0 >s do 8 tput dec w end
@@ -119,7 +121,7 @@ func ebell 7 tput end
 func ekey:i32
 	eplay 0 >=s if
 		eplay elastn <s if
-			ELAST eplay 2 << + i32.load
+			elast eplay 2 << + i32.load
 			inc eplay
 			return
 		end
@@ -131,32 +133,46 @@ func ekey:i32
 		opts O_B & if idle told if edraw tflush end end
 	end
 	-1 tkey let k
-	ekeysn 256 <s if EKEYS ekeysn 2 << + k i32.store inc ekeysn end
+	ekeys ekeysn 2 << vset
+	ekeys k vpush =ekeys
+	inc ekeysn
 	k
 end
 
+# makes room for n bytes more in eb
+func eroom n:i32
+	eb en vset
+	eb n 8 + vroom =eb
+end
+
+# makes v a copy of the n bytes at p
+func ecopy:i32 v:i32 p:i32 n:i32
+	v 0 vset
+	v p n vput
+end
+
 func esave
-	EUNDO EB en memory.copy
+	eundo eb en ecopy =eundo
 	en =eun
 	ec =euc
 end
 
 func edel a:i32 b:i32
 	b a <=s if return end
-	EB a + EB b + en b - memory.copy
+	eb a + eb b + en b - memory.copy
 	en b - a + =en
 	a =ec
 end
 
 func eyank a:i32 b:i32
-	EYANK EB a + b a - memory.copy
+	eyk eb a + b a - ecopy =eyk
 	b a - =eyn
 end
 
 func eput p:i32 n:i32
-	en n + (EMAX 2 -) >s if ebell return end
-	EB ec + n + EB ec + en ec - memory.copy
-	EB ec + p n memory.copy
+	n eroom
+	eb ec + n + eb ec + en ec - memory.copy
+	eb ec + p n memory.copy
 	en n + =en
 	ec n + =ec
 end
@@ -168,12 +184,13 @@ end
 
 # makes the n bytes at p the line
 func eset p:i32 n:i32
-	n (EMAX 2 -) >s if (EMAX 2 -) =n end
-	EB p n memory.copy
+	0 =en
+	n eroom
+	eb p n memory.copy
 	n =en
 	0 =ec
 	0 =eleft
-	EORIG EB n memory.copy
+	eorig eb n ecopy =eorig
 	n =eon
 	esave
 end
@@ -182,22 +199,22 @@ end
 func ego k:i32
 	hfirst hn + let new
 	k hfirst <s k new >s | if ebell return end
-	ehist new == if ENEW EB en memory.copy en =enn end
+	ehist new == if enew eb en ecopy =enew en =enn end
 	k =ehist
-	k new == if ENEW enn eset else k hget k hget strlen eset end
+	k new == if enew enn eset else k hget k hget strlen eset end
 end
 
-# looks for EFIND in the history, back or on
+# looks for efind in the history, back or on
 func esearch back:i32
-	EFIND i32.load8_u ! if ebell return end
+	efind vlen ! if ebell return end
 	ehist let k
 	loop $l
 		k back if:i32 -1 else 1 end + =k
 		k hget let t
 		t ! if ebell return end
-		EFIND i32.load8_u '^' == if
-			t EFIND 1 + EFIND 1 + strlen memeq ! br_if $l
-		else t EFIND find ! br_if $l end
+		efind i32.load8_u '^' == if
+			t efind 1 + efind 1 + strlen memeq ! br_if $l
+		else t efind find ! br_if $l end
 	end
 	k ego
 end
@@ -208,15 +225,22 @@ func easkfind:i32 c:i32
 	loop $l
 		'\r' tput 'K' tesc c tput
 		0 let i
-		for i n do EFIND i + i32.load8_u tput end
+		for i n do efind i + i32.load8_u tput end
 		ekey tedit let k
 		k '\n' == if
-			n if EFIND n + 0 i32.store8 end
+			n if
+				efind n + 0 i32.store8
+				efind n 1 + vset
+			end
 			1 return
 		end
 		k 8 == k 127 == | if n ! if 0 return end dec n br $l end
 		k 32 <s k 255 >s | if 0 return end
-		n 250 <s if EFIND n + k i32.store8 inc n end
+		# for the 0 too
+		efind n vset
+		efind 2 vroom =efind
+		efind n + k i32.store8
+		inc n
 		br $l
 	end
 	unreachable
@@ -240,7 +264,7 @@ func emotion:i32 k:i32 n:i32
 			loop $l
 				inc i
 				i en >=s if 0 return end
-				EB i + i32.load8_u efc != br_if $l
+				eb i + i32.load8_u efc != br_if $l
 			end
 		end
 		k 't' == if i eprev =i end
@@ -253,7 +277,7 @@ func emotion:i32 k:i32 n:i32
 			loop $l
 				dec i
 				i 0 <s if 0 return end
-				EB i + i32.load8_u efc != br_if $l
+				eb i + i32.load8_u efc != br_if $l
 			end
 		end
 		k 'T' == if i enext =i end
@@ -318,21 +342,20 @@ func ematch how:i32
 	ec let b
 	while b 1 eclass do inc b end
 	sp let s0
-	e_sub spush drop
-	dec sp
-	EB b + i32.load8_u let n
-	EB b + 0 i32.store8
-	EB a + let p
+	sp e_sub sputs let t
+	eb b + i32.load8_u let n
+	eb b + 0 i32.store8
+	eb a + let p
 	while p i32.load8_u do p i32.load8_u '*' == p i32.load8_u '?' == | p i32.load8_u '[' == | if 1 =any end inc p end
-	EB a + spush drop
-	EB b + n i32.store8
-	dec sp
-	any ! if e_star spush drop dec sp end
-	e_paren spush drop
+	t eb a + sputs =t
+	eb b + n i32.store8
+	any ! if t e_star sputs =t end
+	t e_paren sputs =t
+	send
 	status let st
-	s0 s0 strlen 1 subrun
+	t t strlen 1 subrun
 	st =status
-	s0 =sp
+	s0 sback
 	e_us getv :=p
 	! if ebell return end
 	p i32.load8_u ! if ebell return end
@@ -376,7 +399,7 @@ func ematch how:i32
 		CWD 1 p q p - 2 i64.const 2 i64.const 0 0 8 path_open ! if 8 i32.load fd_close drop '/' eputc
 		else ' ' eputc end
 	end
-	s0 =sp
+	s0 sback
 end
 
 # reads & does the keys of insert mode. over is R's, which replaces. Gives 0 on ESC, else what line gives, or 1 for a line that's done
@@ -413,8 +436,8 @@ func einsert:i32 over:i32
 	unreachable
 end
 
-# reads a line to dst, up to lim. -3 leaves it to the shell
-func line:i32 dst:i32 lim:i32
+# reads a line. -3 leaves it to the shell
+func line:i32
 	opts O_VI & ! ontty ! | if -3 return end
 	TMEMORY =tmem
 	0 sfd =tin
@@ -423,10 +446,11 @@ func line:i32 dst:i32 lim:i32
 	prtext prlen + let r
 	r =epn
 	while epn prtext >u if:i32 epn 1 - i32.load8_u '\n' != else 0 end do dec epn end
-	r epn - 255 >s if r 255 - =epn end
-	EPROMPT epn r epn - memory.copy
+	epn =eprompt
 	r epn - =epn
-	0 =en 0 =ec 0 =eleft 0 =eun 0 =euc 0 =eon 0 =enn
+	0 =en
+	0 eroom
+	0 =ec 0 =eleft 0 =eun 0 =euc 0 =eon 0 =enn
 	-1 =eplay
 	hfirst hn + =ehist
 	block $end
@@ -446,10 +470,9 @@ func line:i32 dst:i32 lim:i32
 	r -1 == if 13 tput 10 tput end
 	tcook
 	r 1 != if r return end
-	EB en + '\n' i32.store8
+	eb en + '\n' i32.store8
 	inc en
-	en lim dst - >s if lim dst - =en end
-	dst EB en memory.copy
+	en linebuf eb en memory.copy
 	en
 end
 data v_cols "COLUMNS\0"
@@ -462,7 +485,7 @@ func ecommands:i32
 		change if
 			eplay 0 <s if
 				# u & . aren't kept
-				ELAST EKEYS ekeysn 2 << memory.copy
+				elast ekeys ekeysn 2 << ecopy =elast
 				ekeysn =elastn
 			end
 			0 =change
@@ -524,17 +547,18 @@ func ecommands:i32
 		end
 		k 'v' == if
 			had if
-				e_fcvi strlen let i
-				EB e_fcvi i memory.copy
-				EB i + ' ' i32.store8
+				0 =en
+				0 =ec
+				e_fcvi e_fcvi strlen eput
+				' ' eputc
 				had numtext =a
-				EB i + 1 + a a strlen memory.copy
-				i 1 + a strlen + =en
+				a a strlen eput
 			else
 				en ! if ebell br $l end
-				EB en hnote
-				e_fcvi strlen =en
-				EB e_fcvi en memory.copy
+				eb en hnote
+				0 =en
+				0 =ec
+				e_fcvi e_fcvi strlen eput
 			end
 			1 return
 		end
@@ -551,18 +575,25 @@ func ecommands:i32
 		k 'N' == if efwd esearch br $l end
 		# undo
 		k 'u' == if
-			ENEWU EB en memory.copy
 			en let i
 			ec =a
-			EB EUNDO eun memory.copy
+			eb eundo =eb =eundo
 			eun =en
 			euc =ec
-			EUNDO ENEWU i memory.copy
 			i =eun
 			a =euc
+			0 eroom
 			br $l
 		end
-		k 'U' == if esave EB EORIG eon memory.copy eon =en 0 =ec br $l end
+		k 'U' == if
+			esave
+			0 =en
+			eon eroom
+			eb eorig eon memory.copy
+			eon =en
+			0 =ec
+			br $l
+		end
 		# inserts
 		-1 let i
 		k 'i' == if ec =i end
@@ -586,7 +617,7 @@ func ecommands:i32
 			esave
 			k 'p' == if ec enext =ec end
 			0 =i
-			for i n do EYANK eyn eput end
+			for i n do eyk eyn eput end
 			ec eprev =ec
 			1 =change
 			br $l
@@ -623,8 +654,8 @@ func ecommands:i32
 			0 =i
 			for i n do
 				ec en <s if
-					EB ec + i32.load8_u =a
-					a 32 | 'a' - 26 <u if EB ec + a 32 ^ i32.store8 end
+					eb ec + i32.load8_u =a
+					a 32 | 'a' - 26 <u if eb ec + a 32 ^ i32.store8 end
 					ec enext =ec
 				end
 			end
@@ -699,13 +730,12 @@ func ecommands:i32
 	end
 	unreachable
 end
-reserve ENEWU 4096
 
 # puts what was inserted, n bytes at a, in again k times
 func eagain k:i32 n:i32 a:i32
 	k 0 <=s n 0 <=s | if return end
-	ENEWU EB a + n memory.copy
+	eagn eb a + n ecopy =eagn
 	a n + =ec
-	while k 0 >s do ENEWU n eput dec k end
+	while k 0 >s do eagn n eput dec k end
 	ec eprev =ec
 end

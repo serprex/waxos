@@ -1,10 +1,9 @@
-# The history & fc. The commands are texts one after another in HTEXT, each ending in a 0, hfirst the number of the first.
+# The history & fc. The commands are texts one after another in htext, a vec, each ending in a 0, hfirst the number of the first.
 # In $HISTFILE a command's lines after its first start with a tab, so its number is how many before it start without one
-const HMAX 65536
-reserve HTEXT HMAX
-reserve HBUF 4096
-reserve HNAME 4096
-global hend:i32
+global htext:i32
+# vecs: the path of the file, & of the one fc makes
+global hpath:i32
+global hname:i32
 global hn:i32
 global hfirst:i32 = 1 end
 global hloaded:i32
@@ -20,13 +19,14 @@ data v_tmpdir "TMPDIR\0"
 data h_dir "/tmp\0"
 data h_tmp "/fc.\0"
 data h_dot ".\0"
+# a ' in quotes
+data h_quote "'\\''\0"
 data m_nohist "no such command in the history\0"
 data m_norun "can't use its file\0"
 
 func hsize:i32
 	v_size getv tnumof let v
 	v 1 <s if 128 return end
-	v 32767 >s if 32767 return end
 	v
 end
 
@@ -34,25 +34,26 @@ end
 func hget:i32 k:i32
 	k hfirst - =k
 	k hn >=u if 0 return end
-	HTEXT let p
+	htext let p
 	while k do p p strlen + 1 + =p dec k end
 	p
 end
 
 func hdrop
-	HTEXT strlen 1 + let n
-	HTEXT HTEXT n + hend n - memory.copy
-	hend n - =hend
+	htext strlen 1 + let n
+	htext vlen n - let left
+	htext htext n + left memory.copy
+	htext left vset
 	dec hn
 	inc hfirst
 end
 
 func hadd p:i32 n:i32
-	n HMAX 2 >>u >=u if return end
-	while hn 0 != hn hsize >=s hend n + 1 + HMAX >u | & do hdrop end
-	HTEXT hend + p n memory.copy
-	HTEXT hend + n + 0 i32.store8
-	hend n + 1 + =hend
+	while hn hsize >=s do hdrop end
+	# room for the 0 too, so there's never a part of one
+	htext n 1 + vroom =htext
+	htext p n vput =htext
+	htext w_none 1 vput =htext
 	inc hn
 end
 
@@ -63,12 +64,12 @@ func hfile:i32
 	if p i32.load8_u if p return end 0 return end
 	v_home getv :=p
 	! if 0 return end
-	p strlen 4000 >u if 0 return end
-	HBUF p p strlen 1 + memory.copy
-	p strlen =p
-	p if HBUF p + 1 - i32.load8_u '/' == if dec p end end
-	HBUF p + h_name h_name strlen 1 + memory.copy
-	HBUF
+	p strlen let n
+	n if p n + 1 - i32.load8_u '/' == if dec n end end
+	hpath 0 vset
+	hpath p n vput =hpath
+	hpath h_name h_name strlen 1 + vput =hpath
+	hpath
 end
 
 # opens path p: to read, or with w to add to. -1 when it can't
@@ -78,24 +79,27 @@ func hopen:i32 p:i32 w:i32
 	8 i32.load
 end
 
-# adds text p to HNAME
-func nameadd p:i32 HNAME HNAME strlen + p p strlen 1 + memory.copy end
+# adds text p to hname
+func nameadd p:i32
+	hname p p strlen vput =hname
+end
 
-# makes a new file for fc in $TMPDIR or /tmp, & puts its name in HNAME. Its fd, or -1.
+# makes a new file for fc in $TMPDIR or /tmp, & puts its name in hname. Its fd, or -1.
 # Another waxos can have the same pid, so the names have a number too
 func htmp:i32
 	local i:i32 e:i32
 	v_tmpdir getv let d
-	d if d i32.load8_u ! d strlen 4000 >u | if 0 =d end end
+	d if d i32.load8_u ! if 0 =d end end
 	loop $l
-		HNAME 0 i32.store8
+		hname 0 vset
 		d if:i32 d else h_dir end nameadd
 		h_tmp nameadd
 		getpid numtext nameadd
 		h_dot nameadd
 		i numtext nameadd
+		hname w_none 1 vput =hname
 		# 5 is to make it, & fail if it's there
-		CWD 0 HNAME HNAME strlen 5 i64.const 64 i64.const 0 0 8 path_open =e
+		CWD 0 hname hname strlen 5 i64.const 64 i64.const 0 0 8 path_open =e
 		inc i
 		# 20 is EEXIST
 		e 20 == br_if $l
@@ -103,41 +107,14 @@ func htmp:i32
 	e if:i32 -1 else 8 i32.load end
 end
 
-# pushes text p in quotes, for the shell
-func pushq p:i32
-	sp '\'' i32.store8
-	inc sp
+# adds text p in quotes, for the shell, to the one at t
+func pushq:i32 t:i32 p:i32
+	t '\'' sputc =t
 	while p i32.load8_u do
-		p i32.load8_u '\'' == if
-			# '\'' is a ' in quotes
-			sp 0x27275c27 i32.store
-			sp 4 + =sp
-		else
-			sp p i32.load8_u i32.store8
-			inc sp
-		end
+		p i32.load8_u '\'' == if t h_quote sputs =t else t p i32.load8_u sputc =t end
 		inc p
 	end
-	sp '\'' i32.store16
-	sp 2 + =sp
-end
-
-# reads fd to the stack, a 0 after it. Gives its length
-func hslurp:i32 fd:i32
-	local n:i32
-	loop $l
-		0 sp n + i32.store
-		4 4096 i32.store
-		# the stack is 2 MiB
-		n 1000000 <s if
-			fd 0 1 8 fd_read ! if
-				n 8 i32.load + =n
-				8 i32.load br_if $l
-			end
-		end
-	end
-	sp n + 0 i32.store8
-	n
+	t '\'' sputc
 end
 
 func histload
@@ -148,11 +125,9 @@ func histload
 	! if return end
 	f 0 hopen :=fd
 	-1 == if return end
-	fd hslurp let n
-	fd fd_close drop
 	sp let s0
-	sp let p
-	p n + let e
+	fd 0 readall let p
+	sp 1 - let e
 	while p e <u do
 		# one command: joins its lines, less their tabs, in place
 		p let q
@@ -172,6 +147,7 @@ func histload
 		p to p - hadd
 		q =p
 	end
+	s0 sback
 end
 
 # adds the n bytes at p to the file
@@ -288,7 +264,7 @@ func hforget
 			fd fd_close drop
 		end
 	end
-	p HTEXT - =hend
+	htext p htext - vset
 	dec hn
 end
 
@@ -329,6 +305,7 @@ func dofc:i32
 		f -1 == if i ba m_nohist badarg drop 1 return end
 		# made on the shell's stack, as what it runs may use fc too
 		sp let s0
+		sp let t0
 		f hget let p
 		0 let q
 		a if
@@ -337,16 +314,15 @@ func dofc:i32
 			a c + '=' i32.store8
 		end
 		q if
-			sp p q p - memory.copy
-			sp q + p - =sp
+			t0 p q p - sput =t0
 			q c + =q
-			a c + 1 + spush drop
-			dec sp
-			q spush drop
-		else p spush drop end
+			t0 a c + 1 + sputs =t0
+			t0 q sputs =t0
+		else t0 p sputs =t0 end
+		send
 		inter if hforget end
-		s0 sp s0 - 1 - hrun let st
-		s0 =sp
+		t0 sp t0 - 1 - hrun let st
+		s0 sback
 		st return
 	end
 	# the range
@@ -365,7 +341,7 @@ func dofc:i32
 	out let fd
 	l ! if
 		htmp :=fd
-		-1 == if HNAME m_norun badarg return end
+		-1 == if hname m_norun badarg return end
 	end
 	while
 		fd f l if:i32 n if:i32 2 else 1 end else 0 end hshow
@@ -377,26 +353,26 @@ func dofc:i32
 	ed ! if h_ed =ed end
 	ed i32.load8_u ! if h_ed =ed end
 	sp let s0
-	ed spush drop
-	sp 1 - ' ' i32.store8
-	HNAME pushq
-	s0 s0 strlen 1 subrun
-	s0 =sp
+	sp ed sputs let t1
+	t1 ' ' sputc =t1
+	t1 hname pushq =t1
+	send
+	t1 t1 strlen 1 subrun
+	s0 sback
 	status let st
 	st ! if
-		HNAME 0 hopen :=fd
-		-1 == if HNAME m_norun badarg =st
+		hname 0 hopen :=fd
+		-1 == if hname m_norun badarg =st
 		else
-			fd hslurp =n
-			fd fd_close drop
-			sp n + 1 + =sp
-			CWD HNAME HNAME strlen path_unlink_file drop
+			fd 0 readall =t1
+			sp t1 - 1 - =n
+			CWD hname hname strlen path_unlink_file drop
 			inter if hforget end
-			s0 n hrun =st
-			s0 =sp
+			t1 n hrun =st
+			s0 sback
 			st return
 		end
 	end
-	CWD HNAME HNAME strlen path_unlink_file drop
+	CWD hname hname strlen path_unlink_file drop
 	st
 end

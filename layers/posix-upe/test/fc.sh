@@ -31,3 +31,9 @@ for p in 1 2 3 4 5 6 7 8 9; do echo old >"f'c d/fc.$p.0"; done
 ok 0 'x\necho y\ny\n' sh -c "TMPDIR=\"f'c d\" sh fct 'echo x' 'fc -e ./fced'"
 ok 0 'old\n9\n' sh -c "cat \"f'c d\"/* | uniq; ls \"f'c d\" | wc -l | tr -d ' '"
 rm -f hist
+# the history & the file fc makes can be large
+(i=0; x=$(printf '%0200d' 0); while [ $i -lt 1000 ]; do echo "echo $i $x"; i=$((i + 1)); done) >hist
+ok 0 '1000\n' sh -c 'HISTSIZE=5000 HISTFILE=hist sh -i 2>/dev/null <<E | wc -l | tr -d " "
+fc -ln 1 1000
+E'
+rm -f hist

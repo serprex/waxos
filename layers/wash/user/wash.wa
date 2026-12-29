@@ -19,10 +19,12 @@
 # Before that a line with aliases, or with words in parts, is made ready, see lines.
 # What must run apart from this shell runs in a fork of it, see forksh. These are ( .. ), $(..), a & list & a builtin, function or
 # compound command in a pipeline. Commands start with the waxos import spawn, see layers/os/os.wa
-const PAGES 142
-memory memory PAGES
+memory memory 2
 export memory
 include "../../base/wasi.wa"
+include "../../base/heap.wa"
+include "../../base/vec.wa"
+include "../../base/arena.wa"
 include "../../base/fnmatch.wa"
 include "../../base/signal.wa"
 include "../../base/plug.wa"
@@ -52,90 +54,43 @@ import func environ_get:i32 "wasi_snapshot_preview1" "environ_get" p:i32 buf:i32
 import func fd_fdstat_get:i32 "wasi_snapshot_preview1" "fd_fdstat_get" fd:i32 res:i32
 import func fd_fdstat_set_flags:i32 "wasi_snapshot_preview1" "fd_fdstat_set_flags" fd:i32 flags:i32
 
-# Memory, past what wasi.wa uses. 64 a call's results, 160 a stat's, 4096 to 8192 texts
-dataspan 4096 8192
+# Memory, past what wasi.wa uses: 64 a call's results, 80 to 160 a command's fds, 160 a stat's, 1024 to HEAPAT texts & what has a
+# fixed size, then the args & all that grows, see heap.wa
+const HEAPAT 0x10000
+dataspan 1024 HEAPAT
 const RES 64
 const STAT 160
 # a command's fds 0..9 for spawn: the number & ours, or -1
 const FDS 80
 # our fds 0..9, & a copy with a command's redirects: which fd of the program each is, or -1
-const SFD 2816
-const TFD (SFD 40 +)
-# files opened for redirects, closed once the command ends
-const OPENED (TFD 40 +)
-const MAXOPEN 256
-# files exec's redirects left open, closed once none of our fds is one
-const MAXKEPT 64
-reserve KEPT (MAXKEPT 4 *)
-const PIDS (OPENED MAXOPEN 4 * +)
-const MAXPIDS 40
-# a here-doc's end word
-const DELIM 8192
-const DELIMSZ 1024
+reserve SFD 40
+reserve TFD 40
 # $- is made here
-const DASH 9216
-# aliases whose values the text at pos can be in, innermost last: where that ends, the alias
-const ALST 9280
-const MAXAL 40
-# numbers end here
-const NUMEND 9600
-# a command's words, pointers
-const AV 868352
-const MAXAV 65000
-const INBUF 16384
-const TOKS 81920
-const MAXTOK 65000
-const WORDS 1130496
-const WEND 1785836
-const ARGB 1785856
-const ARGEND 2441215
-const VARS 2441216
-const VLIM 3096568
-const JOBS 3096576
-const JOBSZ 512
+reserve DASH 64
+# numbers are made here, up to NUMEND
+reserve NUMS 32
+const NUMEND (NUMS 32 +)
+# what's read from infd
+const INLEN 16384
+reserve INBUF INLEN
+const DIRLEN 16384
+reserve DIRBUF DIRLEN
+# paths of files found, & of plugins. The os may take longer ones, but PATH_MAX says they can't be
+const PATHMAX 4096
+reserve GPATH PATHMAX
+reserve PPATH PATHMAX
+# for each signal its trap, or 0: a 1, or a 2 when it's only there to be listed, then its text
+reserve TRAPS (NSIG 4 *)
+# jobs, see newjob. Plugins know that there are 64
 const MAXJOBS 64
-# parts of a job, see newjob
+const JOBSZ 36
+reserve JOBS (MAXJOBS JOBSZ *)
 enum { JS_RUN JS_DONE JS_STOP }
-const JPIDS 28
-const JTEXT 188
-const ALIASES 3162112
-const ALEND 3227638
-# names of the plugins' builtins, the names of those loaded & a path
-const PNAMES 3227648
-const PNEND 3231744
-const PFILES 3231744
-const PFEND 3235840
-const PPATH 3235840
-# read's line, & whether each byte was escaped
-const RBUF 3293184
-const RBLEN 131071
-const ENVB 3555328
-const ENVEND 3817464
-const GPATH 3817472
-const GPEND 3821504
-const PAT 3821568
-const PATEND 3882944
-const DIRBUF 3883008
-const DIRLEN 32768
-const GPTRS 3948544
-const MAXGL 16000
-const PSTK 4014080
-const PSEND 4669432
-const SRC 4669440
-const SRCEND 5718004
-const FUNCS 5718016
-const FEND 6242298
-const STK 6242304
-const STKEND 8339448
-# the byte of a word at p was quoted when p + QOFF has 1
-const QOFF 7208960
-# for each signal whether it has a trap, & its text. autoconf has one of 2.4 KB
-const TRAPS 8994816
-const TRAPSZ 8192
-# the args at first, then cbuf. That can go past PAGES, as the plugins do
-const ARGAT 9256960
+# the texts of a command's words, see put. They're in chunks as an arena's are, but only half of each is for text
+const WCHUNK 16384
 const EBADF 8
 const ENOENT 44
+const ENOMEM 48
 
 data M_WASH "wash: \0"
 data M_JOIN " \\\n\0"
@@ -171,11 +126,12 @@ data M_ROOT "/\0"
 data M_LB "[\0"
 data M_RB "] \0"
 data M_SP2 "  \0"
-data M_JOBS "too many jobs\0"
+data M_JOBS "there can be no more than 64 jobs\0"
 data M_CWANTS "-c wants a command\0"
 data M_WANTS "wants \0"
 data M_SYNTAX "syntax error\0"
-data M_ROOM "out of room\0"
+data M_OOM "out of memory\0"
+data M_FORK "can't start a copy of the shell\0"
 data M_PAREN "unclosed $(\0"
 data M_UNEXP "unexpected \0"
 data M_DOLLAR "{(#%:+-=?!*@$\0"
@@ -216,7 +172,6 @@ data M_ILLOPT "illegal option -- \0"
 data M_NEEDARG "option requires an argument -- \0"
 data M_ON "\ton\n\0"
 data M_OFF "\toff\n\0"
-data M_BIGARGS "args too long\0"
 data M_OPTIND "OPTIND\0"
 data M_LINENO "LINENO\0"
 data M_OPTARG "OPTARG\0"
@@ -288,7 +243,7 @@ enum 1 { K_IF K_THEN K_ELIF K_ELSE K_FI K_WHILE K_UNTIL K_DO K_DONE K_FOR K_IN K
 enum 1 { B_BRK B_COLON B_CONT B_DOT B_EVAL B_EXEC B_EXIT B_EXPORT B_RDONLY B_RET B_SET B_SHIFT B_TIMES B_TRAP B_UNSET
 	B_ALIAS B_CD B_CMD B_FALSE B_GETOPTS B_HASH B_KILL B_PWD B_READ B_TRUE B_TYPE B_ULIMIT B_UMASK B_UNALIAS B_WAIT }
 const B_SPECIAL 15
-# a plugin's builtin is this + its place in PNAMES
+# a plugin's builtin is this + its place in pnames
 const B_PLUG 256
 # what break, continue & return leave to do
 enum { J_NONE J_BREAK J_CONT J_RET }
@@ -368,12 +323,16 @@ global wsend:i32
 # a text is being made ready to run, see lines: its aliases' values are put in, & words in parts are joined
 global prep:i32
 # In $(..) words are only joined, prep is 2 then: the shell that runs it puts in its aliases
-# where that text ends & how far it can grow
+# where that text ends & how far it can grow. It's in cbuf, which can't move meanwhile
 global tend:i32
 global troom:i32
+# how much it can grow by aliases. When that's too little, it's doubled & recheck is 1: all is made ready again
+global prepx:i32
 # its length once ready, or 0 when it was as it is
 global prepn:i32
-# aliases in ALST, & whether the word at pos is the first of one's value
+# aliases whose values the text at pos can be in, innermost last: where that ends, the alias. A vec
+global alst:i32
+# how many, & whether the word at pos is the first of one's value
 global nal:i32
 global alfirst:i32
 # a message saying what's wrong with the text, or 0, & a keyword to put after it. M_QUIET when it's been said
@@ -385,9 +344,13 @@ global more:i32
 global skip:i32
 # checking whether a line is whole
 global chk:i32
-# how long the text at SRC being checked is, as fetch adds lines, & whether it has to be read from its start again
-global srcn:i32
+# the commands that run now or are read, a vec, & a line that was read
+global src:i32
+global lbuf:i32
+# whether src has to be read from its start again
 global recheck:i32
+# the length of a line in lbuf that's to be added to src then, as src would have to move
+global lpend:i32
 # whether it's at cbuf, made ready. prep can be 0 for a while then
 global prepped:i32
 # a break, continue or return that's under way, & for how many loops
@@ -402,18 +365,31 @@ global noerr:i32
 global ran:i32
 # where the last keyword read ends
 global kwend:i32
-# the end of the variables: each is a flags byte, then name=value or name, then a 0
-global vend:i32
-# the end of the functions
-global fend:i32
-# the end of the aliases, each name=value & a 0
-global alend:i32
-# the top of the stack of texts & for loops' words
-global sp:i32
-# the args' frames: the frame of $1.. now & the top. A frame is the frame before, how many args,
-# how many shifted, then the args
+# the variables, a vec: each is a flags byte, then name=value or name, then a 0
+global vars:i32
+# the functions, the last one made first, see deffn
+global funcs:i32
+# the aliases, a vec: each name=value & a 0
+global aliases:i32
+# the args' frame, that of $1.. now: the frame before, how many args, how many shifted, then the args
 global fp:i32
-global pstop:i32
+# more vecs: a command's tokens, its words as pointers, & what's built to start it: args & environment
+global toks:i32
+global avs:i32
+global argb:i32
+global envb:i32
+# the pids of a pipeline's commands, & files found for a pattern
+global pids:i32
+global gptrs:i32
+# files opened for redirects, closed once the command ends, & those exec's left open, closed once none of our fds is one
+global opens:i32
+global kept:i32
+# names of the plugins' builtins
+global pnames:i32
+# the words' chunk: where its text ends, & how far after a byte the one is that says it was quoted
+global wchunk:i32
+global wend:i32
+global wq:i32
 # $0, $$ & $!
 global zero:i32
 global shpid:i32
@@ -424,14 +400,22 @@ global fdtop:i32 = 9 end
 global sst:i32
 # the status of the last $(..) in a command, for x=$(..)
 global cst:i32
-# files in OPENED
+# files in opens
 global nopen:i32
-# files in KEPT
+# files in kept
 global nkept:i32
 # the last begin that's waiting for its finish, or 0. Its part of the stack is: SFD as it was, 40 bytes,
-# then nopen as it was, a bit for each fd it changed, & the begin before it
+# then nopen as it was, a bit for each fd it changed, the begin before it, & lasttemp as it was
 global lastbegin:i32
-# the command's words in AV: how many, & which is its name (those before are name=value)
+# the last variable set only for a builtin, or 0. It's on the stack, see tempset
+global lasttemp:i32
+# the pipes of the pipeline that runs, or -1: what the next command reads & what this one writes
+global pin:i32 = -1 end
+global pout:i32 = -1 end
+global pnext:i32 = -1 end
+# opts as they were, while $PS4 is read, or -1
+global optsave:i32 = -1 end
+# the command's words in avs: how many, & which is its name (those before are name=value)
 global nw:i32
 global ci:i32
 # the command was run by the command builtin: no functions, & special builtins are like others
@@ -477,11 +461,8 @@ global ampend:i32
 global ap:i32
 global aerr:i32
 global anoev:i32
-# file names found for a pattern
-global ngl:i32
-# whether PNAMES is filled, & where it & PFILES end
+# whether pnames is filled
 global plooked:i32
-global pfend:i32
 # with set -m, the process group of the command in front, once it has one
 global pg:i32
 # what's started is a command of that, or with 2 one in the background. 0 is one for ourselves, as $(..)
@@ -492,14 +473,14 @@ global insub:i32
 global jfrom:i32
 # counts jobs that start or stop
 global jseq:i32
-# the last prompt's text & its length
+# the last prompt's text, a vec, & its length
 global prtext:i32
 global prlen:i32
 
 # A plugin that's loaded: its file's name, & the funcs it has, all but run optional
 type p_run func:i32 i32
 type p_do func
-type p_line func:i32 i32 i32
+type p_line func:i32
 type p_got func i32 i32
 type plug struct {
 	file:i32
@@ -511,7 +492,7 @@ type plug struct {
 	before:?p_do
 	# before waiting for a line to be typed
 	idle:?p_do
-	# reads a line to where, up to that end. Gives its length, or as readline, or -3 when it leaves that to the shell
+	# reads a line, to where linebuf says. Gives its length, or as readline, or -3 when it leaves that to the shell
 	line:?p_line
 	# these commands were read
 	got:?p_got
@@ -522,6 +503,13 @@ type plug struct {
 global plugs:?plug
 
 # Small things
+
+# There's no memory. What was read or run is given up: see run & unwind
+tag nomem
+func oom
+	M_OOM say
+	throw nomem
+end
 
 # our stdin, stdout & stderr
 func sfd:i32 i:i32
@@ -557,6 +545,7 @@ func sayerr a:i32 e:i32
 	else e 31 == then err eisdir puts
 	else e 2 == then err eacces puts
 	else e 20 == then err M_EXISTS puts
+	else e ENOMEM == then err M_OOM puts
 	else err eother puts err e putnum end
 	err newline
 end
@@ -851,20 +840,21 @@ func joind
 	unreachable
 end
 
-# copies the n bytes at p to cbuf, with room to grow, for list to read & make ready. Gives 0 when there's no memory
-func toprep:i32 p:i32 n:i32
-	n 131072 + cgrow ! if 0 return end
+# copies the n bytes at p to cbuf, with room to grow, for list to read & make ready
+func toprep p:i32 n:i32
+	cbuf 0 vset
+	n 1 >>u n + prepx + let room
+	cbuf room vroom =cbuf
 	cbuf p n memory.copy
 	cbuf =pos
 	pos n + =srcend
 	srcend =tend
-	cbuf n + 131072 + =troom
+	cbuf room + =troom
 	0 =nal
 	0 =alfirst
 	0 =hdnl
 	0 =hdend
 	1 =prep
-	1
 end
 
 # puts the text at v in place of the n bytes at pos. Gives 0 when there's no room
@@ -872,13 +862,18 @@ func splice:i32 n:i32 v:i32
 	local i:i32
 	v strlen let m
 	m n - let d
-	tend d + troom >u if M_ROOM wrong 0 return end
+	tend d + troom >u if
+		prepx m + 1 << =prepx
+		1 =recheck
+		M_QUIET wrong
+		0 return
+	end
 	pos m + pos n + tend pos n + - memory.copy
 	pos v m memory.copy
 	addto tend d
 	addto srcend d
 	for i nal do
-		ALST i 8 * + let q
+		alst i 3 << + let q
 		q i32.load pos >u if q q i32.load d + i32.store end
 	end
 	hdnl pos >u if addto hdnl d addto hdend d end
@@ -896,7 +891,7 @@ func alhere:i32 cmd:i32
 	# past the values that ended before this word
 	loop $l
 		nal if
-			ALST nal 1 - 8 * + i32.load :=e
+			alst nal 1 - 3 << + i32.load :=e
 			pos <=u if
 				e 1 - i32.load8_u isblank if
 					e let p
@@ -927,9 +922,9 @@ func alhere:i32 cmd:i32
 		0 =i
 	end
 	pos p pos - findalias let v
-	v ! nal MAXAL >=s | if 0 return end
+	v ! if 0 return end
 	# not inside its own value
-	for i nal do ALST i 8 * + i32.load offset=4 v == if 0 return end end
+	for i nal do alst i 3 << + i32.load offset=4 v == if 0 return end end
 	v
 end
 
@@ -938,8 +933,9 @@ func alput v:i32
 	v v uptoeq + 1 + let t
 	v uptoeq t splice ! if return end
 	t i32.load8_u ! if return end
-	ALST nal 8 * + pos t strlen + i32.store
-	ALST nal 8 * + v i32.store offset=4
+	alst nal 3 << vset
+	alst pos t strlen + vpush =alst
+	alst v vpush =alst
 	inc nal
 	1 =alfirst
 end
@@ -1010,6 +1006,9 @@ end
 
 # Variables
 
+# where they end
+func vend:i32 vars vars vlen + end
+
 # the variable after the one at q
 func nextvar:i32 q:i32
 	inc q
@@ -1018,8 +1017,9 @@ end
 
 # the variable named by the n bytes at p: where its flags are, or 0
 func findvar:i32 p:i32 n:i32
-	VARS let q
-	while q vend <u do
+	vars let q
+	vend let e
+	while q e <u do
 		q 1 + p n memeq if
 			q 1 + n + i32.load8_u let c
 			c '=' == c ! | if q return end
@@ -1045,8 +1045,9 @@ end
 
 func delvar q:i32
 	q nextvar let e
+	vars vlen e q - - let n
 	q e vend e - memory.copy
-	vend e q - - =vend
+	vars n vset
 end
 
 func islineno:i32 p:i32 n:i32
@@ -1078,30 +1079,27 @@ func setvar:i32 p:i32 n:i32 v:i32
 		q i32.load8_u =f
 		f F_RO & if
 			1 =rofail
-			vend p n memory.copy
-			vend n + 0 i32.store8
-			vend M_RO say2
+			p n spushn let t
+			t M_RO say2
+			t sback
 			1 return
 		end
-		q 1 + q 1 + strlen + 1 + let e
-		# v can be in the variables, which move
-		v q >=u v e <u & if
-			len 1 + cgrow ! if M_ROOM say 1 return end
-			cbuf =e
-			e v len memory.copy
-			e len + 0 i32.store8
-			e =v
-		else v e >=u v vend <u & then v e q - - =v end
-		q delvar
 	end
+	sp let s0
+	# v can be in the variables, which move
+	v vars >=u v vend <u & if v len spushn =v end
+	vars n len + 3 + vroom =vars
+	# only now, so it's still set when there's no memory. It may have moved
+	q if p n findvar delvar end
 	opts O_A & if f F_EXP | =f end
-	vend n + len + 3 + VLIM >u if M_ROOM say 1 return end
-	vend f i32.store8
-	vend 1 + p n memory.copy
-	vend n + 1 + '=' i32.store8
-	vend n + 2 + v len memory.copy
-	vend n + 2 + len + 0 i32.store8
-	vend n + len + 3 + =vend
+	vend =q
+	q f i32.store8
+	q 1 + p n memory.copy
+	q n + 1 + '=' i32.store8
+	q n + 2 + v len memory.copy
+	q n + 2 + len + 0 i32.store8
+	vars vars vlen n + len + 3 + vset
+	s0 sback
 	0
 end
 
@@ -1114,12 +1112,12 @@ func setflag p:i32 n:i32 f:i32
 	local q:i32
 	p n findvar :=q
 	! if
+		vars n 2 + vroom =vars
 		vend =q
-		vend n + 2 + VLIM >u if M_ROOM say return end
 		q 0 i32.store8
 		q 1 + p n memory.copy
 		q n + 1 + 0 i32.store8
-		q n + 2 + =vend
+		vars vars vlen n + 2 + vset
 	end
 	q q i32.load8_u f | i32.store8
 end
@@ -1133,24 +1131,23 @@ end
 
 # The args $1..: frames
 
-func newframe:i32
-	pstop 12 + PSEND >u if 0 return end
-	pstop let f
+# makes a frame of the n texts that the pointers at l point to
+func newframe:i32 l:i32 n:i32
+	local i:i32
+	12 let size
+	for i n do size l i 2 << + i32.load strlen + 1 + =size end
+	size alloc let f
 	f fp i32.store
-	f 0 i32.store offset=4
-	f 0 i32.store offset=8
-	f 12 + =pstop
+	f n i32.store offset=4
+	f 12 + let to
+	0 =i
+	for i n do
+		l i 2 << + i32.load let p
+		p strlen 1 + let k
+		to p k memory.copy
+		to k + =to
+	end
 	f
-end
-
-# adds the text at p to the top frame, f. Gives 0 when there's no room
-func addarg:i32 f:i32 p:i32
-	p strlen 1 + let n
-	pstop n + PSEND >u if M_ROOM say 0 return end
-	pstop p n memory.copy
-	pstop n + =pstop
-	f f i32.load offset=4 1 + i32.store offset=4
-	1
 end
 
 # $#
@@ -1170,22 +1167,43 @@ func param:i32 i:i32
 	p
 end
 
-# The stack
+# The stack: texts & for loops' words. sp is its top
 
-# copies the n bytes at p onto the stack & a 0. Gives where they are, or 0 when there's no room
+arena sp sroom sback
+
+# A text is made in parts, by starting with sp, then sput, sputs or sputc, which give where it starts now, & send for the 0 after it
+func sput:i32 t:i32 p:i32 n:i32
+	t n 1 + sroom =t
+	sp p n memory.copy
+	sp n + =sp
+	t
+end
+
+func sputs:i32 t:i32 p:i32 t p p strlen sput end
+
+func sputc:i32 t:i32 c:i32
+	t 2 sroom =t
+	sp c i32.store8
+	inc sp
+	t
+end
+
+func send
+	sp 0 i32.store8
+	inc sp
+end
+
+# copies the n bytes at p onto the stack & a 0. Gives where they are
 func spushn:i32 p:i32 n:i32
-	sp n + 1 + STKEND >u if M_ROOM say 0 return end
-	sp let q
-	q p n memory.copy
-	q n + 0 i32.store8
-	q n + 1 + =sp
-	q
+	sp p n sput
+	send
 end
 
 func spush:i32 p:i32
 	p p strlen spushn
 end
 
+# sroom comes before some of these
 func i32push v:i32
 	sp v i32.store align=1
 	sp 4 + =sp
@@ -1196,24 +1214,28 @@ func i32pop:i32
 	sp i32.load align=1
 end
 
-# Where lines are made ready # A wash -c's args, built at cbuf. Commands' output is read there too commands' output is read
-global cbuf:i32
-global cend:i32
-
-# makes cbuf have room for n bytes. It moves, with cp, when something else is at the end of memory. Gives 0 when there's no memory
-func cgrow:i32 n:i32
-	cend cbuf - let was
-	n was <=u if 1 return end
-	memory.size 16 << let at_
-	at_ cend == if n was - =n end
-	n 65535 + 16 >>u memory.grow -1 == if 0 return end
-	at_ cend != if
-		at_ cbuf was memory.copy
-		at_ =cbuf
+# reads all of fd onto the stack, a 0 after it. Gives where it is. It goes up to sp, less that 0. fd is closed, but not one of ours
+func readall:i32 fd:i32 ours:i32
+	nopen let m
+	ours ! if fd opened end
+	sp let t
+	loop $l
+		t 4096 sroom =t
+		0 sp i32.store
+		4 end_sp sp - 1 - i32.store
+		fd 0 1 8 fd_read ! if
+			sp 8 i32.load + =sp
+			8 i32.load br_if $l
+		end
 	end
-	memory.size 16 << =cend
-	1
+	send
+	ours ! if dec nopen fd fd_close drop end
+	t
 end
+
+# a vec where lines are made ready. Commands' output is read there too
+global cbuf:i32
+
 # the signals a subshell may trap even if they're ignored when it begins: all but those we can't trap
 func setmask:i32
 	local k:i32
@@ -1225,8 +1247,9 @@ end
 
 # the trap of signal k: a 1, then its text. 0 when there's none
 func trapat:i32 k:i32
-	k TRAPSZ * TRAPS + =k
-	k i32.load8_u 1 == if:i32 k else 0 end
+	k 2 << i32.load offset=(TRAPS) =k
+	k if k i32.load8_u 1 == if k return end end
+	0
 end
 
 # how long the text at p is up to its =
@@ -1251,17 +1274,15 @@ func optletters:i32
 	DASH
 end
 
-# the environment for a command: the first n words of AV, name=value, then our exported variables.
-# Gives its length
-func mkenv:i32 n:i32
+# makes the environment for a command in envb: the first n words of avs, name=value, then our exported variables
+func mkenv n:i32
 	local i:i32 k:i32
-	ENVB let p
+	envb 0 vset
 	for i n do
-		i 4 * i32.load offset=(AV) let q
-		q strlen 1 + let len
-		p len + ENVEND <=u if p q len memory.copy addto p len end
+		i av let q
+		envb q q strlen 1 + vput =envb
 	end
-	VARS let q
+	vars let q
 	while q vend <u do
 		block $no
 			q i32.load8_u F_EXP & ! br_if $no
@@ -1270,16 +1291,12 @@ func mkenv:i32 n:i32
 			# one set for this command only wins
 			0 =i
 			for i n do
-				i 4 * i32.load offset=(AV) q 1 + k 1 + memeq br_if $no
+				i av q 1 + k 1 + memeq br_if $no
 			end
-			q 1 + strlen 1 + let len
-			p len + ENVEND >u br_if $no
-			p q 1 + len memory.copy
-			addto p len
+			envb q 1 + q 1 + strlen 1 + vput =envb
 		end
-		q 1 + q 1 + strlen + 1 + =q
+		q nextvar =q
 	end
-	p ENVB -
 end
 
 # starts a command with the fds at FDS, its pid at RES; or in our place, when it's for exec. Gives an errno
@@ -1343,7 +1360,8 @@ end
 # it runs what it's for & ends
 func forksh:i32
 	reapjobs
-	RES fork if 126 =sst -1 return end
+	RES fork let e
+	e if M_FORK e sayerr 126 =sst -1 return end
 	RES i32.load let k
 	# those of one pipeline are a group, & so is each job in the background. Both sides do this, as either may be first
 	fgcmd if:i32 jobctl else 0 end if
@@ -1362,8 +1380,12 @@ func inkid
 	local i:i32
 	for i 10 do i 4 * i 8 * i32.load offset=(FDS 4 +) i32.store offset=(SFD) end
 	0 =lastbegin
+	0 =lasttemp
 	0 =nopen
 	0 =nkept
+	-1 =pin
+	-1 =pout
+	-1 =pnext
 	0 =i
 	for i fdtop 1 + do
 		# dirs all programs get stay
@@ -1382,11 +1404,11 @@ func subsh
 	local k:i32
 	setmask =canset
 	for k NSIG do
-		TRAPS k TRAPSZ * + let s
-		k SIGINT == k SIGQUIT == | k SIGTERM == | k SIGTSTP == | inter 0 != & s i32.load8_u 1 == | let c
+		k 2 << i32.load offset=(TRAPS) let s
+		k SIGINT == k SIGQUIT == | k SIGTERM == | k SIGTSTP == | inter 0 != & k trapat 0 != | let c
 		# & started to ignore these since, it still does
 		k 0 != c & if k SIG_DFL signal SIG_IGN == if k SIG_IGN signal drop end end
-		s i32.load8_u if s 2 i32.store8 end
+		s if s 2 i32.store8 end
 	end
 	SIG_IGN passign
 	0 =wasign
@@ -1406,16 +1428,19 @@ end
 
 # starts a copy of the shell with the fds at FDS to run the n bytes of text at p. Gives the pid, or 0 with sst
 func spawnc:i32 p:i32 n:i32
-	n (SRCEND SRC -) >u if M_ROOM say 126 =sst 0 return end
 	forksh let k
 	k -1 == if 0 return end
 	k if k return end
-	p lineat =lnum
-	SRC p n memory.copy
-	0 =plaincmd
-	0 =stdpath
-	STK =sp
-	# this may be in the middle of a word
+	block $lost
+		try_table catch nomem $lost p n runkid end
+	end
+	unwind
+	status doexit
+	0
+end
+
+# text is read from its start again, though this may be in the middle of a word
+func midword
 	0 =xm
 	0 =prefix
 	0 =decl
@@ -1427,16 +1452,34 @@ func spawnc:i32 p:i32 n:i32
 	0 =alfirst
 	0 =anoev
 	0 =cst
-	# $(..) & `..` weren't made ready
-	insub ! =k
-	0 =insub
-	SRC n k run
-	status doexit
-	0
 end
 
-# runs the command in AV, whose redirects are done, & ends
+# what the copy does then
+func runkid p:i32 n:i32
+	p lineat =lnum
+	0 p n vput let text
+	src vfree
+	text =src
+	0 =plaincmd
+	0 =stdpath
+	0 sback
+	midword
+	# $(..) & `..` weren't made ready
+	insub ! let ready
+	0 =insub
+	src n ready run
+	status doexit
+end
+
+# runs the command in avs, whose redirects are done, & ends
 func runav
+	block $lost
+		try_table catch nomem $lost runav1 end
+	end
+	2 proc_exit
+end
+
+func runav1
 	local f:i32
 	0 =jump
 	0 =loops
@@ -1459,21 +1502,70 @@ func runav
 	status doexit
 end
 
-# Words. Each is made at wp, & starts at ws
+# Words. Each is made at wp, & starts at ws. While it's made it can move, to a larger chunk, so what's kept of that is how far
+# it's from ws. One that's done doesn't move
+
+# makes room for n bytes more at wp
+func wroom n:i32
+	wend wp - n >=u if return end
+	wp ws - let k
+	k 1 << n + WCHUNK + -8 & let half
+	wchunk half 1 << achunk let c
+	c ! if
+		k n + 7 + -8 & =half
+		wchunk half 1 << achunk =c
+		c ! if oom end
+	end
+	c =wchunk
+	c 8 + let to
+	to ws k memory.copy
+	to half + ws wq + k memory.copy
+	half =wq
+	to half + =wend
+	to =ws
+	to k + =wp
+end
+
+# goes back to when wp was w, & ws was s
+func wback s:i32 w:i32
+	s =ws
+	w =wp
+	w wchunk 8 + >=u w wend <=u & if return end
+	wchunk w aback =wchunk
+	wchunk if
+		# text & flags are the same size
+		wchunk i32.load offset=4 wchunk 8 + - 1 >>u =wq
+		wchunk 8 + wq + =wend
+	else
+		0 =wq
+		0 =wend
+		0 =wp
+		0 =ws
+	end
+end
+
+# no words are needed any more
+func nowords
+	0 0 wback
+	0 =wb
+	0 =tb
+end
 
 # adds a byte to the word being made
 func put c:i32
-	wp WEND >=u if M_ROOM wrong return end
+	wp wend >=u if 1 wroom end
 	wp c i32.store8
-	wp qf i32.store8 offset=(QOFF)
+	wp wq + qf i32.store8
 	inc wp
 	1 =inw
 	0 =wsend
 end
 
 func addtok k:i32 fd:i32 p:i32
-	tb ntok + MAXTOK >=s if M_ROOM wrong return end
-	TOKS tb ntok + 12 * + let t
+	tb ntok + 12 * let t
+	toks t vset
+	toks 12 vroom =toks
+	toks t + =t
 	t k i32.store
 	t fd i32.store offset=4
 	t p i32.store offset=8
@@ -1481,22 +1573,21 @@ func addtok k:i32 fd:i32 p:i32
 end
 
 func tok:i32 i:i32
-	tb i + 12 * i32.load offset=(TOKS)
+	toks tb i + 12 * + i32.load
 end
 
 func tokfd:i32 i:i32
-	tb i + 12 * i32.load offset=(TOKS 4 +)
+	toks tb i + 12 * + i32.load offset=4
 end
 
 func word:i32 i:i32
-	tb i + 12 * i32.load offset=(TOKS 8 +)
+	toks tb i + 12 * + i32.load offset=8
 end
 
 # starts reading a command's words
 func startwords
 	0 =ntok
-	wb =wp
-	wp =ws
+	wb wb wback
 	0 =inw
 	0 =qf
 	0 =wsend
@@ -1513,7 +1604,7 @@ func endw
 		ws let p
 		while p wp 1 - <u do
 			p i32.load8_u let c
-			c '*' == c '?' == | c '[' == | p i32.load8_u offset=(QOFF) ! & if 1 =g end
+			c '*' == c '?' == | c '[' == | p wq + i32.load8_u ! & if 1 =g end
 			inc p
 		end
 	end
@@ -1557,13 +1648,11 @@ func putval p:i32 n:i32 qu:i32
 	q0 =qf
 end
 
-# copies what was made from p to wp to the stack's top, as text. Gives it, & takes it out of the word
-func lift:i32 p:i32
-	sp let q
-	p wp p - spushn ! if M_QUIET =bad end
-	q =sp
-	p =wp
-	q
+# puts what was made since wp was w0, when ws was s0, on the stack as text, & takes it out of the word
+func lift:i32 s0:i32 w0:i32
+	ws w0 s0 - + let p
+	p wp p - spushn
+	s0 w0 wback
 end
 
 # puts ~ at pos: the home dir, unless it's followed by a name
@@ -1609,20 +1698,9 @@ func homeof
 	end
 	M_PASSWD 0 open :=f
 	-1 == if return end
-	sp let s0
-	block $eof
-		loop $rd
-			s0 STKEND 4096 - >=u br_if $eof
-			0 s0 i32.store
-			4 STKEND s0 - 1 - i32.store
-			f 0 1 8 fd_read br_if $eof
-			8 i32.load ! br_if $eof
-			s0 8 i32.load + =s0
-			br $rd
-		end
-	end
-	f fd_close drop
-	sp =f
+	sp let was
+	f 0 readall =f
+	sp 1 - let s0
 	block $done
 		while $line f s0 <u do
 			f s0 '\n' memchr let e
@@ -1640,6 +1718,7 @@ func homeof
 			e 1 + =f
 		end
 	end
+	was sback
 end
 
 # reads '..' from after its first quote
@@ -1742,7 +1821,7 @@ end
 func dquote hd:i32
 	qf let q0
 	inw let i0
-	wp let w0
+	wp ws - let w0
 	noargs let n0
 	0 =noargs
 	1 =qf
@@ -1777,7 +1856,7 @@ func dquote hd:i32
 		end
 	end
 	# "$@" with no args is no word, unless the word has more than that
-	noargs hd ! & wp w0 == & if i0 =inw end
+	noargs hd ! & wp ws - w0 == & if i0 =inw end
 	n0 =noargs
 	q0 =qf
 end
@@ -1814,11 +1893,12 @@ func wordpart qu:i32
 	unreachable
 end
 
-# the part between p & e as one word, not split. Gives it on the stack's top, where putval can take it from
+# the part between p & e as one word, not split. Gives it, on the stack
 func partword:i32 p:i32 e:i32 qu:i32
 	pos let ps
 	srcend let se
 	xm let x
+	ws let s0
 	wp let w0
 	inw let i0
 	qf let q0
@@ -1833,14 +1913,14 @@ func partword:i32 p:i32 e:i32 qu:i32
 	se =srcend
 	i0 =inw
 	q0 =qf
-	w0 lift
+	s0 w0 lift
 end
 
-# turns the word at w, up to e, into a pattern at to: quoted bytes that mean something in patterns get a \
+# turns the last word made, at w up to e, into a pattern at to, which can be twice as long: quoted bytes that mean something in patterns get a \
 func mkpat w:i32 e:i32 to:i32
 	while w e <u do
 		w i32.load8_u let c
-		w i32.load8_u offset=(QOFF) if
+		w wq + i32.load8_u if
 			c '*' == c '?' == | c '[' == | c ']' == | c '\\' == |
 			c '!' == | c '^' == | c '-' == | if to '\\' i32.store8 inc to end
 		end
@@ -1851,11 +1931,12 @@ func mkpat w:i32 e:i32 to:i32
 	to 0 i32.store8
 end
 
-# the part between p & e as a pattern, at the stack's top
+# the part between p & e as a pattern, on the stack
 func partpat:i32 p:i32 e:i32 qu:i32
 	pos let ps
 	srcend let se
 	xm let x
+	ws let s0
 	wp let w0
 	inw let i0
 	qf let q0
@@ -1866,14 +1947,22 @@ func partpat:i32 p:i32 e:i32 qu:i32
 	# in quotes, the pattern's own quotes still count
 	0 wordpart
 	0 =wsend
-	sp wp w0 - 2 * + STKEND >u if M_ROOM wrong else w0 wp sp mkpat end
+	ws w0 s0 - + wp pattern
 	x =xm
 	ps =pos
 	se =srcend
 	i0 =inw
 	q0 =qf
-	w0 =wp
-	sp
+	s0 w0 wback
+end
+
+# mkpat, onto the stack
+func pattern:i32 w:i32 e:i32
+	sp e w - 1 << 1 + sroom drop
+	sp let t
+	w e t mkpat
+	t strlen 1 + t + =sp
+	t
 end
 
 # where the } that ends a ${ is, from p, or 0. qu is whether the ${ is in ".." quotes
@@ -1956,9 +2045,9 @@ end
 
 # $name isn't set, with set -u: says so
 func notset p:i32 n:i32
-	local q:i32
-	p n spushn :=q
-	if q M_NOTSET say2 q =sp end
+	p n spushn let q
+	q M_NOTSET say2
+	q sback
 	2 quit
 end
 
@@ -1995,10 +2084,16 @@ func expand qu:i32
 	joind
 	pos srcend >=u if '$' put return end
 	pos i32.load8_u let c
-	c '{' == if inc pos qu brace return end
+	sp let s0
+	c '{' == if inc pos qu brace s0 sback return end
 	c '\'' == qu ! & if inc pos dsquote return end
 	c '(' == if
-		'(' '(' at2 if pos 2 + =pos qu arith if return end end
+		'(' '(' at2 if
+			pos 2 + =pos
+			qu arith let r
+			s0 sback
+			r if return end
+		end
 		inc pos
 		qu cmdsub
 		return
@@ -2024,7 +2119,7 @@ func expand qu:i32
 	v v strlen qu putval
 end
 
-# puts the value of ${..} in the word; pos is just past the {
+# puts the value of ${..} in the word; pos is just past the {. It leaves texts on the stack
 func brace qu:i32
 	local n:i32 len:i32 v:i32 two:i32 colon:i32 e:i32 k:i32 i:i32
 	# ${#name} is its length, as is ${#-}, but ${#} is $# & ${#-x} is $# or x
@@ -2097,15 +2192,11 @@ func brace qu:i32
 		sp =v
 		1 =i
 		while i k <=s do
-			i param spush drop
-			dec sp
-			i k <s if sp ' ' i32.store8 inc sp end
+			v i param sputs =v
+			i k <s if v ' ' sputc =v end
 			inc i
 		end
-		sp 0 i32.store8
-		v =sp
-		v spush =v
-		v =sp
+		send
 	end
 	live ! if
 		# read for its own sake, as a quote in it may be left open
@@ -2125,21 +2216,14 @@ func brace qu:i32
 		c isdigit c namech1 ! | if s n spushn M_BADNAME say2 2 quit return end
 		w e qu partword =v
 		bad if return end
-		# keep it on the stack while it's set, as it can be moved
-		v spush =v
-		v if
-			s n v setvar if 2 quit else v v strlen qu putval end
-			v =sp
-		end
+		s n v setvar if 2 quit else v v strlen qu putval end
 		return
 	end
 	op '?' == if
 		ok if v v strlen qu putval return end
-		w e qu partword spush =v
+		w e qu partword =v
 		bad if return end
-		s n spushn let p
-		p if p v i32.load8_u if:i32 v else M_NOTSET end say2 end
-		v =sp
+		s n spushn v i32.load8_u if:i32 v else M_NOTSET end say2
 		2 quit
 		return
 	end
@@ -2149,7 +2233,6 @@ func brace qu:i32
 		return
 	end
 	v spush let p
-	p ! if 1 quit return end
 	w e qu partpat =k
 	bad if return end
 	p strlen =n
@@ -2157,7 +2240,7 @@ func brace qu:i32
 		# the text's end from i matches
 		two if 0 =i else n =i end
 		loop $l
-			p i u8mid ! if k p i + fnmatch if p i qu putval p =sp return end end
+			p i u8mid ! if k p i + fnmatch if p i qu putval return end end
 			two if inc i else dec i end
 			i 0 >=s i n <=s & br_if $l
 		end
@@ -2172,13 +2255,12 @@ func brace qu:i32
 				k p fnmatch =ok
 				p i + c i32.store8
 			end
-			ok if p i + n i - qu putval p =sp return end
+			ok if p i + n i - qu putval return end
 			two if dec i else inc i end
 			i 0 >=s i n <=s & br_if $l
 		end
 	end
 	p n qu putval
-	p =sp
 end
 
 # whether c can start a name
@@ -2199,11 +2281,12 @@ end
 
 # reads the part between p & e without running it
 func wordskip p:i32 e:i32 qu:i32
+	ws let s0
 	wp let w0
 	inw let i0
 	qf let q0
 	p e qu partin
-	w0 =wp
+	s0 w0 wback
 	i0 =inw
 	q0 =qf
 end
@@ -2272,6 +2355,7 @@ func lexw:i32
 	-1 let n
 	plain inw & pos srcend <u & if
 		pos i32.load8_u '<' == pos i32.load8_u '>' == | if
+			1 wroom
 			wp 0 i32.store8
 			ws isnum if
 				ws strlen 5 >s if:i32 99999 else ws atoi end =n
@@ -2306,6 +2390,7 @@ end
 
 # goes to the newline that ends this line: not one in quotes, $(..) or the like
 func lineend
+	ws let s0
 	wp let w0
 	qf let q0
 	inw let i0
@@ -2318,7 +2403,7 @@ func lineend
 	block $end
 		loop $l
 			bad br_if $end
-			w0 =wp
+			s0 w0 wback
 			pos srcend >=u if M_HERE wrong br $end end
 			pos i32.load8_u let c
 			c '\n' == br_if $end
@@ -2335,7 +2420,7 @@ func lineend
 	end
 	dec skip
 	pr =prep
-	w0 =wp
+	s0 w0 wback
 	q0 =qf
 	i0 =inw
 end
@@ -2343,9 +2428,15 @@ end
 # a here-doc: reads its end word, then finds its text, after this line & any here-docs before it.
 # strip is for <<-. Its token's word is a record: where its text starts & ends, whether it's as is, strip
 func heredoc fd:i32 strip:i32
-	local n:i32 raw:i32 p:i32
+	sp let s0
+	fd strip heredoc1
+	s0 sback
+end
+
+func heredoc1 fd:i32 strip:i32
+	local raw:i32 p:i32
 	alword
-	# first, as here-docs in this line's $(..) use DELIM too. The text starts after this line, or after the here-doc before this one
+	# The text starts after this line, or after the here-doc before this one
 	hdend :=p
 	! if
 		pos let s
@@ -2356,6 +2447,8 @@ func heredoc fd:i32 strip:i32
 		s =pos
 	end
 	blanks
+	# its end word
+	sp let end_
 	loop $w
 		pos srcend <u if
 			pos i32.load8_u let c
@@ -2368,19 +2461,19 @@ func heredoc fd:i32 strip:i32
 				else c '\'' == c '"' == | then
 					1 =raw
 					while pos srcend <u if:i32 pos i32.load8_u c != else 0 end do
-						n (DELIMSZ 1 -) <u if n pos i32.load8_u i32.store8 offset=(DELIM) inc n end
+						end_ pos i32.load8_u sputc =end_
 						inc pos
 					end
 					pos srcend >=u if M_QUOTE wrong return end
 					inc pos
 					br $w
 				end
-				n (DELIMSZ 1 -) <u if n c i32.store8 offset=(DELIM) inc n end
+				end_ c sputc =end_
 				br $w
 			end
 		end
 	end
-	n 0 i32.store8 offset=(DELIM)
+	sp end_ - let n
 	n ! raw ! & if M_SYNTAX wrong return end
 	p let b
 	loop $line
@@ -2394,12 +2487,12 @@ func heredoc fd:i32 strip:i32
 		strip if while p srcend <u if:i32 p i32.load8_u '\t' == else 0 end do inc p end end
 		p let r
 		p srcend '\n' memchr =p
-		p r - n == if:i32 r DELIM n memeq else 0 end if
+		p r - n == if:i32 r end_ n memeq else 0 end if
 			p srcend <u if inc p end
 			p =hdend
 			# the record, on a 4 byte boundary after the words
+			20 wroom
 			wp 3 + -4 & let len
-			len 16 + WEND >u if M_ROOM wrong return end
 			len b i32.store
 			len s i32.store offset=4
 			len raw i32.store offset=8
@@ -2496,22 +2589,26 @@ func cmdredir fd:i32
 	s T_LATER ntok 1 - tokfd setlate
 end
 
-# keeps the variables on the stack. Gives where, for varback, or 0 when there's no room
+# keeps the variables on the stack. Gives where, for varback
 func varsave:i32
+	vars vlen let len
+	sp len 4 + sroom drop
 	sp let s0
-	vend VARS - let len
-	sp len + 4 + STKEND >u if M_ROOM say 0 return end
-	sp VARS len memory.copy
-	addto sp len
 	len i32push
+	sp vars len memory.copy
+	addto sp len
 	s0
 end
 
 func varback s0:i32
-	i32pop let len
-	VARS s0 len memory.copy
-	VARS len + =vend
-	s0 =sp
+	vars 0 vset
+	vars s0 4 + s0 i32.load vput =vars
+	s0 sback
+end
+
+# token n is token i now
+func movetok n:i32 i:i32
+	toks tb i + 12 * + toks tb n + 12 * + 12 memory.copy
 end
 
 # reads the redirects left for later. With no command name they're as in ( ), so variables they set go back
@@ -2532,7 +2629,7 @@ func latered
 		i tokfd redir
 		bad br_if $i
 		n =ntok
-		TOKS tb i + 12 * + TOKS tb n + 12 * + 12 memory.copy
+		n i movetok
 	end end
 	n =ntok
 	s0 if s0 varback end
@@ -2558,7 +2655,7 @@ func fillasg:i32
 		0 =asgtop
 		n =ntok
 		bad if ps =pos 1 return end
-		TOKS tb i + 12 * + TOKS tb n + 12 * + 12 memory.copy
+		n i movetok
 	end end
 	ps =pos
 	any if mkav end
@@ -2665,15 +2762,12 @@ end
 
 # adds the path at GPATH to the files found, its text going after the words
 func gfound
-	ngl MAXGL >=s if return end
-	wp let p
-	1 =qf
-	GPATH =ws
-	while ws i32.load8_u do ws i32.load8_u put inc ws end
-	0 put
-	0 =qf
-	ngl 4 * p i32.store offset=(GPTRS)
-	inc ngl
+	wp =ws
+	GPATH strlen 1 + let n
+	n wroom
+	wp GPATH n memory.copy
+	addto wp n
+	gptrs ws vpush =gptrs
 end
 
 # whether there's a file at GPATH
@@ -2700,7 +2794,8 @@ func gwalk n:i32 p:i32
 		n 1 + e 1 + gwalk
 		return
 	end
-	n e p - + 2 + (GPEND GPATH -) >u if return end
+	# no file has a path that long
+	n e p - + 2 + PATHMAX >u if return end
 	magic ! if
 		GPATH n + let q
 		while p e <u do
@@ -2720,8 +2815,10 @@ func gwalk n:i32 p:i32
 	n 0 i32.store8 offset=(GPATH)
 	n if:i32 GPATH else M_DOT end 2 open let fd
 	fd -1 == if return end
-	# the names that match go on the stack, as the dir is read once
+	# the names that match go on the stack, as the dir is read once: a list, each after where the last one is
 	sp let s0
+	0 let names
+	0 let last_
 	e i32.load8_u let c
 	e 0 i32.store8
 	loop $rd
@@ -2736,8 +2833,7 @@ func gwalk n:i32 p:i32
 				q 24 + m + stop >u br_if $out
 				q i64.load =cookie
 				block $no
-					m 250 >u br_if $no
-					GPATH n + m + GPEND >=u br_if $no
+					n m + 2 + PATHMAX >u br_if $no
 					GPATH n + q 24 + m memory.copy
 					GPATH n + m + 0 i32.store8
 					GPATH n + let r
@@ -2746,7 +2842,12 @@ func gwalk n:i32 p:i32
 					r M_DOT streq br_if $no
 					r i32.load16_u '..' == r i32.load8_u offset=2 ! & br_if $no
 					p r fnmatch ! br_if $no
+					sp m 9 + sroom drop
+					sp let k
+					0 i32push
 					r spush drop
+					last_ if last_ k i32.store align=1 else k =names end
+					k =last_
 				end
 				q 24 + m + =q
 				br $ent
@@ -2757,9 +2858,8 @@ func gwalk n:i32 p:i32
 	end
 	fd fd_close drop
 	e c i32.store8
-	s0 let r
-	sp let w0
-	while r w0 <u do
+	while names do
+		names 4 + let r
 		r strlen let m
 		GPATH n + r m 1 + memory.copy
 		last if gfound else
@@ -2767,44 +2867,47 @@ func gwalk n:i32 p:i32
 			GPATH n + m + 0 i32.store8 offset=1
 			n m + 1 + e 1 + gwalk
 		end
-		r m + 1 + =r
+		names i32.load align=1 =names
 	end
-	s0 =sp
+	s0 sback
 end
 
-# sorts the n pointers at GPTRS to texts
-func gsort n:i32
-	1 let i
-	while i n <s do
-		i 4 * i32.load offset=(GPTRS) let p
-		i let j
-		loop $in
-			j 0 >s if
-				GPTRS j 4 * + 4 - i32.load p strcmp 0 >s if
-					j 4 * GPTRS j 4 * + 4 - i32.load i32.store offset=(GPTRS)
-					dec j
-					br $in
-				end
+# sorts the texts that the pointers in gptrs point to. A shell sort: those gap apart are sorted, for ever smaller gaps
+func gsort
+	gptrs vlen 2 >>u let n
+	n let gap
+	while gap 1 >s do
+		gap 5 * 11 /s =gap
+		gap ! if 1 =gap end
+		gap let i
+		while i n <s do
+			gptrs i 2 << + i32.load let p
+			i let j
+			while j gap >=s if:i32 gptrs j gap - 2 << + i32.load p strcmp 0 >s else 0 end do
+				gptrs j 2 << + gptrs j gap - 2 << + i32.load i32.store
+				j gap - =j
 			end
+			gptrs j 2 << + p i32.store
+			inc i
 		end
-		j 4 * p i32.store offset=(GPTRS)
-		inc i
 	end
 end
 
 # adds a token for each file the word at w matches, in order. Gives 0 when there's none
 func glob:i32 w:i32
 	local i:i32
-	wp w - 2 * (PATEND PAT -) >u if 0 return end
-	w wp 1 - PAT mkpat
-	0 =ngl
-	GPATH 0 i32.store8
+	sp let s0
 	wp let w0
-	0 PAT gwalk
+	w wp 1 - pattern let p
+	gptrs 0 vset
+	GPATH 0 i32.store8
+	0 p gwalk
+	s0 sback
 	0 =inw
-	ngl ! if w0 =wp 0 return end
-	ngl gsort
-	for i ngl do T_WORD 0 i 4 * i32.load offset=(GPTRS) addtok end
+	gptrs vlen 2 >>u let n
+	n ! if w w0 wback 0 return end
+	gsort
+	for i n do T_WORD 0 gptrs i 2 << + i32.load addtok end
 	1
 end
 
@@ -3052,7 +3155,7 @@ func aexpr:i64
 end
 
 # $((..)): puts its value in the word. pos is past the ((. Gives 0, with pos back at the first (, when there's no
-# )) that ends it, so it's a command
+# )) that ends it, so it's a command. It leaves a text on the stack
 func arith:i32 qu:i32
 	local c:i32 d:i32
 	pos let s
@@ -3089,6 +3192,7 @@ func arith:i32 qu:i32
 	# $name & $(..) in it are put in first
 	srcend let se
 	p =srcend
+	ws let s0
 	wp let w0
 	inw let i0
 	qf let q0
@@ -3097,16 +3201,14 @@ func arith:i32 qu:i32
 	q0 =qf
 	se =srcend
 	c =pos
-	bad if w0 =wp 1 return end
-	w0 lift spush let a
-	a ! if 1 return end
+	bad if s0 w0 wback 1 return end
+	s0 w0 lift let a
 	a =ap
 	0 =aerr
 	0 =anoev
 	aexpr let v
 	askip
 	ap i32.load8_u if 1 =aerr end
-	a =sp
 	bad if 1 return end
 	aerr if a M_ARITH say2 2 quit 1 return end
 	v numtext64 =a
@@ -3140,18 +3242,20 @@ func runout p:i32 n:i32 qu:i32
 	0 let q
 	block $eof
 		loop $rd
-			# what's more than the stack has room for is read & dropped
-			q (STKEND STK -) <u if q 4096 + cgrow drop end
-			cend cbuf - q - let e
-			e if
-				0 cbuf q + i32.store
-				4 e i32.store
-			else
-				1 =lost
+			# when there's no memory the rest is read & dropped
+			lost ! if
+				cbuf q vset
+				cbuf 4096 vtry let e
+				e if e =cbuf else 1 =lost end
+			end
+			lost if
 				0 DIRBUF i32.store
 				4 DIRLEN i32.store
+			else
+				0 cbuf q + i32.store
+				4 cbuf 4 - i32.load q - i32.store
 			end
-			r 0 1 8 fd_read =e
+			r 0 1 8 fd_read let e
 			e EINTR == if gotsig drop br $rd end
 			e br_if $eof
 			8 i32.load =e
@@ -3163,36 +3267,31 @@ func runout p:i32 n:i32 qu:i32
 	r fd_close drop
 	pid waitpid =cst
 	while q if:i32 cbuf q + 1 - i32.load8_u '\n' == else 0 end do dec q end
-	# it can be more than the words have room for, but not the stack
-	lost sp q + 1 + STKEND >u | if M_ROOM wrong return end
-	q if
-		cbuf q spushn let e
-		e q qu putval
-		e =sp
-	end
+	lost if oom end
+	cbuf q qu putval
 end
 
-# keeps what lex & the like are doing on the stack, so commands can be read in the middle of a word. Gives 0 when there's no room
-func lsave:i32
-	sp 100 + STKEND >u if M_ROOM wrong 0 return end
+# keeps what lex & the like are doing on the stack, so commands can be read in the middle of a word
+func lsave
+	sp 100 sroom drop
 	saw i32push ntok i32push tb i32push wb i32push wp i32push ws i32push inw i32push qf i32push xm i32push prefix i32push
 	decl i32push wasg i32push inasg i32push wsend i32push pend i32push
 	hdnl i32push hdend i32push cst i32push
 	addto tb ntok
 	wp =wb
-	1
 end
 
 func lrest
 	i32pop =cst i32pop =hdend i32pop =hdnl i32pop =pend i32pop =wsend
-	i32pop =inasg i32pop =wasg i32pop =decl i32pop =prefix i32pop =xm i32pop =qf i32pop =inw i32pop =ws
-	i32pop =wp i32pop =wb i32pop =tb i32pop =ntok i32pop =saw
+	i32pop =inasg i32pop =wasg i32pop =decl i32pop =prefix i32pop =xm i32pop =qf i32pop =inw
+	i32pop i32pop wback i32pop =wb i32pop =tb i32pop =ntok i32pop =saw
 end
 
 # $(..), pos is past the (. Reads it without running it, to find its )
 func cmdsub qu:i32
 	pos let s
-	lsave ! if return end
+	sp let s0
+	lsave
 	prep let pr
 	pr if 2 =prep end
 	0 =xm
@@ -3202,6 +3301,7 @@ func cmdsub qu:i32
 	list
 	dec skip
 	lrest
+	s0 sback
 	pr =prep
 	bad if return end
 	pos srcend <u if:i32 pos i32.load8_u ')' == else 0 end ! if M_PAREN wrong return end
@@ -3213,8 +3313,9 @@ end
 # `..`, pos is past the `. In it \ goes before $ ` & \, & in ".." before "
 func bquote qu:i32
 	sp let s0
+	sp let t
 	while
-		pos srcend >=u if s0 =sp M_QUOTE wrong return end
+		pos srcend >=u if s0 sback M_QUOTE wrong return end
 		pos i32.load8_u let c
 		inc pos
 		c '`' !=
@@ -3226,13 +3327,10 @@ func bquote qu:i32
 				inc pos
 			end
 		end
-		sp STKEND >=u if s0 =sp M_ROOM wrong return end
-		sp c i32.store8
-		inc sp
+		t c sputc =t
 	end
-	sp s0 - let n
-	live if s0 n qu runout end
-	s0 =sp
+	live if t sp t - qu runout end
+	s0 sback
 end
 
 # Redirects
@@ -3255,6 +3353,7 @@ func hdpipe:i32 r:i32
 	r i32.load offset=12 if
 		# <<-: leave out the tabs lines start with
 		b let p
+		sp let t
 		while
 			while p e <u if:i32 p i32.load8_u '\t' == else 0 end do inc p end
 			p e <u
@@ -3262,12 +3361,10 @@ func hdpipe:i32 r:i32
 			p let w
 			w e '\n' memchr =w
 			w e <u if inc w end
-			sp w p - + STKEND >=u if s0 =sp M_ROOM say -1 return end
-			sp p w p - memory.copy
-			sp w + p - =sp
+			t p w p - sput =t
 			w =p
 		end
-		s0 =b
+		t =b
 		sp =e
 	end
 	r i32.load offset=8 if
@@ -3276,26 +3373,32 @@ func hdpipe:i32 r:i32
 		# $name & the like in it are put in after the words
 		pos let ps
 		srcend let se
+		ws let w1
 		wp let w0
 		inw let i0
 		qf let q0
 		b =pos
 		e =srcend
 		1 dquote
-		bad if:i32 -1 else w0 wp w0 - textof end =f
-		w0 =wp
+		w0 w1 - =w0
+		bad if:i32 -1 else ws w0 + wp ws w0 + - textof end =f
+		w1 w0 w1 + wback
 		i0 =inw
 		q0 =qf
 		ps =pos
 		se =srcend
 	end
-	s0 =sp
+	s0 sback
 	f
 end
 
 # keeps f, opened for a redirect, to close later
 func opened f:i32
-	nopen MAXOPEN <s if nopen 4 * f i32.store offset=(OPENED) inc nopen end
+	opens nopen 2 << vset
+	opens 4 vtry let v
+	v if v =opens else f fd_close drop oom end
+	opens f vpush =opens
+	inc nopen
 end
 
 # whether file f is one of our fds, or will be when a redirect ends
@@ -3316,7 +3419,12 @@ func inuse:i32 f:i32
 end
 
 func keep f:i32
-	nkept MAXKEPT <s if nkept 4 * f i32.store offset=(KEPT) inc nkept end
+	kept nkept 2 << vset
+	# without memory it stays open, as this is part of giving up then
+	kept 4 vtry let v
+	v if v =kept else return end
+	kept f vpush =kept
+	inc nkept
 end
 
 # closes the files opened since m, but keeps those an exec made ours
@@ -3324,17 +3432,17 @@ func closeto m:i32
 	local f:i32
 	while nopen m >s do
 		dec nopen
-		nopen 4 * i32.load offset=(OPENED) :=f
+		opens nopen 2 << + i32.load :=f
 		inuse if f keep else f fd_close drop end
 	end
 end
 
-# closes the files in KEPT that aren't in use
+# closes the files in kept that aren't in use
 func dropkept
 	local i:i32 n:i32 f:i32
 	for i nkept do
-		i 4 * i32.load offset=(KEPT) :=f
-		inuse if n 4 * f i32.store offset=(KEPT) inc n
+		kept i 2 << + i32.load :=f
+		inuse if kept n 2 << + f i32.store inc n
 		else f fd_close drop end
 	end
 	n =nkept
@@ -3421,34 +3529,35 @@ end
 # makes the tokens' redirects ours, till finish. Gives 0 when one can't be
 func begin:i32
 	local i:i32 set:i32
-	sp 52 + STKEND >u if M_ROOM say 0 return end
 	nopen let m
+	opens nopen 2 << vset
 	for i ntok do
 		i tok T_WORD != if set 1 i tokfd << | =set end
 	end
-	sp SFD 40 memory.copy
-	addto sp 40
-	m i32push
 	TFD SFD 40 memory.copy
-	TFD redirs if
-		i32pop drop
-		sp 40 - =sp
-		m closeto
-		0 return
-	end
-	set i32push
-	lastbegin i32push
-	sp 52 - =lastbegin
+	TFD redirs if m closeto 0 return end
+	sp 60 sroom drop
+	# on a 4 byte boundary
+	sp 3 + -4 & let b
+	b 56 + =sp
+	b SFD 40 memory.copy
+	b m i32.store offset=40
+	b set i32.store offset=44
+	b lastbegin i32.store offset=48
+	b lasttemp i32.store offset=52
+	b =lastbegin
 	SFD TFD 40 memory.copy
 	1
 end
 
 func finish
 	local i:i32
-	i32pop =lastbegin
-	i32pop let set
-	i32pop let m
-	sp 40 - =sp
+	lastbegin let b
+	b i32.load offset=48 =lastbegin
+	b i32.load offset=44 let set
+	b i32.load offset=40 let m
+	# it's still there after this
+	b sback
 	# exec's stay, & only what this changed is put back, as an exec in it may have changed more
 	keepfds if
 		0 =keepfds
@@ -3457,9 +3566,57 @@ func finish
 		return
 	end
 	for i 10 do
-		set i >>u 1 & if i 4 * sp i 4 * + i32.load i32.store offset=(SFD) end
+		set i >>u 1 & if i 4 * b i 4 * + i32.load i32.store offset=(SFD) end
 	end
 	m closeto
+end
+
+# what begin did since lastbegin was b is undone, & variables set only for a builtin are as they were
+func unframe b:i32
+	while lastbegin b != do
+		lastbegin i32.load offset=52 tempback
+		0 =keepfds
+		finish
+	end
+end
+
+# there was no memory for what ran, which is given up
+func unwind
+	0 unframe
+	0 tempback
+	0 closeto
+	fp if
+		while fp i32.load let f f do fp free f =fp end
+	end
+	optsave -1 != if optsave =opts -1 =optsave end
+	nowords
+	0 sback
+	midword
+	0 =insub
+	0 =fgcmd
+	0 =execing
+	0 =instage
+	0 =plaincmd
+	0 =stdpath
+	0 =inchld
+	0 =chk
+	0 =skip
+	0 =jump
+	0 =loops
+	0 =depth
+	0 =noerr
+	0 =bad
+	0 =more
+	0 =hdnl
+	0 =hdend
+	0 =ampend
+	0 =lbase
+	0 =lend
+	0 =lcmd
+	-1 =trapst
+	dropfns
+	infront
+	2 =status
 end
 
 func fdsfrom
@@ -3472,14 +3629,15 @@ end
 
 # Running commands
 
-# lists the words in AV. Those before ci are name=value
+# lists the words in avs. Those before ci are name=value
 func mkav
 	local i:i32
 	0 =nw
 	0 =ci
+	avs 0 vset
 	for i ntok do
-		i tok T_WORD == nw MAXAV <s & if
-			nw 4 * i word i32.store offset=(AV)
+		i tok T_WORD == if
+			avs i word vpush =avs
 			i tokfd if nw 1 + =ci end
 			inc nw
 		end
@@ -3487,7 +3645,7 @@ func mkav
 end
 
 func av:i32 i:i32
-	i 4 * i32.load offset=(AV)
+	avs i 2 << + i32.load
 end
 
 # with set -x, writes the command to our stderr, or with begun, to what that was before the command's redirects
@@ -3515,22 +3673,22 @@ func ptrace f:i32
 	pos let ps
 	srcend let se
 	# what it runs isn't written too, & a name that's not set is no error
+	o0 =optsave
 	opts (O_X O_U | -1 ^) & =opts
 	p spush =p
-	p if
-		p =pos
-		p p strlen + =srcend
-		1 dquote
-		f ws wp ws - wput
-		ws =wp
-		0 =inw
-		0 =bad
-	end
+	p =pos
+	p p strlen + =srcend
+	1 dquote
+	f ws wp ws - wput
+	ws =wp
+	0 =inw
+	0 =bad
 	ps =pos
 	se =srcend
 	o0 =opts
+	-1 =optsave
 	c0 =cst
-	s0 =sp
+	s0 sback
 end
 
 func bname:i32 w:i32
@@ -3559,95 +3717,86 @@ end
 
 func addpath p:i32
 	PPATH PPATH strlen + let e
-	e p strlen + (PPATH 4095 +) <u if e p p strlen 1 + memory.copy end
+	e p strlen + (PPATH PATHMAX 1 - +) <u if e p p strlen 1 + memory.copy end
 end
 
 # which of the plugins' builtins w is, from 1, or 0
 func plugged:i32 w:i32
-	local fd:i32
+	local fd:i32 cookie:i64
 	plooked ! if
 		1 =plooked
-		PNAMES let to
-		PFILES =pfend
 		M_QUIET plugpath 2 open :=fd
 		-1 != if
-			fd DIRBUF DIRLEN i64.const 0 RES fd_readdir ! if
-				DIRBUF let p
-				p RES i32.load + let e
-				while $w p 24 + e <=u do
-					p i32.load offset=16 let k
-					p 24 + let n
-					n k + =p
-					p e >u br_if $w
-					# the plugins themselves have a . in their names
-					n p '.' memchr p != br_if $w
-					to k + 2 + PNEND >u br_if $w
-					to n k memory.copy
-					to k + 1 + =to
+			loop $rd
+				fd DIRBUF DIRLEN cookie RES fd_readdir ! if
+					DIRBUF let p
+					p RES i32.load + let e
+					block $end
+						while $w p 24 + e <=u do
+							p i32.load offset=16 let k
+							p 24 + let n
+							n k + e >u br_if $end
+							p i64.load =cookie
+							n k + =p
+							# the plugins themselves have a . in their names
+							n p '.' memchr p != br_if $w
+							pnames n k vput =pnames
+							pnames M_QUIET 1 vput =pnames
+						end
+					end
+					RES i32.load DIRLEN == br_if $rd
 				end
 			end
 			fd fd_close drop
 		end
+		# an empty one ends the list
+		pnames M_QUIET 1 vput =pnames
 	end
-	PNAMES i32.load8_u if:i32 PNAMES w w strlen inlist else 0 end
+	pnames w w strlen inlist
 end
 
-# reads the file at path p to the end of memory, a 0 after it. Gives where, with its length at 8, or 0
-func slurpend:i32 p:i32
-	local fd:i32 n:i32
-	p 0 open :=fd
-	-1 == if 0 return end
-	memory.size 16 << let at
-	loop $l
-		memory.size 16 << at n + - 4096 <u if
-			4 memory.grow -1 == if fd fd_close drop 0 return end
-		end
-		0 at n + i32.store
-		4 memory.size 16 << at n + - 1 - i32.store
-		fd 0 1 8 fd_read ! if
-			n 8 i32.load + =n
-			8 i32.load br_if $l
-		end
-	end
-	fd fd_close drop
-	at n + 0 i32.store8
-	8 n i32.store
-	at
+# reads the file at path p onto the stack, a 0 after it. Gives where, or 0
+func slurp:i32 p:i32
+	p 0 open let fd
+	fd -1 == if 0 return end
+	fd 0 readall
 end
 
 func pf_run:i32 a:i32 0 end
 func pf_do end
-func pf_line:i32 a:i32 b:i32 0 end
+func pf_line:i32 0 end
 func pf_got a:i32 b:i32 end
 export pf_run
 export pf_do
 export pf_line
 export pf_got
 
-# the plugin that has builtin k of PNAMES, loaded if it wasn't. Null, having said so, when it can't be
+# the plugin that has builtin k of pnames, loaded if it wasn't. Null, having said so, when it can't be
 func plugof:?plug k:i32
+	sp let s0
+	k plugof1
+	s0 sback
+end
+
+func plugof1:?plug k:i32
 	local f:i32 at:i32
-	PNAMES k nth let w
-	w plugpath slurpend :=f
+	pnames k nth let w
+	w plugpath slurp :=f
 	! if w M_NOPLUG say2 ref.null plug return end
-	f f 8 i32.load + '\n' memchr 0 i32.store8
+	f sp '\n' memchr 0 i32.store8
 	plugs let g
 	while g ref.is_null ! do
 		g.file f streq if g return end
 		g.next =g
 	end
-	pfend f strlen + 1 + PFEND >u if ref.null plug return end
-	pfend f f strlen 1 + memory.copy
-	pfend =f
-	f f strlen + 1 + =pfend
-	f plugpath slurpend :=at
+	f plugpath slurp :=at
 	! if f M_NOPLUG say2 ref.null plug return end
-	8 i32.load let n
-	at n plugroom let room
+	sp 1 - at - let n
+	# its name & data stay
+	0 f f strlen 1 + vput =f
+	at n plugroom alloc let room
 	at n module_new let h
-	# its data goes where the file was read to
-	at room + memory.size 16 << >u if room 65535 + 16 >>u memory.grow drop end
-	at 0 n memory.fill
+	room =at
 	h 0 >s if h 0 at 0 instantiate =h end
 	h 0 <=s if f M_NOPLUG say2 ref.null plug return end
 	f
@@ -3667,7 +3816,7 @@ end
 func plugstart
 	M_QUIET plugged drop
 	1 let k
-	while PNAMES k nth i32.load8_u do
+	while pnames k nth i32.load8_u do
 		k plugof drop
 		inc k
 	end
@@ -3694,12 +3843,19 @@ func plugidle
 	end
 end
 
-func plugline:i32 p:i32 e:i32
+# where a plugin puts a line of n bytes
+func linebuf:i32 n:i32
+	lbuf 0 vset
+	lbuf n vroom =lbuf
+	lbuf
+end
+
+func plugline:i32
 	local r:i32
 	plugs let g
 	while g ref.is_null ! do
 		g.line ref.is_null ! if
-			p e g.line call_ref p_line :=r
+			g.line call_ref p_line :=r
 			-3 != if r return end
 		end
 		g.next =g
@@ -3731,20 +3887,35 @@ func jobof:i32 w:i32
 	w g.jobof call_ref p_run
 end
 
-# Functions: each is its size, its text's length, its name's length, where its body starts in its text
-# & the body's length, then its text, name() body. unset -f makes the name's length 0
+# Functions: each is the one made before it, its text's length, its name's length, where its body starts in its text
+# & the body's length, then its text, name() body. unset -f makes the name's length 0. As it may be running, it's freed later
 
-# the function named w, or 0. The last one made wins
+# the function named w, or 0. The last one made is found first
 func findfn:i32 w:i32
-	local r:i32
 	w strlen let n
 	n ! if 0 return end
-	FUNCS let v
-	while v fend <u do
-		v i32.load offset=8 n == if v 20 + w n memeq if v =r end end
-		v v i32.load + =v
+	funcs let v
+	while v do
+		v i32.load offset=8 n == if v 20 + w n memeq if v return end end
+		v i32.load =v
 	end
-	r
+	0
+end
+
+# frees those without a name, if none is running
+func dropfns
+	local last:i32
+	depth if return end
+	funcs let v
+	while v do
+		v i32.load let next
+		v i32.load offset=8 if v =last
+		else
+			last if last next i32.store else next =funcs end
+			v free
+		end
+		next =v
+	end
 end
 
 # keeps the function whose definition is the text from s to e
@@ -3760,43 +3931,37 @@ func deffn s:i32 e:i32
 	while e b >u if:i32 e 1 - i32.load8_u isblank else 0 end do dec e end
 	# a special builtin's name can't be a function's
 	BNS s nl inlist :=v
-	0 != v B_SPECIAL <=s & if s nl spushn M_BADNAME say2 s nl strlen0 1 quit return end
+	0 != v B_SPECIAL <=s & if s nl spushn let w w M_BADNAME say2 w sback 1 quit return end
 	e s - let n
 	# made again the same, as when it's in a loop
-	s nl spushn :=v
-	if
-		v findfn =e
-		v =sp
-		e if
-			e i32.load offset=4 n == if e 20 + s n memeq if 0 =status return end end
-		end
+	s nl spushn let w
+	w findfn =e
+	w sback
+	e if
+		e i32.load offset=4 n == if e 20 + s n memeq if 0 =status return end end
 	end
-	fend 20 + n + 3 + -4 & =v
-	v FEND >u if M_ROOM say 1 quit return end
-	fend v fend - i32.store
-	fend n i32.store offset=4
-	fend nl i32.store offset=8
-	fend b s - i32.store offset=12
-	fend s n + b - i32.store offset=16
-	fend 20 + s n memory.copy
-	v =fend
+	20 n + alloc =v
+	v funcs i32.store
+	v n i32.store offset=4
+	v nl i32.store offset=8
+	v b s - i32.store offset=12
+	v s n + b - i32.store offset=16
+	v 20 + s n memory.copy
+	v =funcs
+	e if e 0 i32.store offset=8 dropfns end
 	0 =status
-end
-
-# takes a text spushn put on the stack off again
-func strlen0 p:i32 n:i32
-	sp n - 1 - =sp
 end
 
 # runs the text from pos to srcend, a line's commands at a time, as aliases one makes count from the next.
 # When there are aliases, or words in parts, it's a copy of the line that's run, made ready first
 func lines
 	pos srcend hasjoin let join
+	4096 =prepx
 	loop $l
 		live ! if list stray return end
 		blanksnl
 		pos srcend >=u if return end
-		alend ALIASES == join ! & if
+		aliases vlen join | ! if
 			1 listto
 			lineended if br $l end
 			stray
@@ -3805,11 +3970,22 @@ func lines
 		pos lineat let line
 		sp let s0
 		srcend let se
-		pos se pos - toprep ! if M_ROOM say 1 quit return end
+		pos let from
+		0 =recheck
+		pos se pos - toprep
 		inc skip
 		1 listto
 		dec skip
 		0 =prep
+		recheck if
+			0 =recheck
+			0 =bad
+			0 =more
+			from =pos
+			se =srcend
+			s0 sback
+			br $l
+		end
 		# all of it when it's wrong, for the run to say so
 		bad lineended ! | let b
 		0 =bad
@@ -3820,8 +3996,8 @@ func lines
 		cbuf m spushn let t
 		0 =hdnl
 		0 =hdend
-		t if t m line 1 textrun else 1 quit end
-		s0 =sp
+		t m line 1 textrun
+		s0 sback
 		se =srcend
 		se b - =pos
 		br $l
@@ -3886,14 +4062,8 @@ end
 
 # calls function f with the words after its name as its args, giving its status
 func callfn:i32 f:i32
-	local fr:i32
-	newframe :=fr
-	! if M_ROOM say 1 return end
-	ci 1 + let i
-	for i nw do
-		fr i av addarg ! if fr =pstop 1 return end
-	end
-	fr =fp
+	fp let f0
+	avs ci 1 + 2 << + nw ci - 1 - newframe =fp
 	loops let l0
 	0 =loops
 	inc depth
@@ -3902,8 +4072,10 @@ func callfn:i32 f:i32
 	dec depth
 	l0 =loops
 	jump J_RET == if 0 =jump end
-	fr i32.load =fp
-	fr =pstop
+	# set can have made another one
+	fp free
+	f0 =fp
+	dropfns
 	status
 end
 
@@ -3930,9 +4102,9 @@ func pathin1:i32 p:i32 w:i32 x:i32
 	w strlen let n
 	while
 		GPATH let q
-		while p i32.load8_u if:i32 p i32.load8_u ':' != q GPEND <u & else 0 end do q p i32.load8_u i32.store8 inc q inc p end
+		while p i32.load8_u if:i32 p i32.load8_u ':' != q (GPATH PATHMAX +) <u & else 0 end do q p i32.load8_u i32.store8 inc q inc p end
 		q GPATH == if q '.' i32.store8 inc q end
-		q n + 2 + GPEND <u if
+		q n + 2 + (GPATH PATHMAX +) <u if
 			q '/' i32.store8
 			q 1 + w n 1 + memory.copy
 			GPATH GPATH strlen 1 STAT xstat ! if
@@ -3944,7 +4116,7 @@ func pathin1:i32 p:i32 w:i32 x:i32
 	0
 end
 
-# whether the command in AV runs in this shell: a builtin, a function, or only name=value
+# whether the command in avs runs in this shell: a builtin, a function, or only name=value
 func inshell:i32
 	nw ci == if 1 return end
 	ci av bname if 1 return end
@@ -3959,7 +4131,7 @@ func nocmd:i32 w:i32
 	127
 end
 
-# starts the command in AV with its redirects. One this shell runs itself runs in a fork.
+# starts the command in avs with its redirects. One this shell runs itself runs in a fork.
 # Gives its pid, or 0 with sst. tr is whether set -x writes it
 func startcmd:i32 tr:i32
 	local p:i32 i:i32 pid:i32 e:i32
@@ -3978,8 +4150,9 @@ func startcmd:i32 tr:i32
 			w w isassign findvar :=p
 			if p i32.load8_u F_RO & if
 				# that ends the shell, or the one a pipeline's command would have
-				w spush :=p
-				if p p isassign + 0 i32.store8 p M_RO say2 p =sp end
+				w spush =p
+				p p isassign + 0 i32.store8
+				p M_RO say2
 				finish
 				instage ! if 1 quit end
 				0 return
@@ -3993,17 +4166,15 @@ func startcmd:i32 tr:i32
 			M_WAXBIN getv ! if w nocmd =sst finish 0 return end
 			w =p
 		end
-		ARGB let n
+		argb 0 vset
 		ci =i
 		for i nw do
 			i ci == if:i32 p else i av end =e
-			e strlen 1 + =e
-			n e + ARGEND >u if M_ROOM say 126 =sst finish 0 return end
-			n i ci == if:i32 p else i av end e memory.copy
-			addto n e
+			argb e e strlen 1 + vput =argb
 		end
+		ci mkenv
 		w w strlen arg0 drop
-		ARGB n ARGB - ENVB ci mkenv launch :=e
+		argb argb vlen envb envb vlen launch :=e
 		if
 			e ENOENT == if w nocmd =sst
 			else
@@ -4035,29 +4206,31 @@ end
 
 # waits for pid, all there is in front. One that's stopped becomes a job
 func fgwait:i32 pid:i32
-	PIDS pid i32.store
+	pids 0 vset
+	pids pid vpush =pids
 	0 1 fgwaits
 end
 
-# waits for the commands in PIDS from m to n, all in front, giving the status of the last or, with pipefail, of the
+# waits for the commands in pids from m to n, all in front, giving the status of the last or, with pipefail, of the
 # last that failed. When one's stopped they become a job
 func fgwaits:i32 m:i32 n:i32
 	local st:i32 a:i32 k:i32 j:i32
 	pg let g
 	block $done
 		for m n do
-			m 4 * i32.load offset=(PIDS) jobctl 1 << waithow :=a
+			pids m 2 << + i32.load jobctl 1 << waithow :=a
 			256 >=s if
 				a 128 - =st
 				err newline
-				n 1 - 4 * i32.load offset=(PIDS) jfrom pend newjob :=j
+				pids n 1 - 2 << + i32.load jfrom pend newjob :=j
 				! br_if $done
 				j g i32.store offset=4
 				j a 256 - i32.store offset=12
 				j JS_STOP i32.store offset=8
 				j 1 i32.store offset=24
 				j n m - i32.store offset=16
-				j JPIDS + PIDS m 4 * + n m - 4 * memory.copy
+				j i32.load offset=28 vfree
+				j 0 pids m 2 << + n m - 2 << vput i32.store offset=28
 				br $done
 			end
 			a =st
@@ -4071,7 +4244,7 @@ func fgwaits:i32 m:i32 n:i32
 	st
 end
 
-# sets AV's name=value words as variables. Gives 1 when one can't be
+# sets avs' name=value words as variables. Gives 1 when one can't be
 func assign:i32
 	local i:i32
 	for i ci do
@@ -4082,43 +4255,46 @@ func assign:i32
 	0
 end
 
-# the same for the time a builtin runs: what they were goes on the stack
+# the same for the time a builtin runs: what they were goes on the stack, each as: the one before it, its entry's length &
+# whether there was one, then the entry, or a name on its own when there was none
 func tempset:i32
 	local i:i32 m:i32
 	for i ci do
 		i av let w
 		w isassign let n
 		w n findvar let q
-		# the entry, or a name on its own when there was none
-		q if
-			q 1 + strlen 2 + =m
-			sp m + 8 + STKEND >u if M_ROOM say 1 return end
-			sp q m memory.copy
+		q if:i32 q 1 + strlen else n end 2 + =m
+		sp m 16 + sroom drop
+		sp 3 + -4 & let r
+		r 12 + m + =sp
+		r lasttemp i32.store
+		r m i32.store offset=4
+		r q 0 != i32.store offset=8
+		q if r 12 + q m memory.copy
 		else
-			n 2 + =m
-			sp m + 8 + STKEND >u if M_ROOM say 1 return end
-			sp 1 + w n memory.copy
-			sp n + 1 + 0 i32.store8
+			r 13 + w n memory.copy
+			r 13 + n + 0 i32.store8
 		end
-		addto sp m
-		m i32push
-		q 0 != i32push
+		r =lasttemp
 		w n w n + 1 + setvar if 1 return end
 	end
 	0
 end
 
-func tempback n:i32
+# puts back all since lasttemp was t
+func tempback t:i32
 	local q:i32
-	while n do
-		i32pop let had
-		i32pop let m
-		sp m - =sp
-		sp 1 + uptoeq let k
-		sp 1 + k findvar :=q
+	while lasttemp t != do
+		lasttemp let r
+		r i32.load =lasttemp
+		r 12 + let e
+		e 1 + e 1 + uptoeq findvar :=q
 		if q i32.load8_u F_RO & ! if q delvar end end
-		had vend m + VLIM <=u & if vend sp m memory.copy addto vend m end
-		dec n
+		r i32.load offset=8 if
+			vars r i32.load offset=4 vtry let v
+			v if v e r i32.load offset=4 vput =vars else M_OOM say end
+		end
+		r sback
 	end
 end
 
@@ -4126,7 +4302,7 @@ end
 # with & is the command itself
 func lastcmd:i32
 	local k:i32
-	oneshot lbase SRC == & loops depth | leaving | ! & ! if 0 return end
+	oneshot lbase src == & loops depth | leaving | ! & ! if 0 return end
 	pos let p
 	while p srcend <u do
 		p i32.load8_u isblank p i32.load8_u '\n' == | ! if 0 return end
@@ -4137,7 +4313,7 @@ func lastcmd:i32
 	sigs !
 end
 
-# runs the command in AV, giving its status. With last 1 nothing's done with that, but to exit with it
+# runs the command in avs, giving its status. With last 1 nothing's done with that, but to exit with it
 func simple:i32 last:i32
 	local n:i32
 	nw ci == if
@@ -4147,8 +4323,7 @@ func simple:i32 last:i32
 		assign if 1 quit 1 return end
 		ntok nw >s if
 			# they're done as in ( ), so variables they set go back
-			varsave :=n
-			! if 1 return end
+			varsave =n
 			begin let b
 			b if finish end
 			n varback
@@ -4181,9 +4356,8 @@ func simple:i32 last:i32
 		begin ! if 1 return end
 		fillasg if finish status return end
 		1 trace
-		ci =n
-		sp =f
-		tempset if f =sp finish 1 quit 1 return end
+		lasttemp =n
+		tempset if n tempback finish 1 quit 1 return end
 		b builtin let st
 		n tempback
 		finish
@@ -4208,12 +4382,17 @@ func doexit st:i32
 		0 =jump
 		0 =loops
 		0 =noerr
-		(TRAPS 1 +) spush let p
-		p if
-			0 TRAPS i32.store8
-			p p strlen lcmd lineat subrun
-			bad if status =st end
+		0 trapat 1 + let p
+		0 0 i32.store offset=(TRAPS)
+		block $done
+			block $lost
+				try_table catch nomem $lost p p strlen lcmd lineat subrun end
+				br $done
+			end
+			unwind
+			1 =bad
 		end
+		bad if status =st end
 	end
 	st 255 & proc_exit
 end
@@ -4253,53 +4432,64 @@ func withdocs:i32 s:i32 e:i32 hn:i32 h:i32 nl:i32 de:i32
 	sp let p
 	# the texts before s's own start inside it
 	cut if
-		s hn 1 + s - spushn ! if p =sp s return end
-		dec sp
+		p s hn 1 + s - sput =p
 		# joined lines in their place keep $LINENO right. They can't go in a comment
 		s hn '#' memchr hn == if
 			dec sp
 			hn 1 + h newlines let i
 			while i do
 				dec i
-				M_JOIN spush ! if p =sp s return end
-				dec sp
+				p M_JOIN sputs =p
 			end
-			sp '\n' i32.store8
-			inc sp
+			p '\n' sputc =p
 		end
 		h =s
 	end
-	s e s - spushn ! if p =sp s return end
-	dec sp
+	p s e s - sput =p
 	own if
 		# none before s on this line
 		h nl <=u if nl 1 + =h end
-		sp '\n' i32.store8
-		inc sp
-		h de h - spushn ! if p =sp s return end
-		dec sp
+		p '\n' sputc =p
+		p h de h - sput =p
 	end
 	8 sp p - i32.store
-	inc sp
+	send
 	p
 end
 
 # reads a pipeline, & runs it if live. Gives what ended it
 func pipeline:i32
-	sfd0 let f
-	pipeline1 let t
-	# it can stop while our stdin is a pipe
-	t E_ERR == if SFD f i32.store end
-	t
+	live ! if pipeline1 return end
+	lastbegin let b
+	0 sfd let f0
+	1 sfd let f1
+	block $lost
+		try_table catch nomem $lost
+			pipeline1 let t
+			# it can stop while our stdin is a pipe
+			t E_ERR == if f0 f1 nopipes end
+			t return
+		end
+	end
+	b unframe
+	f0 f1 nopipes
+	throw nomem
 end
 
-func sfd0:i32 0 sfd end
+# closes the pipes of a pipeline that stopped. Our stdin & stdout were f0 & f1
+func nopipes f0:i32 f1:i32
+	pin pout & pnext & -1 == if return end
+	SFD f0 i32.store
+	SFD f1 i32.store offset=4
+	pin -1 != if pin fd_close drop -1 =pin end
+	pout -1 != if pout fd_close drop -1 =pout end
+	pnext -1 != if pnext fd_close drop -1 =pnext end
+end
 
 func pipeline1:i32
 	local t:i32 e:i32 bang:i32 np:i32 pid:i32 last:i32
 	local d0:i32 d1:i32
 	1 let first
-	-1 let inp
 	blanks
 	live let run
 	run if pos =jfrom end
@@ -4317,8 +4507,8 @@ func pipeline1:i32
 		pos srcend >=u if M_MISSING wrong E_ERR return end
 		0 let k
 		# $(..) in a command reads from the pipe, as the command does
-		sfd0 let in0
-		first ! run & if SFD inp i32.store end
+		0 sfd let in0
+		first ! run & if SFD pin i32.store end
 		kw starter if 1 =k
 		else pos i32.load8_u '(' == then 2 =k
 		else isfndef then 3 =k end
@@ -4365,7 +4555,7 @@ func pipeline1:i32
 					p 8 i32.load + =srcend
 					p srcend deffn
 					a =srcend
-					s1 =sp
+					s1 sback
 				else k 2 == then
 					begin if
 						fdsfrom
@@ -4374,7 +4564,7 @@ func pipeline1:i32
 						1 =fgcmd
 						s 1 + e 1 - h0 h1 d0 d1 withdocs 8 i32.load spawnc =pid
 						0 =fgcmd
-						s1 =sp
+						s1 sback
 						finish
 						pid if pid fgwait =status else infront sst =status end
 					else 1 =status end
@@ -4403,26 +4593,22 @@ func pipeline1:i32
 		end
 		# one of the commands of a pipeline
 		run if
-			-1 let nextin
-			-1 let pw
 			t E_PIPE == if
 				RES pipe drop
 				RES i32.load noted RES i32.load offset=4 noted drop drop
-				RES i32.load =nextin
-				RES i32.load offset=4 =pw
+				RES i32.load =pnext
+				RES i32.load offset=4 =pout
 			end
-			sp let s0
-			sp SFD 40 memory.copy
-			addto sp 40
-			inp -1 != if SFD inp i32.store end
-			pw -1 != if SFD pw i32.store offset=4 end
+			1 sfd let out0
+			pin -1 != if SFD pin i32.store end
+			pout -1 != if SFD pout i32.store offset=4 end
 			1 =fgcmd
 			k ! if
 				mkav
 				1 =instage
 				1 startcmd =pid
 				0 =instage
-				bad if SFD s0 40 memory.copy s0 =sp E_ERR return end
+				bad if SFD in0 i32.store SFD out0 i32.store offset=4 E_ERR return end
 			else
 				0 =pid
 				1 =sst
@@ -4431,21 +4617,25 @@ func pipeline1:i32
 					# withdocs can leave text on the stack, above what finish needs
 					sp let s1
 					k 2 == if:i32:i32 s 1 + e 1 - else s e end h0 h1 d0 d1 withdocs 8 i32.load spawnc =pid
-					s1 =sp
+					s1 sback
 					finish
 				end
 			end
 			0 =fgcmd
-			SFD s0 40 memory.copy
-			s0 =sp
+			SFD in0 i32.store
+			SFD out0 i32.store offset=4
 			pid if
-				np MAXPIDS <s if np 4 * pid i32.store offset=(PIDS) inc np end
+				pids np 2 << vset
+				pids pid vpush =pids
+				inc np
 			end
 			pid =last
 			# the commands have their own copies of these now
-			pw -1 != if pw fd_close drop end
-			inp -1 != if inp fd_close drop end
-			nextin =inp
+			pout -1 != if pout fd_close drop end
+			-1 =pout
+			pin -1 != if pin fd_close drop end
+			pnext =pin
+			-1 =pnext
 		end
 		t E_PIPE != br_if $out
 		0 =first
@@ -4504,6 +4694,8 @@ func andor
 			s =lcmd
 			sp let s0
 			fdsfrom
+			s pend h0 h1 pnl pdend withdocs let p
+			8 i32.load let n
 			# ^C isn't for it
 			gotsig drop
 			# with set -m it's in a group of its own, so it won't get that
@@ -4520,7 +4712,7 @@ func andor
 				-1 != if FDS nf i32.store offset=4 end
 			end
 			2 =fgcmd
-			s pend h0 h1 pnl pdend withdocs 8 i32.load spawnc let pid
+			p n spawnc let pid
 			0 =fgcmd
 			m0 =canset
 			nf -1 != if nf fd_close drop end
@@ -4528,7 +4720,7 @@ func andor
 				SIGINT i0 signal drop
 				SIGQUIT q0 signal drop
 			end
-			s0 =sp
+			s0 sback
 			1 =didrun
 			pid if pid =lastbg pid s pend addjob 0 =status else sst =status end
 			return
@@ -4570,7 +4762,7 @@ func listto one:i32
 		sp let s0
 		andor
 		# the text ended in this command: only it is read again, with the next line. Not with aliases, as their values are in it now
-		chk more & alend ALIASES == & if
+		chk more & aliases vlen ! & if
 			bad let b
 			0 =bad
 			0 =more
@@ -4578,7 +4770,7 @@ func listto one:i32
 				s =pos
 				h0 =hdnl
 				h1 =hdend
-				s0 =sp
+				s0 sback
 				br $l
 			end
 			bad ! if b =bad end
@@ -4688,7 +4880,9 @@ func dofor
 	ns srcend namelen :=nl
 	! if M_SYNTAX wrong return end
 	addto pos nl
+	# its words, one after another
 	sp let sp0
+	sp let ws0
 	live let l0
 	blanks
 	K_IN K_DO alkw
@@ -4705,7 +4899,7 @@ func dofor
 			t E_SEMI != t E_END != & if M_SYNTAX wrong return end
 			for i ntok do
 				i tok T_WORD != if M_SYNTAX wrong return end
-				l0 if i word spush ! if 1 quit return end end
+				l0 if ws0 i word i word strlen 1 + sput =ws0 end
 				inc n
 			end
 		else 1 =i end
@@ -4713,7 +4907,7 @@ func dofor
 	i 1 == n ! & if
 		1 param let w
 		while i nparams <=s do
-			l0 if w spush ! if 1 quit return end end
+			l0 if ws0 w w strlen 1 + sput =ws0 end
 			w w strlen + 1 + =w
 			inc n
 			inc i
@@ -4721,12 +4915,12 @@ func dofor
 	end
 	blanksnl
 	K_DO want
-	bad if sp0 =sp return end
+	bad if sp0 sback return end
 	pos let bs
 	hdnl let h0
 	hdend let h1
 	inc loops
-	sp0 let w
+	ws0 let w
 	n ! l0 ! | if
 		inc skip
 		list
@@ -4734,10 +4928,10 @@ func dofor
 		K_DONE want
 	else
 		while
-			ns nl w setvar if 1 quit sp0 =sp dec loops return end
+			ns nl w setvar if 1 quit sp0 sback dec loops return end
 			list
 			K_DONE want
-			bad if dec loops sp0 =sp return end
+			bad if dec loops sp0 sback return end
 			status =st
 			w w strlen + 1 + =w
 			dec n
@@ -4750,7 +4944,7 @@ func dofor
 		end
 	end
 	dec loops
-	sp0 =sp
+	sp0 sback
 	live l0 & if st =status end
 end
 
@@ -4764,23 +4958,22 @@ func docase
 	sp let s0
 	oneword ! if M_SYNTAX wrong return end
 	0 word spush let w
-	w ! if 1 quit return end
 	blanksnl
 	K_IN want
 	loop $item
-		bad if s0 =sp return end
+		bad if s0 sback return end
 		blanksnl
 		K_ESAC K_ESAC alnl
 		pos srcend >=u if
 			fetch br_if $item
 			M_WANTS wrong
 			K_ESAC =badkw
-			s0 =sp
+			s0 sback
 			return
 		end
 		kw K_ESAC == if
 			kwend =pos
-			s0 =sp
+			s0 sback
 			l0 live & done ! & if 0 =status end
 			return
 		end
@@ -4794,19 +4987,18 @@ func docase
 			c if inc skip end
 			oneword let r
 			c if dec skip end
-			r ! if M_SYNTAX wrong s0 =sp return end
+			r ! if M_SYNTAX wrong s0 sback return end
 			live done ! & hit ! & ft ! & if
-				sp 0 word strlen 2 * + 1 + STKEND >u if M_ROOM wrong else
-					0 word 0 word 0 word strlen + sp mkpat
-					sp w fnmatch =hit
-				end
+				sp let s1
+				0 word 0 word 0 word strlen + pattern w fnmatch =hit
+				s1 sback
 			end
 			blanks
 			alword
-			pos srcend >=u if M_SYNTAX wrong s0 =sp return end
+			pos srcend >=u if M_SYNTAX wrong s0 sback return end
 			pos i32.load8_u =c
 			c '|' == if inc pos br $pat end
-			c ')' != if M_SYNTAX wrong s0 =sp return end
+			c ')' != if M_SYNTAX wrong s0 sback return end
 			inc pos
 		end
 		hit ft | let r
@@ -4814,12 +5006,12 @@ func docase
 		list
 		r ! if dec skip end
 		r if 1 =done end
-		bad if s0 =sp return end
+		bad if s0 sback return end
 		blanksnl
 		0 =ft
 		';' ';' at2 if pos 2 + =pos br $item end
 		';' '&' at2 if pos 2 + =pos r =ft br $item end
-		kw K_ESAC != if M_WANTS wrong K_ESAC =badkw s0 =sp return end
+		kw K_ESAC != if M_WANTS wrong K_ESAC =badkw s0 sback return end
 		br $item
 	end
 end
@@ -4869,10 +5061,11 @@ func isfndef:i32
 	r
 end
 
-# Jobs: commands started with & & ones that were stopped. A slot is i32s, then the text:
+# Jobs: commands started with & & ones that were stopped. A slot is i32s:
 #   0 the pid of its last command, or 0 when the slot's free. 4 its process group, or 0. 8 JS_ its state
 #   12 its status, or the signal that stopped it. 16 how many of its commands haven't ended. 20 jseq when it started
-#   or stopped. 24 whether that's still to be told. JPIDS the commands that haven't ended. JTEXT the text
+#   or stopped. 24 whether that's still to be told. 28 the commands that haven't ended, a vec. 32 the text.
+#   Those two are freed when the slot is used again
 
 func jobslot:i32 n:i32
 	JOBS n JOBSZ * +
@@ -4895,18 +5088,19 @@ func newjob:i32 pid:i32 s:i32 e:i32
 		end end
 		j ! if M_JOBS say 0 return end
 	end
-	j 0 JTEXT memory.fill
+	j i32.load offset=28 vfree
+	j i32.load offset=32 free
+	j 0 JOBSZ memory.fill
+	# the text, without the blanks at its end
+	while e s >u if:i32 e 1 - i32.load8_u 33 <u else 0 end do dec e end
+	e s - 1 + alloc let text
+	text s e s - memory.copy
+	j text i32.store offset=32
+	j 0 pid vpush i32.store offset=28
 	inc jseq
 	j pid i32.store
 	j 1 i32.store offset=16
 	j jseq i32.store offset=20
-	j pid i32.store offset=28
-	# the text, without the blanks at its end
-	while e s >u if:i32 e 1 - i32.load8_u 33 <u else 0 end do dec e end
-	(JOBSZ JTEXT 1 + -) let len
-	e s - len <u if e s - =len end
-	j JTEXT + s len memory.copy
-	j JTEXT + len + 0 i32.store8
 	j
 end
 
@@ -4937,9 +5131,10 @@ func jobwith:i32 pid:i32
 		n jobslot let j
 		j i32.load ! br_if $n
 		j i32.load pid == if j return end
+		j i32.load offset=28 let v
 		0 let i
 		for i j i32.load offset=16 do
-			j i 4 * + i32.load offset=28 pid == if j return end
+			v i 2 << + i32.load pid == if j return end
 		end
 	end end
 	0
@@ -4959,9 +5154,10 @@ func jobend j:i32 pid:i32 st:i32
 	end
 	j i32.load pid == if j st i32.store offset=12 end
 	j i32.load offset=16 let n
+	j i32.load offset=28 let v
 	for i n do
-		j i 4 * + i32.load offset=28 pid != if
-			j k 4 * + j i 4 * + i32.load offset=28 i32.store offset=28
+		v i 2 << + i32.load pid != if
+			v k 2 << + v i 2 << + i32.load i32.store
 			inc k
 		end
 	end
@@ -4984,7 +5180,7 @@ func jobdone pid:i32 st:i32 keep:i32
 		err M_DONE puts
 		err st putnum
 		err M_SP2 puts
-		err j JTEXT + puts
+		err j i32.load offset=32 puts
 		err newline
 		0 =keep
 	end
@@ -5000,7 +5196,7 @@ func reapjobs
 		j i32.load offset=16 let i
 		while i do
 			dec i
-			j i 4 * + i32.load offset=28 let p
+			j i32.load offset=28 i 2 << + i32.load let p
 			p 3 RES wait ! if RES i32.load if j p RES i32.load offset=4 jobend end end
 		end
 	end end
@@ -5023,7 +5219,7 @@ func waitjob:i32 j:i32 intr:i32
 		j i32.load offset=8 JS_STOP == jobctl & if j i32.load offset=12 128 + return end
 		j i32.load offset=16
 	do
-		j i32.load offset=28 let p
+		j i32.load offset=28 i32.load let p
 		p jobctl 1 << RES wait let e
 		e EINTR == if
 			gotsig let st
@@ -5067,9 +5263,9 @@ func dotraps
 			sp let s0
 			s 1 + spush =s
 			k SIGCHLD == if 1 =inchld end
-			s if s s strlen lcmd lineat subrun end
+			s s strlen lcmd lineat subrun
 			k SIGCHLD == if gotsig drop 0 =inchld end
-			s0 =sp
+			s0 sback
 			# a break or return in it counts, else what was under way goes on
 			jump ! if j0 =jump j1 =jumpn end
 			bad ! if st =status end
@@ -5082,7 +5278,7 @@ func dotraps
 	end
 end
 
-# Builtins. Each gives its status. Their args are the words in AV from ci, the name
+# Builtins. Each gives its status. Their args are the words in avs from ci, the name
 
 func nargs:i32
 	nw ci - 1 -
@@ -5121,19 +5317,20 @@ end
 
 # prints name='value' lines, of the variables with flag f, or all when 0, sorted, w before each
 func lsvars w:i32 f:i32
-	local n:i32 i:i32
-	VARS let q
+	local i:i32
+	gptrs 0 vset
+	vars let q
 	while q vend <u do
 		f ! q i32.load8_u f & | if
 			f ! q 1 + uptoeq q 1 + strlen == & ! if
-				n MAXGL <s if n 4 * q 1 + i32.store offset=(GPTRS) inc n end
+				gptrs q 1 + vpush =gptrs
 			end
 		end
-		q 1 + q 1 + strlen + 1 + =q
+		q nextvar =q
 	end
-	n gsort
-	for i n do
-		i 4 * i32.load offset=(GPTRS) =q
+	gsort
+	for i gptrs vlen 2 >>u do
+		gptrs i 2 << + i32.load =q
 		q uptoeq let k
 		w if out w puts end
 		out q k wput
@@ -5253,10 +5450,10 @@ func doset:i32
 		end
 	end
 	# the args that are left replace $1..
-	fp 12 + =pstop
-	fp 0 i32.store offset=4
-	fp 0 i32.store offset=8
-	for i nargs 1 + do fp i ba addarg ! if 1 sbfail return end end
+	avs ci i + 2 << + nargs 1 + i - newframe let f
+	f fp i32.load i32.store
+	fp free
+	f =fp
 	0
 end
 
@@ -5291,57 +5488,44 @@ end
 
 func doeval:i32
 	nargs ! if 0 return end
+	sp let s0
 	sp let p
 	1 let i
 	for i nargs 1 + do
-		i ba spush ! if p =sp 1 sbfail return end
-		# a blank in place of its 0
-		sp 1 - ' ' i32.store8
+		p i ba sputs =p
+		i nargs <s if p ' ' sputc =p end
 	end
-	sp let q
-	q 1 - 0 i32.store8
+	send
 	0 =didrun
-	p q p - 1 - lcmd lineat subrun
+	p sp p - 1 - lcmd lineat subrun
 	didrun ! bad ! & if 0 =status end
 	1 =didrun
-	p =sp
+	s0 sback
 	status
 end
 
 # . file: runs it in this shell
 func dodot:i32
-	local fd:i32 n:i32
+	local fd:i32
 	nargs ! if M_DOT M_REDIR badarg sbfail return end
 	1 ba let p
 	p '/' hasch ! if M_PATH getv let q q if:i32 q else M_DEFPATH end p 0 pathin =q q if q =p end end
 	p devfd let d
 	d -1 != if:i32 8 EBADF i32.store d sfd else p 0 open end :=fd
 	-1 == if 1 ba 8 i32.load sayerr 1 sbfail return end
-	sp let q
-	block $eof
-		loop $l
-			sp (STKEND 4096 -) >=u if M_ROOM say q =sp d -1 == if fd fd_close drop end 1 sbfail return end
-			0 sp i32.store
-			4 STKEND sp - 1 - i32.store
-			fd 0 1 8 fd_read br_if $eof
-			8 i32.load :=n
-			! br_if $eof
-			addto sp n
-			br $l
-		end
-	end
-	d -1 == if fd fd_close drop end
-	sp =n
-	inc sp
-	opts O_V & if err q n q - wput end
+	sp let s0
+	fd d -1 != readall let q
+	sp q - 1 - let n
+	opts O_V & if err q n wput end
 	0 =didrun
 	inc depth
-	q n q - 1 subrun
+	q n 1 subrun
 	dec depth
+	dropfns
 	didrun ! bad ! & if 0 =status end
 	1 =didrun
 	jump J_RET == if 0 =jump end
-	q =sp
+	s0 sback
 	status
 end
 
@@ -5378,11 +5562,18 @@ func setsig:i32 k:i32 s:i32 old:i32
 	1
 end
 
+# makes s the trap of signal k
+func settrap k:i32 s:i32
+	TRAPS k 2 << + =k
+	k i32.load free
+	k s i32.store
+end
+
 # writes the trap command that sets signal k as it is now
 func puttrap k:i32
-	TRAPS k TRAPSZ * + let s
+	k 2 << i32.load offset=(TRAPS) let s
 	out M_TRAPW puts
-	s i32.load8_u if out s 1 + putq else out M_MINUS puts end
+	s if out s 1 + putq else out M_MINUS puts end
 	out M_SP2 1 wput
 	out k signame puts
 	out newline
@@ -5396,7 +5587,7 @@ func dotrap:i32
 	# lists them, with -p also those that aren't set
 	i nargs >s if
 		for k NSIG do
-			all if:i32 k SIGKILL != k SIGSTOP != & else k TRAPSZ * i32.load8_u offset=(TRAPS) end if k puttrap end
+			all if:i32 k SIGKILL != k SIGSTOP != & else k 2 << i32.load offset=(TRAPS) end if k puttrap end
 		end
 		0 return
 	end
@@ -5409,30 +5600,29 @@ func dotrap:i32
 	end
 	# those of the shell above, which it only lists, are gone now
 	for k NSIG do
-		TRAPS k TRAPSZ * + :=s
-		i32.load8_u 2 == if s 0 i32.store8 end
+		k 2 << i32.load offset=(TRAPS) =s
+		s if s i32.load8_u 2 == if k 0 settrap end end
 	end
 	i ba let a
 	# trap n..: back to the default, as trap - n..
 	a isnum if 1 =any else inc i end
 	a M_MINUS streq if 1 =any end
-	any ! a strlen (TRAPSZ 2 -) >u & if M_ROOM say 1 sbfail return end
+	a strlen 1 + let len
 	for i nargs 1 + do
 		i ba signo :=k
 		0 <s if i ba M_BADSIG badarg =st else
-			TRAPS k TRAPSZ * + =s
 			# KILL & STOP can't be caught
 			k 9 == k 19 == | if i ba M_BADSIG badarg =st
 			else
-				s i32.load8_u let was
-				any if s 0 i32.store8
-				else
+				k trapat 0 != let was
+				0 =s
+				any ! if
+					len 1 + alloc =s
 					s 1 i32.store8
-					s 1 + a a strlen 1 + memory.copy
+					s 1 + a len memory.copy
 				end
-				k if
-					k any if:i32 0 else s end was setsig ! if s 0 i32.store8 end
-				end
+				k s settrap
+				k if k s was setsig ! if k 0 settrap end end
 			end
 		end
 	end
@@ -5504,7 +5694,7 @@ func dounset:i32
 		i ba let a
 		f if
 			a findfn :=v
-			if v 0 i32.store offset=8 end
+			if v 0 i32.store offset=8 dropfns end
 		else
 			a a strlen findvar :=v
 			if
@@ -5520,8 +5710,9 @@ end
 
 # the alias named by the n bytes at p, or 0
 func findalias:i32 p:i32 n:i32
-	ALIASES let v
-	while v alend <u do
+	aliases let v
+	v aliases vlen + let end_
+	while v end_ <u do
 		v uptoeq n == if p v n memeq if v return end end
 		v v strlen + 1 + =v
 	end
@@ -5530,8 +5721,9 @@ end
 
 func delalias v:i32
 	v v strlen + 1 + let e
-	v e alend e - memory.copy
-	alend e v - - =alend
+	aliases vlen let len
+	v e aliases len + e - memory.copy
+	aliases len e v - - vset
 end
 
 func lsalias v:i32
@@ -5545,8 +5737,9 @@ end
 func doalias:i32
 	local v:i32 st:i32
 	nargs ! if
-		ALIASES =v
-		while v alend <u do v lsalias v v strlen + 1 + =v end
+		aliases =v
+		v aliases vlen + let end_
+		while v end_ <u do v lsalias v v strlen + 1 + =v end
 		0 return
 	end
 	1 let i
@@ -5560,7 +5753,7 @@ func doalias:i32
 			a n findalias :=v
 			if v delalias end
 			a strlen 1 + =n
-			alend n + ALEND >u if M_ROOM say 1 =st else alend a n memory.copy addto alend n end
+			aliases a n vput =aliases
 		end
 	end
 	st
@@ -5568,7 +5761,7 @@ end
 
 func dounalias:i32
 	local v:i32 st:i32
-	1 ba M_DASHA streq if ALIASES =alend 0 return end
+	1 ba M_DASHA streq if aliases 0 vset 0 return end
 	1 let i
 	for i nargs 1 + do
 		i ba i ba strlen findalias :=v
@@ -5749,25 +5942,24 @@ func docd:i32
 	M_PWD cantset M_OLDPWD cantset | if 2 return end
 	sp let s0
 	d spush =d
-	d ! if 2 return end
 	# $CDPATH's dirs, unless it starts with / . or ..
 	d i32.load8_u '/' != d i32.load8_u '.' != & if M_CDPATH getv =p end
 	p if
 		loop $dir
 			sp let q
-			while p i32.load8_u if:i32 p i32.load8_u ':' != else 0 end do sp p i32.load8_u i32.store8 inc sp inc p end
+			while p i32.load8_u if:i32 p i32.load8_u ':' != else 0 end do q p i32.load8_u sputc =q inc p end
 			sp q == if
 				# an empty one is here
 				d isdir if 0 =p end
 			else
-				sp 1 - i32.load8_u '/' != if sp '/' i32.store8 inc sp end
-				# spush leaves a 0 after it, which the dir goes over
-				d spush drop
+				sp 1 - i32.load8_u '/' != if q '/' sputc =q end
+				q d sputs =q
+				send
 				q isdir if
 					q =d
 					1 =say
 					0 =p
-				else q =sp end
+				else q sback end
 			end
 			p if p i32.load8_u ':' == if inc p br $dir end end
 		end
@@ -5779,20 +5971,21 @@ func docd:i32
 		sp let q
 		M_PWD getv :=p
 		! if cwdtext =p end
-		p spush drop
-		sp 1 - '/' i32.store8
-		d spush drop
+		q p sputs =q
+		q '/' sputc =q
+		q d sputs =q
+		send
 		q =d
 	end
 	d canon if:i32 ENOENT else d d strlen chdir end =e
 	end
-	e if i nargs >s if:i32 d else i ba end e sayerr s0 =sp 2 return end
+	e if i nargs >s if:i32 d else i ba end e sayerr s0 sback 2 return end
 	phys if cwdtext =d end
 	M_PWD getv :=p
 	if M_OLDPWD p setv M_OLDPWD M_OLDPWD strlen F_EXP setflag end
 	M_PWD d setv
 	say if out d puts out newline end
-	s0 =sp
+	s0 sback
 	0
 end
 
@@ -5816,7 +6009,14 @@ end
 
 # read [-r] [-d delim] name..
 func doread:i32
-	local raw:i32 n:i32 c:i32 eof:i32 esc:i32
+	sp let s0
+	doread1 let st
+	s0 sback
+	st
+end
+
+func doread1:i32
+	local raw:i32 c:i32 eof:i32 esc:i32
 	'\n' let d
 	1 let i
 	loop $l
@@ -5833,7 +6033,8 @@ func doread:i32
 		end
 	end
 	i nargs >s if M_READW M_BADNAME badarg return end
-	# the line, with a flag for each byte that had a \ before it
+	# the line, each byte with one after it that's 1 if it had a \ before it
+	sp let t
 	block $end
 		loop $rd
 			0 RES i32.store
@@ -5850,33 +6051,46 @@ func doread:i32
 			esc if
 				0 =esc
 				c '\n' == br_if $rd
-				n RBLEN <s if n c i32.store8 offset=(RBUF) n 1 i32.store8 offset=(RBUF RBLEN 1 + +) inc n end
+				t c sputc =t
+				t 1 sputc =t
 				br $rd
 			end
 			c d == br_if $end
 			c '\\' == raw ! & if 1 =esc br $rd end
-			n RBLEN <s if n c i32.store8 offset=(RBUF) n 0 i32.store8 offset=(RBUF RBLEN 1 + +) inc n end
+			t c sputc =t
+			t 0 sputc =t
 			br $rd
 		end
 	end
-	ifs let f
-	RBUF let p
-	RBUF n + let e
+	# then all of the bytes, & g after each its flag
+	sp t - 1 >>u let n
+	n 1 + let g
+	sp g 1 << sroom drop
+	sp let p
+	p n + let e
+	p g 1 << + =sp
+	0 let k
+	for k n do
+		p k + t k 1 << + i32.load8_u i32.store8
+		p k + g + t k 1 << + i32.load8_u offset=1 i32.store8
+	end
+	# setvar can move it
+	ifs spush let f
 	for i nargs 1 + do
 		i ba let a
 		a isname ! if a M_BADNAME badarg return end
 		i nargs == let last
 		# the field starts past IFS's blanks
-		while p e <u if:i32 p i32.load8_u offset=(RBLEN 1 +) ! f p i32.load8_u hasch & p i32.load8_u isblank p i32.load8_u '\n' == | & else 0 end do inc p end
+		while p e <u if:i32 p g + i32.load8_u ! f p i32.load8_u hasch & p i32.load8_u isblank p i32.load8_u '\n' == | & else 0 end do inc p end
 		p let q
 		# where its field ends, & then what ended that
-		while q e <u if:i32 q i32.load8_u offset=(RBLEN 1 +) f q i32.load8_u hasch ! | else 0 end do inc q end
+		while q e <u if:i32 q g + i32.load8_u f q i32.load8_u hasch ! | else 0 end do inc q end
 		last if
 			q =c
 			0 let ws1
 			loop $sep
 				c e <u if
-					c i32.load8_u offset=(RBLEN 1 +) ! f c i32.load8_u hasch & if
+					c g + i32.load8_u ! f c i32.load8_u hasch & if
 						c i32.load8_u isblank c i32.load8_u '\n' == | if inc c br $sep end
 						ws1 ! if 1 =ws1 inc c br $sep end
 					end
@@ -5886,7 +6100,7 @@ func doread:i32
 		# the last name gets all that's left, if there's more than that
 		last c e <u & if
 			e =q
-			while q p >u if:i32 q i32.load8_u offset=(RBLEN) ! f q 1 - i32.load8_u hasch & q 1 - i32.load8_u isblank q 1 - i32.load8_u '\n' == | & else 0 end do dec q end
+			while q p >u if:i32 q 1 - g + i32.load8_u ! f q 1 - i32.load8_u hasch & q 1 - i32.load8_u isblank q 1 - i32.load8_u '\n' == | & else 0 end do dec q end
 		end
 		q i32.load8_u =c
 		q 0 i32.store8
@@ -5897,7 +6111,7 @@ func doread:i32
 		0 let ws1
 		loop $sep
 			p e <u if
-				p i32.load8_u offset=(RBLEN 1 +) ! f p i32.load8_u hasch & if
+				p g + i32.load8_u ! f p i32.load8_u hasch & if
 					p i32.load8_u isblank p i32.load8_u '\n' == | if inc p br $sep end
 					ws1 ! if 1 =ws1 inc p br $sep end
 				end
@@ -6118,7 +6332,7 @@ func dowait:i32
 			gotsig :=st
 			if st return end
 		end
-		inter ! if JOBS 0 (JOBSZ MAXJOBS *) memory.fill end
+		inter ! if for p MAXJOBS do p jobslot 0 i32.store end end
 		0 return
 	end
 	1 let i
@@ -6260,7 +6474,7 @@ func builtin:i32 b:i32
 	b B_BRK == b B_CONT == | b B_DOT == | b B_EVAL == | b B_EXIT == | b B_RET == | b B_SHIFT == | b B_TIMES == |
 	b B_ALIAS == | b B_GETOPTS == | b B_HASH == | b B_PWD == | b B_TYPE == | b B_UNALIAS == | b B_WAIT == | if
 		1 ba M_DD streq if
-			ci 1 + 4 * ci av i32.store offset=(AV)
+			avs ci 1 + 2 << + ci av i32.store
 			inc ci
 		end
 	end
@@ -6303,18 +6517,18 @@ end
 
 # Reading the input
 
-# reads a line, with its newline, to dst. Gives its length, -1 at the end, or -2 when ^C drops the line
-func readline:i32 dst:i32
+# reads a line, with its newline, to lbuf. Gives its length, -1 at the end, or -2 when ^C drops the line
+func readline:i32
 	local n:i32
+	lbuf 0 vset
 	inter inpos inlen >=u & infd ineof | ! & if
-		dst SRCEND plugline :=n
+		plugline :=n
 		-3 != if
 			n -1 == if 1 =ineof end
 			# ^C or another signal
 			n -2 == if dotraps 0 =bad end
 			n return
 		end
-		0 =n
 	end
 	block $done
 		loop $l
@@ -6323,7 +6537,7 @@ func readline:i32 dst:i32
 				inter if plugidle end
 				0 INBUF i32.store
 				# the commands may read stdin too, so only what's needed is read from it
-				4 infd if:i32 BUFLEN else 1 end i32.store
+				4 infd if:i32 INLEN else 1 end i32.store
 				infd 0 1 8 fd_read let e
 				e EINTR == if
 					dotraps
@@ -6335,17 +6549,19 @@ func readline:i32 dst:i32
 				0 =inpos
 				inlen ! if 1 =ineof br $done end
 			end
-			INBUF inpos + i32.load8_u let c
-			inc inpos
-			dst n + SRCEND <u if
-				dst n + c i32.store8
-				inc n
-			end
-			c '\n' != br_if $l
+			INBUF inpos + let p
+			INBUF inlen + let e
+			p e '\n' memchr let q
+			q e != let whole
+			q whole + p - let k
+			lbuf p k vput =lbuf
+			addto inpos k
+			whole ! br_if $l
 		end
 	end
+	lbuf vlen =n
 	n ! ineof & if -1 return end
-	opts O_V & if err dst n wput end
+	opts O_V & if err lbuf n wput end
 	n
 end
 
@@ -6354,30 +6570,34 @@ end
 func fetch:i32
 	local c:i32
 	chk inter ! & recheck ! & srcend tend == & ! if 0 return end
-	SRC srcn + let p
-	p readline :=c
+	readline :=c
 	1 <s if 0 return end
-	addto srcn c
-	# made ready or not, it's the wrong text to add this to
-	prepped if:i32 tend c + troom >u else p p c + hasjoin end if
+	src vlen let n
+	# made ready or not, it's the wrong text to add this to, or it has no room
+	prepped if:i32 tend c + troom >u else lbuf lbuf c + hasjoin src 4 - i32.load n - c <u | end if
+		c =lpend
 		1 =recheck
 		1 =more
 		M_QUIET =bad
 		0 return
 	end
-	prepped if tend p c memory.copy end
+	prepped if tend lbuf c memory.copy end
+	src lbuf c vput =src
 	addto tend c
 	tend =srcend
 	1
 end
 
-# whether the srcn bytes of commands at SRC are whole, or more lines are needed. What it reads itself is added to them.
+# whether the commands in src are whole, or more lines are needed. What it reads itself is added to them.
 # If they had to be made ready, that's at cbuf, prepn bytes
 func complete:i32
 	local r:i32
+	4096 =prepx
 	loop $l
 		0 =recheck
+		0 =lpend
 		check =r
+		lpend if src lbuf lpend vput =src end
 		recheck br_if $l
 	end
 	r
@@ -6385,19 +6605,18 @@ end
 
 func check:i32
 	0 =prepn
-	SRC =pos
-	SRC srcn + =srcend
+	src =pos
+	src src vlen + =srcend
 	srcend =tend
 	0 =prepped
-	alend ALIASES != pos srcend hasjoin | if SRC srcn toprep =prepped end
+	aliases vlen 0 != pos srcend hasjoin | if src src vlen toprep 1 =prepped end
 	0 =bad
 	0 =more
 	0 =hdnl
 	0 =hdend
 	0 =jump
 	0 =ampend
-	WORDS =wb
-	0 =tb
+	nowords
 	1 =chk
 	1 =skip
 	2 listto
@@ -6428,12 +6647,14 @@ func run p:i32 n:i32 ready:i32
 	0 =loops
 	0 =noerr
 	0 =depth
-	WORDS =wb
-	0 =tb
+	nowords
 	sp let s0
 	ready if list stray else lines end
 	# the number of the next line read
 	p n + lineat =lnum
+	0 =lbase
+	0 =lend
+	0 =lcmd
 	0 =jump
 	0 =skip
 	bad if
@@ -6447,7 +6668,7 @@ func run p:i32 n:i32 ready:i32
 		0 =bad
 		inter ! if status doexit end
 	end
-	s0 =sp
+	s0 sback
 end
 
 # writes the value of variable v, with $name & the like in it put in, or d when it's not set
@@ -6457,20 +6678,19 @@ func prompt v:i32 d:i32
 	! if d =p end
 	sp let s0
 	p spush =p
-	p if
-		p =pos
-		p p strlen + =srcend
-		WORDS =wb
-		startwords
-		0 =bad
-		0 =skip
-		1 dquote
-		ws =prtext
-		wp ws - =prlen
-		err prtext prlen wput
-		0 =bad
-	end
-	s0 =sp
+	p =pos
+	p p strlen + =srcend
+	nowords
+	startwords
+	0 =bad
+	0 =skip
+	1 dquote
+	prtext 0 vset
+	wp ws - =prlen
+	prtext ws prlen vput =prtext
+	err prtext prlen wput
+	0 =bad
+	s0 sback
 end
 
 # writes /etc/motd, if there is one, for -i
@@ -6516,20 +6736,22 @@ func getenv
 	local q:i32 i:i32
 	0 4 environ_sizes_get drop
 	0 i32.load let n
-	VARS =vend
-	n 4 * 65536 >u 4 i32.load (ENVEND ENVB -) >u | if M_BIGARGS say return end
-	ARGB ENVB environ_get drop
+	4 i32.load let size
+	n 2 << alloc let ptrs
+	size alloc let text
+	ptrs text environ_get drop
 	for i n do
-		i 4 * i32.load offset=(ARGB) =q
+		ptrs i 2 << + i32.load =q
 		q isassign if
 			q strlen 1 + let len
-			vend len + 1 + VLIM <u if
-				vend F_EXP i32.store8
-				vend 1 + q len memory.copy
-				vend len + 1 + =vend
-			end
+			vars len 1 + vroom =vars
+			vend F_EXP i32.store8
+			vars vars vlen 1 + vset
+			vars q len vput =vars
 		end
 	end
+	text free
+	ptrs free
 	M_IFS M_DEFIFS setv
 	M_IFS M_IFS strlen findvar :=q
 	if q 0 i32.store8 end
@@ -6546,7 +6768,15 @@ func catch k:i32
 end
 
 func main
-	local n:i32 cflag:i32 sflag:i32 text:i32 p:i32
+	block $lost
+		try_table catch nomem $lost main1 end
+	end
+	2 proc_exit
+end
+export main "_start"
+
+func main1
+	local n:i32 cflag:i32 sflag:i32 text:i32
 	-1 =trapst
 	SFD 0 i32.store
 	SFD 1 i32.store offset=4
@@ -6560,14 +6790,9 @@ func main
 			i keep
 		end
 	end
-	FUNCS =fend
-	ALIASES =alend
-	STK =sp
-	PSTK =pstop
-	# to be copied from there
-	ARGAT getargs ! if M_BIGARGS say 2 proc_exit end
-	ARGAT =cbuf
-	memory.size 16 << =cend
+	HEAPAT getargs let at
+	at ! if oom end
+	at heapinit
 	getenv
 	getpid =shpid
 	1 =lnum
@@ -6600,7 +6825,7 @@ func main
 			br $l
 		end
 	end
-	# $0 & the args, kept below the first frame
+	# $0 & the args
 	cflag if
 		i argc >=s if M_CWANTS say 2 proc_exit end
 		i arg =text
@@ -6615,95 +6840,91 @@ func main
 		else 0 arg =zero end
 		infd ! 0 isatty & 2 isatty & if 1 =inter end
 	end
-	zero strlen (PSEND PSTK -) >=u if M_BIGARGS say 2 proc_exit end
-	pstop zero zero strlen 1 + memory.copy
-	pstop =zero
-	pstop zero strlen + 1 + =pstop
-	newframe =fp
-	fp ! if M_ROOM say 2 proc_exit end
-	while i argc <s do
-		fp i arg addarg ! if 2 proc_exit end
-		inc i
-	end
-	cflag if
-		text strlen =n
-		n (SRCEND SRC -) >u if M_BIGARGS say 2 proc_exit end
-		SRC text n memory.copy
-		inter ! =oneshot
-		SRC n 0 run
-		status doexit
-	end
-	inter if
-		SIGINT catch
-		SIGQUIT catch
-		SIGTERM catch
-		SIGTSTP catch
-		motd
-		plugstart
-		# $ENV names a file to run first
-		M_ENV getv :=p
-		if
-			startwords
-			WORDS =wb
-			WORDS =wp
-			WORDS =ws
-			p =pos
-			p p strlen + =srcend
-			1 dquote
-			0 put
-			ws spush =p
-			p 0 open :=n
-			-1 != if
-				n fd_close drop
-				ws 0 i32.store8
-				sp =n
-				M_DOT spush drop
-				sp 1 - ' ' i32.store8
-				p spush drop
-				n n strlen 1 run
-				1 =lnum
-			end
-			STK =sp
-		end
-	end
-	loop $line
-		inter if reap plugbefore M_PS1 M_PROMPT prompt end
-		SRC readline =n
-		n =srcn
-		n -2 == br_if $line
-		n 0 <s if
-			opts O_I & 0 != inter & if
-				0 isatty if 0 =ineof err newline err M_USEEXIT puts br $line end
-			end
-			status doexit
-		end
-		block $whole
-			loop $more
-				complete br_if $whole
-				inter if M_PS2 M_MORE prompt end
-				SRC srcn + readline let c
-				c -2 == br_if $line
-				c 0 <s br_if $whole
-				addto srcn c
-				br $more
+	argv i 2 << + argc i - newframe =fp
+	cflag if inter ! =oneshot end
+	inter cflag ! & =n
+	loop $l
+		block $lost
+			try_table catch nomem $lost
+				cflag if src text text strlen vput =src src src vlen 0 run status doexit end
+				n if 0 =n begins else turn end
+				br $l
 			end
 		end
-		srcn =n
-		SRC n pluggot
-		SRC SRC n + newlines let c
-		prepn if
-			prepn (SRCEND SRC -) >u if M_BIGARGS say br $line end
-			prepn =n
-			SRC cbuf n memory.copy
-			# only the lines that were read count
-			c SRC SRC n + newlines - =c
-		else 0 =c end
-		SRC n 1 run
-		addto lnum c
-		br $line
+		unwind
+		cflag inter ! | if status doexit end
+		br $l
 	end
 end
-export main "_start"
+
+# an interactive shell starts
+func begins
+	local p:i32
+	SIGINT catch
+	SIGQUIT catch
+	SIGTERM catch
+	SIGTSTP catch
+	motd
+	plugstart
+	# $ENV names a file to run first
+	M_ENV getv :=p
+	! if return end
+	p spush =p
+	nowords
+	startwords
+	p =pos
+	p p strlen + =srcend
+	1 dquote
+	0 put
+	ws spush =p
+	p 0 open let f
+	f -1 != if
+		f fd_close drop
+		sp M_DOT sputs let t
+		t ' ' sputc =t
+		t p sputs =t
+		send
+		t t strlen 1 run
+		1 =lnum
+	end
+	0 sback
+end
+
+# reads a line, & the ones that go with it, & runs them
+func turn
+	inter if reap plugbefore M_PS1 M_PROMPT prompt end
+	readline let n
+	n -2 == if return end
+	n 0 <s if
+		opts O_I & 0 != inter & if
+			0 isatty if 0 =ineof err newline err M_USEEXIT puts return end
+		end
+		status doexit
+	end
+	src 0 vset
+	src lbuf n vput =src
+	block $whole
+		loop $more
+			complete br_if $whole
+			inter if M_PS2 M_MORE prompt end
+			readline let c
+			c -2 == if return end
+			c 0 <s br_if $whole
+			src lbuf c vput =src
+			br $more
+		end
+	end
+	src src vlen pluggot
+	src src src vlen + newlines let k
+	prepn if
+		src 0 vset
+		src cbuf prepn vput =src
+		# only the lines that were read count
+		k src src prepn + newlines - =k
+	else 0 =k end
+	src src vlen 1 run
+	addto lnum k
+end
 
 # what plugins can use. Add one only when a plugin needs it
 export ba
@@ -6734,6 +6955,18 @@ export jobnum
 export jobof
 export waitjob
 export spush
+export sput
+export sputs
+export sputc
+export send
+export sback
+export readall
+export linebuf
+export vlen
+export vset
+export vroom
+export vput
+export vpush
 export sp
 export findalias
 export uptoeq

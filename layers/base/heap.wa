@@ -1,0 +1,188 @@
+# Memory that can be given back. Needs str.wa. Uses no fixed addresses. Others can grow memory too, as plugins do.
+#   at heapinit             before all else: memory from at on is ours
+#   n tryalloc -> p         n bytes, 8-aligned, or 0 when there's no memory
+#   n alloc -> p            the same, all 0. When there's no memory it calls oom, a func of the program that doesn't return
+#   p n realloc -> p         p with room for n bytes. It may move, & p can be 0. Gives 0 when there's no memory, & then p is as it was
+#   p free                  p can be 0
+# Memory is cut into chunks: 0 the size of the one before if that's free, 4 its own, then what alloc gives. As sizes are in eights, the
+# low bits of 4 say more: 1 this one is in use, 2 the one before is. What alloc gives goes on over the next chunk's first 4 bytes.
+# A free one has the next & last in its list at 8. Lists are by size: one for each size up to 512, then 4 for each doubling
+const? ALLOC 1	# 0 for a program with an alloc of its own
+const H_BINS 160
+# which lists have something, a bit for each, then the lists
+global h_used:i32
+global h_bins:i32
+# a chunk in use with no room in it, after all others
+global h_end:i32
+
+func h_bin:i32 n:i32
+	n 512 <=u if n 3 >>u return end
+	31 n i32.clz - let l
+	l 9 - 2 << 64 + n l 2 - >>u 3 & +
+end
+
+# puts chunk c, now n bytes, in its list. Those before & after it are in use
+func h_put c:i32 n:i32
+	c n 2 | i32.store offset=4
+	c n + let a
+	a n i32.store
+	a a i32.load offset=4 -3 & i32.store offset=4
+	n h_bin let b
+	b 5 >>u 2 << h_used + let w
+	w w i32.load 1 b << | i32.store
+	b 2 << h_bins + =b
+	b i32.load let next
+	c next i32.store offset=8
+	c 0 i32.store offset=12
+	next if next c i32.store offset=12 end
+	b c i32.store
+end
+
+func h_take c:i32
+	c i32.load offset=4 -4 & h_bin let b
+	c i32.load offset=8 let next
+	c i32.load offset=12 let last
+	next if next last i32.store offset=12 end
+	last if last next i32.store offset=8 return end
+	b 2 << h_bins + next i32.store
+	next ! if
+		b 5 >>u 2 << h_used + let w
+		w w i32.load 1 b << -1 ^ & i32.store
+	end
+end
+
+# uses n bytes of c, which has size & is in no list. What's left is free
+func h_use:i32 c:i32 size:i32 n:i32
+	size n - 16 >=u if
+		c n + size n - h_put
+		n =size
+	else
+		c size + let a
+		a a i32.load offset=4 2 | i32.store offset=4
+	end
+	c c i32.load offset=4 2 & size | 1 | i32.store offset=4
+	c 8 +
+end
+
+# memory from s to e is ours too
+func h_add s:i32 e:i32
+	e 8 - =h_end
+	s h_end s - 3 | i32.store offset=4
+	h_end 1 i32.store offset=4
+	s 8 + free
+end
+
+func heapinit at:i32
+	at 7 + -8 & =h_used
+	h_used 20 + =h_bins
+	h_used (H_BINS 4 * 24 +) + let s
+	s 64 + memory.size 16 << - let more
+	more 0 >s if more 65535 + 16 >>u memory.grow -1 == if oom end end
+	h_used 0 s h_used - memory.fill
+	s memory.size 16 << h_add
+end
+
+# grows memory so a chunk of n bytes fits. Gives 0 when it can't
+func h_grow:i32 n:i32
+	memory.size let had
+	h_end 8 + had 16 << == let ours
+	ours if
+		# what's free at the end counts
+		h_end i32.load offset=4 2 & ! if n h_end i32.load - =n end
+	else n 16 + =n end
+	n 65535 + 16 >>u let pages
+	# growing can copy all of it, so not often
+	had 3 >>u let some
+	some pages >u if:i32 some memory.grow -1 != else 0 end if some =pages
+	else pages memory.grow -1 == if 0 return end end
+	ours ! if had 16 << had pages + 16 << h_add 1 return end
+	h_end let c
+	c pages 16 << + =h_end
+	h_end 1 i32.store offset=4
+	c c i32.load offset=4 2 & pages 16 << | 1 | i32.store offset=4
+	c 8 + free
+	1
+end
+
+# how large a chunk for n bytes is
+func h_size:i32 n:i32
+	n 12 <u if 16 return end
+	n 11 + -8 &
+end
+
+func tryalloc:i32 n:i32
+	n 0x7ffe0000 >u if 0 return end
+	n h_size =n
+	loop $l
+		n h_bin let b
+		while b H_BINS <u do
+			b 5 >>u 2 << h_used + i32.load -1 b << & let w
+			w if
+				b -32 & w i32.ctz + =b
+				b 2 << h_bins + i32.load let c
+				while c do
+					c i32.load offset=4 -4 & let size
+					size n >=u if c h_take c size n h_use return end
+					c i32.load offset=8 =c
+				end
+				inc b
+			else b 32 + -32 & =b end
+		end
+		n h_grow br_if $l
+	end
+	0
+end
+
+func free p:i32
+	p ! if return end
+	p 8 - let c
+	c i32.load offset=4 let w
+	w -4 & let n
+	c n + let a
+	a i32.load offset=4 1 & ! if a h_take n a i32.load offset=4 -4 & + =n end
+	w 2 & ! if
+		n c i32.load + =n
+		c c i32.load - =c
+		c h_take
+	end
+	c n h_put
+end
+
+func realloc:i32 p:i32 n:i32
+	p ! if n tryalloc return end
+	n 0x7ffe0000 >u if 0 return end
+	p 8 - let c
+	c i32.load offset=4 let w
+	w -4 & let have
+	n h_size let want
+	want have >u if
+		c have + let a
+		a i32.load offset=4 let more
+		more 1 & ! have more -4 & + want >=u & if
+			a h_take
+			c have more -4 & + want h_use return
+		end
+		n tryalloc let q
+		q if
+			q p have 4 - memory.copy
+			p free
+		end
+		q return
+	end
+	have want - 16 >=u if
+		# the part cut off is freed as if it was in use, to join what's after it
+		c w 2 & want | 1 | i32.store offset=4
+		c want + let r
+		r have want - 3 | i32.store offset=4
+		r 8 + free
+	end
+	p
+end
+when ALLOC
+func alloc:i32 n:i32
+	n tryalloc let p
+	p ! if oom end
+	p 0 n memory.fill
+	p
+end
+when 1
