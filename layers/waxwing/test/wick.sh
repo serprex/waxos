@@ -298,6 +298,13 @@ echo "version=1 needs='tiny d' tools=tiny; build() { :; }" >w/src/candles/f/cand
 echo 'build() { cat /lib/d.txt; }' >w/src/candles/f/test/candle.sh
 ok 0 '' sh -c 'wick -r w test f 2>said'
 ok 0 'word\n' grep -x word said
+# one that has no candle to test
+mkdir -p w/src/candles/h/test
+echo 'version=5 tools=tiny; build() { case $version in 5) cat ran ;; esac; }' >w/src/candles/h/test/candle.sh
+echo ran >w/src/candles/h/test/ran
+ok 0 '' sh -c 'wick -r w test h 2>said'
+ok 0 'ran\n' grep -x ran said
+bad 1 '' wick -r w build h
 echo 'build() { mkdir "$root/lib"; cat ran >"$root/lib/coverage"; }' >w/src/candles/c/test/candle.sh
 bad 0 '' sh -c 'wick -r w test c >tar5'
 ok 0 'ran\n' sh -c 'inflate "$(cat tar5)" | pax -r; cat lib/coverage'

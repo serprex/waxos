@@ -3,6 +3,7 @@
 # candles/docs/candle.md. Its root is waxwing with it installed, & if its recipe has a run, that's what waxos runs when it's given no command
 #   ./build.sh [LAYER ..]    waxwing if none is given. sqlite+fetch is waxwing with both candles, which starts as sqlite does
 #   CANDLES=DIR ./build.sh ..    has the recipes in DIR too, a whole path, as candles/ of github.com/serprex/chandlery. run.sh & seed.sh take it too
+#   ./build.sh -s CANDLE ..  only gets the sources of candles & their tests
 # On Linux that's done in waxos itself, by boot/k1.sh, with nothing built before. There wa, the assembler, & wawk, which is the awk used here, are
 # built from nothing by boot/.
 #   BUILD=node ./build.sh ..    with waxos in node, its kernel as wasm
@@ -24,6 +25,8 @@
 #   ./run.sh -l posix/test+posix-xsi/test         runs those of both on posix-xsi. A later layer's test replaces one with the same name
 set -e
 cd "$(dirname "$0")"
+only=
+if [ "$1" = -s ]; then only=1; shift; fi
 [ $# -gt 0 ] || set -- waxwing
 roots=$PWD/out/waxos
 # only waxos has this dir. There, the self layer's waxrun runs the tools
@@ -37,7 +40,7 @@ if [ -z "$host" ]; then
 	cp -R candles "$recipes"
 	for d in ${CANDLES:+"$CANDLES"/*}; do
 		n=${d##*/}
-		[ -f "$d/candle.sh" ] || continue
+		[ -f "$d/candle.sh" ] || [ -f "$d/test/candle.sh" ] || continue
 		[ ! -e "$recipes/$n" ] || { echo "build.sh: $n is in candles/ too" >&2; exit 1; }
 		cp -R "$d" "$recipes/$n"
 	done
@@ -79,7 +82,7 @@ plan() {
 	done
 	todo="$todo $1"
 }
-for layer in "$@"; do plan "$layer" ""; done
+[ "$only" ] || for layer in "$@"; do plan "$layer" ""; done
 
 # waxos can't reach the network from everywhere, so what candles are built from is got here first. wick checks it
 got=
@@ -97,6 +100,14 @@ fetch() {
 	for x in $(get "$1" needs) $(get "$1" tools); do fetch "$x"; done
 }
 if [ -z "$host" ]; then
+	if [ "$only" ]; then
+		for n in "$@"; do
+			is_candle "$n" || is_candle "$n/test" || { echo "build.sh: no candle $n" >&2; exit 1; }
+			fetch "$n"
+			fetch "$n/test"
+		done
+		exit
+	fi
 	order=
 	for layer in $todo; do add "$layer"; done
 	for l in $order; do fetch "$l"; done

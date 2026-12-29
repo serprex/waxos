@@ -9,6 +9,7 @@ wick test lua                  in waxwing
 
 - Its `tools` are NAME, unless it says otherwise. `tools="$tools posix-xsi"` has more. NAME's files are merged with those of its tools, so it doesn't show whether `needs` has all that NAME needs
 - `version` & `source` are NAME's too. `source=` is for a test that doesn't use it
+- One of waxos itself, that installs nothing, has only the `test/`. It sets `version`, `source` & `tools`
 - `/build` has all of NAME's dir & its sources. The test starts in `/build/test`
 - `wants` is what it can reach outside its box: `net`, which 127.0.0.1 takes too, `screen`, `sound`, & whole paths, which are read only
 - It runs each time, & fails if `build` does. If it puts files in `$root`, as a report, they're packed as NAME-test, & its file is printed

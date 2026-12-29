@@ -3,8 +3,8 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <string.h>
+#include <sys/select.h>
 #include <sys/socket.h>
-#include <sys/time.h>
 #include <unistd.h>
 
 #define FD(h, fd) int h = __fd(fd); if (h < 0) { errno = EBADF; return -1; }

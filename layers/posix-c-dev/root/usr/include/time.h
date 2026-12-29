@@ -40,9 +40,4 @@ int clock_nanosleep(clockid_t, int, const struct timespec *, struct timespec *);
 int nanosleep(const struct timespec *, struct timespec *);
 int timer_create(clockid_t, struct sigevent *restrict, timer_t *restrict), timer_delete(timer_t);
 int timer_settime(timer_t, int, const struct itimerspec *restrict, struct itimerspec *restrict), timer_gettime(timer_t, struct itimerspec *), timer_getoverrun(timer_t);
-#ifdef _XOPEN_SOURCE
-char *strptime(const char *restrict, const char *restrict, struct tm *restrict);
-extern int getdate_err;
-struct tm *getdate(const char *);
-#endif
 #endif

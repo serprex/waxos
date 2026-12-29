@@ -6,6 +6,7 @@ cat >x.c <<'X'
 #include <fmtmsg.h>
 #include <ftw.h>
 #include <limits.h>
+#include <locale.h>
 #include <math.h>
 #include <ndbm.h>
 #include <search.h>
@@ -16,10 +17,12 @@ cat >x.c <<'X'
 #include <strings.h>
 #include <time.h>
 #include <unistd.h>
+#include <wchar.h>
 #include <sys/ipc.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/uio.h>
 #include <sys/wait.h>
 #include <spawn.h>
@@ -119,6 +122,10 @@ static void numbers(void) {
 	char sw[5] = "abcd";
 	swab("1234", sw, 3);
 	T(!strcmp(sw, "21cd") && ffsl(8) == 4 && !ffsll(0));
+
+	setlocale(LC_ALL, "C.UTF-8");
+	T(wcswidth(L"a漢b", 9) == 4 && wcswidth(L"a漢b", 1) == 1 && wcswidth(L"\a", 1) == -1);
+	setlocale(LC_ALL, "C");
 
 	T(near(j0(1), 0.7651976865579665) && near(j1(1), 0.44005058574493355) && near(jn(2, 1), 0.11490348493190047));
 	T(near(j0(10), -0.24593576445134835) && near(j1(-10), -0.04347274616886144) && near(jn(5, 10), -0.23406152818679364));

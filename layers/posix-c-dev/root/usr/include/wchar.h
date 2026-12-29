@@ -49,7 +49,4 @@ size_t wcslcpy(wchar_t *restrict, const wchar_t *restrict, size_t), wcslcat(wcha
 size_t mbsnrtowcs(wchar_t *restrict, const char **restrict, size_t, size_t, mbstate_t *restrict);
 size_t wcsnrtombs(char *restrict, const wchar_t **restrict, size_t, size_t, mbstate_t *restrict);
 FILE *open_wmemstream(wchar_t **, size_t *);
-#ifdef _XOPEN_SOURCE
-int wcwidth(wchar_t), wcswidth(const wchar_t *, size_t);
-#endif
 #endif

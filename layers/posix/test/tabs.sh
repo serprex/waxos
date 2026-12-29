@@ -7,10 +7,6 @@ ok 0 '1 9 10 10 \n' tabs 1,10,20,30
 ok 0 '1 9 10 10 \n' tabs '1 10 +10 +10'
 ok 0 '8 1 \n' tabs 08,09
 ok 0 '10 \n' tabs 10,100
-ok 0 '1 9 6 20 36 \n' tabs -a
-ok 0 '1 9 6 24 32 \n' tabs -a2
-ok 0 '1 5 4 4 35 \n' tabs -c2
-ok 0 '1 9 45 \n' tabs -s
 filt=
 bad 2 '' tabs 10,5
 bad 2 '' tabs +5

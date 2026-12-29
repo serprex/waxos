@@ -1,6 +1,5 @@
 # streams in memory, locale_t, wide text, addresses, & what a program can ask of the system
 cat >t.c <<'X'
-#define _XOPEN_SOURCE 800
 #include <arpa/inet.h>
 #include <cpio.h>
 #include <ctype.h>
@@ -75,7 +74,6 @@ int main(void) {
 	T(mbsnrtowcs(ws, &s, 5, 9, &st) == 2 && ws[1] == L'é' && *(s - 1) == '\x82' && mbsnrtowcs(ws, &s, 9, 9, &st) == 2 && ws[0] == L'€' && ws[1] == 'z' && !s);
 	const wchar_t *q = L"é€z";
 	T(wcsnrtombs(b, &q, 2, 99, NULL) == 5 && !memcmp(b, "é€", 5) && *q == 'z' && wcsnrtombs(b, &q, 9, 99, NULL) == 1 && !q);
-	T(wcswidth(L"a漢b", 9) == 4 && wcswidth(L"a漢b", 1) == 1 && wcswidth(L"\a", 1) == -1);
 
 	T(inet_pton(AF_INET, "192.168.1.20", b) == 1 && !memcmp(b, "\xc0\xa8\x01\x14", 4) && inet_ntop(AF_INET, "\x7f\0\0\x01", b, 99) && !strcmp(b, "127.0.0.1"));
 	T(!inet_pton(AF_INET, "1.2.3", b) && !inet_pton(AF_INET, "1.2.3.256", b) && !inet_pton(AF_INET, "1.2.3.04", b) && !inet_pton(AF_INET, "1.2.3.4 ", b) && inet_pton(77, "1", b) == -1 && errno == EAFNOSUPPORT);
@@ -105,9 +103,9 @@ int main(void) {
 X
 ok 0 '' c17 -o t t.c
 ok 0 'all right\n' ./t
-# getconf has to agree with sysconf, pathconf & confstr, for all names unistd.h has. _UPE & _CHAR_TERM are for other layers to say
+# getconf has to agree with sysconf, pathconf & confstr, for all names unistd.h has
 awk 'BEGIN { print "#include <stdio.h>\n#include <unistd.h>\nstatic char b[99];\nstatic void put(const char *n, long v) { printf(v == -1 ? \"%s undefined\\n\" : \"%s %ld\\n\", n, v); }\nint main(void) {" }
-/^#define _SC_/ && !/_(CLK_TCK|GET.*_SIZE_MAX|NSIG|2_UPE|2_CHAR_TERM) / {
+/^#define _SC_/ && !/_(CLK_TCK|GET.*_SIZE_MAX|NSIG) / {
 	n = substr($2, 5)
 	if (n ~ /^2_/) n = "_POSIX" n
 	else if (n ~ /^XOPEN/) n = "_" n

@@ -275,11 +275,12 @@ recipe() { if [ -f "$t/at/$1" ]; then cat "$t/at/$1"; else echo "$recipes/$1"; f
 # one setting that candle $1's recipe has itself
 own() { (version= source= from=; . "$(recipe "$1")/candle.sh"; eval "printf '%s\n' \"\$$2\""); }
 # one setting of candle $1's recipe. With from=OTHER it has OTHER's version & source, unless it sets them
-# NAME/test is NAME's test. It has NAME's version & source, & NAME as its tools, unless it sets others
+# NAME/test is NAME's test. It has NAME's version & source, & NAME as its tools, unless it sets others. It can be there without a recipe for NAME
 setting() {
 	(
 		version= source= needs= tools= wants= from=
-		. "$(recipe "${1%/test}")/candle.sh"
+		f=$(recipe "${1%/test}")/candle.sh
+		if [ -f "$f" ] || [ "$1" = "${1%/test}" ]; then . "$f"; fi
 		[ -z "$from" ] || version=${version:-$(own "$from" version)} source=${source:-$(own "$from" source)}
 		case $1 in */test)
 			needs= tools=${1%/test} wants=
@@ -387,8 +388,10 @@ make() {
 		*) cp "$f" "$b/build/${url##*/}" ;;
 		esac
 	done <"$b/sources"
+	run=". ./candle.sh; "
+	[ -z "$test" ] || run="$([ ! -f "$b/build/candle.sh" ] || echo "$run") cd test; $run"
 	env -i PATH=/bin HOME=/ LC_ALL=C SOURCE_DATE_EPOCH=315532800 root=/out version="$version" \
-		box "$@" -v "$b/build:/build" -v "$b/out:/out" "$r" sh -ec "cd /build; . ./candle.sh; ${test:+cd test; . ./candle.sh; }build" \
+		box "$@" -v "$b/build:/build" -v "$b/out:/out" "$r" sh -ec "cd /build; ${run}build" \
 		>&2 </dev/null || die "$name: $([ -n "$test" ] && echo it failed || echo "can't build it")"
 	[ -z "$test" ] || echo "wick: $name passed" >&2
 	if [ -n "$test" ] && [ -z "$(find "$b/out" ! -type d)" ]; then tar=; return; fi

@@ -6,6 +6,6 @@ cd "$(dirname "$0")/.."
 [ $# -gt 0 ] || { sed -n '2,3s/^# *//p' "$0" >&2; exit 2; }
 export CPU=${CPU:-linux}
 ./run.sh -n
-# also gets their sources
-./build.sh "$@"
+# their sources, as wick test builds them
+./build.sh -s "$@"
 exec ./run.sh -q -r . -- wick test -c out/recipes -s out/src -o out/candles "$@" </dev/null

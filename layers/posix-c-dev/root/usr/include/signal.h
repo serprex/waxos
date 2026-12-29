@@ -101,7 +101,4 @@ int sigsuspend(const sigset_t *), sigwait(const sigset_t *restrict, int *restric
 int sigtimedwait(const sigset_t *restrict, siginfo_t *restrict, const struct timespec *restrict);
 int sig2str(int, char *), str2sig(const char *restrict, int *restrict);
 void psignal(int, const char *), psiginfo(const siginfo_t *, const char *);
-#ifdef _XOPEN_SOURCE
-int killpg(pid_t, int);
-#endif
 #endif

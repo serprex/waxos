@@ -20,7 +20,6 @@ cat >t.c <<'X'
 #include <sys/select.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
-#include <sys/time.h>
 #include <sys/utsname.h>
 #include <time.h>
 #include <unistd.h>
@@ -241,7 +240,7 @@ X
 ok 0 '' c17 -o t t.c
 ok 0 'all right\n' ./t </dev/null
 # each header works alone, & twice
-for h in endian fnmatch glob grp iconv langinfo libintl monetary nl_types poll pwd sys/select sys/statvfs sys/time sys/utsname wordexp; do
+for h in endian fnmatch glob grp iconv langinfo libintl monetary nl_types poll pwd sys/select sys/statvfs sys/utsname wordexp; do
 	printf '#include <%s.h>\n#include <%s.h>\nint main(void) { return 0; }\n' $h $h >h.c
 	ok 0 '' c17 -c h.c
 done

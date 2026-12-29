@@ -69,6 +69,10 @@ long sysconf(int n) {
 	case _SC_2_C_BIND: return _POSIX2_C_BIND;
 	case _SC_2_C_DEV: return _POSIX2_C_DEV;
 	case _SC_2_SW_DEV: return _POSIX2_SW_DEV;
+#ifdef _POSIX2_UPE
+	case _SC_2_CHAR_TERM: return _POSIX2_CHAR_TERM;
+	case _SC_2_UPE: return _POSIX2_UPE;
+#endif
 	case _SC_2_VERSION: return _POSIX2_VERSION;
 	}
 	// the others that have a name are options we lack or have no limit

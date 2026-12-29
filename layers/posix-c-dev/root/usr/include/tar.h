@@ -15,9 +15,6 @@
 #define CONTTYPE '7'
 #define TSUID 04000
 #define TSGID 02000
-#ifdef _XOPEN_SOURCE
-#define TSVTX 01000
-#endif
 #define TUREAD 00400
 #define TUWRITE 00200
 #define TUEXEC 00100

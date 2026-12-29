@@ -1,5 +1,4 @@
 // Wide characters. Text outside is bytes in C & UTF-8 in C.UTF-8
-#define _XOPEN_SOURCE 800 // for wcwidth
 #include "wax.h"
 #include <wchar.h>
 #include <uchar.h>
@@ -327,23 +326,6 @@ wchar_t *wcstok(wchar_t *restrict s, const wchar_t *restrict t, wchar_t **restri
 	return s;
 }
 wchar_t *wcsdup(const wchar_t *s) { size_t n = wcslen(s) + 1; wchar_t *p = malloc(n * 4); return p ? wmemcpy(p, s, n) : NULL; }
-int wcwidth(wchar_t c) {
-	if (!c) return 0;
-	if (!iswprint(c)) return -1;
-	if ((c >= 0x300 && c < 0x370) || (c >= 0x200b && c < 0x2010) || (c >= 0xfe00 && c < 0xfe10)) return 0;
-	return (c >= 0x1100 && c < 0x1160) || (c >= 0x2e80 && c < 0xa4d0) || (c >= 0xac00 && c < 0xd7a4) || (c >= 0xf900 && c < 0xfb00)
-		|| (c >= 0xff00 && c < 0xff61) || (c >= 0x1f300 && c < 0x1f650) || (c >= 0x1f900 && c < 0x1fa00) || (c >= 0x20000 && c < 0x40000) ? 2 : 1;
-}
-
-int wcswidth(const wchar_t *s, size_t n) {
-	int all = 0;
-	for (; n && *s; n--, s++) {
-		int w = wcwidth(*s);
-		if (w < 0) return -1;
-		all += w;
-	}
-	return all;
-}
 
 // Numbers have only ASCII in them, so their text is cut at the first other character
 static char *ascii(const wchar_t *s, size_t *skip) {

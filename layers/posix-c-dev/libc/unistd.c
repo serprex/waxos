@@ -12,7 +12,6 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <sys/times.h>
-#include <sys/time.h>
 #include <stdio.h>
 
 // By number: what our fd of that number is, & of the host's fd of that number, how many of ours have it & where posix_getdents is in it.
