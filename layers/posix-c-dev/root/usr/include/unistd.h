@@ -249,6 +249,7 @@ int getentropy(void *, size_t);
 #define F_TEST 3
 int lockf(int, int, off_t);
 long gethostid(void);
+int nice(int);
 int getresuid(uid_t *restrict, uid_t *restrict, uid_t *restrict), getresgid(gid_t *restrict, gid_t *restrict, gid_t *restrict);
 void swab(const void *restrict, void *restrict, ssize_t), sync(void);
 #endif

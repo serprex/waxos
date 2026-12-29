@@ -94,6 +94,17 @@ int getrusage(int who, struct rusage *u) {
 	*u = (struct rusage){ { t[0] / 1000000000, t[0] % 1000000000 / 1000 }, { t[1] / 1000000000, t[1] % 1000000000 / 1000 } };
 	return 0;
 }
+// PRIO_ are the system's numbers, as op_nice in os/os.wa has them. -1 can be a nice value too
+static int niced(int which, id_t who, int how, int v) {
+	int n;
+	return __ret(__wax_nice(which, who, how, v, &n)) ? -1 : n;
+}
+int getpriority(int which, id_t who) { return niced(which, who, 0, 0); }
+int setpriority(int which, id_t who, int v) {
+	int n;
+	return __ret(__wax_nice(which, who, 1, v, &n));
+}
+int nice(int v) { return niced(PRIO_PROCESS, 0, 2, v); }
 int utimes(const char *p, const struct timeval t[2]) {
 	struct timespec n[2];
 	for (int i = 0; t && i < 2; i++) {

@@ -66,6 +66,9 @@
 #define NL_MSGMAX 32767
 #define NL_SETMAX 255
 #define NL_TEXTMAX 2048
+#ifdef _XOPEN_SOURCE
+#define NZERO 20
+#endif
 // The least any system may have
 #define _POSIX_AIO_LISTIO_MAX 2
 #define _POSIX_AIO_MAX 1

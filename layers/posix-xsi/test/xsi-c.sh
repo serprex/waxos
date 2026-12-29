@@ -5,6 +5,7 @@ cat >x.c <<'X'
 #include <fcntl.h>
 #include <fmtmsg.h>
 #include <ftw.h>
+#include <limits.h>
 #include <math.h>
 #include <ndbm.h>
 #include <search.h>
@@ -277,6 +278,20 @@ static void procs(void) {
 	struct rusage r;
 	T(!getrusage(RUSAGE_SELF, &r) && r.ru_utime.tv_sec * 1000000 + r.ru_utime.tv_usec > 0 && !getrusage(RUSAGE_CHILDREN, &r) && getrusage(9, &r) == -1 && errno == EINVAL);
 	T(gethostid() == gethostid());
+	int kid, ks;
+	T(NZERO == 20 && !setpriority(PRIO_PROCESS, 0, 3) && getpriority(PRIO_PROCESS, 0) == 3 && getpriority(PRIO_PROCESS, getpid()) == 3 && nice(2) == 5);
+	errno = 0;
+	T(nice(-6) == -1 && !errno && getpriority(PRIO_PROCESS, 0) == -1 && !errno);
+	T(!setpriority(PRIO_PROCESS, 0, -999) && getpriority(PRIO_PROCESS, 0) == -NZERO && nice(999) == NZERO - 1 && !setpriority(PRIO_PROCESS, 0, 4));
+	// a child starts with its parent's. The least in a group or of a user counts
+	if (!(kid = fork())) { setpgid(0, 0); pause(); _exit(0); }
+	T(kid > 0 && !setpgid(kid, kid) && getpriority(PRIO_PGRP, kid) == 4 && !setpriority(PRIO_PGRP, kid, -7) && getpriority(PRIO_PROCESS, kid) == -7);
+	T(getpriority(PRIO_PROCESS, 0) == 4 && getpriority(PRIO_USER, 0) <= -7 && getpriority(PRIO_USER, getuid()) <= -7);
+	T(!kill(kid, SIGKILL) && waitpid(kid, &ks, 0) == kid && getpriority(PRIO_PROCESS, kid) == -1 && errno == ESRCH && setpriority(PRIO_PROCESS, kid, 0) == -1 && errno == ESRCH);
+	errno = 0;
+	T(getpriority(9, 0) == -1 && errno == EINVAL && setpriority(-1, 0, 0) == -1 && errno == EINVAL);
+	errno = 0;
+	T(getpriority(PRIO_PROCESS, -5) == -1 && errno == EINVAL && setpriority(PRIO_PGRP, -5, 0) == -1 && errno == EINVAL && !setpriority(PRIO_PROCESS, 0, 0));
 }
 int main(void) {
 	sorting();

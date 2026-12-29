@@ -107,6 +107,7 @@ WAX(sockget)(int, int, int *);
 WAX(sockset)(int, int, int, int);
 WAX(nameservers)(char *, int, int *);
 WAX(limit)(int, int, void *);
+WAX(nice)(int, int, int, int, int *);
 WAX(fds)(void);
 
 // Locks, for what threads share. These two are only there once a second thread is made, so a program with one just looks at
