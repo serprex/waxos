@@ -1,6 +1,9 @@
 # A buffer of lines, files, shell commands & addresses, for ed & ex. Includes sub.wa. The tool has
-#   t mkre -> i32     compiles the regex t, or gives 0 with err set
+#   t mkre -> i32     makes a regex of t with newre, or gives 0 with err set
 #   re i has -> i32   whether line i matches
+#   holds             calls held & heldre for all that outlives a command
+#   roots             calls reach & reachall for the lines only the tool has
+# It calls linesinit first, & then between before each command
 include "sub.wa"
 
 import func spawn:i32 "waxos" "spawn" argv:i32 len:i32 env:i32 envlen:i32 fds:i32 n:i32 res:i32
@@ -16,19 +19,17 @@ data e_run "can't run the command\0"
 data e_write "can't write the file\0"
 data m_shc "sh\0-c\0"
 
-# A line: its text's ptr at 0, its length at 4, & at 8 whether g still has to do it. A line's text never changes: a new
-# line takes its place, so u only has to put back the list of lines
-const LSIZE 12
+# A line: its text's ptr at 0, its length at 4, at 8 whether g still has to do it, & at 12 the line made before it. A line's
+# text never changes: a new line takes its place, so u only has to put back the list of lines
+const LSIZE 16
 
-# the lines, pointers; how many; room for how many; & the current one, from 1
+# the lines, a vec of pointers; how many; & the current one, from 1
 global lines:i32
 global n:i32
-global room:i32
 global cur:i32
 # the same for what u goes back to
 global ulines:i32
 global un:i32
-global uroom:i32
 global udot:i32
 global canundo:i32
 # u's copy was made for this command, or for the g that runs it
@@ -57,10 +58,26 @@ global nbytes:i64
 func line:i32 i:i32 lines i 4 * + i32.load end
 func setline i:i32 l:i32 lines i 4 * + l i32.store end
 
-func mkline:i32 s:i32 len:i32
-	LSIZE len + alloc let l
+# the line made last, how many bytes of lines were made since sweep, & how many it left
+global lastmade:i32
+global made:i32
+global left:i32
+
+# a line of len bytes, still to be filled in, with room for some more
+func lnew:i32 len:i32 more:i32
+	LSIZE len + more + tryalloc let l
+	l ! if oom end
 	l l LSIZE + i32.store
 	l len i32.store offset=4
+	l 0 i32.store offset=8
+	l lastmade i32.store offset=12
+	l =lastmade
+	made LSIZE + len + more + =made
+	l
+end
+
+func mkline:i32 s:i32 len:i32
+	len 0 lnew let l
 	l LSIZE + s len memory.copy
 	l
 end
@@ -72,14 +89,140 @@ end
 
 func nnew:i32 new blen 4 /u end
 
+func linesinit
+	0 4 vroom =lines
+	buf =new
+	buf =tmp
+	108 alloc =marks
+	0 reader =stdin
+end
+
+# Freeing lines. Between commands field 8 says whether a line was reached
+
+func reach l:i32 l if l 1 i32.store offset=8 end end
+
+# k lines, whose pointers are at q
+func reachall q:i32 k:i32
+	while k do
+		q i32.load reach
+		q 4 + =q
+		dec k
+	end
+end
+
+# frees the lines nothing leads to. Funcs have lines in locals, so it's only for between commands
+func sweep
+	lastmade let l
+	while l do l 0 i32.store offset=8 l i32.load offset=12 =l end
+	lines 4 + n reachall
+	ulines 4 + un reachall
+	marks 27 reachall
+	roots
+	0 =left
+	lastmade =l
+	0 =lastmade
+	while l do
+		l i32.load offset=12 let next
+		l i32.load offset=8 if
+			l 0 i32.store offset=8
+			l lastmade i32.store offset=12
+			l =lastmade
+			left LSIZE + l i32.load offset=4 + =left
+		else l free end
+		next =l
+	end
+	0 =made
+end
+
+# What outlives a command. The rest is freed once it's done, by setting heap back, so this is moved to heap.wa's memory
+
+# what's there for each i now, & what was there before
+const NHELD 8
+reserve HELD 32
+reserve WASHELD 32
+
+# the n bytes at p as the ith, or p itself if it is that already. p can be 0
+func hold:i32 p:i32 n:i32 i:i32
+	i 2 << HELD + let q
+	q i32.load let was
+	p was == if p return end
+	# others may still be copied from it
+	q was i32.store offset=(WASHELD HELD -)
+	0 let to
+	p if
+		n tryalloc =to
+		to ! if oom end
+		to p n memory.copy
+	end
+	q to i32.store
+	to
+end
+
+func held:i32 t:i32 i:i32 t t if:i32 t strlen 1 + else 0 end i hold end
+
+func heldre:i32 r:i32 i:i32
+	r r if:i32 r 16 + strlen 17 + else 0 end i hold =r
+	r if r 0 i32.store end
+	r
+end
+
+# frees what was allocated since heap was m, but for what holds names
+func tidy m:i32
+	local i:i32
+	holds
+	for i NHELD do
+		i 2 << WASHELD + let q
+		q i32.load free
+		q 0 i32.store
+	end
+	m heapback
+end
+
+# heap before the first command
+global bottom:i32
+
+func between
+	bottom ! if heap =bottom end
+	bottom tidy
+	new bclear
+	# so all sweeps together take about as long as making the lines did
+	made left >u made (1 20 <<) >u & if sweep end
+end
+
+# Regexes: what bre made of it at 0, or 0 when that's to be done again, bre's flags at 4, whether it's to start & end where
+# a word does at 8 & 12, for ex, & its text at 16
+
+# 0 with err set when it's a bad one
+func newre:i32 t:i32 fl:i32 st:i32 e:i32
+	# s in a g has the same one for each line
+	lastre if
+		lastre i32.load offset=4 fl == lastre i32.load offset=8 st == & lastre i32.load offset=12 e == &
+		if lastre 16 + t streq if lastre return end end
+	end
+	t strlen 1 + let len
+	len 16 + alloc let r
+	r fl i32.store offset=4
+	r st i32.store offset=8
+	r e i32.store offset=12
+	r 16 + t len memory.copy
+	r rxof if:i32 r else 0 end
+end
+
+# r as rexec takes it
+func rxof:i32 r:i32
+	r i32.load ! if
+		r r 16 + r i32.load offset=4 bre i32.store
+		reerr if reerr =err end
+	end
+	r i32.load
+end
+
 # the buffer
 
 # what u goes back to
 func savecopy
-	n uroom >=s if
-		room =uroom
-		uroom 4 * alloc =ulines
-	end
+	ulines 0 vset
+	ulines n 1 + 4 * vroom =ulines
 	ulines lines n 1 + 4 * memory.copy
 	n =un
 	cur =udot
@@ -98,12 +241,9 @@ end
 # puts the new lines in after line a
 func insert a:i32
 	nnew let k
-	n k + room >=s if
-		while n k + room >=s do room 2 * =room end
-		room 4 * alloc let q
-		q lines n 1 + 4 * memory.copy
-		q =lines
-	end
+	k ! if return end
+	lines n 1 + 4 * vset
+	lines k 4 * vroom =lines
 	lines a 1 + 4 * + let q
 	q k 4 * + q n a - 4 * memory.copy
 	q new bptr k 4 * memory.copy

@@ -337,21 +337,26 @@ end
 
 # takes the terminal's size
 func vsize
-	local i:i32
 	v_lines getenv v_cols getenv tsize
 	rows =fullrows
 	0 =opentop
-	rows 2 << alloc =oldr
-	rows 2 << alloc =newr
-	buf =msg
-	for i rows do
-		oldr i 2 << + buf i32.store
-		newr i 2 << + buf i32.store
-	end
+	oldr rowbufs =oldr
+	newr rowbufs =newr
+	msg bclear
 	O_WINDOW rows 1 - setopt
 	O_SCROLL rows 2 /s setopt
 	# a smaller window
 	winset 0 >s winset rows 1 - <s & if O_WINDOW winset setopt end
+end
+# v with a new buf for each row, in place of what it has
+func rowbufs:i32 v:i32
+	local i:i32
+	v vlen 2 >>u let k
+	for i k do v i rowbuf bfree end
+	v 0 vset
+	0 =i
+	for i rows do v buf vpush =v end
+	v
 end
 data v_lines "LINES=\0"
 data v_cols "COLUMNS=\0"
@@ -542,10 +547,10 @@ func vireadln:i32 c:i32
 		1 =inread
 		-1 key tedit let k
 		0 =inread
-		k 10 == k 13 == | if msg bclear b btext return end
-		k 27 == k 3 == | if msg bclear 0 return end
+		k 10 == k 13 == | if msg bclear b btake return end
+		k 27 == k 3 == | if msg bclear b bfree 0 return end
 		k 8 == k 127 == | if
-			b blen ! if msg bclear 0 return end
+			b blen ! if msg bclear b bfree 0 return end
 			loop $c
 				b b blen 1 - bset
 				b blen 0 >s b bptr b blen + i32.load8_u 0xc0 & 0x80 == & br_if $c
@@ -604,9 +609,7 @@ func edroom k:i32
 	l i32.load offset=4 let len
 	l edl == len k + edcap <=s & if return end
 	len k + 2 * 64 + =edcap
-	LSIZE edcap + alloc =edl
-	edl edl LSIZE + i32.store
-	edl len i32.store offset=4
+	len edcap len - lnew =edl
 	edl LSIZE + l i32.load len memory.copy
 	cur edl replace
 end
@@ -655,6 +658,7 @@ func split
 	t s k bput
 	new bclear
 	t bptr t blen mkline addnew
+	t bfree
 	cur insert
 	inc cur
 	0 =edl
@@ -675,6 +679,7 @@ func openat i:i32
 	i insert
 	i 1 + =cur
 	t blen =col
+	t bfree
 	0 =edl
 end
 
@@ -697,6 +702,7 @@ func reindent w:i32
 	t w 0 <s if:i32 0 else w end indent
 	0 =col
 	t bptr t blen putin
+	t bfree
 	was 0 >s if col was + =col end
 end
 
@@ -709,12 +715,13 @@ func abbrev from:i32
 	a from == a 0 >s & if cur cur a pv byteat wordc if return end end
 	buf =b
 	b cur lsp a + col a - bput
-	b btext 2 findmap let m
+	b btake 2 findmap let m
 	m ! if return end
+	col a - let k
 	a col cut
 	m i32.load offset=8 =m
 	m m strlen putin
-	typed typed blen b blen - 0 max bset
+	typed typed blen k - 0 max bset
 	typed m m strlen bput
 end
 func min:i32 a:i32 b:i32 a b <s if a return end b end
@@ -824,6 +831,7 @@ func doins cnt:i32 over:i32 opened:i32
 				a opt O_SW w opt O_SW %s - bblanks
 				a bptr a blen putin
 				typed a bptr a blen bput
+				a bfree
 				br $l
 			else k 255 >u then
 				k arrows
@@ -852,6 +860,8 @@ func doins cnt:i32 over:i32 opened:i32
 		end
 	end
 	0 =insing
+	orig if orig bfree end
+	lasttyped if lasttyped bfree end
 	typed =lasttyped
 	msg bclear
 	# an indent & nothing after it goes
@@ -1391,6 +1401,7 @@ func doput k:i32 cnt:i32
 	k 'p' == if:i32 cur else cur 1 - end let a
 	a 0 <s if 0 =a end
 	q a putlines
+	q bfree
 	a 1 + =cur
 	cur first =col
 end
@@ -1418,6 +1429,7 @@ func delpart l1:i32 c1:i32 l2:i32 c2:i32
 	t l1 lsp c1 bput
 	t l2 lsp c2 + l2 llen c2 - bput
 	l1 t bptr t blen mkline replace
+	t bfree
 	0 =edl
 	l1 1 + l2 delete
 	c1 =col
@@ -1490,6 +1502,7 @@ func operate op:i32 cnt:i32 had:i32
 			buf =s
 			s l1 lsp col bput
 			l1 s bptr s blen mkline replace
+			s bfree
 			l1 l2 <s if l1 1 + l2 delete end
 		else
 			c1 c2 <s l1 l2 != | if
@@ -1542,6 +1555,7 @@ end
 # one command
 func vicmd
 	local k:i32 cnt:i32 had:i32 w:i32 l:i32 base:i32
+	between
 	0 =edl
 	0 =saved
 	0 =regno 0 =regadd
@@ -1690,7 +1704,7 @@ func vicmd
 			w '.' bputc w ',' bputc w '.' bputc w '+' bputc
 			w cnt numtext :=l l strlen bput
 			w i i strlen bput
-			w btext =i
+			w btake =i
 		end
 		cur =l
 		file =r
@@ -1794,7 +1808,7 @@ func vicmd
 		while cur i byteat =l l isblank do inc i end
 		while cur i byteat =l l wordc do w l bputc inc i end
 		ctxmark
-		w btext exrun
+		w btake exrun
 		cur first =col
 	# ^^
 	case 30 m_edit exrun cur first =col
@@ -1844,16 +1858,18 @@ func numtext:i32 v:i32
 	q
 end
 
+func viinit
+	0 256 vroom =ks
+	128 alloc =kmem
+	8 alloc =rch
+	8 alloc =fch
+	108 alloc =mcols
+	buf =rec
+	buf =lastrec
+	buf =msg
+end
+
 func vimode
-	ks ! if
-		0 256 vroom =ks
-		128 alloc =kmem
-		8 alloc =rch
-		8 alloc =fch
-		108 alloc =mcols
-		buf =rec
-		buf =lastrec
-	end
 	oldr ! if vsize end
 	fullrows =rows
 	0 =opentop

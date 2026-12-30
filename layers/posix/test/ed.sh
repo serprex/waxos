@@ -37,3 +37,6 @@ printf 'a\nx\n.\nwq e7.txt\np\n' | ok 0 '2\n' ed
 ok 0 'x\n' cat e7.txt
 printf ',d\n,p\n' | ok 1 '?\n' ed -s e4.txt
 printf 'n\nl\nq\n' | ok 0 '3\txx\nxx$\n' ed -s e4.txt
+# what's kept from one command to the next, & what g frees for each line
+printf '!echo a\n/x/\ns/x/y/p\n//\n!!\n/a/\ns//%%/p\nf\nQ\n' | ok 0 'a\nxx\nyx\nyx\necho a\na\nabab\nybab\ne4.txt\n' ed -s e4.txt
+printf 'g/a/s/a/b/\\\ns/b/&&/\\\nt0\n,p\nu\n,p\nQ\n' | ok 0 'bbbc\nbbbab\nbbbab\nbbbc\nxx\nabab\nabc\nxx\n' ed -s e4.txt

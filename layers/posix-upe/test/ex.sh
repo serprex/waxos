@@ -48,8 +48,12 @@ ok 0 "three\n=0\n$F" sh x 'set ic' '/THREE/p'
 ok 0 "two\n=0\n$F" sh x '/\<two\>/p'
 ok 0 'one\n=0\none\ntwo\nthree\n2.!\nfour\nfive\n' sh x 'set nomagic' '3a' '2.' . '1' '/2./s/$/!/' x
 ok 0 "=0\nand\none\ntwo\nthree\nfour\nfive\n" sh x 'ab x y' 'unab x' 1i and . x
+# what's kept from one command to the next
+ok 0 "a\none\ntwo\necho a\na\necho a b\na b\n=0\n$F" sh x '!echo a' /o/ // '!!' '!! b'
+ok 0 "four\none\n=0\n0one\ntwwo\nthree\nf0our\nfive\n" sh x '2s/w/&&/' /o/ '4s//0&/' // '1s/o/~/' x
 printf 'a\nb\n' >g
 printf 'c\n' >h
+ok 0 '[g] h\nb\na\nc\ng [h]\nc\n' sh -c 'printf "n! g h\nar\n/b/\n/a/\ne! h\n1p\nn\nar\n1p\n" | ex -s f'
 ok 0 'a\nc\na\n' sh -c 'printf "1p\nn\n1p\nrew\n1p\n" | ex -s g h'
 ok 0 'c\nb\n' sh -c 'printf "e h\np\ne #\n\$p\n" | ex -s g'
 ok 0 'b\nb\n' sh -c 'printf "p\n" | ex -s -c 2 g'

@@ -57,12 +57,12 @@ end
 # a command line at p: one that ends in \ goes on to the next. 0 at the end
 func getcmd:i32
 	buf let b
-	b getline ! if 0 return end
+	b getline ! if b bfree 0 return end
 	while b slashes 1 & if:i32 tmp getline else 0 end do
 		b 10 bputc
 		b tmp bptr tmp blen bput
 	end
-	b btext =p
+	b btake =p
 	1
 end
 
@@ -84,7 +84,7 @@ func listline:i32
 			end
 		end
 	end
-	b btext
+	b btake
 end
 
 # text for a, i & c up to a ., to new
@@ -107,9 +107,9 @@ end
 # ! command: % is the file's name, \% a %, & a ! at the start the last command. Shown when that changed it
 func shell s:i32
 	local c:i32 did:i32
+	s i32.load8_u '!' == lastsh ! & if e_nolast =err return end
 	buf let b
 	s i32.load8_u '!' == if
-		lastsh ! if e_nolast =err return end
 		b lastsh lastsh strlen bput
 		inc s
 		1 =did
@@ -118,7 +118,7 @@ func shell s:i32
 		inc s
 		c '\\' == s i32.load8_u '%' == & if b '%' bputc inc s br $l end
 		c '%' == if
-			file ! if e_nofile =err return end
+			file ! if e_nofile =err b bfree return end
 			b file file strlen bput
 			1 =did
 			br $l
@@ -127,6 +127,7 @@ func shell s:i32
 	end
 	b btext =lastsh
 	did if b bline end
+	b bfree
 	lastsh 0 startsh -1 == if e_run =err return end
 	waitsh
 	silent ! if '!' putc 10 putc end
@@ -146,16 +147,21 @@ func filename:i32
 	file
 end
 
-func mkre:i32 t:i32
-	t 0 bre =t
-	t ! if reerr =err end
-	t
-end
+func mkre:i32 t:i32 t 0 0 0 newre end
 
 func has:i32 re:i32 i:i32
 	i line let l
-	re l i32.load l i32.load offset=4 0 RE_TEST rexec
+	re rxof l i32.load l i32.load offset=4 0 RE_TEST rexec
 end
+
+# for between
+func holds
+	file 0 held =file
+	lastsh 1 held =lastsh
+	lastnew 2 held =lastnew
+	lastre 3 heldre =lastre
+end
+func roots end
 
 # the addresses when none were given
 func defaults f1:i32 f2:i32
@@ -229,7 +235,7 @@ func dos
 	a1 let i
 	while $lines i a2 <=s do
 		i line let l
-		re l i32.load l i32.load offset=4 t nth all tmp subst ! if inc i br $lines end
+		re rxof l i32.load l i32.load offset=4 t nth all tmp subst ! if inc i br $lines end
 		change
 		1 =any
 		new bclear
@@ -244,8 +250,11 @@ func dos
 				q e <u br_if $piece
 			end
 		else tmp bptr tmp blen mkline addnew end
-		i i delete
-		i 1 - insert
+		nnew 1 == if i new bptr i32.load setline
+		else
+			i i delete
+			i 1 - insert
+		end
 		i nnew + 1 - =cur
 		a2 nnew + 1 - =a2
 		cur 1 + =i
@@ -310,6 +319,7 @@ func global_ not:i32 ask:i32
 	1 =saved
 	1 =canundo
 	1 =i
+	heap let m
 	block $end
 		while $next i n <=s do
 			i line let l
@@ -331,6 +341,8 @@ func global_ not:i32 ask:i32
 				docmd
 				err quit | br_if $end
 			end
+			# G may still need the last list
+			ask ! if m tidy end
 			# the lines may have moved
 			1 =i
 		end
@@ -520,7 +532,6 @@ func docmd
 			0 =warned
 			lines let l ulines =lines l =ulines
 			n =l un =n l =un
-			room =l uroom =room l =uroom
 			cur =l udot =cur l =udot
 		end
 	end
@@ -547,12 +558,7 @@ func main
 	end
 	argc optind - 1 >s if m_use 0 2 die end
 	0 NUMBUF fd_fdstat_get ! if NUMBUF i32.load8_u 2 == =inter end
-	1024 =room
-	room 4 * alloc =lines
-	buf =new
-	buf =tmp
-	108 alloc =marks
-	0 reader =stdin
+	linesinit
 	optind argc <s if
 		optind arg =file
 		file i32.load8_u '!' == if
@@ -570,6 +576,7 @@ func main
 		end
 	end
 	loop $l
+		between
 		prompton if prompt outs end
 		getcmd if
 			0 =saved

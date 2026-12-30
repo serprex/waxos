@@ -18,6 +18,8 @@ data e_map "no such map\0"
 data e_space "use ^V before a blank\0"
 
 global optv:i32
+# a bit for each option whose text set put in heap.wa's memory
+global optown:i32
 macro opt i { optv @i 2 << + i32.load }
 
 func setopt i:i32 v:i32 optv i 2 << + v i32.store end
@@ -44,6 +46,15 @@ func optinit
 	O_PARA m_none setopt
 	O_SECT m_none setopt
 	O_ED m_none setopt
+end
+
+# t in heap.wa's memory
+func hdup:i32 t:i32
+	t strlen 1 + let len
+	len tryalloc let q
+	q ! if oom end
+	q t len memory.copy
+	q
 end
 
 # shows option i, whose entry is at q
@@ -118,7 +129,10 @@ func doset
 		else
 			c '=' != no | if e_val =err return end
 			inc e
-			k 's' == if i e setopt
+			k 's' == if
+				optown 1 i << & if opt i free end
+				optown 1 i << | =optown
+				i e hdup setopt
 			else
 				e num i32.wrap_i64 =c
 				numok ! c 0 <s | i O_TS == c ! & | if e_val =err return end
@@ -146,7 +160,7 @@ func showopts some:i32
 end
 
 # Maps: a list of 4 i32s: the next, what's typed, what it stands for, & 0 for a map in command mode, 1 in insert
-# mode, 2 for an abbreviation
+# mode, 2 for an abbreviation. They're in heap.wa's memory
 global maps:i32
 
 func findmap:i32 s:i32 kind:i32
@@ -159,10 +173,15 @@ func findmap:i32 s:i32 kind:i32
 end
 
 func delmap m:i32
-	maps m == if m i32.load =maps return end
-	maps let q
-	while q i32.load m != do q i32.load =q end
-	q m i32.load i32.store
+	maps m == if m i32.load =maps
+	else
+		maps let q
+		while q i32.load m != do q i32.load =q end
+		q m i32.load i32.store
+	end
+	m i32.load offset=4 free
+	m i32.load offset=8 free
+	m free
 end
 
 # the text at p up to a blank, or with all up to the end or a |. ^V keeps the next char as it is
@@ -176,7 +195,7 @@ func mapword:i32 all:i32
 		b c bputc
 		inc p
 	end
-	b btext
+	b btake
 end
 
 # map & ab, or without anything to stand for lists them
@@ -199,13 +218,14 @@ func domap kind:i32
 	end
 	s kind findmap let m
 	m ! if
-		16 alloc =m
+		16 tryalloc =m
+		m ! if oom end
 		m maps i32.store
 		m =maps
-		m s i32.store offset=4
+		m s hdup i32.store offset=4
 		m kind i32.store offset=12
-	end
-	m t i32.store offset=8
+	else m i32.load offset=8 free end
+	m t hdup i32.store offset=8
 end
 
 func dounmap kind:i32

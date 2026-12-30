@@ -41,6 +41,8 @@ global whole:i32
 global argat:i32
 global argn:i32
 global args:i32
+# how many bytes args & its texts take
+global argsz:i32
 global moresaid:i32
 global quit:i32
 global silent:i32
@@ -72,15 +74,27 @@ global wrote:i32
 func regbuf:i32 r:i32 regs r 3 << + i32.load end
 func regpart:i32 r:i32 regs r 3 << + i32.load offset=4 end
 
+# the lines in new as buffer r
+func setreg r:i32 part:i32
+	regs r 3 << + let q
+	q i32.load let b
+	b ! if
+		buf =b
+		q b i32.store
+	end
+	b new bcopy
+	q part i32.store offset=4
+end
+
 # puts the lines in new in buffer regno & the unnamed one. part is 1 for a part of a line. del is 1 when they're deleted
 func regset part:i32 del:i32
-	buf let b
-	b new bcopy
 	del regno ! & part ! nnew 1 >s | & if
 		# 1 goes to 2 & so on
+		9 regbuf let b
+		b if b bfree end
 		regs 16 + regs 8 + 64 memory.copy
-		regs b i32.store offset=8
-		regs part i32.store offset=12
+		regs 0 i32.store offset=8
+		1 part setreg
 	end
 	regno if
 		regs regno 3 << + let q
@@ -91,26 +105,46 @@ func regset part:i32 del:i32
 				tmp bclear
 				k bptr k blen + 4 - i32.load let i
 				tmp i i32.load i i32.load offset=4 bput
-				b bptr i32.load =i
+				new bptr i32.load =i
 				tmp i i32.load i i32.load offset=4 bput
 				k k blen 4 - bset
 				NUMBUF tmp bptr tmp blen mkline i32.store
 				k NUMBUF 4 bput
-				k b bptr 4 + b blen 4 - bput
+				k new bptr 4 + new blen 4 - bput
 			else
-				k b bptr b blen bput
+				k new bptr new blen bput
 				q 0 i32.store offset=4
 			end
-		else
-			q b i32.store
-			q part i32.store offset=4
-		end
-		buf let k
-		k b bcopy
-		k =b
+		else regno part setreg end
 	end
-	regs b i32.store
-	regs part i32.store offset=4
+	0 part setreg
+end
+
+# for between
+func holds
+	local i:i32
+	file 0 held =file
+	altfile 1 held =altfile
+	lastsh 2 held =lastsh
+	lastrep 3 held =lastrep
+	lastre 4 heldre =lastre
+	lastsub 5 heldre =lastsub
+	args argsz 6 hold let a
+	a args != if
+		for i argn do
+			a i 2 << + let q
+			q q i32.load args - a + i32.store
+		end
+		a =args
+	end
+end
+func roots
+	local i:i32
+	for i 36 do
+		i regbuf let b
+		b if b bptr b blen 2 >>u reachall end
+	end
+	uline reach
 end
 
 # a buffer's place for its name c, or -1
@@ -137,19 +171,17 @@ func replace i:i32 l:i32
 	i l setline
 end
 
-# Regexes. One is 3 i32s: the regex, & whether it's to start & end where a word does, for \< & \>
 func mkre:i32 t:i32
-	local c:i32
+	local c:i32 st:i32 e:i32
 	opt O_MAGIC let magic
 	buf let b
-	12 alloc let r
-	t i32.load16_u '\\<' == if r 1 i32.store offset=4 t 2 + =t end
+	t i32.load16_u '\\<' == if 1 =st t 2 + =t end
 	while $l t i32.load8_u :=c do
 		inc t
 		t i32.load8_u let d
 		c '\\' == d 0 != & if
 			inc t
-			d '>' == t i32.load8_u ! & if r 1 i32.store offset=8 br $l end
+			d '>' == t i32.load8_u ! & if 1 =e br $l end
 			d '<' == d '>' == | if br $l end
 			d '~' == magic | ! oneof d { '.' '*' '[' } & if b d bputc br $l end
 			d '~' == if magic if b '~' bputc else b lastrep putlit end br $l end
@@ -164,10 +196,7 @@ func mkre:i32 t:i32
 		end
 		b c bputc
 	end
-	b btext opt O_IC if:i32 RE_ICASE else 0 end bre =c
-	c ! if reerr =err 0 return end
-	r c i32.store
-	r
+	b btake opt O_IC if:i32 RE_ICASE else 0 end st e newre
 end
 
 # adds the text of a replacement to a regex, for ~
@@ -192,18 +221,18 @@ end
 
 # looks for r in the len bytes at s from from on. Sets ms & me
 func xexec:i32 r:i32 s:i32 len:i32 from:i32
-	r i32.load let re
+	r rxof let re
 	loop $l
 		from len >s if 0 return end
 		re s len from 0 rexec ! if 0 return end
 		0 regstart =ms
 		0 regend =me
 		block $no
-			r i32.load offset=4 if
+			r i32.load offset=8 if
 				ms if s len ms 1 - inword br_if $no end
 				s len ms inword ! br_if $no
 			end
-			r i32.load offset=8 if
+			r i32.load offset=12 if
 				# the longest that ends where a word does
 				me let e
 				loop $e
@@ -242,13 +271,13 @@ func inline:i32
 		buf let b
 		b s e s - bput
 		e i32.load8_u 0 != e + =intext
-		b btext return
+		b btake return
 	end
 	visual if 0 vireadln return end
 	flush
 	buf let b
-	stdin b readln 0 <=s if 0 return end
-	b btext
+	stdin b readln 0 <=s if b bfree 0 return end
+	b btake
 end
 
 # a line of commands. One that ends in \ goes on to the next, for s & g
@@ -284,11 +313,13 @@ func runtext s:i32
 	local l:i32
 	intext let was
 	s =intext
+	heap let m
 	block $end
 		loop $l
 			incmd :=l
 			! br_if $end
 			l docmds
+			m tidy
 			err quit | ! br_if $l
 		end
 	end
@@ -327,7 +358,7 @@ func argtext:i32 bar:i32
 		end
 		c '%' == c '#' == | if
 			c '%' == if:i32 file else altfile end =f
-			f ! if e_nofile =err m_none return end
+			f ! if e_nofile =err b bfree m_none return end
 			b f f strlen bput
 			br $l
 		end
@@ -335,7 +366,7 @@ func argtext:i32 bar:i32
 	end
 	# less the blanks at its end
 	while b blen if:i32 b bptr b blen + 1 - i32.load8_u 33 <u else 0 end do b b blen 1 - bset end
-	b btext
+	b btake
 end
 
 # a buf of pointers to the names in text s, those the shell makes of it
@@ -377,8 +408,11 @@ func onename:i32
 	err if 0 return end
 	s i32.load8_u ! if 0 return end
 	s names let b
-	b blen 4 != if e_nofile =err 0 return end
-	b bptr i32.load
+	b blen 4 == let one
+	one if b bptr i32.load =s end
+	b bfree
+	one ! if e_nofile =err 0 return end
+	s
 end
 
 # the flags after a command: 1 for l, 2 for #, 4 for p, & + or - move the line that's shown
@@ -490,6 +524,7 @@ func loadfile f:i32
 	visual wantvi | n 0 != & if 1 =cur end
 	0 =changed
 	0 =canundo
+	0 =un
 	1 =whole
 	marks 0 108 memory.fill
 	f if err ! if f isnew if:i32 -1 else n end sayfile end end
@@ -548,9 +583,23 @@ end
 # argument i, or 0 when there are fewer
 func argfile:i32 i:i32 i argn <u if:i32 args i 2 << + i32.load else 0 end end
 
+# the names b has pointers to, copied to be in one piece
 func setargs b:i32
-	b bptr =args
+	local i:i32
+	b blen =argsz
 	b blen 2 >>u =argn
+	b bptr let q
+	for i argn do argsz q i 2 << + i32.load strlen 1 + + =argsz end
+	argsz alloc =args
+	args b blen + let to
+	0 =i
+	for i argn do
+		args i 2 << + to i32.store
+		q i 2 << + i32.load let s
+		s strlen 1 + let len
+		to s len memory.copy
+		to len + =to
+	end
 	0 =argat
 	0 =moresaid
 end
@@ -567,7 +616,7 @@ func plus:i32
 		inc p
 	end
 	b blen ! if b '$' bputc end
-	b btext
+	b btake
 end
 
 # Saving what a killed ex had: in $directory/ex.NAME, with a % for each /
@@ -588,6 +637,7 @@ func preserve
 	b m_saved (m_saved 6 +) strlen 10 + bput
 	b file file strlen 1 + bput
 	b bptr b blen 0 -1 0 0 NUMBUF spawn ! if NUMBUF i32.load 0 NUMBUF wait drop end
+	b bfree
 end
 data m_saved "sh\0-c\0printf 'ex saved %s at %s\\nTo get it back: ex -r %s\\n' \"$1\" \"$(date)\" \"$1\" | MAILRC=/dev/null mailx -n -s \"$1 was saved\" root >/dev/null 2>&1\0sh\0"
 
@@ -600,7 +650,7 @@ func shtext:i32 s:i32
 	while s i32.load8_u do
 		s i32.load16_u '\\!' == if b '!' bputc s 2 + =s
 		else s i32.load8_u '!' == then
-			lastsh ! if e_nolast =err m_none return end
+			lastsh ! if e_nolast =err b bfree m_none return end
 			b lastsh lastsh strlen bput
 			inc s
 			1 =did
@@ -608,6 +658,7 @@ func shtext:i32 s:i32
 	end
 	b btext =lastsh
 	did visual ! & if b bline end
+	b bfree
 	lastsh
 end
 # in visual mode, whether the screen has something else on it now
@@ -629,7 +680,9 @@ func filter a:i32 b:i32 s:i32
 	buf let t
 	a let i
 	while i b <=s do i line let l t l i32.load l i32.load offset=4 bput t 10 bputc inc i end
-	t bptr t blen NUMBUF textfd if e_run =err return end
+	t bptr t blen NUMBUF textfd
+	t bfree
+	if e_run =err return end
 	NUMBUF i32.load let fd
 	NUMBUF pipe if e_run =err return end
 	NUMBUF i32.load let out
@@ -651,9 +704,8 @@ func filter a:i32 b:i32 s:i32
 	q if out fd_close drop e_run =err return end
 	NUMBUF i32.load offset=24 =shpid
 	out reader =q
-	buf =t
 	new bclear
-	while q t readln 1 == do t bptr t blen mkline addnew end
+	while q tmp readln 1 == do tmp bptr tmp blen mkline addnew end
 	out fd_close drop
 	waitsh
 	change
@@ -667,6 +719,7 @@ func yankquiet a:i32 b:i32
 	buf =new
 	0 =regno
 	a b 1 yanklines
+	new bfree
 	k =new
 end
 
@@ -704,7 +757,7 @@ func reptext:i32 d:i32
 		b c bputc
 	end
 	c if inc p end
-	b btext =c
+	b btake =c
 	c i32.load16_u '%\0' == lastrep 0 != & if lastrep return end
 	c
 end
@@ -816,6 +869,7 @@ func dosub r:i32 t:i32 how:i32
 		end
 		inc i
 	end
+	b bfree
 	any ! inglobal ! & subc ! & if e_match =err return end
 	any if how after end
 end
@@ -914,6 +968,7 @@ func joinlines:i32 a:i32 b:i32 bang:i32
 	end
 	change
 	a t bptr t blen mkline replace
+	t bfree
 	b a >s if a 1 + b delete end
 	a =cur
 	at
@@ -944,6 +999,7 @@ func shift a:i32 b:i32 k:i32
 		end
 		inc i
 	end
+	t bfree
 	b =cur
 end
 
@@ -983,7 +1039,7 @@ func global_ not:i32
 		c '\\' == p i32.load8_u offset=1 10 == & ! if b c bputc end
 		inc p
 	end
-	b btext let list
+	b btake let list
 	list i32.load8_u ! if m_p =list end
 	n ! if return end
 	1 let i
@@ -1066,7 +1122,7 @@ func gotag t:i32 bang:i32
 	block $found
 		loop $f
 			while f i32.load8_u ' ' == do inc f end
-			f i32.load8_u ! if e_tag =err return end
+			f i32.load8_u ! if e_tag =err b bfree return end
 			b bclear
 			while f i32.load8_u 32 >u do b f i32.load8_u bputc inc f end
 			b btext readall =s
@@ -1081,6 +1137,7 @@ func gotag t:i32 bang:i32
 		end
 	end
 	e 0 i32.store8
+	b bfree
 	# name, file, & where: a number or /re/
 	s e 9 memchr 1 + =s
 	s e >=u if e_tag =err return end
@@ -1125,7 +1182,9 @@ func nextfile bang:i32
 	1 argtext let b
 	err if return end
 	b i32.load8_u if
-		b names setargs
+		b names =b
+		b setargs
+		b bfree
 		err if return end
 	else
 		argat 1 + argn >=s if e_nomore =err return end
@@ -1149,7 +1208,7 @@ func runbuf r:i32
 		t 10 bputc
 		i 4 + =i
 	end
-	t btext runtext
+	t btake runtext
 end
 
 # which command the word at p names, setting p past it, or -1
@@ -1283,7 +1342,7 @@ func docmd
 			a2 insert
 			a2 k + =cur
 		else
-			x X_CHANGE == a2 a1 >=s & if new =f buf =new 0 =regno a1 a2 1 yanklines f =new a1 a2 delete end
+			x X_CHANGE == a2 a1 >=s & if a1 a2 yankquiet a1 a2 delete end
 			a1 1 - insert
 			k if:i32 a1 k + 1 - else a1 1 - end =cur
 			cur ! n 0 != & if 1 =cur end
@@ -1504,7 +1563,6 @@ func doundo
 	1 =changed
 	lines let l ulines =lines l =ulines
 	n =l un =n l =un
-	room =l uroom =room l =uroom
 	cur =l udot =cur l =udot
 end
 
