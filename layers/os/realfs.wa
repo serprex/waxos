@@ -1,0 +1,155 @@
+# Where real files are seen, & programs' open ones. real.wa has their inodes
+
+# Has real dir p seen at a whole path of ours, where there's nothing yet, or an empty dir. Gives an errno
+# At / it's in place of all we had, but for /dev
+func os_real:i32 p:i32 n:i32 at_:i32 an:i32
+	os_enter
+	at_ i32.load8_u '/' != if EINVAL return end
+	RL_ROOT 0 p n real_do real_in let i
+	i ! if os_err return end
+	i ld IN_KIND S_DIR != if ENOTDIR return end
+	i ld IN_PARENT if EBUSY return end
+	fs_root i32.load at_ an 1 fs_look let d
+	d ! if at_ an S_DIR 0x1ed os_now fs_put =d end
+	d ! if os_err return end
+	d ld IN_KIND S_DIR != if ENOTDIR return end
+	d ld IN_H if EBUSY return end
+	d fs_root i32.load ==
+	if
+		i in_hold
+		i i st IN_PARENT
+		fs_root i i32.store
+		fs_devs
+		0 return
+	end
+	d ld IN_SIZE if ENOTEMPTY return end
+	d ld IN_PARENT let up
+	up ld IN_BUF let e
+	while e ld DE_IN d != do e DE_SZ + =e end
+	e i st DE_IN
+	i in_hold
+	i up st IN_PARENT
+	d in_unlink
+	0
+end
+# Puts what's in dir i's path after that of the dir that was given at path_at, & gives the latter
+func real_path:i32 i:i32
+	local best:i32 len:i32
+	RL_PATH i real_h real_buf PATHMAX real_do let all
+	all 0 <s if all real_e fs_fail return end
+	real_first i32.load let r
+	while r do
+		# a box can have any real dir
+		r ld IN_PARENT 0 != box if:i32 r BD_DIR bx_dir 0 != else 0 end |
+		if
+			(PATHMAX real_buf +) let k
+			RL_PATH r real_h k PATHMAX real_do let n
+			# "/" is before all
+			n 1 == if 0 =n end
+			n 0 >=s n all <=u & if:i32 real_buf n k n fs_order ! else 0 end
+			if:i32 n all == if:i32 1 else real_buf n + i32.load8_u '/' == end else 0 end
+			best ! n len >u | & if r =best n =len end
+		end
+		r ld IN_NEXT =r
+	end
+	best ! if ENOENT fs_fail return end
+	all 1 != if real_buf len + all len - path_push ! if 0 return end end
+	best
+end
+
+# whether real dir d has anything but dirs in it, at any depth
+func real_filled:i32 d:i32
+	local at_:i64 res:i32
+	REALSZ heap_new let b
+	b ! if 1 return end
+	loop $more
+		RL_LIST d real_h b REALSZ 0 0 0 at_ host_real let r
+		r 0 <s if 1 =res end
+		r 0 >s
+		if
+			b let e
+			b r + let end_
+			while e end_ != res ! & do
+				e i64.load =at_
+				# WASI's type of a dir
+				e i32.load8_u offset=20 3 != if 1 =res
+				else
+					d e 24 + e i32.load offset=16 real_find let i
+					i if:i32 i real_filled else 1 end =res
+				end
+				e i32.load offset=16 24 + e + =e
+			end
+			res ! br_if $more
+		end
+	end
+	b heap_drop
+	res
+end
+
+# ---- open files
+
+# Opens f's file, which is i. made is as in real_open
+func of_real:i32 f:i32 i:i32 cut:i32 made:i32
+	i ld IN_KIND S_FIFO ==
+	if
+		i ld IN_BUF ! if i PI_SZ heap_new st IN_BUF end
+		i ld IN_BUF if:i32 0 else ENOMEM end return
+	end
+	i ld IN_KIND S_CHR == if i ld IN_BUF dev_ours if:i32 0 else ENXIO end return end
+	i ld IN_KIND S_REG != if ENXIO return end
+	i f ld OF_R f ld OF_W 2 * | cut 4 * | made real_open let h
+	h 0 <s if h real_e return end
+	f h 1 + st OF_H
+	0
+end
+# reads or writes n bytes. Gives how many, or an errno as a negative number
+func of_move:i32 f:i32 op:i32 p:i32 n:i32 at_:i64
+	op f ld OF_H 1 - p n 0 0 0 at_ host_real
+end
+# writes n bytes of me's call to f, at its end with OF_APPEND, or where at_ or it is
+func real_write:i32 f:i32 n:i32 at_:i64 seeks:i32 res:i32
+	local sum:i32
+	f ld OF_APPEND seeks ! & let end_
+	seeks ! if f ld8 OF_POS =at_ end
+	via let v
+	v ! if os_err return end
+	while sum n <u do
+		n sum - via_most let k
+		sum v k from_call
+		f RL_WRITE v k end_ if:i64 -1 else at_ end of_move let r
+		r 0 <=s
+		if
+			sum ! if r if:i32 r real_e else EIO end return end
+			sum =n
+		else
+			sum r + =sum
+			at_ r i64.extend_i32_u + =at_
+		end
+	end
+	end_ if f ld OF_IN in_load f ld OF_IN in_size =at_ end
+	seeks ! if f at_ st8 OF_POS end
+	res sum i32.store
+	0
+end
+# as op_readdir
+func real_readdir:i32 d:i32 buf:i32 len:i32 at_:i64 res:i32
+	local used:i32
+	d at_ ! real_listed let r
+	r 0 >=s
+	if
+		while at_ r i64.extend_i32_u <u used len <u & do
+			list_at at_ i32.wrap_i64 2 << + i32.load let e
+			at_ 1 + =at_
+			e at_ i64.store
+			e i32.load offset=16 24 + let n
+			len used - let k
+			n k n k <u select =n
+			buf used + e n memory.copy
+			used n + =used
+		end
+		res used i32.store
+		used =os_used
+	end
+	at_ r i64.extend_i32_s >=s if list_drop end
+	r real_e
+end

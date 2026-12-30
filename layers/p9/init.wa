@@ -1,0 +1,204 @@
+# Plan 9's system as an os for k1: what k1 calls, & what it does for us. See kernel/os.wa for both, & layers/os/init.wa for POSIX's.
+# Its calls are in module "plan9", see sys_names in sys.wa. Programs also have what k1 does itself, as WASI's args_get.
+# One thread calls it, & a call never blocks: one that can't be done yet is done again from the start when what it waits for changes
+import func clock:i64 "host" "now"
+import func mono:i64 "host" "mono"
+import func random:i32 "host" "random" p:i32 n:i32
+import func answer "host" "answer" h:i32 state_:i32 r:i32 n:i32
+import func host_sig "host" "signaled" h:i32 on:i32
+import func host_limit "host" "limits" h:i32 nice:i32 mem:i64 stack:i64 cpu:i32
+import func host_fork:i32 "host" "forked" h:i32 pid:i32
+import func con_out "host" "out" fd:i32 p:i32 n:i32
+import func host_real:i32 "host" "real" op:i32 h:i32 p:i32 n:i32 q:i32 r:i32 s:i32 at_:i64
+import func host_disk:i32 "host" "disk" op:i32 p:i32 n:i32 at_:i64
+memory ram 4
+export ram "memory"
+dataspan 1024 0x18000
+const HEAPAT 0x18000
+const SPARE 0x40000	# what files leave for all else in here, see fs_spare
+include "../os/layout.wa"
+include "../../kernel/heap.wa"
+reserve heap_list 8
+# only one thread has this memory
+func heap_lock end
+func heap_unlock end
+func heap_more:i32 n:i32
+	n 0x2001f + 16 >>u let want
+	# more than it needs, so this isn't done often
+	memory.size 2 >>u want >u if memory.size 2 >>u =want end
+	want memory.grow let at_
+	at_ -1 == if n 0x1001f + 16 >>u =want want memory.grow =at_ end
+	at_ -1 == if kp_evict return end
+	at_ 16 << want 16 << i32.store
+	at_ 16 << 16 + heap_drop
+	1
+end
+include "../os/inode.wa"
+include "../os/real.wa"
+include "../os/vol.wa"
+include "../os/pages.wa"
+include "recs.wa"
+include "text.wa"
+include "chan.wa"
+include "ns.wa"
+include "mnt.wa"
+include "nodes.wa"
+include "root.wa"
+include "dev.wa"
+include "proc.wa"
+include "procfs.wa"
+include "sys.wa"
+
+# Never the same twice, so a file's version changes each time it does
+global last_now:i64
+func now:i64
+	clock let t
+	t last_now <=s if last_now 1 + =t end
+	t =last_now
+	t
+end
+# what a call in here starts with, or leaves for the next
+func fresh
+	real_sweep
+	0 =os_timed
+	0 =os_monod
+end
+
+export init
+func init
+	HEAPAT memory.size 16 << heap_init
+	(SPARE) =fs_spare
+	fs_init
+	mem_init
+end
+export new
+func new:i32 n:i32
+	n heap_new
+end
+export drop_ "drop"
+func drop_ p:i32
+	p heap_drop
+end
+export left_ "left"
+func left_:i32
+	heap_left
+end
+# The files: a volume's, if the host has one with files, or those of a tar, which stays where it is. Gives an errno
+export tar
+func tar:i32 p:i32 n:i32
+	fresh
+	now_s =booted
+	vol_open let r
+	r 0 <s if 0 r - return end
+	r if p heap_drop
+	else
+		p n rt_tar =n
+		n if n return end
+		rt_tops
+	end
+	r vol_start =n
+	r ! vol_on 0 != & if p heap_drop end
+	r if rt_tops end
+	n
+end
+# has the volume get all that changed. Gives an errno
+export save
+func save:i32
+	fresh
+	vol_save
+end
+# has the host's dir p n be at a whole path of ours. Gives an errno
+export real
+func real:i32 p:i32 n:i32 at_:i32 an:i32
+	fresh
+	p n at_ an rt_real
+end
+export boot
+func boot args:i32 n:i32 env:i32 envz:i32 cwd:i32 cwdn:i32
+	args n cwd cwdn pr_first
+	settle
+end
+data t_module "plan9\0"
+export module_ "module"
+func module_:i32
+	t_module
+end
+export name
+func name:i32
+	sys_names
+end
+export call
+func call:i32:i32:i32:i32 pid:i32 op:i32 a:i32 user:i64 sys:i64 h:i32
+	pid user sys pr_spent
+	pid op a sys_call let s
+	s call_r call_n ev_first 0 !=
+end
+export exit_ "exit"
+func exit_:i32 pid:i32 status:i32 user:i64 sys:i64 h:i32
+	pid user sys pr_spent
+	pid status pr_exit
+	settle
+	OS_GONE
+end
+export killed
+func killed:i32 pid:i32 sig:i32 user:i64 sys:i64 h:i32
+	pid 128 sig + user sys h exit_
+end
+export say
+func say pid:i32 p:i32 n:i32 user:i64 sys:i64
+	pid user sys pr_spent
+	2 p n con_out
+end
+export event
+func event:i32:i32:i32
+	ev_next ev_a 0
+end
+export program
+func program p:i32 to:i32
+	p to pr_program
+end
+export compiled
+func compiled p:i32 num:i32
+	p ld P_PROG num st IN_SLOT
+end
+export bind
+func bind pid:i32 h:i32
+	pid h pr_bind
+end
+export tick
+func tick:i64
+	pr_tick
+end
+export console
+func console on:i32
+	0 =kb_ended
+end
+export typed
+func typed p:i32 n:i32
+	p n kb_add
+	settle
+end
+export room
+func room:i32
+	kb_have KBMOST <u
+end
+export keyed
+func keyed c:i32
+	c kb_key
+	settle
+end
+export eof
+func eof
+	kb_eof
+	settle
+end
+# ^C, from a host whose terminal sees to keys itself
+export key
+func key n:i32
+	n SIG_INT == if kb_interrupt end
+	settle
+end
+export modes
+func modes to:i32
+	to kb_modes
+end

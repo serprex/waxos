@@ -1,0 +1,85 @@
+# Tests thread_new, which procfork is made of: processes that have the same memory, but are processes all the same
+import func thread_new:i32 "plan9" "thread_new" f:funcref x:i32 sp:i32 low:i32 tls:i32 res:i32 flags:i32
+import func exits "plan9" "exits" p:i32 n:i32
+import func await:i32 "plan9" "await" p:i32 n:i32 res:i32
+import func sleep:i32 "plan9" "sleep" ms:i32
+import func exec:i32 "plan9" "exec" p:i32 n:i32 args:i32 argsn:i32
+import func rendezvous:i32 "plan9" "rendezvous" tag:i32 gives:i32 gets:i32
+import func pwrite:i32 "plan9" "pwrite" fd:i32 p:i32 n:i32 at_:i64 res:i32
+import func dup:i32 "plan9" "dup" fd:i32 to:i32 res:i32
+import func close:i32 "plan9" "close" fd:i32
+memory ram 2 2 shared
+export ram "memory"
+dataspan 1024 0x10000
+export _start
+const RFFDG 4
+reserve res 8
+reserve got 8
+reserve buf 256
+reserve word 8
+table funcs:funcref { f_add f_exec f_exit f_trap f_fds }
+data t_self "/bin/p9-test"
+data t_three "p9-test\0three\0"
+data t_bye "bye"
+data t_failed "failed"
+data t_ok "ok\n"
+func f_add x:i32
+	word word i32.load x + i32.store
+	# it's sleeping while the first one goes on
+	20 sleep drop
+	7 word i32.load got rendezvous drop
+end
+func f_exec x:i32
+	t_self 12 t_three 14 exec drop
+end
+func f_exit x:i32
+	t_bye 3 exits
+end
+func f_trap x:i32
+	unreachable
+end
+func f_fds x:i32
+	1 9 res 4 + dup drop
+end
+func started:i32 k:i32 x:i32 flags:i32
+	k table.get funcs x 0 0 0 res flags thread_new if t_failed 6 exits end
+	res i32.load
+end
+# waits for one whose message ends with text p n
+func waited p:i32 n:i32
+	local i:i32
+	buf 256 res await if t_failed 6 exits end
+	res i32.load n - let k
+	for i n do buf k + i + i32.load8_u p i + i32.load8_u != if t_failed 6 exits end end
+end
+data m_none " ''"
+data m_3 ": 3'"
+data m_bye ": bye'"
+data m_1 ": 1'"
+func _start
+	0 41 0 started drop
+	7 0 res rendezvous drop
+	res i32.load 41 != if t_failed 6 exits end
+	m_none 3 waited
+	# exec leaves the others alone, & so does exits
+	1 0 0 started drop
+	m_3 4 waited
+	2 0 0 started drop
+	m_bye 6 waited
+	# & a trap, though not all have ended
+	0 1 0 started drop
+	3 0 0 started drop
+	m_1 4 waited
+	7 0 res rendezvous drop
+	res i32.load 42 != if t_failed 6 exits end
+	m_none 3 waited
+	# fds are shared if it doesn't say otherwise
+	4 0 0 started drop
+	m_none 3 waited
+	9 close if t_failed 6 exits end
+	4 0 RFFDG started drop
+	m_none 3 waited
+	9 close ! if t_failed 6 exits end
+	1 t_ok 3 -1 res pwrite drop
+	0 0 exits
+end

@@ -89,15 +89,19 @@ fi
 add() {
 	if ! is_candle "$1"; then layers="$layers $1"; return; fi
 	case " $candles " in *" $1 "*) return ;; esac
-	layers="$layers waxwing"
 	for n in $(get "$1" needs); do add "$n"; done
 	candles="$candles $1"
 }
 # waxwing's layer.sh copies them
 export recipes
+waxwing=" $(k1build -n waxwing | sed -n 's/^layer //p' | tr '\n' ' ')"
 for layer in "$@"; do
 	layers= candles=
 	for n in $(echo "$layer" | tr + ' '); do add "$n"; done
+	# candles go on waxwing, unless one needs a layer that's not in it, as p9, which has an os of its own
+	on=waxwing
+	for n in $layers; do case $waxwing in *" $n "*) ;; *) on= ;; esac; done
+	[ -z "$candles" ] || layers="$on $layers"
 	out=$roots/$layer
 	root=$out/root
 	rm -rf "$root"
@@ -107,9 +111,23 @@ for layer in "$@"; do
 	k1build -n $layers >"$out/steps"
 	k1build "$root" $layers
 	[ -n "$candles" ] || continue
+	# they're built in waxwing, whatever they go on
+	in=$root
+	if [ -z "$on" ]; then
+		in=$out/waxwing/root
+		rm -rf "$out/waxwing"
+		mkdir -p "$in"
+		k1build "$in" waxwing
+	fi
 	# what wick needs. find & the like only look there
-	for t in box deflate inflate sha256 ustar; do cp "$root/bin/$t" /bin/; done
-	tars=$(sh layers/waxwing/user/wick -r "$root" build -c "$recipes" -s out/src -o out/candles $candles)
+	for t in box deflate inflate sha256 ustar; do cp "$in/bin/$t" /bin/; done
+	tars=
+	# NAME/test is a candle too, if NAME's test leaves files. wick test makes it
+	for n in $candles; do
+		case $n in */test) do=test ;; *) do=build ;; esac
+		tars="$tars $(sh layers/waxwing/user/wick -r "$in" $do -c "$recipes" -s out/src -o out/candles "${n%/test}")"
+	done
+	[ -n "$on" ] || rm -r "$out/waxwing"
 	sh layers/waxwing/user/wick -r "$root" add $tars
 	n=${layer%%+*}
 	run=$(if is_candle "$n"; then get "$n" run; fi)

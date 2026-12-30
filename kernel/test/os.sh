@@ -79,7 +79,7 @@ for k in bad small; do
 		c && /^\tos_enter/ { print "\top OP_UMASK == if a i32.load bad_ end"; c = 0; n++ }
 		END { exit n != 2 }' "$t/init.wa" ;;
 	small) awk '
-		/^\tn 0x20000 \+ 16 >>u =want/ { sub(/0x20000/, "0x1001f"); n++ }
+		/^\tn 0x20000 \+ 16 >>u let want/ { sub(/0x20000/, "0x1001f"); n++ }
 		/^\tpages 2 >>u want >u if/ { n++; next }
 		{ print }
 		END { exit n != 2 }' "$t/init.wa" ;;

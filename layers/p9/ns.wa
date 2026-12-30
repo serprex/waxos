@@ -1,0 +1,361 @@
+# Namespaces: what's seen in place of a file or dir, by what bind & mount said. Processes share one, or have a copy. Also #s, where a channel gets a name
+
+global bind_ids:i32
+
+func same_file:i32 a:i32 b:i32
+	a ld C_DEV b ld C_DEV == a ld C_DEVNO b ld C_DEVNO == & a ld C_QID b ld C_QID == & a ld C_QIDHI b ld C_QIDHI == &
+end
+func h_at:i32 h:i32 k:i32
+	h H_M + k HMSZ * +
+end
+func h_hold h:i32
+	h if h h ld H_REFS 1 + st H_REFS end
+end
+func h_drop h:i32
+	local i:i32
+	h ! if return end
+	h h ld H_REFS 1 - st H_REFS
+	h ld H_REFS if return end
+	h ld H_FROM ch_drop
+	for i h ld H_N do h i h_at i32.load ch_drop end
+	h heap_drop
+end
+# for n things at most, seen in place of from. H_N counts those it has
+func h_new:i32 from:i32 n:i32
+	n HMSZ * H_M + heap_new let h
+	h ! if e_mem fail return end
+	h 1 st H_REFS
+	h from ch_plain st H_FROM
+	h ld H_FROM ! if h h_drop 0 return end
+	h
+end
+func h_add:i32 h:i32 c:i32 flag:i32 id:i32
+	c ch_plain let d
+	d ! if 0 return end
+	# what #e is goes by who looks, see ch_like
+	d ld C_DEV DEV_ENV == if:i32 d ld C_AUX else 0 end let i
+	i if i ld N_UP ! if d 0 st C_AUX i nd_drop end end
+	h h ld H_N h_at let m
+	m d i32.store
+	m flag st HM_FLAG
+	m id st HM_ID
+	h h ld H_N 1 + st H_N
+	1
+end
+func ns_new:i32
+	NS_SZ heap_new let s
+	s ! if e_mem fail return end
+	s 1 st NS_REFS
+	s
+end
+func ns_hold s:i32
+	s s ld NS_REFS 1 + st NS_REFS
+end
+func ns_drop s:i32
+	local i:i32
+	s ! if return end
+	s s ld NS_REFS 1 - st NS_REFS
+	s ld NS_REFS if return end
+	for i s ld NS_N do s ld NS_TAB i 2 << + i32.load h_drop end
+	s ld NS_TAB heap_drop
+	s heap_drop
+end
+func ns_copy:i32 s:i32
+	local i:i32
+	ns_new let to
+	to ! if 0 return end
+	to s ld NS_SHUT st NS_SHUT
+	s ld NS_N ! if to return end
+	to s ld NS_TAB heap_copy st NS_TAB
+	to ld NS_TAB ! if to ns_drop e_mem fail return end
+	to s ld NS_N st NS_N
+	for i s ld NS_N do s ld NS_TAB i 2 << + i32.load h_hold end
+	to
+end
+# where in me's namespace it says what's in place of c, or 0
+func ns_find:i32 c:i32
+	local i:i32
+	me ld P_NS let s
+	for i s ld NS_N do
+		s ld NS_TAB i 2 << + let e
+		e i32.load ld H_FROM c same_file if e return end
+	end
+	0
+end
+# has h be there. e is what ns_find gave. h is gone if this gives 0
+func ns_set:i32 e:i32 h:i32
+	local i:i32
+	me ld P_NS let s
+	e if e i32.load let old e h i32.store old h_drop 1 return end
+	s ld NS_N let n
+	n 1 + 2 << heap_new let t
+	t ! if h h_drop e_mem fail return end
+	t s ld NS_TAB n 2 << memory.copy
+	t n 2 << + h i32.store
+	s ld NS_TAB heap_drop
+	s t st NS_TAB
+	s n 1 + st NS_N
+	1
+end
+func ns_cut e:i32
+	me ld P_NS let s
+	e i32.load let old
+	s s ld NS_N 1 - st NS_N
+	e e 4 + s ld NS_TAB s ld NS_N 2 << + e - memory.copy
+	old h_drop
+end
+
+# c, or what's seen in its place under the same name. c is gone then
+func ns_cross:i32 c:i32
+	c ld C_HEAD if c return end
+	c ns_find let e
+	e ! if c return end
+	e i32.load let h
+	h 0 h_at i32.load c ld C_NAME c ld C_NAME text_n ch_like let d
+	d if d h st C_HEAD h h_hold end
+	c ch_drop
+	d
+end
+# has what's at new be seen in place of old, as flags say
+func ns_bind:i32 new:i32 old:i32 flags:i32
+	local i:i32 n:i32
+	flags MORDER & let order
+	new ld C_TYPE old ld C_TYPE ^ QT_DIR & if e_mount fail return end
+	order 0 != old ld C_TYPE QT_DIR & ! & if e_mount fail return end
+	old ns_find let e
+	# what's there stays, unless it's to be replaced
+	order ! if:i32 0 else e if:i32 e i32.load else 0 end end let had
+	had if had ld H_N =n else order if 1 =n end end
+	new ld C_HEAD let u
+	u if u ld H_N 1 - n + =n end
+	old n 1 + h_new let h
+	h ! if 0 return end
+	order MAFTER == if h had old order h_keep ! if h h_drop 0 return end end
+	bind_ids 1 + =bind_ids
+	h new flags MCACHE -1 ^ & bind_ids h_add ! if h h_drop 0 return end
+	u
+	if
+		1 =i
+		for i u ld H_N do
+			bind_ids 1 + =bind_ids
+			h u i h_at i32.load order if:i32 order else MAFTER end bind_ids h_add ! if h h_drop 0 return end
+		end
+	end
+	order MBEFORE == if h had old order h_keep ! if h h_drop 0 return end end
+	e h ns_set
+end
+# puts in h what was there before: all that had has, or else old itself
+func h_keep:i32 h:i32 had:i32 old:i32 order:i32
+	local i:i32
+	had ! if bind_ids 1 + =bind_ids h old 0 bind_ids h_add return end
+	for i had ld H_N do
+		had i h_at let m
+		h m i32.load m ld HM_FLAG m ld HM_ID h_add ! if 0 return end
+	end
+	1
+end
+# takes from old what c is, or all with c 0. c can also be the server's end, as #s has it
+func ns_unbind:i32 c:i32 old:i32
+	local i:i32
+	old ns_find let e
+	e ! if e_unmount fail return end
+	c ! if e ns_cut 1 return end
+	e i32.load let was
+	was ld H_FROM was ld H_N h_new let h
+	h ! if 0 return end
+	for i was ld H_N do
+		was i h_at let m
+		m i32.load let d
+		d c same_file d ld C_DEV DEV_MNT == if:i32 d ld C_AUX ld F_CN ld CN_CH c same_file else 0 end | !
+		if h d m ld HM_FLAG m ld HM_ID h_add ! if h h_drop 0 return end end
+	end
+	h ld H_N was ld H_N == if h h_drop e_union fail return end
+	h ld H_N ! if h h_drop e ns_cut 1 return end
+	e h ns_set
+end
+# Goes from dir c to p n in it, in the first dir of a union that has it. Gives the channel, or 0. c is gone then
+func ns_step:i32 c:i32 p:i32 n:i32
+	local i:i32
+	c ld C_HEAD let h
+	h if:i32 h ld H_N 1 >u else 0 end !
+	if
+		c p n c ld C_DEV call_indirect d_walk fn_walk ! if c ch_drop 0 return end
+		c 0 st C_HEAD
+		h h_drop
+		c return
+	end
+	for i h ld H_N do
+		h i h_at i32.load c ld C_NAME c ld C_NAME text_n ch_like let d
+		d
+		if
+			d p n d ld C_DEV call_indirect d_walk fn_walk if c ch_drop d return end
+			d ch_drop
+		end
+		state OS_WAIT == d ! | if c ch_drop 0 return end
+	end
+	c ch_drop
+	0
+end
+# Where something can be made in dir c: the first of a union that was bound for that. c is gone if it's another
+func ns_maker:i32 c:i32
+	local i:i32
+	c ld C_HEAD let h
+	h ! if c return end
+	for i h ld H_N do
+		h i h_at ld HM_FLAG MCREATE &
+		if
+			h i h_at i32.load c ld C_NAME c ld C_NAME text_n ch_like let d
+			c ch_drop
+			d return
+		end
+	end
+	c ch_drop
+	e_nocreate fail
+end
+# Reads dir c, which is a union: all of one, then the next. One that can't be opened is left out
+func ns_read:i32 c:i32 n:i32 at_:i64
+	c ld C_HEAD let h
+	at_ !
+	if
+		# only once for each call
+		me ld8 P_ST ! if c ld C_PART ch_drop c 0 st C_PART c 0 st C_NPART c 0 st8 C_DPOS me 1 st8 P_ST end
+	else at_ c ld8 C_DPOS != then e_seek bad return end
+	while $next 1 do
+		c ld C_PART let d
+		d !
+		if
+			c ld C_NPART let i
+			i h ld H_N >=u if 0 return end
+			h i h_at i32.load c ld C_NAME c ld C_NAME text_n ch_like =d
+			d if d OREAD ch_open =d end
+			state OS_WAIT == if 0 return end
+			c d st C_PART
+			c i 1 + st C_NPART
+			# this is done, so doing the call again starts from here
+			log_drop
+			br $next
+		end
+		d n d ld8 C_DPOS dir_read let r
+		r state | if r return end
+		io_n if c at_ io_n i64.extend_i32_u + st8 C_DPOS 0 return end
+		c 0 st C_PART
+		d ch_drop
+		log_drop
+	end
+	0
+end
+
+# ---- #s. A file is made there, & the number of a fd is written to it. Who opens it gets that channel
+
+global srv_top:i32
+data t_srv "#s/\0"
+func srv_attach:i32 c:i32
+	c srv_top ch_node
+end
+func srv_open:i32 c:i32 how:i32
+	c ld C_AUX let i
+	c ld C_TYPE QT_DIR & if c how mem_open return end
+	i ld N_CHAN let d
+	block $no
+		d ! if e_shut fail drop br $no end
+		how (OTRUNC ORCLOSE |) & if e_exists fail drop br $no end
+		i ld N_MODE how may_open ! br_if $no
+		d ld C_MODE let m
+		m ORDWR == m how 3 & == | ! if e_perm fail drop br $no end
+		d ch_hold
+		c ch_drop
+		d return
+	end
+	c ch_drop
+	0
+end
+func srv_create:i32 c:i32 p:i32 n:i32 how:i32 perm:i32
+	how 3 & OWRITE != if e_perm fail return end
+	c p n how perm mem_create
+end
+func srv_write:i32 c:i32 n:i32 pos:i64
+	c ld C_AUX let i
+	i ld N_CHAN if e_use bad return end
+	src n num_of let k
+	k -1 == if e_arg bad return end
+	k fd_at let d
+	d ! if BAD return end
+	d ld C_DEV DEV_SRV == if e_use bad return end
+	d ch_hold
+	i d st N_CHAN
+	n =io_n
+	0
+end
+func srv_wstat:i32 c:i32
+	ws_len -1 != ws_len ! ! & if e_perm fail return end
+	c mem_wstat
+end
+# puts in tx the name channel c has there, or its own
+func srv_name c:i32
+	srv_top ld N_KIDS let i
+	while i do
+		i ld N_CHAN if:i32 i ld N_CHAN c same_file else 0 end if t_srv tx_text i ld N_NAME tx_text return end
+		i ld N_NEXT =i
+	end
+	c ld C_NAME tx_text
+end
+
+# ---- what a namespace starts with
+
+data ns_first "#c\0/dev\0\0" "#d\0/fd\0\0" "#e\0/env\0\x04" "#p\0/proc\0\0" "#s\0/srv\0\x04" "\0"
+func ns_start:i32
+	ns_first let p
+	while p i32.load8_u do
+		p p text_n 0 ch_find let c
+		p p text_n 1 + + =p
+		p p text_n 1 ch_find let d
+		p p text_n 1 + + =p
+		c 0 != d 0 != & if:i32 c d p i32.load8_u ns_bind else 0 end let ok
+		c ch_drop
+		d ch_drop
+		ok ! if 0 return end
+		p 1 + =p
+	end
+	1
+end
+func flags_text f:i32
+	f ! if return end
+	'-' tx_char
+	f MORDER & MBEFORE == if 'b' tx_char end
+	f MORDER & MAFTER == if 'a' tx_char end
+	f MCREATE & if 'c' tx_char end
+	' ' tx_char
+end
+# puts in tx the calls that would make s, one a line, oldest first
+func ns_text s:i32 dot:i32
+	local i:i32 k:i32 best:i32 its:i32 from:i32
+	0 let last
+	while $next 1 do
+		-1 =best
+		0 =i
+		for i s ld NS_N do
+			s ld NS_TAB i 2 << + i32.load let h
+			0 =k
+			for k h ld H_N do
+				h k h_at let m
+				m ld HM_ID last >u m ld HM_ID best <u & if m ld HM_ID =best m =its h =from end
+			end
+		end
+		best -1 == if t_cd tx_text dot ld C_NAME tx_text 10 tx_char return end
+		best =last
+		its i32.load let c
+		c ld C_DEV DEV_MNT == let mnt
+		mnt if:i32 t_mount else t_bind end tx_text
+		its ld HM_FLAG flags_text
+		mnt if c ld C_AUX ld F_CN ld CN_CH srv_name else c ld C_NAME c ld C_NAME text_n 0 tx_quote end
+		' ' tx_char
+		from ld H_FROM ld C_NAME let name
+		name name text_n 0 tx_quote
+		mnt if:i32 c ld C_AUX ld F_SPEC else 0 end let spec
+		spec if ' ' tx_char spec spec text_n 0 tx_quote end
+		10 tx_char
+	end
+end
+data t_cd "cd \0"
+data t_mount "mount \0"
+data t_bind "bind \0"

@@ -55,7 +55,6 @@ What you get at the prompt comes from a layer picked at build time: a dir in `la
 - posix-xsi: XSI's utilities & C functions
 - posix-xsi-dev: SCCS, `cflow`, & `cxref`
 - waxwing: distro. `wick` builds & installs [candles](candles/readme.md), programs that aren't part of waxos, & `box` runs one apart from the rest. The default repository is [chandlery](https://github.com/serprex/chandlery).
-- tinyos: the least an os can be, with nothing on top. For tests
 
 ## From nothing
 

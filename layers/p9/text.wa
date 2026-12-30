@@ -1,0 +1,183 @@
+# Texts, errors & events
+
+func text_n:i32 p:i32
+	p let q
+	while q i32.load8_u do q 1 + =q end
+	q p -
+end
+# the number that the text p n is, but for a blank at its end, or -1
+func num_of:i32 p:i32 n:i32
+	local v:i32 i:i32
+	while n if:i32 p n + 1 - i32.load8_u ' ' <=u else 0 end do n 1 - =n end
+	n ! n 9 >u | if -1 return end
+	for i n do
+		p i + i32.load8_u '0' - let c
+		c 9 >u if -1 return end
+		v 10 * c + =v
+	end
+	v
+end
+func text_same:i32 a:i32 an:i32 b:i32 bn:i32
+	local i:i32
+	an bn != if 0 return end
+	while i an <u do
+		a i + i32.load8_u b i + i32.load8_u != if 0 return end
+		i 1 + =i
+	end
+	1
+end
+# a copy of n bytes with a 0 after them, or 0
+func text_new:i32 p:i32 n:i32
+	n 1 + heap_new let a
+	a if a p n memory.copy end
+	a
+end
+
+# What small files & messages are made in. What doesn't fit is left out
+const TEXTMOST 0x4000
+reserve tx (TEXTMOST)
+global tx_n:i32
+func tx_put p:i32 n:i32
+	n TEXTMOST tx_n - >u if TEXTMOST tx_n - =n end
+	tx tx_n + p n memory.copy
+	tx_n n + =tx_n
+end
+func tx_text p:i32
+	p p text_n tx_put
+end
+reserve tx_c 8
+func tx_char c:i32
+	tx_c c i32.store8
+	tx_c 1 tx_put
+end
+reserve num_buf 24
+global num_at:i32	# where num_text put it
+func num_text:i32 v:i64
+	(num_buf 24 +) =num_at
+	loop $l
+		num_at 1 - =num_at
+		num_at v 10 %u i32.wrap_i64 '0' + i32.store8
+		v 10 /u =v
+		v ! ! br_if $l
+	end
+	(num_buf 24 +) num_at -
+end
+func tx_num v:i64
+	v num_text let n
+	num_at n tx_put
+end
+# as Plan 9 has numbers in files: at the end of so many places, & then a blank
+func tx_field v:i64 wide:i32
+	v num_text let n
+	while n wide <u do ' ' tx_char wide 1 - =wide end
+	num_at n tx_put
+	' ' tx_char
+end
+# with '' around it, as rc wants it. With always_ 0 only if it has to be
+func tx_quote p:i32 n:i32 always_:i32
+	local i:i32
+	n ! if 1 =always_ end
+	for i n do p i + i32.load8_u let c c ' ' <=u c '\'' == | if 1 =always_ end end
+	always_ ! if p n tx_put return end
+	'\'' tx_char
+	0 =i
+	for i n do
+		p i + i32.load8_u let c
+		c '\'' == if c tx_char end
+		c tx_char
+	end
+	'\'' tx_char
+end
+
+# ---- errors are texts, for errstr. Those Plan 9 has are its own, from its port/error.h
+reserve err_text (ERRMAX)
+data e_noent "file does not exist\0"
+data e_exists "file already exists\0"
+data e_isdir "file is a directory\0"
+data e_notdir "not a directory\0"
+data e_perm "permission denied\0"
+data e_arg "bad arg in system call\0"
+data e_fd "fd out of range or not open\0"
+data e_use "inappropriate use of fd\0"
+data e_nofd "no free file descriptors\0"
+data e_dev "unknown device in # filename\0"
+data e_chars "bad character in file name\0"
+data e_empty "empty file name\0"
+data e_mem "out of memory\0"
+data e_intr "interrupted\0"
+data e_kids "no living children\0"
+data e_hungup "i/o on hungup channel\0"
+data e_exec "exec header invalid\0"
+data e_short "i/o count too small\0"
+data e_seek "seek in directory\0"
+data e_stat "malformed stat buffer\0"
+data e_full "directory not empty\0"
+data e_locked "exclusive use file already open\0"
+data e_big "file too large\0"
+data e_space "file system full\0"
+data e_io "i/o error\0"
+data e_procs "no free processes\0"
+data e_share "memory can't be shared by rfork\0"
+data e_mount "inconsistent mount\0"
+data e_unmount "not mounted\0"
+data e_union "not in union\0"
+data e_nocreate "mounted directory forbids creation\0"
+data e_noattach "mount/attach disallowed\0"
+data e_shut "device shut down\0"
+data e_rpc "mount rpc error\0"
+data e_ended "process exited\0"
+data e_version "9P version not supported\0"
+data e_pipe "only a pipe can have a server so far\0"
+data e_ctl "bad process or channel control request\0"
+# The next errstr gives text s. Gives 0
+func fail:i32 s:i32
+	s s text_n fail_n
+end
+func fail_n:i32 s:i32 n:i32
+	n (ERRMAX 1 -) >u if (ERRMAX 1 -) =n end
+	err_text s n memory.copy
+	err_text n + 0 i32.store8
+	0
+end
+# the same for the end of a call
+func bad:i32 s:i32
+	s fail drop
+	BAD
+end
+# what went wrong did so with file p. Gives BAD
+func bad_name:i32 p:i32 n:i32
+	0 =tx_n
+	p n 1 tx_quote
+	' ' tx_char
+	err_text tx_text
+	0 tx_char
+	tx bad
+end
+
+# ---- events: what k1 has to do after a call into here
+
+global ev_first:i32
+global ev_last:i32
+func ev_add kind:i32 a:i32
+	16 heap_new let e
+	e ! if return end
+	e kind st EV_KIND
+	e a st EV_A
+	ev_first if ev_last e i32.store else e =ev_first end
+	e =ev_last
+end
+global ev_a:i32
+# Gives the next one's kind, or 0. The rest of it is in ev_a. A process is a pid till then, as it can end before
+func ev_next:i32
+	loop $again
+		ev_first let e
+		e ! if 0 return end
+		e ld EV_KIND let kind
+		e ld EV_A =ev_a
+		e i32.load =ev_first
+		e heap_drop
+		kind EV_EXEC <=u if ev_a pr_find =ev_a ev_a ! br_if $again end
+		kind return
+	end
+	0
+end

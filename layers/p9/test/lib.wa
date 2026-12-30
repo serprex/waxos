@@ -1,0 +1,166 @@
+# What the test programs share: checks, & Plan 9's calls with texts that end in 0
+include "calls.wa"
+memory ram 5
+export ram "memory"
+dataspan 1024 0x40000
+const RFNAMEG 1
+const RFENVG 2
+const RFFDG 4
+const RFNOTEG 8
+const RFPROC 16
+const RFMEM 32
+const RFNOWAIT 64
+const RFCNAMEG 0x400
+const RFCENVG 0x800
+const RFCFDG 0x1000
+const RFNOMNT 0x4000
+reserve res 16
+reserve list 64
+reserve argbuf 512
+reserve buf 0x2000
+reserve big 0x9000
+reserve err 128
+reserve st 256
+global argn:i32
+func text_n:i32 p:i32
+	p let q
+	while q i32.load8_u do q 1 + =q end
+	q p -
+end
+func same:i32 a:i32 b:i32 n:i32
+	local i:i32
+	for i n do a i + i32.load8_u b i + i32.load8_u != if 0 return end end
+	1
+end
+func say p:i32 n:i32
+	1 p n -1 res 8 + pwrite drop
+end
+reserve digits 8
+func say_num n:i32
+	local i:i32
+	4 =i
+	while i do
+		i 1 - =i
+		digits i + n 10 %u '0' + i32.store8
+		n 10 /u =n
+	end
+	digits 4 say
+end
+data t_ok "ok\n"
+data t_bad " failed: "
+data t_failed "failed"
+data t_nl "\n"
+func check n:i32 good:i32
+	good if return end
+	n say_num
+	t_bad 9 say
+	0 0 err 128 errstr drop
+	err err text_n say
+	t_nl 1 say
+	t_failed 6 exits
+end
+# whether the last error ends with text p
+func erred:i32 p:i32
+	err 0 128 memory.fill
+	0 0 err 128 errstr drop
+	# it's kept for check
+	err err text_n 0 0 errstr drop
+	err text_n let n
+	p text_n let k
+	k n <=u if:i32 err n + k - p k same else 0 end
+end
+# these take texts that end in 0
+func opened:i32 p:i32 mode:i32
+	p p text_n mode res open if -1 return end
+	res i32.load
+end
+func created:i32 p:i32 mode:i32 perm:i32
+	p p text_n mode perm res create if -1 return end
+	res i32.load
+end
+# n bytes at most to buf. Gives how many, or -1
+func got:i32 fd:i32 n:i32
+	buf 0 n memory.fill
+	fd buf n -1 res pread if -1 return end
+	res i32.load
+end
+# as got, but by reads until there's no more
+func got_all:i32 fd:i32 n:i32
+	local i:i32
+	buf 0 n memory.fill
+	while i n <u if:i32 fd buf i + n i - -1 res pread ! else 0 end if:i32 res i32.load else 0 end do i res i32.load + =i end
+	i
+end
+func put:i32 fd:i32 p:i32
+	fd p p text_n -1 res pwrite if -1 return end
+	res i32.load
+end
+# whether the next read of fd gives just text p
+func gives:i32 fd:i32 p:i32
+	p text_n let n
+	fd 256 got n == if:i32 buf p n same else 0 end
+end
+func forked:i32 flags:i32
+	res flags RFPROC | fork if -1 return end
+	res i32.load
+end
+# waits for a child, whose message has to end in p. It's pid's
+func waited:i32 pid:i32 p:i32
+	local i:i32 v:i32
+	buf 256 res await if 0 return end
+	res i32.load let n
+	while buf i + i32.load8_u ' ' != do v 10 * buf i + i32.load8_u '0' - + =v i 1 + =i end
+	p text_n let k
+	v pid == n k >=u & if:i32 buf n + k - p k same else 0 end
+end
+# whether dir p has a thing named so
+func listed:i32 p:i32 name:i32
+	local i:i32 hit:i32
+	p 0 opened let fd
+	name text_n let k
+	loop $more
+		fd 200 got let n
+		n 0 <=s if fd close drop hit return end
+		0 =i
+		while i n <u do
+			buf i + let e
+			e i32.load16_u offset=41 k == if:i32 e 43 + name k same else 0 end if hit 1 + =hit end
+			i e i32.load16_u + 2 + =i
+		end
+		br $more
+	end
+	0
+end
+
+data e_noent "file does not exist\0"
+data e_exists "file already exists\0"
+data e_isdir "file is a directory\0"
+data e_notdir "not a directory\0"
+data e_perm "permission denied\0"
+data e_fd "fd out of range or not open\0"
+data e_use "inappropriate use of fd\0"
+data e_dev "unknown device in # filename\0"
+data e_empty "empty file name\0"
+data e_kids "no living children\0"
+data e_intr "interrupted\0"
+data e_hungup "i/o on hungup channel\0"
+data e_full "directory not empty\0"
+data e_short "i/o count too small\0"
+data e_exec "exec header invalid\0"
+data e_quoted "'/a''b' file does not exist\0"
+data e_arg "bad arg in system call\0"
+data e_locked "exclusive use file already open\0"
+
+data t_hello "hello\0"
+data t_empty " ''\0"
+data t_xy "xy\0"
+
+# a stat with nothing to change, but for a name of n bytes at p
+func st_none:i32 p:i32 n:i32
+	st 0xff 41 memory.fill
+	st 47 n + i32.store16
+	st n i32.store16 offset=41
+	st 43 + p n memory.copy
+	st 43 + n + 0 6 memory.fill
+	49 n +
+end

@@ -1,0 +1,617 @@
+# The calls: what each does, who waits, & what k1 is told of it
+
+# In the order of X_: an o for our module, the name, & what it's given. See os_names in layers/os/os.wa for the letters
+# Each gives 0, or BAD & then errstr says why, or a number of k1's own, as EFAULT, when it never got here. What else it gives goes to addresses
+#   errstr NEW BUF           puts the last error's text in BUF, & has NEW be that
+#   open NAME MODE FD        create NAME MODE PERM FD
+#   pread FD BUF AT N        AT is -1 for where the fd is. pwrite is the same, & seek FD TO HOW AT
+#   dup FD TO NEW            TO is -1 for any
+#   fd2path FD BUF           the name ends in 0
+#   stat NAME BUF N          as 9P has it. If BUF is too small it's only the first 2 bytes, how long the rest is
+#   fork PID FLAGS           rfork with RFPROC. PID is 0 in the copy, which k1 makes: it knows the call by this name. rfork FLAGS is without RFPROC
+#   exec NAME ARGS           ARGS each end in 0
+#   exits TEXT
+#   await BUF N
+#   notify ON                whether it takes notes. If not one ends it
+#   sigtake BUF              the next note, which ends in 0. Nothing is written when there's none. k1 knows this one by name too, & only asks us when there's one
+#   rendezvous TAG GIVES GETS
+#   bind NEW OLD FLAGS       flags are bind's: 1 before, 2 after, & 4 for making files there
+#   mount FD AFD OLD FLAGS SPEC   a server's files, see mnt.wa. AFD is -1 or what fauth gave
+#   unmount NEW OLD          all of what's at OLD with no NEW
+#   fauth FD SPEC NEW
+#   thread_new FUNC X SP LOW TLS PID FLAGS   procfork: a process in the same memory, which starts in FUNC with X. k1 knows this & the next one by name.
+#                            RFMEM needn't be in FLAGS. To k1 it's a thread, but here it's a process like any other
+#   thread_exit A            that func returned
+data sys_names "oerrstr sb\0" "oopen si>1\0" "ocreate sii>1\0" "oclose i\0" "opread ibI>1\0" "opwrite isI>1\0" "oseek iIi>2\0" "odup ii>1\0" "opipe >2\0"
+	"ofd2path ib\0" "ochdir s\0" "oremove s\0" "ostat sb>1\0" "ofstat ib>1\0" "owstat ss\0" "ofwstat is\0" "ofork >1i\0" "orfork i\0" "oexec ss\0"
+	"oexits s\0" "oawait b>1\0" "osleep i\0" "oalarm i>1\0" "onotify i\0" "osigtake b\0" "orendezvous ii>1\0"
+	"obind ssi\0" "omount iisis\0" "ounmount ss\0" "ofauth is>1\0" "othread_new Fiiii>1i\0" "othread_exit a\0" "\0"
+enum { X_ERRSTR X_OPEN X_CREATE X_CLOSE X_PREAD X_PWRITE X_SEEK X_DUP X_PIPE X_FD2PATH X_CHDIR X_REMOVE X_STAT X_FSTAT X_WSTAT X_FWSTAT X_FORK X_RFORK
+	X_EXEC X_EXITS X_AWAIT X_SLEEP X_ALARM X_NOTIFY X_SIGTAKE X_REND
+	X_BIND X_MOUNT X_UNMOUNT X_FAUTH X_THREAD X_TEXIT }
+
+global args:i32
+global used:i32	# how many bytes went in a buffer it gave
+global held:i32	# the channel it's for, which can lose its fd meanwhile
+func arg:i32 n:i32
+	args n 3 << + i32.load
+end
+func arg8:i64 n:i32
+	args n 3 << + i64.load
+end
+func put n:i32 v:i32
+	n arg v i32.store
+end
+func hold_fd:i32 k:i32
+	k fd_at let c
+	c if c ch_hold c =held end
+	c
+end
+
+# ---- files
+
+# whether a file can have name p n
+func name_ok:i32 p:i32 n:i32
+	local i:i32
+	n ! if e_empty fail return end
+	n 255 >u if e_chars fail return end
+	for i n do p i + i32.load8_u let c c ' ' <u c '/' == | if e_chars fail return end end
+	p n t_dot 1 text_same n 2 == if:i32 p i32.load16_u '..' == else 0 end | if e_isdir fail return end
+	1
+end
+func ch_open:i32 c:i32 how:i32
+	c how c ld C_DEV call_indirect d_open fn_cii
+end
+func do_open:i32 p:i32 n:i32 how:i32
+	how (OEXEC OTRUNC | OCEXEC | ORCLOSE |) -1 ^ & if e_arg bad return end
+	p n ch_look let c
+	c if c how ch_open =c end
+	c ! if p n bad_name return end
+	c fd_new let k
+	k -1 == if BAD return end
+	3 k put
+	0
+end
+func do_create:i32 p:i32 n:i32 how:i32 perm:i32
+	local k:i32
+	how (OEXEC OTRUNC | OCEXEC | ORCLOSE | OEXCL |) -1 ^ & if e_arg bad return end
+	p n ch_look let c
+	c
+	if
+		how OEXCL & if c ch_drop e_exists fail drop p n bad_name return end
+		# an old one is emptied, & keeps its permissions
+		c how OEXCL -1 ^ & OTRUNC | ch_open =c
+		c ! if p n bad_name return end
+	else
+		# not known yet whether it's there
+		state OS_WAIT == if BAD return end
+		# where its last name starts
+		n =k
+		while k if:i32 p k + 1 - i32.load8_u '/' != else 0 end do k 1 - =k end
+		p k + n k - name_ok ! if p n bad_name return end
+		p i32.load8_u '#' == k ! & if e_perm fail drop p n bad_name return end
+		k if:i32 p k ch_look else me ld P_DOT ch_clone end =c
+		c ! if p n bad_name return end
+		c ld C_TYPE QT_DIR & ! if c ch_drop e_notdir fail drop p n bad_name return end
+		c ns_maker =c
+		c ! if p n bad_name return end
+		c p k + n k - how perm c ld C_DEV call_indirect d_create fn_create if:i32 c p k + n k - ch_longer else 0 end
+		! if c ch_drop p n bad_name return end
+	end
+	c fd_new =k
+	k -1 == if BAD return end
+	4 k put
+	0
+end
+# as many whole entries as n bytes have room for
+func dir_read:i32 c:i32 n:i32 at_:i64
+	c ld C_HEAD if:i32 c ld C_HEAD ld H_N 1 >u else 0 end if c n at_ ns_read return end
+	at_ ! if c 0 st C_DRI else at_ c ld8 C_DPOS != then e_seek bad return end
+	c ld C_DEV DEV_MNT ==
+	if
+		c n at_ mnt_dir let r
+		r state | ! if c at_ io_n i64.extend_i32_u + st8 C_DPOS end
+		r return
+	end
+	while io_n n <u if:i32 c c ld C_DRI c ld C_DEV call_indirect d_ent fn_cii else 0 end do
+		de_size n io_n - >u if io_n ! if e_short bad return end c at_ io_n i64.extend_i32_u + st8 C_DPOS 0 return end
+		dst io_n + c ld C_DEV c ld C_DEVNO de_put
+		io_n de_size + =io_n
+		c de_next st C_DRI
+	end
+	c at_ io_n i64.extend_i32_u + st8 C_DPOS
+	0
+end
+func do_io:i32 k:i32 p:i32 n:i32 at_:i64 write_:i32
+	k hold_fd let c
+	c ! if BAD return end
+	c ld C_MODE let m
+	m ORDWR == if:i32 1 else write_ if:i32 m OWRITE == else m OWRITE != end end ! if e_use bad return end
+	at_ -1 != at_ 0 <s & if e_arg bad return end
+	at_ -1 == let own
+	own if c ld8 C_POS =at_ end
+	0 =io_n
+	p =dst
+	p =src
+	write_ if:i32 c n at_ c ld C_DEV call_indirect d_write fn_io
+	else c ld C_TYPE QT_DIR & if:i32 c n at_ dir_read else c n at_ c ld C_DEV call_indirect d_read fn_io end end let e
+	e state | if e return end
+	own if c at_ io_n i64.extend_i32_u + st8 C_POS end
+	write_ ! if io_n =used end
+	4 io_n put
+	0
+end
+func do_seek:i32 k:i32 to:i64 how:i32
+	k hold_fd let c
+	c ! if BAD return end
+	how 2 >u if e_arg bad return end
+	how 1 == if c ld8 C_POS to + =to end
+	how 2 ==
+	if
+		c c ld C_DEV call_indirect d_stat fn_ci ! if BAD return end
+		de_len to + =to
+	end
+	to 0 <s c ld C_TYPE QT_DIR & 0 != to ! ! & | if e_arg bad return end
+	c to st8 C_POS
+	3 arg to i64.store
+	0
+end
+func do_dup:i32 k:i32 to:i32
+	k fd_at let c
+	c ! if BAD return end
+	c ch_hold
+	to -1 == if c fd_new =to to -1 == if BAD return end
+	else to c fd_set ! then c ch_drop BAD return end
+	2 to put
+	0
+end
+data t_pipe "#|"
+data t_data "data"
+func do_pipe:i32
+	DEV_PIPE t_pipe 2 ch_attach let c
+	c ! if BAD return end
+	c ch_clone let d
+	d ! if c ch_drop BAD return end
+	c t_data 4 0 ch_walk =c
+	d t_data1 5 0 ch_walk =d
+	c if c ORDWR ch_open =c end
+	d if d ORDWR ch_open =d end
+	c 0 != d 0 != & ! if c ch_drop d ch_drop BAD return end
+	c fd_new let j
+	j -1 == if d ch_drop BAD return end
+	d fd_new let k
+	k -1 == if j 0 fd_set drop BAD return end
+	0 arg j i32.store
+	0 arg k i32.store offset=4
+	0
+end
+func do_chdir:i32 p:i32 n:i32
+	p n ch_look let c
+	c if c ld C_TYPE QT_DIR & ! if c ch_drop 0 =c e_notdir fail drop end end
+	c ! if p n bad_name return end
+	me ld P_DOT ch_drop
+	me c st P_DOT
+	0
+end
+# puts what c is at p, if n bytes are enough
+func ch_stat:i32 c:i32 p:i32 n:i32 res:i32
+	c c ld C_DEV call_indirect d_stat fn_ci ! if BAD return end
+	# it has the name it was reached by, as a device's top has none
+	c ld C_NAME let s
+	s text_n let k
+	k let j
+	while j if:i32 s j + 1 - i32.load8_u '/' != else 0 end do j 1 - =j end
+	j k == if s =de_name k =de_nn else s j + =de_name k j - =de_nn end
+	n 2 <u if e_short bad return end
+	n de_size <u if p de_size 2 - i32.store16 2 =used
+	else
+		p c ld C_DEV c ld C_DEVNO de_put
+		de_size =used
+	end
+	res used put
+	0
+end
+func do_stat:i32 p:i32 n:i32
+	p n ch_look let c
+	c ! if p n bad_name return end
+	c 2 arg 3 arg 4 ch_stat let e
+	c ch_drop
+	e
+end
+func do_wstat:i32 p:i32 n:i32
+	2 arg 3 arg ws_get ! if BAD return end
+	p n ch_look let c
+	c ! if p n bad_name return end
+	c c ld C_DEV call_indirect d_wstat fn_ci let ok
+	c ch_drop
+	ok ! if p n bad_name return end
+	0
+end
+func do_fwstat:i32 k:i32
+	k hold_fd let c
+	c ! if BAD return end
+	1 arg 2 arg ws_get ! if BAD return end
+	c c ld C_DEV call_indirect d_wstat fn_ci !
+	if:i32 BAD else 0 end
+end
+func do_remove:i32 p:i32 n:i32
+	p n ch_look let c
+	c ! if p n bad_name return end
+	c c ld C_DEV call_indirect d_remove fn_ci let ok
+	c ch_drop
+	ok ! if p n bad_name return end
+	0
+end
+
+# ---- the namespace
+
+func do_bind:i32 p:i32 n:i32 to:i32 tn:i32 flags:i32
+	flags (MORDER MCREATE | MCACHE |) -1 ^ & 0 != flags MORDER & MORDER == | if e_arg bad return end
+	p n ch_look let c
+	c ! if p n bad_name return end
+	to tn 1 ch_find let d
+	d if:i32 c d flags ns_bind else 0 end let ok
+	c ch_drop
+	d ch_drop
+	ok ! if to tn bad_name return end
+	0
+end
+func do_unmount:i32 p:i32 n:i32 to:i32 tn:i32
+	local c:i32
+	n
+	if
+		p n ch_look =c
+		# opening one of these gives what it's for
+		c if:i32 c ld C_DEV let dev oneof dev { DEV_SRV DEV_FD } else 0 end if c OREAD ch_open =c end
+		c ! if p n bad_name return end
+	end
+	to tn 1 ch_find let d
+	d if:i32 c d ns_unbind else 0 end let ok
+	c ch_drop
+	d ch_drop
+	ok ! if to tn bad_name return end
+	0
+end
+
+# ---- processes
+
+const RFNAMEG 1
+const RFENVG 2
+const RFFDG 4
+const RFNOTEG 8
+const RFPROC 16
+const RFMEM 32
+const RFNOWAIT 64
+const RFCNAMEG 0x400
+const RFCENVG 0x800
+const RFCFDG 0x1000
+const RFREND 0x2000
+const RFNOMNT 0x4000
+# whether flags can be done
+func rf_ok:i32 f:i32
+	f 0x7c7f -1 ^ & if e_arg fail return end
+	f RFFDG & 0 != f RFCFDG & 0 != & f RFENVG & 0 != f RFCENVG & 0 != & | f RFNAMEG & 0 != f RFCNAMEG & 0 != & | if e_arg fail return end
+	1
+end
+# Has p have the groups that flags say, where it's to have more than what from has. Gives 0 if it can't, & then nothing has changed
+func rf_groups:i32 p:i32 from:i32 f:i32
+	from ld P_FDS let g
+	from ld P_ENV let v
+	from ld P_NS let s
+	f RFFDG & if g fg_copy =g else f RFCFDG & then fg_new =g else g if g g ld G_REFS 1 + st G_REFS end end
+	g ! if 0 return end
+	f RFENVG & if v env_copy =v else f RFCENVG & then env_new =v else v nd_hold end
+	v ! if g fg_drop 0 return end
+	f RFNAMEG & if s ns_copy =s else f RFCNAMEG & then ns_new =s s if s from ld P_NS ld NS_SHUT st NS_SHUT end else s ns_hold end
+	s ! if g fg_drop v nd_drop 0 return end
+	f RFNOMNT & if s 1 st NS_SHUT end
+	p ld P_NS ns_drop
+	p s st P_NS
+	p ld P_FDS fg_drop
+	p g st P_FDS
+	p ld P_ENV nd_drop
+	p v st P_ENV
+	p f RFNOTEG & if:i32 group_new else from ld P_NGRP end st P_NGRP
+	p f RFREND & if:i32 group_new else from ld P_REND end st P_REND
+	1
+end
+func do_rfork:i32 f:i32
+	f rf_ok ! if BAD return end
+	f (RFPROC RFMEM | RFNOWAIT |) & if e_arg bad return end
+	me me f rf_groups if:i32 0 else BAD end
+end
+# k1 has made the copy already, & drops it if we don't take it. res is which arg says where the pid goes
+func do_fork:i32 f:i32 res:i32
+	f rf_ok ! if BAD return end
+	f RFPROC & ! if e_arg bad return end
+	f RFMEM & if e_share bad return end
+	P_SZ heap_new let p
+	p ! if e_mem bad return end
+	p me ld P_ARGS heap_copy st P_ARGS
+	p me ld P_NAME heap_copy st P_NAME
+	p me ld P_DOT ch_clone st P_DOT
+	p ld P_ARGS 0 != p ld P_NAME 0 != & p ld P_DOT 0 != & if:i32 p me f rf_groups else e_mem fail end let ok
+	ok
+	if
+		me ld P_HOST pid_last 1 + host_fork =ok
+		p ok st P_HOST
+		ok ! if e_procs fail drop p ld P_FDS fg_drop p ld P_ENV nd_drop p ld P_NS ns_drop end
+	end
+	ok !
+	if
+		p ld P_ARGS heap_drop
+		p ld P_NAME heap_drop
+		p ld P_DOT ch_drop
+		p heap_drop
+		BAD return
+	end
+	p me ld P_ARGZ st P_ARGZ
+	p me ld P_PROG st P_PROG
+	p ld P_PROG in_hold
+	p me ld P_CATCH st P_CATCH
+	p me ld P_NONE st P_NONE
+	p P_ERR + me P_ERR + ERRMAX memory.copy
+	f RFNOWAIT & ! if p me st P_PARENT end
+	p pr_add
+	res p ld P_PID put
+	0
+end
+func do_await:i32 p:i32 n:i32
+	me p n kids_take let r
+	r state | ! if 2 used put end
+	r
+end
+# what the first child of p's to end said, to room for n bytes at to. used is how many it took
+func kids_take:i32 p:i32 to:i32 n:i32
+	p ld P_ENDED let a
+	a
+	if
+		a ld 4 let k
+		k n >u if n =k end
+		to a 24 + k memory.copy
+		k =used
+		p p ld8 P_KUSER a i64.load offset=8 + st8 P_KUSER
+		p p ld8 P_KSYS a i64.load offset=16 + st8 P_KSYS
+		p a i32.load st P_ENDED
+		a heap_drop
+		0 return
+	end
+	procs =a
+	while a if:i32 a ld P_PARENT p != a ld P_GONE | else 0 end do a ld P_NEXT =a end
+	a ! if e_kids bad return end
+	p 0 wait
+end
+const MSNS 1000000
+func do_sleep:i32 ms:i32
+	ms 0 <=s if 0 return end
+	me ld8 P_ST ! if me mono ms i64.extend_i32_u MSNS * + st8 P_ST end
+	mono me ld8 P_ST >=u if 0 return end
+	# nothing wakes this one
+	me P_ST + me ld8 P_ST wait
+end
+func do_alarm:i32 ms:i32
+	local left:i64
+	mono let t
+	me ld8 P_ALARM t >u if me ld8 P_ALARM t - (MSNS 1 -) + MSNS /u =left end
+	1 left i32.wrap_i64 put
+	me ms if:i64 t ms i64.extend_i32_u MSNS * + else i64.const 0 end st8 P_ALARM
+	ms if EV_TICK 0 ev_add end
+	0
+end
+func do_sigtake:i32 p:i32 n:i32
+	me ld P_NOTES let a
+	a ! if 0 return end
+	n ! if e_short bad return end
+	a 4 + text_n let k
+	k n >=u if n 1 - =k end
+	p a 4 + k memory.copy
+	p k + 0 i32.store8
+	k 1 + =used
+	me a i32.load st P_NOTES
+	a heap_drop
+	me ld P_NOTES ! if me ld P_HOST 0 host_sig end
+	0
+end
+# Two that give the same tag get what the other gives. P_ST says that the other came
+func do_rend:i32 tag:i32 v:i32
+	me ld8 P_ST ! ! if 2 me ld P_GETS put 0 return end
+	procs let p
+	while p do
+		p ld P_WAITS p ld P_OP X_REND == & p ld P_TAG tag == & p ld P_REND me ld P_REND == & p ld8 P_ST ! &
+		if
+			2 p ld P_GIVES put
+			p v st P_GETS
+			p 1 st8 P_ST
+			p P_ST + wake
+			0 return
+		end
+		p ld P_NEXT =p
+	end
+	me tag st P_TAG
+	me v st P_GIVES
+	me P_ST + 0 wait
+end
+func do_errstr:i32 p:i32 n:i32 to:i32 room_:i32
+	me P_ERR + let e
+	e text_n let k
+	n (ERRMAX 1 -) >u if (ERRMAX 1 -) =n end
+	0 =tx_n
+	e k tx_put
+	e p n memory.copy
+	e n + 0 i32.store8
+	# the new one can have had its 0
+	room_ ! if 0 return end
+	k room_ >=u if room_ 1 - =k end
+	to tx k memory.copy
+	to k + 0 i32.store8
+	k 1 + =used
+	0
+end
+
+# ---- what all of them go through
+
+func do_call:i32 op:i32
+	switch op
+	case X_ERRSTR 0 arg 1 arg 2 arg 3 arg do_errstr return
+	case X_OPEN 0 arg 1 arg 2 arg do_open return
+	case X_CREATE 0 arg 1 arg 2 arg 3 arg do_create return
+	case X_CLOSE 0 arg fd_at if:i32 0 arg 0 fd_set drop 0 else BAD end return
+	case X_PREAD 0 arg 1 arg 2 arg 3 arg8 0 do_io return
+	case X_PWRITE 0 arg 1 arg 2 arg 3 arg8 1 do_io return
+	case X_SEEK 0 arg 1 arg8 2 arg do_seek return
+	case X_DUP 0 arg 1 arg do_dup return
+	case X_PIPE do_pipe return
+	case X_FD2PATH
+		0 arg fd_at let c
+		c ! if BAD return end
+		c ld C_NAME text_n 1 + let k
+		k 2 arg >u if e_short bad return end
+		1 arg c ld C_NAME k memory.copy
+		k =used
+		0 return
+	case X_CHDIR 0 arg 1 arg do_chdir return
+	case X_REMOVE 0 arg 1 arg do_remove return
+	case X_STAT 0 arg 1 arg do_stat return
+	case X_FSTAT
+		0 arg hold_fd let c
+		c ! if BAD return end
+		c 1 arg 2 arg 3 ch_stat return
+	case X_WSTAT 0 arg 1 arg do_wstat return
+	case X_FWSTAT 0 arg do_fwstat return
+	case X_FORK 1 arg 0 do_fork return
+	case X_THREAD 6 arg RFMEM -1 ^ & RFPROC | 5 do_fork return
+	case X_TEXIT me 0 0 pr_end 0 return
+	case X_RFORK 0 arg do_rfork return
+	case X_EXEC 0 arg 1 arg 2 arg 3 arg do_exec return
+	case X_EXITS me 0 arg 1 arg pr_end 0 return
+	case X_AWAIT 0 arg 1 arg do_await return
+	case X_SLEEP 0 arg do_sleep return
+	case X_ALARM 0 arg do_alarm return
+	case X_NOTIFY me 0 arg 0 != st P_CATCH 0 return
+	case X_SIGTAKE 0 arg 1 arg do_sigtake return
+	case X_REND 0 arg 1 arg do_rend return
+	case X_BIND 0 arg 1 arg 2 arg 3 arg 4 arg do_bind return
+	case X_MOUNT 0 arg 1 arg 2 arg 3 arg 4 arg 5 arg 6 arg do_mount return
+	case X_UNMOUNT 0 arg 1 arg 2 arg 3 arg do_unmount return
+	case X_FAUTH 0 arg 1 arg 2 arg do_fauth return
+	end
+	e_arg bad
+end
+# does p's call, or does it again. Gives its result, & how that went is in state
+func pr_do:i32 p:i32
+	p =me
+	0 =os_timed
+	0 =os_monod
+	p ld P_ARGP =args
+	OS_DONE =state
+	0 =used
+	0 =held
+	0 =log_at
+	p ld P_OP do_call let r
+	held ch_drop
+	0 =held
+	state OS_WAIT != if p log_of end
+	0 =me
+	p ld P_GONE if OS_GONE =state end
+	r
+end
+# what errstr gives p from now on
+func pr_err p:i32
+	p P_ERR + err_text ERRMAX memory.copy
+end
+# p waited, & its call is done
+func pr_answer p:i32 r:i32 n:i32
+	r if p pr_err end
+	p ld P_HOST OS_DONE r n answer
+end
+# does what the last call made possible, & what that did
+func settle
+	while again do
+		0 =again
+		procs let p
+		while p do
+			p ld P_AGAIN p ld P_GONE ! &
+			if
+				p 0 st P_AGAIN
+				p 0 st P_WAITS
+				# exec takes it off p
+				p ld P_HOST let h
+				p pr_do let r
+				state OS_EXEC == if h OS_EXEC 0 0 answer end
+				state OS_DONE == if p r used pr_answer end
+				state OS_GONE == if p ld P_HOST OS_GONE 0 0 answer end
+			end
+			p ld P_NEXT =p
+		end
+	end
+	pr_sweep
+	fresh
+end
+global call_r:i32
+global call_n:i32
+# Process pid asks for op, with its args at a till that's done. Gives one of OS_, with the result in call_r & call_n
+func sys_call:i32 pid:i32 op:i32 a:i32
+	0 =call_r
+	0 =call_n
+	pid pr_find let p
+	p ! if OS_GONE return end
+	p op st P_OP
+	p a st P_ARGP
+	p 0 st8 P_ST
+	p pr_do =call_r
+	used =call_n
+	state let s
+	s OS_DONE == call_r 0 != & if p pr_err end
+	settle
+	# another's could have ended it
+	s OS_GONE != if pid pr_find ! if OS_GONE =s end end
+	s
+end
+# what k1 needs to run p's program, see PG_
+func pr_program p:i32 to:i32
+	p ld P_PROG let i
+	to 0 PG_SZ memory.fill
+	to p ld P_PID st PG_PID
+	to i ld IN_BUF st PG_FILE
+	to i ld IN_HAVE st PG_LEN
+	to i ld IN_SLOT st PG_NUM
+	to p ld P_ARGS st PG_ARGS
+	to p ld P_ARGZ st PG_ARGZ
+end
+func pr_bind pid:i32 h:i32
+	pid pr_find let p
+	p ! if return end
+	p h st P_HOST
+	h 0 -1 -1 0 host_limit
+	p ld P_NOTES if h 1 host_sig end
+end
+# Does what's due. Gives when it's to be called next, at the latest
+global due:i64	# what that gave, or 0 while it runs
+func os_due at_:i64
+	at_ due <u if at_ =due EV_TICK 0 ev_add end
+end
+func pr_tick:i64
+	i64.const 0x7fffffffffffffff let next
+	0 =due
+	mono let t
+	t vol_tick
+	procs let p
+	while p do
+		p ld P_GONE !
+		if
+			p ld8 P_ALARM ! ! p ld8 P_ALARM t <=u & if p 0 st8 P_ALARM p t_alarm note_post end
+		end
+		p ld P_GONE !
+		if
+			p ld P_WAITS p ld8 P_UNTIL ! ! &
+			if p ld8 P_UNTIL t <=u if p 1 st P_AGAIN 1 =again else p ld8 P_UNTIL next <u then p ld8 P_UNTIL =next end end
+			p ld8 P_ALARM ! ! p ld8 P_ALARM next <u & if p ld8 P_ALARM =next end
+		end
+		p ld P_NEXT =p
+	end
+	settle
+	vol_first i32.load 0 != vol_due next <u & if vol_due =next end
+	next =due
+	next
+end
+data t_alarm "alarm\0"

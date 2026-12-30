@@ -1,0 +1,178 @@
+# #p: a dir for each process, with files that say what it's doing, or have it do something. A qid is its pid * 16 + which of them, from 1, or 0 for the dir
+
+data pf_names "args\0ctl\0fd\0note\0notepg\0ns\0status\0wait\0\0"
+enum 1 { PF_ARGS PF_CTL PF_FD PF_NOTE PF_NOTEPG PF_NS PF_STATUS PF_WAIT }
+data pf_perms 0x24 0x01 0x80 0x01 0x24 0x01 0xa0 0x01 0x80 0x00 0x24 0x01 0x24 0x01 0x00 0x01
+func proc_ent:i32 c:i32 k:i32
+	local i:i32
+	c ld C_QID -16 & let q
+	q !
+	if
+		procs let p
+		# they're by pid
+		while p if:i32 p ld P_PID k <u p ld P_GONE | else 0 end do p ld P_NEXT =p end
+		p ! if 0 return end
+		p i64.load32_u offset=(P_PID) num_text let n
+		p ld P_PID 4 << (DM_DIR 0x16d |) num_at n de_set
+		p ld P_PID 1 + =de_next
+		1 return
+	end
+	pf_names let s
+	while i k <u s i32.load8_u 0 != & do s s text_n 1 + + =s i 1 + =i end
+	s i32.load8_u ! if 0 return end
+	q k + 1 + pf_perms k 1 << + i32.load16_u s s text_n de_set
+	k 1 + =de_next
+	1
+end
+data s_running "Running"
+data s_waiting "Wakeme"
+data t_blanks "                            "
+func tx_wide p:i32 n:i32 wide:i32
+	p n tx_put
+	n wide <u if t_blanks wide n - tx_put end
+end
+data s_modes "r w rw"
+# a line for each fd, after one for the dir it's in
+func pf_fds p:i32
+	local i:i32
+	p ld P_DOT ld C_NAME tx_text
+	10 tx_char
+	p ld P_FDS let g
+	for i g ld G_N do
+		g ld G_TAB i 2 << + i32.load let c
+		c
+		if
+			i i64.extend_i32_u 3 tx_field
+			s_modes c ld C_MODE 3 & 1 << + 2 tx_put
+			' ' tx_char
+			devs c ld C_DEV + 1 tx_put
+			' ' tx_char
+			c i64.load32_u offset=(C_DEVNO) 4 tx_field
+			'(' tx_char
+			c i64.load32_u offset=(C_QID) c i64.load32_u offset=(C_QIDHI) 32 << | tx_num
+			' ' tx_char
+			c i64.load32_u offset=(C_VERS) tx_num
+			' ' tx_char
+			c i64.load32_u offset=(C_TYPE) tx_num
+			')' tx_char
+			' ' tx_char
+			c ld C_DEV DEV_MNT == if:i64 c ld C_AUX i64.load32_u offset=(F_UNIT) else i64.const 0 end 5 tx_field
+			c ld8 C_POS 8 tx_field
+			c ld C_NAME tx_text
+			10 tx_char
+		end
+	end
+end
+func proc_read:i32 c:i32 n:i32 pos:i64
+	local i:i32
+	c ld C_QID 4 >>u pr_find let p
+	p ! if e_ended bad return end
+	0 =tx_n
+	switch $s c ld C_QID 15 &
+	case PF_ARGS
+		p ld P_ARGS let a
+		while i p ld P_ARGZ <u do
+			i if ' ' tx_char end
+			a i + a i + text_n 0 tx_quote
+			i a i + text_n 1 + + =i
+		end
+		br $s
+	case PF_CTL p i64.load32_u offset=(P_PID) tx_num br $s
+	case PF_FD p pf_fds br $s
+	case PF_NOTE
+		p n note_take return
+	case PF_NS
+		# a read gives one line at most, as ns counts on
+		p ld P_NS p ld P_DOT ns_text
+		pos tx_n i64.extend_i32_u <u
+		if
+			pos i32.wrap_i64 =i
+			while i tx_n <u if:i32 tx i + i32.load8_u 10 != else 0 end do i 1 + =i end
+			i 1 + pos i32.wrap_i64 - let left
+			n left n left <u select =n
+		end
+		br $s
+	case PF_STATUS
+		p ld P_NAME p ld P_NAME text_n 28 tx_wide
+		p user_of 28 tx_wide
+		p ld P_WAITS if s_waiting 6 12 tx_wide else s_running 7 12 tx_wide end
+		p ld8 P_USER ms_of 11 tx_field
+		p ld8 P_SYS ms_of 11 tx_field
+		mono p ld8 P_START - ms_of 11 tx_field
+		p ld8 P_KUSER ms_of 11 tx_field
+		p ld8 P_KSYS ms_of 11 tx_field
+		# its memory, which isn't known here, & its priority
+		0 11 tx_field
+		0 11 tx_field
+		10 11 tx_field
+		10 11 tx_field
+		br $s
+	case PF_WAIT
+		p dst n kids_take let r
+		r state | if r return end
+		used =io_n
+		0 return
+	default e_use bad return
+	end
+	n pos tx_read
+end
+# gives a reader the first note p has
+func note_take:i32 p:i32 n:i32
+	p ld P_NOTES let a
+	a ! if 0 return end
+	a 4 + text_n let k
+	k n >u if n =k end
+	dst a 4 + k memory.copy
+	k =io_n
+	p a i32.load st P_NOTES
+	a heap_drop
+	p ld P_NOTES ! p ld P_HOST 0 != & if p ld P_HOST 0 host_sig end
+	0
+end
+data s_kill "kill"
+data s_close "close "
+data s_closefiles "closefiles"
+data t_killed "Killed"
+func fd_shut g:i32 k:i32
+	g ld G_TAB k 2 << + let e
+	e i32.load let c
+	e 0 i32.store
+	c ch_drop
+end
+func proc_write:i32 c:i32 n:i32 pos:i64
+	local i:i32
+	c ld C_QID 4 >>u pr_find let p
+	p ! if e_ended bad return end
+	n =io_n
+	c ld C_QID 15 & let q
+	q PF_NOTE == q PF_NOTEPG == |
+	if
+		n (ERRMAX 1 -) >u if e_big bad return end
+		src n text_new let s
+		s ! if e_mem bad return end
+		p ld P_NGRP let g
+		q PF_NOTE == if p s note_post
+		else
+			# the group, but not who writes
+			procs =p
+			while p do
+				p ld P_NGRP g == p me != & if p s note_post end
+				p ld P_NEXT =p
+			end
+		end
+		s heap_drop
+		0 return
+	end
+	n if:i32 src n + 1 - i32.load8_u 10 == else 0 end if n 1 - =n end
+	p ld P_FDS let g
+	src n s_kill 4 text_same if p t_killed 6 pr_end 0 return end
+	src n s_closefiles 10 text_same if for i g ld G_N do g i fd_shut end 0 return end
+	n 6 >u if:i32 src 6 s_close 6 text_same else 0 end
+	if
+		src 6 + n 6 - num_of let k
+		k g ld G_N >=u if:i32 1 else g ld G_TAB k 2 << + i32.load ! end if e_fd bad return end
+		g k fd_shut
+		0 return
+	end
+	e_ctl bad
+end

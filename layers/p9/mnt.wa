@@ -1,0 +1,711 @@
+# #M, files that a server has: what's done to them is sent to it as 9P2000, over a pipe. See Plan 9's manual, section 5.
+# A call that waits for a server is done again from the start, as all are. So each process has a log of what its call sent & got: asking for the same
+# again gives the answer that's there, & only what's new is sent. If something else changed meanwhile, what doesn't fit any more is dropped.
+# Nothing a server says is trusted: its lengths, tags, & counts are looked at, & the worst it can do is to end its own mount
+
+const T_VERSION 100
+const T_AUTH 102
+const T_ATTACH 104
+const R_ERROR 107
+const T_FLUSH 108
+const T_WALK 110
+const T_OPEN 112
+const T_CREATE 114
+const T_READ 116
+const T_WRITE 118
+const T_CLUNK 120
+const T_REMOVE 122
+const T_STAT 124
+const T_WSTAT 126
+
+# ---- the message that's being made
+
+const MBMOST 0x1000
+reserve mb (MBMOST)
+global mb_n:i32
+global mb_long:i32	# it didn't fit
+global mb_new:i32	# where in it the new fid's number goes, or 0
+global mb_pay:i32	# data after it
+global mb_payn:i32
+func mb_room:i32 n:i32
+	mb_n n + MBMOST >u if 1 =mb_long 0 =mb_n end
+	mb mb_n +
+	mb_n n + =mb_n
+end
+func m1 v:i32
+	1 mb_room v i32.store8
+end
+func m2 v:i32
+	2 mb_room v i32.store16
+end
+func m4 v:i32
+	4 mb_room v i32.store
+end
+func m8 v:i64
+	8 mb_room v i64.store
+end
+func m_text p:i32 n:i32
+	n MBMOST 2 - >u if 1 =mb_long return end
+	n m2
+	n mb_room p n memory.copy
+end
+func m_new
+	mb_n =mb_new
+	0 m4
+end
+func m_start type:i32
+	0 =mb_n
+	0 =mb_long
+	0 =mb_new
+	0 =mb_payn
+	0 m4
+	type m1
+	0 m2
+end
+
+# ---- fids
+
+func fid_new:i32 cn:i32
+	F_SZ heap_new let f
+	f ! if e_mem fail return end
+	f 1 st F_REFS
+	f cn st F_CN
+	cn cn ld CN_FIDS 1 + st CN_FIDS
+	f cn ld CN_FIDS st F_NUM
+	cn cn_hold
+	f
+end
+func fid_hold f:i32
+	f if f f ld F_REFS 1 + st F_REFS end
+end
+# nobody waits for the clunk
+func fid_drop f:i32
+	f ! if return end
+	f f ld F_REFS 1 - st F_REFS
+	f ld F_REFS if return end
+	f ld F_CN let cn
+	f ld F_LIVE cn ld CN_DEAD ! & if cn T_CLUNK f ld F_NUM 4 cn_tell end
+	f ld F_SPEC heap_drop
+	f heap_drop
+	cn cn_drop
+end
+# whether only one channel has f, but for me's log
+func fid_own:i32 f:i32
+	f ld F_REFS let n
+	me ld P_LOG let r
+	while r do
+		n r ld R_ON f == - r ld R_NEW f == - =n
+		r i32.load =r
+	end
+	n 1 ==
+end
+
+# ---- the log
+
+global log_at:i32	# how far the call is in me's, or 0 at the start
+# what's next there
+func log_next:i32
+	log_at if:i32 log_at else me P_LOG + end i32.load
+end
+func log_add r:i32
+	r me st R_P
+	log_at if:i32 log_at else me P_LOG + end r i32.store
+	r =log_at
+end
+# drops r & all after it. What's asked still & isn't answered is flushed
+func rp_forget r:i32
+	while r do
+		r i32.load let next
+		r ld R_HOW RP_OUT == if r 0 st R_P r rp_flush else r rp_free end
+		next =r
+	end
+end
+func log_of p:i32
+	p ld P_LOG let r
+	p 0 st P_LOG
+	r rp_forget
+end
+# me's call has used all that's there, so it needn't have it again
+func log_drop
+	0 =log_at
+	me log_of
+end
+func rp_free r:i32
+	r ld R_REP heap_drop
+	r ld R_ON fid_drop
+	r ld R_NEW fid_drop
+	r ld R_CONN if r ld R_CN cn_drop end
+	r heap_drop
+end
+func rp_new:i32 cn:i32 key:i32 n:i32
+	R_KEY n + heap_new let r
+	r ! if e_mem fail return end
+	r cn st R_CN
+	r -1 st R_OLD
+	r n st R_KN
+	r R_KEY + key n memory.copy
+	r
+end
+func rp_end r:i32 how:i32 err:i32
+	r ld R_P ! if r rp_free return end
+	r how st R_HOW
+	r err st R_ERR
+	r wake
+end
+# asks the server not to answer r. It still can, before it says it won't
+func rp_flush r:i32
+	r ld R_FLUSHED if return end
+	r 1 st R_FLUSHED
+	r ld R_CN T_FLUSH r ld R_TAG 2 cn_tell
+end
+
+# ---- connections
+
+func cn_hold cn:i32
+	cn cn ld CN_REFS 1 + st CN_REFS
+end
+func cn_drop cn:i32
+	cn cn ld CN_REFS 1 - st CN_REFS
+	cn ld CN_REFS if return end
+	# only its version can be
+	while cn ld CN_ASKED do
+		cn ld CN_ASKED let r
+		cn r ld R_CNEXT st CN_ASKED
+		r rp_free
+	end
+	cn cn_place 0 i32.store
+	cn ld CN_CH ch_drop
+	cn ld CN_BUF heap_drop
+	cn heap_drop
+end
+# where its pipe says that it reads there
+func cn_place:i32 cn:i32
+	cn ld CN_CH ld C_AUX PQ_CN + cn ld CN_CH pipe_end +
+end
+func cn_find:i32 cn:i32 tag:i32
+	cn ld CN_ASKED let r
+	while r if:i32 r ld R_TAG tag != else 0 end do r ld R_CNEXT =r end
+	r
+end
+func cn_cut cn:i32 r:i32
+	cn CN_ASKED + let l
+	while l i32.load r != do l i32.load R_CNEXT + =l end
+	l r ld R_CNEXT i32.store
+	cn cn ld CN_N 1 - st CN_N
+end
+# a server that leaves that much without an answer isn't one
+func cn_full cn:i32
+	cn ld CN_N ASKMOST >=u if cn e_rpc cn_dead end
+end
+# gives r a tag that nothing has, nor is one that's to be flushed
+func cn_ask cn:i32 r:i32
+	local tag:i32 q:i32
+	loop $again
+		cn cn ld CN_TAG 1 + 0xffff %u st CN_TAG
+		cn ld CN_TAG =tag
+		cn ld CN_ASKED =q
+		while q do
+			q ld R_TAG tag == q ld R_OLD tag == | br_if $again
+			q ld R_CNEXT =q
+		end
+	end
+	r tag st R_TAG
+	r cn ld CN_ASKED st R_CNEXT
+	cn r st CN_ASKED
+	cn cn ld CN_N 1 + st CN_N
+end
+func cn_put:i32 cn:i32 p:i32 n:i32 pay:i32 payn:i32
+	cn ld CN_CH let c
+	c ld C_AUX c pipe_end 4 ^ p n pay payn pipe_put
+end
+reserve small 16
+# Sends a message with just one number of n bytes, whose answer nobody waits for. It keeps the connection, so the server doesn't write it to a pipe
+# that's gone
+func cn_tell cn:i32 type:i32 v:i32 n:i32
+	cn cn_full
+	cn ld CN_DEAD if return end
+	small n 7 + i32.store
+	small type i32.store8 offset=4
+	small v i32.store offset=7
+	cn small n 7 + rp_new let r
+	r ! if cn e_mem cn_dead return end
+	type T_FLUSH == if r v st R_OLD end
+	r 1 st R_CONN
+	cn cn_hold
+	cn r cn_ask
+	small r ld R_TAG i32.store16 offset=5
+	cn small n 7 + 0 0 cn_put ! if cn e_mem cn_dead end
+end
+# all that's asked fails from now on
+func cn_dead cn:i32 why:i32
+	cn ld CN_DEAD if return end
+	cn cn_hold
+	cn why st CN_DEAD
+	while cn ld CN_ASKED do
+		cn ld CN_ASKED let r
+		cn r ld R_CNEXT st CN_ASKED
+		r RP_FAILED why rp_end
+	end
+	cn wake
+	cn cn_drop
+end
+data t_version "\x13\0\0\0\x64\xff\xff\x18\x80\0\0\x06\09P2000"
+# the connection at c, a pipe's end that's open. It's held then. Gives 0 if there can't be one
+func cn_for:i32 c:i32
+	c ld C_DEV DEV_PIPE != c ld C_TYPE QT_DIR & 0 != | if e_pipe fail return end
+	c ld C_MODE ORDWR != if e_use fail return end
+	c ld C_AUX c pipe_end + let e
+	e ld PQ_CN let cn
+	cn if cn cn_hold cn return end
+	CN_SZ heap_new =cn
+	cn ! if e_mem fail return end
+	cn 1 st CN_REFS
+	cn c st CN_CH
+	c ch_hold
+	cn MSGMOST st CN_MOST
+	e cn st PQ_CN
+	c ld C_AUX c pipe_end 4 ^ + ld PQ_SHUT if cn e_hungup cn_dead cn return end
+	cn t_version 19 rp_new let r
+	r if r 0xffff st R_TAG cn r st CN_ASKED cn 1 st CN_N end
+	r if:i32 cn t_version 19 0 0 cn_put else 0 end ! if cn e_mem cn_dead end
+	cn cn_pump
+	cn
+end
+# the same for me's call, which keeps it in its log. Gives 0 if it can't be used, or not yet
+func cn_mine:i32 c:i32
+	local cn:i32
+	log_next let r
+	r if:i32 r ld R_CONN else 0 end if r =log_at
+	else
+		c cn_for =cn
+		cn ! if 0 return end
+		cn mb 0 rp_new =r
+		r ! if cn cn_drop 0 return end
+		r 1 st R_CONN
+		r RP_DONE st R_HOW
+		r log_add
+	end
+	r ld R_CN =cn
+	cn ld CN_DEAD if cn ld CN_DEAD fail return end
+	cn ld CN_READY ! if cn 0 wait drop 0 return end
+	cn
+end
+# takes what the server wrote
+func cn_pump cn:i32
+	cn ld CN_BUSY if return end
+	cn cn_hold
+	cn 1 st CN_BUSY
+	cn ld CN_CH ld C_AUX let q
+	q cn ld CN_CH pipe_end + let e
+	while e ld PQ_Q do
+		e ld PQ_Q let b
+		e b i32.load st PQ_Q
+		e e ld PQ_HAVE b ld PB_N b ld PB_AT - - st PQ_HAVE
+		cn b PB_TEXT + b ld PB_AT + b ld PB_N b ld PB_AT - cn_feed
+		b heap_drop
+	end
+	q wake
+	cn 0 st CN_BUSY
+	cn cn_drop
+end
+# n more bytes of messages, that can start or end anywhere in them
+func cn_feed cn:i32 p:i32 n:i32
+	while n if:i32 cn ld CN_DEAD ! else 0 end do
+		cn ld CN_HAVE let have
+		have 4 <u
+		if
+			cn CN_HEAD + have + p i32.load8_u i32.store8
+			cn have 1 + st CN_HAVE
+			p 1 + =p
+			n 1 - =n
+			have 3 ==
+			if
+				cn ld CN_HEAD let size
+				size 7 <u size cn ld CN_MOST >u | if cn e_rpc cn_dead return end
+				cn size heap_get st CN_BUF
+				cn ld CN_BUF ! if cn e_mem cn_dead return end
+				cn ld CN_BUF size i32.store
+			end
+		else
+			cn ld CN_HEAD have - let k
+			k n >u if n =k end
+			cn ld CN_BUF have + p k memory.copy
+			cn have k + st CN_HAVE
+			p k + =p
+			n k - =n
+		end
+		cn ld CN_HAVE 4 >=u if:i32 cn ld CN_HAVE cn ld CN_HEAD == else 0 end
+		if
+			cn ld CN_BUF let b
+			cn 0 st CN_BUF
+			cn 0 st CN_HAVE
+			cn b cn ld CN_HEAD cn_msg
+		end
+	end
+end
+# whether the answer of n bytes at b, with the right type, is as long as it says, & is what r asked for
+func rp_right:i32 r:i32 b:i32 n:i32
+	n 9 >=u if:i32 b i32.load16_u offset=7 else 0 end let two
+	r i32.load8_u offset=(R_KEY 4 +) let type
+	oneof type { T_ATTACH T_AUTH } if n 20 == return end
+	oneof type { T_OPEN T_CREATE } if n 24 == return end
+	# one name is walked at a time, or none
+	type T_WALK == if two r i32.load16_u offset=(R_KEY 15 +) == n two 13 * 9 + == & return end
+	type T_READ == if n 11 >=u if:i32 b i32.load offset=7 n 11 - == b i32.load offset=7 r i32.load offset=(R_KEY 19 +) <=u & else 0 end return end
+	type T_WRITE == if n 11 == if:i32 b i32.load offset=7 r ld R_PAYN <=u else 0 end return end
+	type T_STAT == if n 9 >=u two n 9 - == & return end
+	n 7 ==
+end
+data t_9p "9P2000"
+# a whole message, whose block b is ours now
+func cn_msg cn:i32 b:i32 n:i32
+	b i32.load8_u offset=4 let type
+	cn b i32.load16_u offset=5 cn_find let r
+	# one that nobody asked for
+	r ! if b heap_drop return end
+	cn r cn_cut
+	r b st R_REP
+	r n st R_REPN
+	r i32.load8_u offset=(R_KEY 4 +) let asked
+	asked T_VERSION ==
+	if
+		b i32.load offset=7 let most
+		type T_VERSION 1 + == n 19 == & if:i32 b i32.load16_u offset=11 6 == b 13 + 6 t_9p 6 text_same & most MSGLEAST >=u & most MSGMOST <=u & else 0 end let ok
+		r rp_free
+		ok ! if cn e_version cn_dead return end
+		cn most st CN_MOST
+		cn 1 st CN_READY
+		cn wake
+		return
+	end
+	asked T_FLUSH ==
+	if
+		cn r ld R_OLD cn_find let old
+		r rp_free
+		old if cn old cn_cut old RP_FAILED e_intr rp_end end
+		return
+	end
+	# it's gone either way
+	asked T_REMOVE == if r ld R_ON 0 st F_LIVE end
+	type R_ERROR == if:i32 n 9 >=u if:i32 b i32.load16_u offset=7 n 9 - == else 0 end else 0 end if r RP_FAILED 0 rp_end return end
+	type asked 1 + == if:i32 r b n rp_right else 0 end !
+	if
+		# none of the name was found
+		type T_WALK 1 + == n 9 == & if:i32 b i32.load16_u offset=7 ! else 0 end if:i32 e_noent else e_rpc end let why
+		r RP_FAILED why rp_end
+		return
+	end
+	r ld R_NEW if r ld R_NEW 1 st F_LIVE end
+	r RP_DONE 0 rp_end
+end
+
+# Asks what's in mb, about fid on or 0, & gives the answer's record. Gives 0 if it failed, or isn't there yet: state says which
+func rpc:i32 cn:i32 on:i32
+	local r:i32 f:i32
+	state OS_WAIT == if 0 return end
+	mb_long if e_big fail return end
+	log_next =r
+	r if:i32 r ld R_CN cn == r ld R_ON on == & r ld R_CONN ! & r ld R_PAYN mb_payn == & if:i32 r R_KEY + r ld R_KN mb mb_n text_same else 0 end else 0 end
+	if r =log_at
+	else
+		r if log_at if:i32 log_at else me P_LOG + end 0 i32.store r rp_forget end
+		cn cn_full
+		cn ld CN_DEAD if cn ld CN_DEAD fail return end
+		me ld P_NOTES if e_intr fail return end
+		mb_n mb_payn + cn ld CN_MOST >u if e_big fail return end
+		mb_new if cn fid_new =f f ! if 0 return end end
+		cn mb mb_n rp_new =r
+		r ! if f fid_drop 0 return end
+		r mb_payn st R_PAYN
+		r on st R_ON
+		on fid_hold
+		r f st R_NEW
+		cn r cn_ask
+		r log_add
+		mb mb_n mb_payn + i32.store
+		mb r ld R_TAG i32.store16 offset=5
+		f if mb mb_new + f ld F_NUM i32.store end
+		cn mb mb_n mb_pay mb_payn cn_put ! if cn e_mem cn_dead end
+	end
+	r ld R_HOW RP_OUT ==
+	if
+		me r st P_KEY
+		me 0 st8 P_UNTIL
+		me 1 st P_WAITS
+		OS_WAIT =state
+		0 return
+	end
+	r ld R_HOW RP_DONE == if r return end
+	r ld R_ERR if r ld R_ERR fail return end
+	r ld R_REP 9 + r ld R_REPN 9 - fail_n
+end
+# has the call that p waits in end soon, as a note came. Gives 0 if it doesn't wait for a server
+func rp_note:i32 p:i32
+	p ld P_LOG let r
+	while r if:i32 r p ld P_KEY != else 0 end do r i32.load =r end
+	r ! if 0 return end
+	r ld R_HOW RP_OUT == if r rp_flush end
+	1
+end
+
+# ---- #M as a device. C_AUX is a fid
+
+func mnt_attach:i32 c:i32
+	e_dev fail
+end
+# c is what 13 bytes at p say
+func mnt_qid c:i32 p:i32
+	c p i32.load8_u st C_TYPE
+	c p i32.load offset=1 st C_VERS
+	c p i32.load offset=5 st C_QID
+	c p i32.load offset=9 st C_QIDHI
+end
+func mnt_new c:i32 r:i32
+	c ld C_AUX let old
+	c r ld R_NEW st C_AUX
+	c ld C_AUX fid_hold
+	old fid_drop
+end
+func mnt_walk:i32 c:i32 p:i32 n:i32
+	c ld C_AUX let f
+	f fid_own let own
+	T_WALK m_start
+	f ld F_NUM m4
+	own if f ld F_NUM m4 else m_new end
+	1 m2
+	p n m_text
+	f ld F_CN f rpc let r
+	r ! if 0 return end
+	c r ld R_REP 9 + mnt_qid
+	own ! if c r mnt_new end
+	1
+end
+# Has c have a fid of its own, for what changes the fid
+func mnt_own:i32 c:i32
+	c ld C_AUX let f
+	f fid_own if 1 return end
+	T_WALK m_start
+	f ld F_NUM m4
+	m_new
+	0 m2
+	f ld F_CN f rpc let r
+	r ! if 0 return end
+	c r mnt_new
+	1
+end
+func mnt_ask:i32 c:i32 type:i32
+	type m_start
+	c ld C_AUX ld F_NUM m4
+	c ld C_AUX let f
+	f ld F_CN f rpc
+end
+func mnt_stat:i32 c:i32
+	c T_STAT mnt_ask let r
+	r ! if 0 return end
+	r ld R_REP 9 + r ld R_REPN 9 - st_right ! if e_stat fail return end
+	r ld R_REP 9 + de_get
+	1
+end
+# c is open, as the answer says
+func mnt_opened c:i32 r:i32 how:i32
+	c r ld R_REP 7 + mnt_qid
+	c ld C_AUX r ld R_REP i32.load offset=20 st F_UNIT
+	c how ORCLOSE -1 ^ & ch_opened
+end
+# what a server gets of how a file is opened
+const ONWIRE (3 OTRUNC | ORCLOSE |)
+func mnt_open:i32 c:i32 how:i32
+	c mnt_own ! if c ch_drop 0 return end
+	T_OPEN m_start
+	c ld C_AUX let f
+	f ld F_NUM m4
+	how ONWIRE & m1
+	f ld F_CN f rpc let r
+	r ! if c ch_drop 0 return end
+	c r how mnt_opened
+	c
+end
+func mnt_create:i32 c:i32 p:i32 n:i32 how:i32 perm:i32
+	c mnt_own ! if 0 return end
+	T_CREATE m_start
+	c ld C_AUX let f
+	f ld F_NUM m4
+	p n m_text
+	perm m4
+	how ONWIRE & m1
+	f ld F_CN f rpc let r
+	r ! if 0 return end
+	c r how mnt_opened
+	1
+end
+# how much of n bytes goes in one message
+func mnt_most:i32 f:i32 n:i32
+	f ld F_CN ld CN_MOST IOHEAD - let most
+	f ld F_UNIT 0 != f ld F_UNIT most <u & if f ld F_UNIT =most end
+	n most n most <u select
+end
+func mnt_asks:i32 f:i32 n:i32 pos:i64
+	T_READ m_start
+	f ld F_NUM m4
+	pos m8
+	n m4
+	f ld F_CN f rpc
+end
+func mnt_read:i32 c:i32 n:i32 pos:i64
+	c ld C_AUX let f
+	f f n mnt_most pos mnt_asks let r
+	r ! if BAD return end
+	r ld R_REP i32.load offset=7 =n
+	dst r ld R_REP 11 + n memory.copy
+	n =io_n
+	0
+end
+# a dir, whose entries have to be whole
+func mnt_dir:i32 c:i32 n:i32 pos:i64
+	c n pos mnt_read let e
+	e state | if e return end
+	0 let k
+	while k io_n <u do
+		dst k + let p
+		io_n k - 2 >=u if:i32 p i32.load16_u 2 + else -1 end let size
+		size io_n k - <=u if:i32 p size st_right else 0 end ! if 0 =io_n e_stat bad return end
+		p 'M' i32.store16 offset=2
+		p c ld C_DEVNO i32.store offset=4
+		k size + =k
+	end
+	0
+end
+func mnt_write:i32 c:i32 n:i32 pos:i64
+	local sum:i32
+	c ld C_AUX let f
+	loop $more
+		T_WRITE m_start
+		f n sum - mnt_most let k
+		f ld F_NUM m4
+		pos sum i64.extend_i32_u + m8
+		k m4
+		src sum + =mb_pay
+		k =mb_payn
+		f ld F_CN f rpc let r
+		r ! if state sum ! | if BAD return end sum =io_n 0 return end
+		r ld R_REP i32.load offset=7 let did
+		sum did + =sum
+		did k == sum n <u & br_if $more
+	end
+	sum =io_n
+	0
+end
+func mnt_remove:i32 c:i32
+	c mnt_own if:i32 c T_REMOVE mnt_ask else 0 end 0 !=
+end
+func mnt_wstat:i32 c:i32
+	T_WSTAT m_start
+	c ld C_AUX let f
+	f ld F_NUM m4
+	ws_rawn m2
+	ws_raw =mb_pay
+	ws_rawn =mb_payn
+	f ld F_CN f rpc 0 !=
+end
+func mnt_hold c:i32
+	c ld C_AUX fid_hold
+end
+func mnt_close c:i32
+	c ld C_AUX fid_drop
+end
+# All of the file c, to run it. c is gone then. Gives a file in memory that's held, & goes with who runs it
+const PROGMOST 0x4000000
+func mnt_load:i32 c:i32
+	local all:i32 i:i32 r:i32 f:i32 at_:i32 n:i32
+	c OEXEC mnt_open =c
+	c ! if 0 return end
+	c ld C_AUX =f
+	log_at let first_
+	block $no
+		loop $more
+			f f 0x7fffffff mnt_most all i64.extend_i32_u mnt_asks =r
+			r ! br_if $no
+			r ld R_REP i32.load offset=7 =n
+			all n + =all
+			all PROGMOST >u if e_big fail drop br $no end
+			n br_if $more
+		end
+		all prog_new =i
+		i ! br_if $no
+		first_ =r
+		while r log_at != do
+			r i32.load =r
+			r ld R_REP i32.load offset=7 =n
+			i ld IN_BUF at_ + r ld R_REP 11 + n memory.copy
+			at_ n + =at_
+		end
+	end
+	c ch_drop
+	i
+end
+
+# ---- the calls
+
+global dev_ids:i32	# the last number a mount got
+# a channel for the fid that r made
+func mnt_chan:i32 r:i32
+	r ! if 0 return end
+	DEV_MNT t_mnt 2 ch_new let c
+	c ! if 0 return end
+	c r ld R_NEW st C_AUX
+	r ld R_NEW fid_hold
+	c r ld R_REP 7 + mnt_qid
+	dev_ids 1 + =dev_ids
+	c dev_ids st C_DEVNO
+	c
+end
+data t_mnt "#M"
+# afd is one that fauth gave, or -1
+func do_mount:i32 fd:i32 afd:i32 old:i32 n:i32 flags:i32 spec:i32 sn:i32
+	local a:i32
+	me ld P_NS ld NS_SHUT if e_noattach bad return end
+	flags (MORDER MCREATE | MCACHE |) -1 ^ & 0 != flags MORDER & MORDER == | if e_arg bad return end
+	fd fd_at let c
+	c ! if BAD return end
+	afd -1 !=
+	if
+		afd fd_at =a
+		a ! if BAD return end
+		a ld C_DEV DEV_MNT != if e_use bad return end
+		a ld C_AUX =a
+	end
+	c cn_mine let cn
+	cn ! if BAD return end
+	a if a ld F_CN cn != if e_use bad return end end
+	T_ATTACH m_start
+	m_new
+	a if:i32 a ld F_NUM else NOFID end m4
+	me user_of m_text
+	spec sn m_text
+	cn a rpc mnt_chan let d
+	d ! if BAD return end
+	sn if d ld C_AUX spec sn text_new st F_SPEC end
+	old n 1 ch_find let to
+	to if:i32 d to flags ns_bind else old n bad_name drop 0 end let ok
+	to ch_drop
+	d ch_drop
+	ok ! if BAD return end
+	0
+end
+func do_fauth:i32 fd:i32 spec:i32 sn:i32
+	fd fd_at let c
+	c ! if BAD return end
+	c cn_mine let cn
+	cn ! if BAD return end
+	T_AUTH m_start
+	m_new
+	me user_of m_text
+	spec sn m_text
+	cn 0 rpc mnt_chan let d
+	d ! if BAD return end
+	d ORDWR ch_opened
+	d fd_new let k
+	k -1 == if BAD return end
+	3 k put
+	0
+end

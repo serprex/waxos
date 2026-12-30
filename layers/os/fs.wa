@@ -1,193 +1,5 @@
-# Files: inodes, dirs & paths. Filled from a ustar archive. All are in memory, but for the data of those on a volume, see pages.wa
+# Files' paths, as boxes see them, & what a ustar archive has. The files are in inode.wa
 # Those that can fail give 0 & set os_err, or give the errno
-
-
-
-
-
-
-
-const NAMEMAX 255
-
-global os_err:i32
-func fs_fail:i32 e:i32
-	e =os_err
-	0
-end
-
-reserve fs_root 4
-reserve fs_ino 4	# the last number given
-reserve fs_count 4
-reserve fs_used 8	# bytes in files that are in memory
-
-# the time, the same all through a call: os_now is for files & what programs are shown, & os_mono for all that waits
-global os_time:i64
-global os_timed:i32
-global os_monot:i64
-global os_monod:i32
-func os_now:i64
-	os_timed ! if now =os_time 1 =os_timed end
-	os_time
-end
-func os_mono:i64
-	os_monod ! if mono =os_monot 1 =os_monod end
-	os_monot
-end
-
-# -1, 0 or 1 as text a is before, the same as or after b
-func fs_order:i32 a:i32 an:i32 b:i32 bn:i32
-	local i:i32
-	an bn an bn <u select let n
-	while i n <u do
-		a i + i32.load8_u let x
-		b i + i32.load8_u let y
-		x y != if -1 1 x y <u select return end
-		i 1 + =i
-	end
-	an bn >u an bn <u -
-end
-
-# how much files leave free, so that programs, as rm, still run when files have all the rest. 0 if who includes this sets none
-global fs_spare:i32
-# n bytes for a file or its name
-func fs_new:i32 n:i32
-	while fs_spare if:i32 heap_left n fs_spare + <u else 0 end do n heap_more ! if 0 return end end
-	n heap_new
-end
-func in_new:i32 kind:i32 mode:i32
-	IN_SZ fs_new let i
-	i ! if ENOSPC fs_fail return end
-	fs_ino fs_ino i32.load 1 + i32.store
-	fs_count fs_count i32.load 1 + i32.store
-	i fs_ino i32.load st IN_INO
-	i kind st IN_KIND
-	i mode 0xfff & st IN_MODE
-	i 1 st IN_NLINK
-	i os_now st8 IN_ATIME
-	i os_now st8 IN_MTIME
-	i os_now st8 IN_CTIME
-	i
-end
-# frees it when nothing has it
-func in_free i:i32
-	local up:i32
-	loop $up
-		i ld IN_H if i ld IN_OPENS ! if real_loose 1 i32.store end return end
-		i ld IN_NLINK i ld IN_OPENS | if return end
-		i in_changed
-		i in_clean
-		i ld IN_KIND S_REG == if i ld IN_PAGED if i pg_free else i 0 in_have end end
-		i ld IN_PAGED
-		if
-			orphans =up
-			while up i32.load i != up i32.load 0 != & do up i32.load IN_ONEXT + =up end
-			up i32.load if up i ld IN_ONEXT i32.store end
-		end
-		i ld IN_KIND S_FIFO == if i ld IN_BUF ld PI_BUF heap_drop end
-		i ld IN_CAP if i ld IN_BUF heap_drop end
-		fs_count fs_count i32.load 1 - i32.store
-		i ld IN_KIND S_DIR == if:i32 i ld IN_PARENT else 0 end =up
-		i heap_drop
-		# a removed dir had its parent, for ".."
-		up ! if return end
-		up up ld IN_OPENS 1 - st IN_OPENS
-		up =i
-		br $up
-	end
-end
-func in_hold i:i32
-	i i ld IN_OPENS 1 + st IN_OPENS
-end
-func in_drop i:i32
-	i ! if return end
-	i i ld IN_OPENS 1 - st IN_OPENS
-	i in_free
-end
-# files on the volume with no name, that something still has open
-reserve orphans 4
-# one name less
-func in_unlink i:i32
-	i ld IN_KIND S_DIR == if i ld IN_PARENT in_hold end
-	i i ld IN_NLINK 1 - st IN_NLINK
-	i in_changes
-	i ld IN_NLINK ! i ld IN_PAGED i ld IN_OPENS 0 != & & if i orphans i32.load st IN_ONEXT orphans i i32.store end
-	i in_free
-end
-# Whatever changes a file's data calls this, so that what's compiled of it isn't used again
-func in_changed i:i32
-	i ld IN_SLOT if i ld IN_SLOT file_changed i 0 st IN_SLOT end
-end
-func in_touch i:i32
-	i os_now st8 IN_MTIME
-	i in_changes
-end
-# something of it changed. All that does calls this, or in_touch
-func in_changes i:i32
-	i os_now st8 IN_CTIME
-	i in_dirty
-end
-
-# ---- dirs
-
-global de_at:i32	# where dir_find's name is or would go
-func dir_find:i32 d:i32 name:i32 n:i32
-	local lo:i32
-	d ld IN_SIZE let hi
-	while lo hi <u do
-		lo hi + 1 >>u let mid
-		d ld IN_BUF mid 3 << + let e
-		name n e ld DE_NAME 4 + e ld DE_NAME i32.load fs_order let c
-		c ! if mid =de_at e return end
-		c 0 <s if mid =hi else mid 1 + =lo end
-	end
-	lo =de_at
-	0
-end
-# gives 0 when there's no room
-func dir_add:i32 d:i32 name:i32 n:i32 i:i32
-	n 4 + fs_new let p
-	p ! if ENOSPC fs_fail return end
-	p n i32.store
-	p 4 + name n memory.copy
-	d ld IN_SIZE d ld IN_CAP ==
-	if
-		d ld IN_CAP 2 * 4 + let cap
-		cap DE_SZ * fs_new let b
-		b ! if p heap_drop ENOSPC fs_fail return end
-		b d ld IN_BUF d ld IN_SIZE DE_SZ * memory.copy
-		d ld IN_BUF heap_drop
-		d b st IN_BUF
-		d cap st IN_CAP
-	end
-	d name n dir_find drop
-	d ld IN_BUF de_at DE_SZ * + let e
-	e DE_SZ + e d ld IN_SIZE de_at - DE_SZ * memory.copy
-	e p st DE_NAME
-	e i st DE_IN
-	d d ld IN_SIZE 1 + st IN_SIZE
-	i ld IN_KIND S_DIR == if i d st IN_PARENT end
-	d in_touch
-	i in_dirty
-	1
-end
-func dir_del d:i32 name:i32 n:i32
-	d name n dir_find let e
-	e ! if return end
-	e ld DE_NAME heap_drop
-	d d ld IN_SIZE 1 - st IN_SIZE
-	e e DE_SZ + d ld IN_SIZE de_at - DE_SZ * memory.copy
-	d in_touch
-end
-# removes all that's in dir d
-func fs_empty d:i32
-	while d ld IN_SIZE do
-		d ld IN_BUF ld DE_IN let i
-		i ld IN_KIND S_DIR == if i fs_empty end
-		d ld IN_BUF ld DE_NAME let e
-		d e 4 + e i32.load dir_del
-		i in_unlink
-	end
-end
 
 # ---- paths
 
@@ -391,11 +203,7 @@ func fs_make:i32 dir:i32 p:i32 n:i32 kind:i32 mode:i32
 	kind mode in_new let i
 	i ! if 0 return end
 	i dir ld IN_TMP 0 != 2 * st IN_TMP
-	kind S_REG == vol_on 0 != & dir ld IN_TMP ! &
-	if
-		i 1 st IN_PAGED
-		i -1 st IN_CUT
-	end
+	kind S_REG == dir ld IN_TMP ! & if i pg_new end
 	kind S_FIFO ==
 	if
 		i PI_SZ fs_new st IN_BUF
@@ -550,8 +358,6 @@ func fs_path:i32 i:i32
 	1
 end
 
-# ---- data
-
 # A program the host hasn't taken yet is to run as it was. So its STARTs get what's there now, & i a copy when it's next changed
 func in_part:i32 i:i32
 	S_REG i ld IN_MODE in_new let j
@@ -577,70 +383,6 @@ func in_part:i32 i:i32
 	end
 	1
 end
-# i has n bytes in memory. It isn't in pages
-func in_have i:i32 n:i32
-	fs_used fs_used i64.load n i64.extend_i32_u + i i64.load32_u offset=(IN_HAVE) - i64.store
-	i n st IN_HAVE
-end
-# has room for n bytes, in a buffer of its own
-func in_room:i32 i:i32 n:i32
-	i ld IN_STARTS if i in_part ! if 0 return end end
-	n i ld IN_CAP <=u i ld IN_CAP 0 != & if 1 return end
-	i ld IN_CAP 2 * let cap
-	cap n cap n >u select =cap
-	cap fs_new let a
-	a ! if n =cap cap fs_new =a end
-	a ! if ENOSPC fs_fail return end
-	a i ld IN_BUF i ld IN_HAVE n i ld IN_HAVE n <u select memory.copy
-	i ld IN_CAP if i ld IN_BUF heap_drop end
-	i a st IN_BUF
-	i cap st IN_CAP
-	1
-end
-func in_resize:i32 i:i32 to:i64
-	to i64.const 0xffffffff >u if EFBIG return end
-	to i32.wrap_i64 let n
-	i ld IN_SIZE let had
-	n i ld IN_HAVE <u
-	if
-		i ld IN_PAGED
-		if i n pg_cut
-		else
-			i ld IN_STARTS if i in_part ! if os_err return end end
-			n !
-			if
-				i ld IN_CAP if i ld IN_BUF heap_drop end
-				i 0 st IN_BUF
-				i 0 st IN_CAP
-			else i ld IN_CAP then i ld IN_BUF n + 0 i ld IN_HAVE n - memory.fill end
-			i n in_have
-		end
-	end
-	i n st IN_SIZE
-	i in_changed
-	i in_touch
-	i had map_sized
-end
-# puts n bytes at at_, see bring
-func in_write:i32 i:i32 at_:i64 own:i32 n:i32
-	n ! if 0 return end
-	at_ n i64.extend_i32_u + let end_
-	end_ i64.const 0xffffffff >u if EFBIG return end
-	end_ i32.wrap_i64 let e
-	i ld IN_PAGED
-	if
-		i at_ i32.wrap_i64 own n pg_write =e
-		i in_changed
-		e return
-	end
-	i e i ld IN_HAVE e i ld IN_HAVE >u select in_room ! if os_err return end
-	0 own i ld IN_BUF at_ i32.wrap_i64 + n bring
-	e i ld IN_HAVE >u if i e in_have end
-	e i ld IN_SIZE >u if i e st IN_SIZE end
-	i in_changed
-	i in_touch
-	0
-end
 
 # ---- what stat gives
 
@@ -652,10 +394,6 @@ func in_type:i32 i:i32
 	i S_LNK == if 7 return end
 	i S_SOCK == if 6 return end
 	i S_CHR == 2 *
-end
-func in_size:i64 i:i32
-	i ld IN_H if i i64.load offset=(IN_ST 32 +) return end
-	i i64.load32_u offset=(IN_SIZE)
 end
 func in_bytes:i32 i:i32
 	i ld IN_KIND S_DIR == if 4096 return end
@@ -848,8 +586,24 @@ func fs_devs
 		s n + 1 + =s
 	end
 end
-func fs_init
-	S_DIR 0x1ed in_new let i
-	i i st IN_PARENT
-	fs_root i i32.store
+
+# ---- dirs whose files don't last
+
+# Such a dir has 1 as IN_TMP, & all in it has 2. They're a file system of their own, in memory
+data t_tmp "/tmp"
+data t_devshm "/dev/shm"
+reserve fs_tmp 4	# /tmp, when / is a real dir. It's in place of what's there
+# The dir at p, in the volume, is one from now on. What it had is gone
+func tmp_dir p:i32 n:i32
+	fs_root i32.load p n 0 fs_look let i
+	i ! if p n S_DIR 0x3ff os_now fs_put =i end
+	i ! if return end
+	i ld IN_KIND S_DIR != if return end
+	i fs_empty
+	i 0x3ff st IN_MODE
+	i 1 st IN_TMP
+end
+func vol_tmps
+	t_tmp 4 tmp_dir
+	t_devshm 8 tmp_dir
 end

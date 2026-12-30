@@ -3,7 +3,7 @@
 #   ./seed.sh DIR                  for QEMU. Then DIR/run.sh starts it
 #   ./seed.sh -l LAYER DIR         with this layer or candle, waxwing if not given. See build.sh
 #   CPU=linux ./seed.sh DIR        CPU is as run.sh has it: x86 if not set, linux, arm64, riscv or wasm
-# waxwing & candles come with fetch & btget, which wick gets sources & candles with.
+# waxwing & candles come with fetch & btget, which wick gets sources & candles with. One on another os, as plan9, doesn't, as they can't run there.
 # With linux & wasm its files are this computer's own, in DIR/root, so DIR/root/bin/sh is /bin/sh. With the others they're in a disk image, DIR/volume.
 # When DIR has files already they're kept as they are, & only the kernel & run.sh are new. To start afresh, remove root or volume first
 set -e
@@ -32,11 +32,29 @@ if [ -e "$dir/run.sh" ] && [ "$(sed -n 2p "$dir/run.sh")" != "$mark" ]; then
 	echo "seed.sh: $dir/run.sh is something else" >&2
 	exit 1
 fi
-if [ "$layer" = waxwing ] || [ -f "candles/$layer/candle.sh" ] || [ -f "$CANDLES/$layer/candle.sh" ]; then layer=$layer+fetch+btget; fi
+# prints the os layer that candle $1 needs, if it does
+os_for() {
+	f=candles/$1/candle.sh
+	[ -f "$f" ] || f=$CANDLES/$1/candle.sh
+	[ -f "$f" ] || return 0
+	for n in $(needs=; . "$f"; echo $needs); do
+		if [ -f "layers/$n/layer" ]; then sed -n "s/^os .*/$n/p" "layers/$n/layer"; else (os_for "$n"); fi
+	done
+}
+if [ "$layer" = waxwing ] || [ -f "candles/$layer/candle.sh" ] || [ -f "$CANDLES/$layer/candle.sh" ]; then
+	[ "$(os_for "$layer")" ] || layer=$layer+fetch+btget
+fi
 CPU=$cpu ./run.sh -n -l "$layer"
+out=out/waxos/$layer
+# what files last by is up to its os
+os=$(sed -n 's/^os //p' "$out/steps" | tail -n 1)
+case $cpu in linux | wasm) lasts=real ;; *) lasts=save ;; esac
+if ! grep -q "^export $lasts\$" "$os"; then
+	echo "seed.sh: no file would last: $os doesn't export $lasts" >&2
+	exit 1
+fi
 mkdir -p "$dir"
 dir=$(cd "$dir" && pwd -P)
-out=out/waxos/$layer
 t=$(mktemp -d "$dir/.new.XXXXXX")
 trap 'rm -rf "${t:?}"' EXIT
 trap 'exit 130' INT
