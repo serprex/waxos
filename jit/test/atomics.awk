@@ -1,5 +1,5 @@
 # Makes a module of random funcs with atomic ops, as wat. The same seed gives the same one. See test.sh
-#   awk -v seed=N -f atomics.awk     & with -v mems=1 it has more than one memory
+#   awk -v seed=N -f atomics.awk     & with -v mems=1 it has more than one memory, with -v big=1 some of those have 64 bit addresses
 # Each is f:N, ()->i64. What it gives has all the ops gave, & the memory "m" is compared after all of them, as are "m1" & "m2". Some trap: at an
 # address that's no multiple of the size, or past the end. Odd seeds have a shared memory. All else that uses a memory is there too, as it can grow
 
@@ -22,25 +22,30 @@ function val(t, deep,  k) {
 	if (k < 8) return "(" t "." pick("add sub xor mul") " " val(t, deep + 1) " " val(t, deep + 1) ")"
 	return atom(t, deep + 1)
 }
-# which memory an op uses, with how many pages it has at first in pages
+# which memory an op uses, with how many pages it has at first in pages, & the type of its addresses in at
 function mem(  k) {
 	pages = 1
+	at = "i32"
 	if (!mems) return ""
 	k = r(3)
+	at = type[k]
 	pages = k == 1 ? 2 : 1
 	return "$m" k " "
 }
+# a constant address. Some have more than 32 bits
+function num(n) { return "(" at ".const " (at == "i64" && bad && !r(8) ? pick("0x100000000 0x8000000000000000 0xffffffff00000000 0x7fffffff80000000") : n) ")" }
 # the memory, an address for n bytes, & the offset
 function addr(n) { return mem() where(n) }
 function where(n,  a, o, k) {
 	o = r(3) ? 0 : n * r(9)
 	k = bad ? r(12) : 11
-	if (k == 0) return "offset=" (o + 1) " " "(i32.const " n * r(8) ")"
-	if (k == 1) return "offset=" o " (i32.const " (n * r(8) + 1 + r(7)) ")"
-	if (k == 2) return "offset=" o " (i32.const " (65536 * pages - n * r(3)) ")"
-	if (k == 3) return "offset=" pick("0x7ffffff8 0x80000000 0xfffffff8 0xffff0000") " (i32.const " pick("0 8 -8") ")"
-	if (r(3)) return "offset=" o " (i32.const " n * r(int(64 / n)) ")"
-	return "offset=" o " (i32.and (local.get " loc("i32") ") (i32.const " (64 - n) "))"
+	# not past the end too, as CPUs differ in which they look at first
+	if (k == 0) return "offset=" (o + 1) " (" at ".const " n * r(8) ")"
+	if (k == 1) return "offset=" o " " num(n * r(8) + 1 + r(7))
+	if (k == 2) return "offset=" o " " num(65536 * pages - n * r(3))
+	if (k == 3) return "offset=" pick("0x7ffffff8 0x80000000 0xfffffff8 0xffff0000" (at == "i64" ? " 0x100000000 0xfffffffffffffff8" : "")) " " num(pick("0 8 -8"))
+	if (r(3)) return "offset=" o " " num(n * r(int(64 / n)))
+	return "offset=" o " (" at ".and (local.get " loc(at) ") (" at ".const " (64 - n) "))"
 }
 function size(t) {
 	bits = pick(t == "i64" ? "8 16 32 64" : "8 16 32")
@@ -63,18 +68,34 @@ function store(t,  n, w) {
 	return "(" t ".atomic.store" w " " addr(n) " " val(t, 0) ")"
 }
 # what isn't atomic
-function plain(  k, m) {
+function plain(  k, m, n, a) {
 	k = r(16)
 	m = mem()
-	if (k < 1) return "(call $mix (i64.extend_i32_s (memory.grow " m "(i32.const " r(3) "))))"
-	if (k < 4) return "(call $mix (i64.extend_i32_u (memory.size " m ")))"
-	if (k < 6) return "(memory.copy " m mem() "(i32.const " r(300) ") (i32.const " r(300) ") (i32.const " r(100) "))"
-	if (k < 8) return "(memory.fill " m "(i32.const " r(300) ") " val("i32", 2) " (i32.const " r(100) "))"
-	if (k < 9) return "(memory.init " m "$d (i32.const " r(300) ") (i32.const " r(8) ") (i32.const " r(9) "))"
-	if (k < 10 && bad) return "(memory." (r(2) ? "copy " m mem() : "fill " m) " (i32.const " 65536 * (1 + r(4)) - r(9) ") (i32.const 9) (i32.const " r(12) "))"
-	if (k < 13) return "(i64.store " m "offset=" r(99) " (i32.const " r(200) ") " val("i64", 2) ")"
-	if (k < 14) return "(v128.store " m "offset=" r(99) " (i32.const " r(200) ") (v128.load " mem() "(i32.const " r(200) ")))"
-	return "(call $mix (i64.load" pick("8_u 16_s 32_u") " " m "offset=" r(99) " (i32.const " (bad && !r(4) ? 65536 * pages - 6 : r(200)) ")))"
+	a = at
+	if (k < 1) return "(call $mix " (at == "i64" ? "" : "(i64.extend_i32_s ") "(memory.grow " m num(r(3)) (at == "i64" ? "" : ")") "))"
+	if (k < 4) return "(call $mix " (at == "i64" ? "" : "(i64.extend_i32_u ") "(memory.size " m (at == "i64" ? "" : ")") "))"
+	if (k < 6) return copy(m, r(300), r(300), r(100))
+	if (k < 8) return "(memory.fill " m num(r(300)) " " into(a, val("i32", 2)) " " num(r(100)) ")"
+	if (k < 9) return "(memory.init " m "$d " num(r(300)) " (i32.const " r(8) ") (i32.const " r(9) "))"
+	if (k < 10 && bad) {
+		n = 65536 * (1 + r(4)) - r(9)
+		if (r(2)) return copy(m, n, 9, r(12))
+		return "(memory.fill " m num(n) " (i32.const 9) " num(r(12)) ")"
+	}
+	if (k < 13) return "(i64.store " m "offset=" r(99) " " num(r(200)) " " val("i64", 2) ")"
+	if (k < 14) return "(v128.store " m "offset=" r(99) " " num(r(200)) " (v128.load " mem() num(r(200)) "))"
+	return "(call $mix (i64.load" pick("8_u 16_s 32_u") " " m "offset=" r(99) " " num(bad && !r(4) ? 65536 * pages - 6 : r(200)) "))"
+}
+# what x is, once it's sure that at is a. What makes x can change it
+function into(a, x) { at = a; return x }
+# how many is an i64 only if both have those
+function copy(m, to, from, n,  a, d) {
+	a = at
+	to = num(to)
+	d = mem()
+	from = num(from)
+	if (a == "i32") at = a
+	return "(memory.copy " m d to from num(n) ")"
 }
 function op(  k) {
 	if (!r(3)) print plain()
@@ -94,10 +115,11 @@ function ops() {
 }
 BEGIN {
 	srand(seed)
-	print "(module (memory $m0 (export \"m\") 1 4" (seed % 2 ? " shared" : "") ")"
-	if (mems) print "(memory $m1 (export \"m1\") 2 5" (seed % 3 ? " shared" : "") ") (memory $m2 (export \"m2\") 1 3)"
+	for (i = 0; i < 3; i++) type[i] = big && (i == seed % 3 || r(2)) ? "i64" : "i32"
+	print "(module (memory $m0 (export \"m\") " type[0] " 1 4" (seed % 2 ? " shared" : "") ")"
+	if (mems) print "(memory $m1 (export \"m1\") " type[1] " 2 5" (seed % 3 ? " shared" : "") ") (memory $m2 (export \"m2\") " type[2] " 1 3)"
 	print "(data $d \"0123456789abcdef\")"
-	printf "(data (i32.const 0) \""
+	printf "(data (%s.const 0) \"", type[0] 
 	for (i = 0; i < 192; i++) printf "\\%02x", r(3) ? 17 : r(256)
 	print "\")"
 	print "(func $mix (param i64 i64) (result i64) (i64.add (i64.mul (local.get 0) (i64.const 31)) (local.get 1)))"

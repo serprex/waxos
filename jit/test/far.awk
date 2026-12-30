@@ -85,6 +85,75 @@ BEGIN {
 	print "(assert_trap (invoke \"end\" (i32.const 1)) \"out of bounds memory access\")"
 	print "(assert_trap (invoke \"end\" (i32.const -1)) \"out of bounds memory access\")"
 
+	# 64 bit addresses & numbers of items, near 2^32 & 2^64
+	print "(module (memory i64 3) (memory $n 1) (data $d \"abc\")"
+	no = split("0 8 4096 0x7ffffff8 0xfffffff8 0xffffffff 0x100000000 0x100000008 0xfffffffffffffff8 0xffffffffffffffff", os, " ")
+	for (i = 1; i <= no; i++) {
+		printf "(func (export \"at%d\") (param i64) (result i64) (i64.load offset=%s (local.get 0)))\n", i, os[i]
+		printf "(func (export \"vec%d\") (param i64) (result i64) (i64x2.extract_lane 0 (v128.load offset=%s (local.get 0))))\n", i, os[i]
+		printf "(func (export \"set%d\") (param i64) (i64.store offset=%s (i64.add (local.get 0) (i64.const 1)) (i64.const 0)))\n", i, os[i]
+		printf "(func (export \"con%d\") (result i64) (i64.load (i64.const %s)))\n", i, os[i]
+	}
+	print "(func (export \"fill\") (param i64 i64) (memory.fill (local.get 0) (i32.const 0) (local.get 1)))"
+	print "(func (export \"copy\") (param i64 i64 i64) (memory.copy (local.get 0) (local.get 1) (local.get 2)))"
+	print "(func (export \"to\") (param i64 i32 i32) (memory.copy 0 $n (local.get 0) (local.get 1) (local.get 2)))"
+	print "(func (export \"from\") (param i32 i64 i32) (memory.copy $n 0 (local.get 0) (local.get 1) (local.get 2)))"
+	print "(func (export \"init\") (param i64) (memory.init $d (local.get 0) (i32.const 0) (i32.const 0)))"
+	print "(func (export \"grow\") (param i64) (result i64) (memory.grow (local.get 0)))"
+	print "(func (export \"size\") (result i64) (memory.size)))"
+	for (i = 1; i <= no; i++) for (j = 1; j <= no; j++) {
+		# only small ones added up are in it
+		ok = i <= 3 && j <= 3
+		what = ok ? "assert_return" : "assert_trap"
+		end = ok ? " (i64.const 0))" : " \"out of bounds memory access\")"
+		printf "(%s (invoke \"at%d\" (i64.const %s))%s\n", what, i, os[j], end
+		printf "(%s (invoke \"vec%d\" (i64.const %s))%s\n", what, i, os[j], end
+		# 1 more than the most there is, is 0
+		if (j < no) printf "(%s (invoke \"set%d\" (i64.const %s))%s\n", what, i, os[j], ok ? ")" : end
+		if (j == 1) printf "(%s (invoke \"con%d\")%s\n", i <= 3 ? "assert_return" : "assert_trap", i, i <= 3 ? " (i64.const 0))" : " \"out of bounds memory access\")"
+	}
+	for (i = 1; i <= no; i++) {
+		what = i <= 3 ? "assert_return" : "assert_trap"
+		end = i <= 3 ? ")" : " \"out of bounds memory access\")"
+		x = "(i64.const " os[i] ")"
+		printf "(%s (invoke \"fill\" %s (i64.const 0))%s\n(%s (invoke \"fill\" (i64.const 0) %s)%s\n", what, x, end, what, x, end
+		printf "(%s (invoke \"copy\" %s (i64.const 0) (i64.const 0))%s\n(%s (invoke \"copy\" (i64.const 0) %s (i64.const 0))%s\n", what, x, end, what, x, end
+		printf "(%s (invoke \"copy\" (i64.const 0) (i64.const 0) %s)%s\n(%s (invoke \"init\" %s)%s\n", what, x, end, what, x, end
+		printf "(%s (invoke \"to\" %s (i32.const 0) (i32.const 0))%s\n(%s (invoke \"from\" (i32.const 0) %s (i32.const 0))%s\n", what, x, end, what, x, end
+		if (i > 3) printf "(assert_return (invoke \"grow\" %s) (i64.const -1))\n", x
+	}
+	print "(assert_return (invoke \"grow\" (i64.const 2)) (i64.const 3))"
+	print "(assert_return (invoke \"size\") (i64.const 5))"
+	print "(module (table $t i64 3 funcref) (table $u 3 funcref) (type $f (func (result i32))) (func $a (type $f) (i32.const 7)) (elem (i64.const 0) $a) (elem $e func $a)"
+	print "(func (export \"call\") (param i64) (result i32) (call_indirect $t (type $f) (local.get 0)))"
+	print "(func (export \"tail\") (param i64) (result i32) (return_call_indirect $t (type $f) (local.get 0)))"
+	print "(func (export \"get\") (param i64) (result i32) (ref.is_null (table.get $t (local.get 0))))"
+	print "(func (export \"set\") (param i64) (table.set $t (local.get 0) (ref.func $a)))"
+	print "(func (export \"fill\") (param i64 i64) (table.fill $t (local.get 0) (ref.func $a) (local.get 1)))"
+	print "(func (export \"copy\") (param i64 i64 i64) (table.copy $t $t (local.get 0) (local.get 1) (local.get 2)))"
+	print "(func (export \"to\") (param i64 i32 i32) (table.copy $t $u (local.get 0) (local.get 1) (local.get 2)))"
+	print "(func (export \"from\") (param i32 i64 i32) (table.copy $u $t (local.get 0) (local.get 1) (local.get 2)))"
+	print "(func (export \"init\") (param i64) (table.init $t $e (local.get 0) (i32.const 0) (i32.const 0)))"
+	print "(func (export \"grow\") (param i64) (result i64) (table.grow $t (ref.func $a) (local.get 0)))"
+	print "(func (export \"size\") (result i64) (table.size $t)))"
+	print "(assert_return (invoke \"call\" (i64.const 0)) (i32.const 7)) (assert_return (invoke \"tail\" (i64.const 0)) (i32.const 7))"
+	print "(assert_return (invoke \"get\" (i64.const 0)) (i32.const 0)) (assert_return (invoke \"get\" (i64.const 2)) (i32.const 1))"
+	for (i = 4; i <= no; i++) {
+		x = "(i64.const " os[i] ")"
+		printf "(assert_trap (invoke \"call\" %s) \"undefined element\")\n(assert_trap (invoke \"tail\" %s) \"undefined element\")\n", x, x
+		end = "\"out of bounds table access\")"
+		printf "(assert_trap (invoke \"get\" %s) %s\n(assert_trap (invoke \"set\" %s) %s\n(assert_trap (invoke \"init\" %s) %s\n", x, end, x, end, x, end
+		printf "(assert_trap (invoke \"fill\" %s (i64.const 0)) %s\n(assert_trap (invoke \"fill\" (i64.const 0) %s) %s\n", x, end, x, end
+		printf "(assert_trap (invoke \"copy\" %s (i64.const 0) (i64.const 0)) %s\n(assert_trap (invoke \"copy\" (i64.const 0) %s (i64.const 0)) %s\n(assert_trap (invoke \"copy\" (i64.const 0) (i64.const 0) %s) %s\n", x, end, x, end, x, end
+		printf "(assert_trap (invoke \"to\" %s (i32.const 0) (i32.const 0)) %s\n(assert_trap (invoke \"from\" (i32.const 0) %s (i32.const 0)) %s\n", x, end, x, end
+		printf "(assert_return (invoke \"grow\" %s) (i64.const -1))\n", x
+	}
+	print "(assert_return (invoke \"grow\" (i64.const 2)) (i64.const 3))"
+	print "(assert_return (invoke \"size\") (i64.const 5))"
+	# where data & items go
+	print "(assert_trap (module (memory i64 1) (data (i64.const 0x100000000) \"\")) \"out of bounds memory access\")"
+	print "(assert_trap (module (table i64 1 funcref) (func $f) (elem (i64.const 0x100000000) $f)) \"out of bounds table access\")"
+
 	# copies & fills that overlap, checked byte by byte
 	print "(module (memory 1) (func (export \"copy\") (param $to i32) (param $from i32) (param $n i32) (result i32) (local $i i32) (local $bad i32)"
 	print "(loop $l (i32.store8 (local.get $i) (i32.mul (local.get $i) (i32.const 7))) (br_if $l (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 256))))"

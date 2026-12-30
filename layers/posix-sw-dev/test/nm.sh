@@ -24,6 +24,24 @@ ok 0 'o.o:\nfar U 0 0\nproc_exit U 0 0\nn.a[o.o]:\nfar U 0 0\nproc_exit U 0 0\n'
 filt="cut -d ' ' -f 1,2"
 ok 0 "_start T\n" sh -c 'nm -gP "$1" | grep -v U' sh "${WAXBIN:-/bin}/true"
 filt=
+# tables of refs with a type, 64 bit limits, & globals that start with refs
+cat >w.wa <<'X'
+type cb func
+type nums array i32
+import table t1:?cb "env" "t1" 1 9
+import table t2:i64:&cb "env" "t2" 1 0x1_0000_0000_0000
+import memory m:i64 "env" "m" 1 0x1_0000_0000_0000
+import func far "env" "far"
+global r:i31ref = 5 ref.i31 end
+global e:externref = 5 ref.i31 extern.convert_any end
+global a:&nums = 1 2 array.new_fixed nums 2 end
+global n:i32 fixed = 7 end
+func f far end
+export f
+export n
+X
+ok 0 '' wa w.wa w.wasm
+ok 0 'f T 1 4\nfar U 0 0\nn A 7 0\n' nm -gP w.wasm
 # none left isn't an error
 printf '\0asm\1\0\0\0' >none.o
 bad 0 '' nm none.o

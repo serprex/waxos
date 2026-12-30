@@ -71,8 +71,8 @@ awk -f jit/test/tables.awk >"$t/tables.wast"
 awk -f jit/test/segments.awk >"$t/segments.wast"
 cp jit/test/exceptions.wast jit/test/modules.wast "$t"
 printf '%s\n' far tables segments exceptions modules | xargs -I @ sh -c "$json" sh "$t" "$t/json"
-for k in "vectors wasm" "vectors plain -vplain=1" "gc wasm" "atomics wasm" "atomics memories.wasm -vmems=1"; do
-	seq ${SEEDS:-1 100} | xargs -P 8 -I @ sh -c 'set -- "$1" $2; awk -v seed=@ $4 -f jit/test/$2.awk >"$1/$2/@.$3.wat" && wasm-tools parse "$1/$2/@.$3.wat" -o "$1/$2/@.$3"' sh "$t" "$k"
+for k in "vectors wasm" "vectors plain -vplain=1" "gc wasm" "atomics wasm" "atomics memories.wasm -vmems=1" "atomics big.wasm -vmems=1 -vbig=1"; do
+	seq ${SEEDS:-1 100} | xargs -P 8 -I @ sh -c 'set -- "$1" $2; awk -v seed=@ $4 $5 -f jit/test/$2.awk >"$1/$2/@.$3.wat" && wasm-tools parse "$1/$2/@.$3.wat" -o "$1/$2/@.$3"' sh "$t" "$k"
 done
 awk -f jit/test/arrays.awk >"$t/all.wat"
 wasm-tools parse "$t/all.wat" -o "$t/arrays/all.wasm"

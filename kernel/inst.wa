@@ -348,7 +348,7 @@ func table_to:i32 i:i32 n:i32
 	V_TABLES i 16 at_in let t
 	V_TABX i 16 at_in let x
 	n MAXTABLE >u if 0 return end
-	x i32.load offset=4 if n x i32.load offset=8 >u if 0 return end end
+	x i32.load offset=4 1 & if n x i32.load offset=8 >u if 0 return end end
 	t i32.load offset=8 let have
 	n x i32.load offset=12 >u t i32.load ! |
 	if
@@ -406,7 +406,7 @@ end
 func mem_grow:i32 i:i32 n:i32
 	i mem_at let m
 	V_MEMX i 16 at_in let x
-	n x i32.load if:i32 x i32.load offset=4 else 0x10000 end >u if 0 return end
+	n x i32.load 1 & if:i32 x i32.load offset=4 else 0x10000 end >u if 0 return end
 	n MAXPAGES >u if 0 return end
 	# there are no ranges till os runs
 	pr os_pr == checks | if i n os_mem_to return end
@@ -550,6 +550,11 @@ func evalat:i32 n:i32 a:i32
 	n eval
 end
 
+# whether ev_val is an address past 32 bits, for what has these flags in its limits
+func ev_far:i32 flags:i32
+	flags ADDR64 & if:i32 ev_val 32 >>u i32.wrap_i64 else 0 end
+end
+
 # Linking
 
 # Errors with the name of an import in them
@@ -645,11 +650,13 @@ func as_type:i32 f:i32 ty:i32
 	r if ty HK_CAST f have ty new_host return end
 	ty p i32.load offset=4 p i32.load offset=8 new_func
 end
-# whether what's there, now & at most, is in the limits at p: min, whether there's a max, max
-func limited:i32 p:i32 now:i32 has_:i32 most_:i32
+# whether what's there, now & at most, is in the limits at p, as O_MEMS has them. flags are its own
+func limited:i32 p:i32 now:i32 flags:i32 most_:i32
 	now p i32.load <u if 0 return end
-	p i32.load offset=4 ! if 1 return end
-	has_ if:i32 most_ p i32.load offset=8 <=u else 0 end
+	p i32.load offset=4 let want_
+	want_ flags ^ SHAREDMEM ADDR64 | & if 0 return end
+	want_ 1 & ! if 1 return end
+	flags 1 & if:i32 most_ p i32.load offset=8 <=u else 0 end
 end
 # Finds import p of instance n. Gives what number it is, & 0 or why not
 func find_import:i32:i32 n:i32 p:i32 rt:i32 from:i32 mbase:i32 tbase:i32
@@ -697,7 +704,6 @@ func find_import:i32:i32 n:i32 p:i32 rt:i32 from:i32 mbase:i32 tbase:i32
 		case 2
 			V_MEMX f 16 at_in =x
 			d f mem_at i32.load offset=8 16 >>u x i32.load x i32.load offset=4 limited ! br_if $bad
-			d i32.load offset=4 x i32.load ^ SHAREDMEM & br_if $bad
 			br $s
 		case 3
 			V_GLOBALS f 12 at_in =x
@@ -922,6 +928,7 @@ func start_values:i32 n:i32
 		if
 			n p i32.load offset=8 evalat let e
 			e if e return end
+			info O_TABLES list_ p i32.load offset=4 4 << + i32.load offset=8 ev_far if t_table return end
 			n i p i32.load offset=4 ev_val i32.wrap_i64 0 p i32.load offset=12 elem_in ! if t_table return end
 			n i elem_drop
 		end
@@ -934,6 +941,7 @@ func start_values:i32 n:i32
 		if
 			n p i32.load offset=4 evalat let e
 			e if e return end
+			info O_MEMS list_ p i32.load 1 >>u 12 * + i32.load offset=4 ev_far if t_memory return end
 			n i p i32.load 1 >>u ev_val i32.wrap_i64 0 p i32.load offset=12 data_in ! if t_memory return end
 			a i32.load offset=(N_GONE) i + 1 i32.store8
 		end

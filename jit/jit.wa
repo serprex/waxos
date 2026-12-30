@@ -2,7 +2,7 @@
 # those are in x86/cpu.wa, or in risc.wa with arm64/cpu.wa or riscv/cpu.wa. main.wa next to those has all of one compiler.
 # `room n` gives where to put a module of n bytes, then `compile m n base` checks it & makes its code. With APART the module is in a memory of its own, text.
 # base is where in the code area the code will be. What it gives is the address of OUT, see there.
-# A bad module ends in `stop`, with bad = 1 & err the address of why. bad = 2 is for what isn't done yet, as 64 bit addresses.
+# A bad module ends in `stop`, with bad = 1 & err the address of why. bad = 2 is for what isn't done yet.
 #
 # One pass: a func is checked & its code written as it's read. k0 has to be able to build this, so it has no GC types or floats.
 
@@ -128,9 +128,10 @@ const O_CODE 0	# length, address. On wasm it's what is kept of it, see wasm/cpu.
 const O_TYPES 8	# see T_NP
 const O_IMPORTS 16	# module: address & length, name: the same, kind, index
 const O_FUNCS 24	# type, start, then what's only for us: calls to it, whether ref.func can have it
-const O_TABLES 32	# type, min, whether there's a max, max
-const O_MEMS 40	# min, 1 if there's a max + SHAREDMEM, max
+const O_TABLES 32	# type, then its limits, as a memory's
+const O_MEMS 40	# min, 1 if there's a max + SHAREDMEM + ADDR64, max. A min or max that needs more than 32 bits is 0xffffffff, which none can have
 const SHAREDMEM 2
+const ADDR64 4	# its addresses are i64
 const O_GLOBALS 48	# type, whether it can be set, its init
 const O_EXPORTS 56	# name: address & length, kind, index
 const O_ELEMS 64	# 0 active 1 passive 2 declared, table, offset, how many, whether they're inits, where they are, type
@@ -199,7 +200,7 @@ data e_malformed "malformed type, limits, kind or flags\0"
 data e_unknown "unknown type, func, table, memory, global, local, label or segment\0"
 data e_limit "size minimum must not be greater than maximum\0"
 data e_shared "shared memory must have maximum\0"
-data e_pages "memory size must be at most 65536 pages (4GiB)\0"
+data e_pages "memory size must be at most 65536 pages (4GiB), or 2^48 with 64 bit addresses\0"
 data e_twice "duplicate export name\0"
 data e_start "start function\0"
 data e_counts "function and code section have inconsistent lengths\0"
@@ -677,6 +678,58 @@ func pop:i32 t:i32
 	have t isa ! check e_type
 	e i32.load offset=(E_SRC) LOC == if lazy 1 - =lazy end
 	e
+end
+# the type of the addresses of what has these flags in its limits
+func addrtype:i32 flags:i32
+	flags ADDR64 & if:i32 I64 else I32 end
+end
+func memaddr:i32 i:i32
+	O_MEMS i 12 item i32.load offset=4 addrtype
+end
+func tabaddr:i32 i:i32
+	O_TABLES i 16 item i32.load offset=8 addrtype
+end
+# Takes an address, a t. No memory or table gets past 32 bits, so an i64 traps when its top half isn't 0, & is an i32 from then on
+func popaddr:i32 t:i32 k:i32
+	t pop let e
+	t I64 == if e k lowonly end
+	e
+end
+func lowonly e:i32 k:i32
+	e i32.load offset=(E_SRC) CON ==
+	if e i32.load offset=(E_VAL 4 +) if k m_trap end
+	else e k m_high end
+	e I32 i32.store16
+end
+# the same for the first n args that wanted took, which are in slots from s on. Gives s
+func lowargs:i32 s:i32 n:i32 k:i32
+	while n do
+		n 1 - =n
+		WANTS n 1 << + i32.load16_u I64 ==
+		if
+			INSLOT I64 s n + 16 << | i32.store
+			INSLOT k lowonly
+		end
+	end
+	s
+end
+reserve INSLOT 16	# a value that's in its slot
+# has the top value, how much to grow by as a t, be an i32. More than one can say is as bad as the most it can
+func growby t:i32
+	t I64 != if return end
+	I64 topv drop
+	1 homes
+	sp 16 - slot let s
+	I64 CON i64.const 0xffffffff push
+	I64 LOC s i64.extend_i32_u push
+	I64 CON i64.const 0xffffffff push
+	I64 7 compare
+	0 select_
+	I64 I32 retype
+end
+# what that gave, an i32, as a t. It can be -1
+func grown t:i32
+	t I64 == if 0xac number end
 end
 # puts a value back that was popped, as a t. s & v are where it was
 func back t:i32 s:i32 v:i64
@@ -1349,7 +1402,7 @@ end
 func memthere
 	dead if:i32 0 else memi 1 + end =memok
 end
-# an op's alignment, which goes in aligns, & its offset
+# an op's alignment, which goes in aligns, & its offset. One of 32 bits or more is past the end anyway, as 0xffffffff is
 global aligns:i32
 func memarg:i64 log:i32
 	local m:i32
@@ -1360,7 +1413,7 @@ func memarg:i64 log:i32
 	m havemem
 	a log >u check e_align
 	a =aligns
-	v 32 >>u ! ! check e_offset
+	v 32 >>u ! ! if m memaddr I32 == check e_offset i64.const 0xffffffff =v end
 	v
 end
 # the size's log & the type of each load & store
@@ -1374,14 +1427,14 @@ func access c:i32
 	log memarg let off
 	c 0x36 <u
 	if
-		I32 pop let e
+		memi memaddr T_MEMORY popaddr let e
 		e t dstfor let r
 		c r e off 1 log << m_read
 		e free
 		t r pushr
 	else
 		t pop let v
-		I32 pop let e
+		memi memaddr T_MEMORY popaddr let e
 		c e v off 1 log << m_write
 		e free
 		v free
@@ -1391,9 +1444,18 @@ func bulk copy:i32
 	local from:i32
 	num let to
 	to havemem
-	copy if num =from from havemem end
-	I32 want I32 want I32 want
-	wanted let s
+	to memaddr let t
+	t want
+	copy
+	if
+		num =from
+		from havemem
+		from memaddr want
+		# how many is an i64 only if both have those
+		t from memaddr isa ! if I32 =t end
+	else I32 want end
+	t want
+	wanted 3 T_MEMORY lowargs let s
 	copy ! if s m_fill return end
 	to from == if s m_copy return end
 	EXN gated
@@ -1401,17 +1463,20 @@ func bulk copy:i32
 end
 func memgrow
 	num havemem
+	memi memaddr let t
+	t growby
 	I32 pop let e
 	spillall
 	e sp slotat m_grow
 	e free
 	I32 SLOT 0 push
+	t grown
 end
 func memsize
 	num havemem
 	grab let r
 	r m_size
-	I32 r pushr
+	memi memaddr r pushr
 end
 
 # Atomics, which come after 0xfe. From 16 on there are 7 for each op: for i32 & i64, then their parts as in atomloads.
@@ -1426,8 +1491,8 @@ func notify
 	EXN gated
 	2 memarg let off
 	aligns 2 != check e_atomic
-	I32 want I32 want
-	NOTIFY wanted off i32.wrap_i64 memi help
+	memi memaddr want I32 want
+	NOTIFY wanted 1 T_MEMORY lowargs off i32.wrap_i64 memi help
 	I32 pushs
 end
 # memory.atomic.wait32 & wait64
@@ -1435,8 +1500,8 @@ func mwait wide_:i32
 	EXN gated
 	wide_ 2 + memarg let off
 	aligns wide_ 2 + != check e_atomic
-	I32 want wide_ if:i32 I64 else I32 end want I64 want
-	MWAIT wanted off i32.wrap_i64 memi 1 << wide_ | help
+	memi memaddr want wide_ if:i32 I64 else I32 end want I64 want
+	MWAIT wanted 1 T_MEMORY lowargs off i32.wrap_i64 memi 1 << wide_ | help
 	I32 pushs
 end
 global seventh:i32	# which of the 7
@@ -1459,7 +1524,7 @@ func atomic
 	aligns log != check e_atomic
 	k A_LOAD != if t pop =v end
 	k A_CMPXCHG == if t pop =x end
-	I32 pop let e
+	memi memaddr T_MEMORY popaddr let e
 	k A_LOAD ==
 	if
 		e dst =r
@@ -1508,7 +1573,7 @@ func callind
 	n type let t
 	num let k
 	O_TABLES k 16 item i32.load FUNCREF isa ! check e_type
-	I32 pop let e
+	k tabaddr T_UNDEFINED popaddr let e
 	# it can be read still: args only change what's under it
 	t args let a
 	a e k n m_callind
@@ -1526,7 +1591,7 @@ end
 global tabn:i32
 func tabget
 	table let t
-	I32 pop let e
+	tabn tabaddr T_TABLE popaddr let e
 	e dst let r
 	r e tabn m_tabget
 	e free
@@ -1534,7 +1599,7 @@ func tabget
 end
 func tabset
 	table pop let v
-	I32 pop let e
+	tabn tabaddr T_TABLE popaddr let e
 	e v tabn m_tabset
 	e free
 	v free
@@ -1543,7 +1608,7 @@ func tabsize
 	table drop
 	grab let r
 	r tabn m_tabsize
-	I32 r pushr
+	tabn tabaddr r pushr
 end
 func reffunc
 	num let i
@@ -2013,29 +2078,33 @@ end
 
 # Sections
 
-# limits, as min, 1 if there's a max + SHAREDMEM, & max. The first byte is most at most
-func limits a:i32 most_:i32
-	local max:i32
+# limits, as O_MEMS has them. The first byte has none but these flags. min & max are at most top
+func limits a:i32 flags:i32 top:i64
+	local max:i64
 	byte let c
 	c 7 >u check e_malformed
-	c most_ >u if todo end
-	num let min
-	c 1 & if num =max min max >u check e_limit end
-	a min i32.store
+	c flags -1 ^ & if todo end
+	c ADDR64 & if:i32 64 else 32 end let bits
+	bits 0 leb let min
+	c 1 & if bits 0 leb =max min max >u check e_limit end
+	min top >u max top >u | check e_pages
+	a min in32 i32.store
 	a c i32.store offset=4
-	a max i32.store offset=8
+	a max in32 i32.store offset=8
+end
+func in32:i32 v:i64
+	v 32 >>u ! if:i32 v i32.wrap_i64 else -1 end
 end
 func memtype
 	O_MEMS 12 add let m
-	m 3 limits
-	m i32.load offset=4 SHAREDMEM == check e_shared
-	m i32.load 65536 >u m i32.load offset=8 65536 >u | check e_pages
+	m 7 peek ADDR64 & if:i64 i64.const 0x1000000000000 else i64.const 65536 end limits
+	m i32.load offset=4 SHAREDMEM 1 | & SHAREDMEM == check e_shared
 end
 func tabtype:i32
 	reftype let c
 	O_TABLES 16 add let t
 	t c i32.store
-	t 4 + 1 limits
+	t 4 + ADDR64 1 | i64.const -1 limits
 	c
 end
 func table_
@@ -2358,7 +2427,7 @@ func elem_
 	k !
 	if
 		O_TABLES t 16 item drop
-		a I32 init i32.store offset=8
+		a t tabaddr init i32.store offset=8
 	end
 	f 4 & if:i32 FUNCREF else (FUNCREF NONNULL |) end let ty
 	f 3 &
@@ -2384,7 +2453,7 @@ func data_
 	O_DATAS 16 add let a
 	f 2 == if num =m end
 	a f 1 & m 1 << | i32.store
-	f 1 & ! if m havemem a I32 init i32.store offset=4 end
+	f 1 & ! if a m memaddr init i32.store offset=4 end
 	num let n
 	a pc i32.store offset=8
 	a n i32.store offset=12

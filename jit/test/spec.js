@@ -65,6 +65,14 @@ class Wasm {
       return flags & 1 ? this.num(b, at)[1] : at;
     });
     this.nfuncs = nf + this.count(3);
+    // whether each memory of its own has 64 bit addresses
+    this.far = [];
+    this.list(5, (b, at) => {
+      const flags = b[at++];
+      this.far.push(!!(flags & 4));
+      at = this.num(b, at)[1];
+      return flags & 1 ? this.num(b, at)[1] : at;
+    });
     this.exports = new Map();
     this.list(7, (b, at) => {
       let name, i;
@@ -414,6 +422,7 @@ function made(file, runs, want) {
       0x7e,
       0x20,
       0,
+      ...(m.far[+name.slice(1)] ? [0xad] : []),
       0x29,
       0x43,
       ...uleb(+name.slice(1)),

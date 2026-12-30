@@ -214,7 +214,7 @@ class Program {
     this.mems = mems.map((m) => ({
       pages: u(m),
       shared: u(m + 4) & 2,
-      max: u(m + 4) ? u(m + 8) : 65536,
+      max: u(m + 4) & 1 ? u(m + 8) : 65536,
     }));
     const pages = this.mems[0]?.pages ?? 0;
     const at = {
@@ -236,7 +236,7 @@ class Program {
     // room to grow, if it can
     this.most = tables.map((t) =>
       c.x.extra.value
-        ? Math.min(u(t + 8) ? u(t + 12) : 1 << 20, u(t + 4) + (1 << 17))
+        ? Math.min(u(t + 8) & 1 ? u(t + 12) : 1 << 20, u(t + 4) + (1 << 17))
         : u(t + 4),
     );
     const items = this.most.map((n) => take(Math.min(n, 1 << 20) * 4));
@@ -372,17 +372,19 @@ class Program {
         return Number(v);
       });
     });
-    const at32 = (p) => Number(BigInt.asUintN(32, this.init(p)));
+    // an offset, for what has these flags in its limits
+    const offset = (p, flags) =>
+      Number(BigInt.asUintN(flags & 4 ? 64 : 32, this.init(p)));
     elems.forEach((e, i) => {
       if (u(e)) return;
-      this.tabinit(i, u(e + 4), at32(u(e + 8)), 0, u(e + 12));
+      this.tabinit(i, u(e + 4), offset(u(e + 8), u(tables[u(e + 4)] + 8)), 0, u(e + 12));
       this.elems[i] = [];
     });
     const datas = c.list(O.DATAS, 16);
     this.datas = datas.map((a) => c.bytes(u(a + 8), u(a + 12)));
     datas.forEach((a, i) => {
       if (u(a) & 1) return;
-      this.meminit(i, u(a) >>> 1, at32(u(a + 4)), 0, u(a + 12));
+      this.meminit(i, u(a) >>> 1, offset(u(a + 4), u(mems[u(a) >>> 1] + 4)), 0, u(a + 12));
       this.datas[i] = new Uint8Array(0);
     });
     this.exports = new Map(
