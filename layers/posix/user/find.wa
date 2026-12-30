@@ -37,12 +37,18 @@ data m_q "? \0"
 data m_nf ": not found\0"
 
 # node kinds: the primaries in prims' order, then these
-enum { P_NAME P_PATH P_TYPE P_PERM P_LINKS P_SIZE P_ATIME P_CTIME P_MTIME P_NEWER P_USER P_GROUP P_NOUSER P_NOGROUP P_XDEV P_MOUNT P_DEPTH P_PRUNE P_PRINT P_PRINT0 P_EXEC P_OK P_AND P_OR P_NOT }
+const P_NAME= P_PATH= P_TYPE= P_PERM= P_LINKS= P_SIZE= P_ATIME= P_CTIME= P_MTIME= P_NEWER= P_USER= P_GROUP= P_NOUSER= P_NOGROUP= P_XDEV= P_MOUNT= P_DEPTH= P_PRUNE= P_PRINT= P_PRINT0= P_EXEC= P_OK= P_AND= P_OR= P_NOT=
 
-# a node: kind 0, a 4, b 8 (sub nodes, or the arg & a flag), n i64 16, cmp 24 (-1 less, 0 equal, 1 more)
-# For -exec & -ok: a the first arg's index, b the count, & cmp 1 for the + form, whose paths gather
-# at 28 (a list: count then pointers), its size so far at 32
-const NSIZE 40
+layout test {
+	kind:i32
+	a:i32		# a sub node, or the arg. For -exec & -ok the first arg's index
+	b:i32 4		# another, or a flag, or how many args
+	n:i64
+	cmp:i32		# -1 less, 0 equal, 1 more. 1 for the + form of -exec
+	paths:i32	# what that gathers: a count, then pointers
+	size:i32 4	# & the size of those so far
+}
+
 
 global tok:i32
 global action:i32
@@ -50,7 +56,7 @@ global depthfirst:i32
 global walk:i32
 global nowns:i64
 # the expression, & whether the file being tested is to be left out
-global root:i32
+global root:*test
 global prune:i32
 global topdev:i64
 global xdev:i32
@@ -58,9 +64,9 @@ global xdev:i32
 global pluses:i32
 global npluses:i32
 
-func node:i32 k:i32
-	NSIZE alloc let n
-	n k i32.store
+func node:*test k:i32
+	(test) alloc as *test let n
+	n k =.kind
 	n
 end
 
@@ -76,13 +82,13 @@ func want:i32
 end
 
 # the n of -links & such: +n, -n or n, into node x
-func numarg x:i32 p:i32
-	p i32.load8_u '+' == if x 1 i32.store offset=24 inc p
-	else p i32.load8_u '-' == then x -1 i32.store offset=24 inc p end
-	x p needed i64.store offset=16
+func numarg x:*test p:i32
+	p i32.load8_u '+' == if x 1 =.cmp inc p
+	else p i32.load8_u '-' == then x -1 =.cmp inc p end
+	x p needed =.n
 end
 
-func primary:i32
+func primary:*test
 	local p:i32 n:i32 e:i32
 	peek :=p
 	! if m_bad 0 2 die end
@@ -96,7 +102,7 @@ func primary:i32
 	p m_not streq if
 		inc tok
 		P_NOT node let x
-		x primary i32.store offset=4
+		x primary =.a
 		x return
 	end
 	p i32.load8_u '-' != if m_bad p 2 die end
@@ -114,28 +120,28 @@ func primary:i32
 	end
 	inc tok
 	k node let x
-	k P_NAME == k P_PATH == | k P_TYPE == | if x want i32.store offset=4 end
+	k P_NAME == k P_PATH == | k P_TYPE == | if x want =.a end
 	k P_PERM == if
 		want =p
-		p i32.load8_u '-' == if x 1 i32.store offset=8 inc p end
-		x p 0 0 parsemode :=n i32.store offset=4
+		p i32.load8_u '-' == if x 1 =.b inc p end
+		x p 0 0 parsemode :=n =.a
 		n 0 <s if m_bad p 2 die end
 	end
 	k P_LINKS == k P_ATIME == | k P_CTIME == | k P_MTIME == | if x want numarg end
 	k P_SIZE == if
 		want strdup =p
 		p strlen =n
-		n if p n 1 - + i32.load8_u 'c' == if p n 1 - + 0 i32.store8 x 1 i32.store offset=8 end end
+		n if p n 1 - + i32.load8_u 'c' == if p n 1 - + 0 i32.store8 x 1 =.b end end
 		x p numarg
 	end
 	k P_NEWER == if
 		want =p
 		p walk 'L' == stat :=e if p e ffail done end
-		x ST i64.load offset=48 i64.store offset=16
+		x ST.mtime =.n
 	end
 	k P_USER == k P_GROUP == | if
 		want =p
-		x p k P_GROUP == nameid :=n i32.store offset=4
+		x p k P_GROUP == nameid :=n =.a
 		n 0 <s if m_unknown p 1 die end
 	end
 	k P_XDEV == k P_MOUNT == | if 1 =xdev end
@@ -143,27 +149,27 @@ func primary:i32
 	k P_PRINT == k P_PRINT0 == | if 1 =action end
 	k P_EXEC == k P_OK == | if
 		1 =action
-		x tok i32.store offset=4
+		x tok =.a
 		block $end
 			loop $l
 				peek :=p
-				! if m_end x i32.load offset=4 1 - arg 2 die end
+				! if m_end x.a 1 - arg 2 die end
 				p m_semi streq br_if $end
 				# + ends it only after a {}
-				p m_plus streq k P_EXEC == & tok x i32.load offset=4 >s & if
-					tok 1 - arg m_br streq if x 1 i32.store offset=24 br $end end
+				p m_plus streq k P_EXEC == & tok x.a >s & if
+					tok 1 - arg m_br streq if x 1 =.cmp br $end end
 				end
 				inc tok
 				br $l
 			end
 		end
-		x tok x i32.load offset=4 - i32.store offset=8
-		x i32.load offset=8 ! if m_end x i32.load offset=4 1 - arg 2 die end
+		x tok x.a - =.b
+		x.b ! if m_end x.a 1 - arg 2 die end
 		inc tok
-		x i32.load offset=24 if
+		x.cmp if
 			# the + form drops its {} & gathers paths
-			x x i32.load offset=8 1 - i32.store offset=8
-			x 4100 alloc i32.store offset=28
+			x x.b 1 - =.b
+			x 4100 alloc =.paths
 			pluses npluses 4 * + x i32.store
 			inc npluses
 		end
@@ -171,7 +177,7 @@ func primary:i32
 	x
 end
 
-func andexpr:i32
+func andexpr:*test
 	local p:i32
 	primary let x
 	loop $l
@@ -180,8 +186,8 @@ func andexpr:i32
 			p m_o streq p m_rp streq | ! if
 				p m_a streq if inc tok end
 				P_AND node let y
-				y x i32.store offset=4
-				y primary i32.store offset=8
+				y x =.a
+				y primary =.b
 				y =x
 				br $l
 			end
@@ -190,14 +196,13 @@ func andexpr:i32
 	x
 end
 
-func expr:i32
-	local y:i32
+func expr:*test
 	andexpr let x
-	while peek :=y if:i32 y m_o streq else 0 end do
+	while peek let p p if:i32 p m_o streq else 0 end do
 		inc tok
-		P_OR node =y
-		y x i32.store offset=4
-		y andexpr i32.store offset=8
+		P_OR node let y
+		y x =.a
+		y andexpr =.b
 		y =x
 	end
 	x
@@ -217,18 +222,18 @@ func run:i32 buf:i32 len:i32
 end
 
 # the words of -exec node x with {} as path, each ending in a 0, into new memory. Its length at 8
-func words:i32 x:i32 path:i32
+func words:i32 x:*test path:i32
 	local i:i32 at:i32
-	x i32.load offset=8 let n
+	x.b let n
 	0 let len
 	for i n do
-		x i32.load offset=4 i + arg let p
+		x.a i + arg let p
 		p m_br streq if:i32 path else p end strlen 1 + len + =len
 	end
 	len alloc let buf
 	0 =i
 	for i n do
-		x i32.load offset=4 i + arg let p
+		x.a i + arg let p
 		p m_br streq if path =p end
 		buf at + p p strlen memory.copy
 		at p strlen + 1 + =at
@@ -238,12 +243,12 @@ func words:i32 x:i32 path:i32
 end
 
 # runs a + node's gathered paths
-func runplus x:i32
-	x i32.load offset=28 let l
+func runplus x:*test
+	x.paths let l
 	l i32.load ! if return end
 	x 0 words let b
 	8 i32.load let n
-	x i32.load offset=32 n + let total
+	x.size n + let total
 	total alloc let all
 	all b n memory.copy
 	n let at
@@ -256,24 +261,24 @@ func runplus x:i32
 	end
 	all at run if 1 =status end
 	l 0 i32.store
-	x 0 i32.store offset=32
+	x 0 =.size
 end
 
 # the + node x gets path, running what it has first when it's full
-func gather x:i32 path:i32
-	x i32.load offset=28 let l
-	l i32.load 1024 >=s x i32.load offset=32 65536 >s | if x runplus end
+func gather x:*test path:i32
+	x.paths let l
+	l i32.load 1024 >=s x.size 65536 >s | if x runplus end
 	l i32.load 1 + let n
 	l n i32.store
 	l n 4 * + path strdup i32.store
-	x x i32.load offset=32 path strlen + 1 + i32.store offset=32
+	x x.size path strlen + 1 + =.size
 end
 
-func cmpv:i32 x:i32 v:i64
-	x i32.load offset=24 let c
-	c 0 <s if v x i64.load offset=16 i64.lt_s return end
-	c 0 >s if v x i64.load offset=16 i64.gt_s return end
-	v x i64.load offset=16 i64.eq
+func cmpv:i32 x:*test v:i64
+	x.cmp let c
+	c 0 <s if v x.n i64.lt_s return end
+	c 0 >s if v x.n i64.gt_s return end
+	v x.n i64.eq
 end
 
 # days since time t, rounded down
@@ -281,16 +286,16 @@ func ago:i64 t:i64
 	nowns t i64.sub i64.const 86400000000000 i64.div_s
 end
 
-func eval:i32 x:i32 path:i32
-	x i32.load let k
+func eval:i32 x:*test path:i32
+	x.kind let k
 	switch k
-	case P_AND x i32.load offset=4 path eval if:i32 x i32.load offset=8 path eval else 0 end return
-	case P_OR x i32.load offset=4 path eval if:i32 1 else x i32.load offset=8 path eval end return
-	case P_NOT x i32.load offset=4 path eval ! return
-	case P_NAME x i32.load offset=4 path lastname fnmatch return
-	case P_PATH x i32.load offset=4 path fnmatch return
+	case P_AND x.a as *test path eval if:i32 x.b as *test path eval else 0 end return
+	case P_OR x.a as *test path eval if:i32 1 else x.b as *test path eval end return
+	case P_NOT x.a as *test path eval ! return
+	case P_NAME x.a path lastname fnmatch return
+	case P_PATH x.a path fnmatch return
 	case P_TYPE
-		x i32.load offset=4 i32.load8_u let c
+		x.a i32.load8_u let c
 		ST kind let m
 		c 'd' == if m S_IFDIR == return end
 		c 'f' == if m S_IFREG == return end
@@ -301,27 +306,27 @@ func eval:i32 x:i32 path:i32
 		c 's' == if m S_IFSOCK == return end
 		0 return
 	case P_PERM
-		ST i32.load offset=16 4095 & let m
-		x i32.load offset=4 let b
-		x i32.load offset=8 if m b & b == return end
+		ST.mode 4095 & let m
+		x.a let b
+		x.b if m b & b == return end
 		m b == return
-	case P_LINKS x ST i32.load offset=20 i64.extend_i32_u cmpv return
+	case P_LINKS x ST.nlink i64.extend_i32_u cmpv return
 	case P_SIZE
-		x i32.load offset=8 if x ST i64.load offset=32 cmpv return end
-		x ST i64.load offset=32 i64.const 511 i64.add i64.const 512 i64.div_u cmpv return
-	case P_ATIME x ST i64.load offset=40 ago cmpv return
-	case P_CTIME x ST i64.load offset=56 ago cmpv return
-	case P_MTIME x ST i64.load offset=48 ago cmpv return
-	case P_NEWER ST i64.load offset=48 x i64.load offset=16 i64.gt_s return
-	case P_USER ST i32.load offset=24 x i32.load offset=4 == return
-	case P_GROUP ST i32.load offset=28 x i32.load offset=4 == return
-	case P_NOUSER ST i32.load offset=24 0 idname ! return
-	case P_NOGROUP ST i32.load offset=28 1 idname ! return
+		x.b if x ST.size cmpv return end
+		x ST.size i64.const 511 i64.add i64.const 512 i64.div_u cmpv return
+	case P_ATIME x ST.atime ago cmpv return
+	case P_CTIME x ST.ctime ago cmpv return
+	case P_MTIME x ST.mtime ago cmpv return
+	case P_NEWER ST.mtime x.n i64.gt_s return
+	case P_USER ST.uid x.a == return
+	case P_GROUP ST.gid x.a == return
+	case P_NOUSER ST.uid 0 idname ! return
+	case P_NOGROUP ST.gid 1 idname ! return
 	case P_PRUNE 1 =prune 1 return
 	case P_PRINT path outs 10 putc 1 return
 	case P_PRINT0 path outs 0 putc 1 return
 	case P_EXEC case P_OK
-		x i32.load offset=24 if x path gather 1 return end
+		x.cmp if x path gather 1 return end
 		# the stat is kept, as running the utility may change ST
 		ST2 ST 72 memory.copy
 		x path words let b
@@ -356,18 +361,18 @@ func visit path:i32 top:i32
 		follow e 44 == & if path 0 stat =e end
 		e if path e ffail return end
 	end
-	top if ST i64.load =topdev end
+	top if ST.dev =topdev end
 	ST isdir let isd
 	0 =prune
 	depthfirst ! if root path eval drop end
 	isd ! if depthfirst if path eval_ end return end
 	depthfirst ! prune & if return end
-	xdev top ! & ST i64.load topdev i64.ne & if depthfirst if path eval_ end return end
+	xdev top ! & ST.dev topdev i64.ne & if depthfirst if path eval_ end return end
 	# a dir walked into already, under -L
 	follow if
 		0 let j
 		for j depth do
-			stack j 72 * + ST samefile if m_loop warn 2 path puts 2 newline 1 =status return end
+			stack j 72 * + as *filestat ST samefile if m_loop warn 2 path puts 2 newline 1 =status return end
 		end
 	end
 	depth 256 <s if stack depth 72 * + ST 72 memory.copy end
@@ -395,7 +400,7 @@ func eval_ path:i32
 end
 
 func main
-	local p:i32 x:i32
+	local p:i32 x:*test
 	init
 	0 now =nowns
 	'P' =walk
@@ -438,7 +443,7 @@ func main
 	tok argc <s if m_bad tok arg 2 die end
 	action ! if
 		P_PRINT node let y
-		x if P_AND node let c c x i32.store offset=4 c y i32.store offset=8 c =x else y =x end
+		x if P_AND node let c c x =.a c y =.b c =x else y =x end
 	end
 	x =root
 	first let i
@@ -447,7 +452,7 @@ func main
 		inc i
 	end
 	0 =i
-	for i npluses do pluses i 4 * + i32.load runplus end
+	for i npluses do pluses i 4 * + i32.load as *test runplus end
 	done
 end
 export main "_start"

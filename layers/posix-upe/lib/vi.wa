@@ -13,11 +13,11 @@ global msg:i32
 # typing text now
 global insing:i32
 # the line being typed in, which has room for more, & how much
-global edl:i32
+global edl:*textline
 global edcap:i32
 
 # Keys: those to come before what's typed, a stack of i32s in a vec. NOMAP is set in those that aren't mapped
-const NOMAP 0x10000
+const NOMAP=0x10000
 global ks:i32
 global kn:i32
 # keys of this command & of the last change, bufs of i32s
@@ -59,7 +59,7 @@ global mcols:i32
 global typed:i32
 global lasttyped:i32
 # the line U puts back, & its number
-global uline:i32
+global uline:*textline
 global ulineat:i32
 # lines ^D & ^U go
 global scrolln:i32
@@ -78,11 +78,11 @@ data m_rep "REPLACE\0"
 
 func llen:i32 i:i32
 	i 1 <s i n >s | if 0 return end
-	i line i32.load offset=4
+	i line .len
 end
 func lsp:i32 i:i32
 	i 1 <s i n >s | if m_none return end
-	i line i32.load
+	i line .text
 end
 
 # where the next & last character of line i start
@@ -460,25 +460,25 @@ func key:i32 kind:i32
 				kind 0 <s k 255 >u | len 30 >s | br_if $got
 				# is it the start of a map, or all of one?
 				0 let part
-				0 let full
+				0 as *mapping let full
 				maps let m
 				while m do
-					m i32.load offset=12 kind == if
-						m i32.load offset=4 =s
+					m.kind kind == if
+						m.typed =s
 						0 let i
 						while i len <s if:i32 kmem i 2 << + i32.load s i + i32.load8_u == else 0 end do inc i end
 						i len == if s i + i32.load8_u if 1 =part else m =full end end
 					end
-					m i32.load =m
+					m.next =m
 				end
 				full if
 					many 500 >s if bell 27 return end
 					inc many
 
-					full i32.load offset=8 =s
+					full.is =s
 					s s strlen opt O_REMAP if:i32 0 else NOMAP end pushs
 					# what a map starts with itself isn't mapped again
-					s full i32.load offset=4 len memeq if
+					s full.typed len memeq if
 						0 let i
 						for i len do
 							ks kn i - 1 - 2 << + =k
@@ -606,20 +606,20 @@ func edroom k:i32
 	needline
 	change
 	cur line let l
-	l i32.load offset=4 let len
+	l.len let len
 	l edl == len k + edcap <=s & if return end
 	len k + 2 * 64 + =edcap
 	len edcap len - lnew =edl
-	edl LSIZE + l i32.load len memory.copy
+	edl (textline) + l.text len memory.copy
 	cur edl replace
 end
 
 func putin s:i32 k:i32
 	k edroom
-	edl i32.load col + let q
-	q k + q edl i32.load offset=4 col - memory.copy
+	edl.text col + let q
+	q k + q edl.len col - memory.copy
 	q s k memory.copy
-	edl edl i32.load offset=4 k + i32.store offset=4
+	edl edl.len k + =.len
 	col k + =col
 end
 
@@ -633,9 +633,9 @@ func cut a:i32 b:i32
 	local s:i32
 	b a <=s if return end
 	0 edroom
-	edl i32.load =s
-	s a + s b + edl i32.load offset=4 b - memory.copy
-	edl edl i32.load offset=4 b a - - i32.store offset=4
+	edl.text =s
+	s a + s b + edl.len b - memory.copy
+	edl edl.len b a - - =.len
 	a =col
 end
 
@@ -643,17 +643,17 @@ end
 func split
 	0 edroom
 	edl let l
-	l i32.load col + let s
-	l i32.load offset=4 col - let k
+	l.text col + let s
+	l.len col - let k
 	opt O_AI if while k 0 >s if:i32 s i32.load8_u isblank else 0 end do inc s dec k end end
 	buf let t
 	opt O_AI if
 		0 =k
 		while k col <s cur k byteat isblank & do t cur k byteat bputc inc k end
-		l i32.load l i32.load offset=4 + s - =k
+		l.text l.len + s - =k
 	end
 	# an indent with nothing after it goes
-	l t blen col == if:i32 0 else col end i32.store offset=4
+	l t blen col == if:i32 0 else col end =.len
 	t blen =col
 	t s k bput
 	new bclear
@@ -719,10 +719,10 @@ func abbrev from:i32
 	m ! if return end
 	col a - let k
 	a col cut
-	m i32.load offset=8 =m
-	m m strlen putin
+	m.is let t
+	t t strlen putin
 	typed typed blen k - 0 max bset
-	typed m m strlen bput
+	typed t t strlen bput
 end
 func min:i32 a:i32 b:i32 a b <s if a return end b end
 func max:i32 a:i32 b:i32 a b >s if a return end b end
@@ -1387,8 +1387,8 @@ func doput k:i32 cnt:i32
 			0 =i
 			while i b blen <s do
 				i if splitraw end
-				b bptr i + i32.load let a
-				a i32.load a i32.load offset=4 putin
+				b bptr i + i32.load as *textline let a
+				a.text a.len putin
 				i 4 + =i
 			end
 			dec cnt
@@ -1599,7 +1599,7 @@ func vicmd
 	cur 1 <s n 0 >s & if 1 =cur end
 	ulineat cur != if
 		cur =ulineat
-		n if:i32 cur line else 0 end =uline
+		n if:*textline cur line else 0 end =uline
 	end
 	n let was
 	block $done
@@ -1661,7 +1661,7 @@ func vicmd
 		0 edroom
 		for w cnt do
 			col cur llen <s if
-				edl i32.load col + =i
+				edl.text col + =i
 				i i32.load8_u isletter if i i i32.load8_u 32 ^ i32.store8 end
 				cur col nx =col
 			end
@@ -1685,8 +1685,8 @@ func vicmd
 		cur first =col
 		n un == i n <=s & if
 			# to what changed in it
-			ulines i 2 << + i32.load =l
-			i lsp l i32.load i llen l i32.load offset=4 min memdiff =col
+			ulines i 2 << + i32.load as *textline let old
+			i lsp old.text i llen old.len min memdiff =col
 			while col 0 >s i col byteat 0xc0 & 0x80 == & do dec col end
 		end
 	case 'U'
@@ -1722,8 +1722,8 @@ func vicmd
 			while i do
 				i 4 - =i
 				lastat regpart ! i 4 + r blen <s | if 10 push end
-				r bptr i + i32.load =l
-				l i32.load l i32.load offset=4 0 pushs
+				r bptr i + i32.load as *textline let ln
+				ln.text ln.len 0 pushs
 			end
 		end
 	case 'm'

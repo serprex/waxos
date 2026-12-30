@@ -1,8 +1,8 @@
 # How a k1 with marks sends them out of QEMU, at quit: to a virtio console, which run.sh has QEMU add to a file. Without one they're lost.
 # After ../kernel/virtio.wa
-const VIO_CONSOLE 3
-const COVERQ (HEAPAT 0x800 -)	# its queue. That's the end of the marks' room, which has none. The heap may be locked when k1 ends
-reserve cover_dev (V_SZ)
+const VIO_CONSOLE=3
+const COVERQ=(HEAPAT 0x800 -)	# its queue. That's the end of the marks' room, which has none. The heap may be locked when k1 ends
+reserve cover_dev viodev
 global cover_sent:i32
 func cover_send
 	# a fault in here also ends in quit
@@ -10,16 +10,17 @@ func cover_send
 	1 =cover_sent
 	cover_dev VIO_CONSOLE 0 vio_find ! if return end
 	cover_dev 0 vio_start ! if return end
-	COVERQ 0 0x800 memory.fill
-	COVERQ (COVERAT) phys i64.store
-	COVERQ 1 i32.store16 offset=(Q_AVAIL)
+	COVERQ as *vioq let q
+	q 0 0x800 memory.fill
+	q (COVERAT) phys i64.store offset=(viobuf.at)
+	q 1 =.avail
 	# 0 is what it gives us
-	COVERQ 1 i32.store offset=(Q_NUM)
-	COVERQ cover_dev 1 COVERQ Q_OUT vio_queue 1 - i32.store offset=(Q_MASK)
-	COVERQ i32.load offset=(Q_MASK) -1 == if return end
+	q 1 =.num
+	q cover_dev 1 q Q_OUT vio_queue 1 - =.mask
+	q.mask -1 == if return end
 	cover_dev vio_go
-	COVERQ 0 (HEAPAT COVERAT -) q_lend
-	COVERQ q_bell
+	q 0 (HEAPAT COVERAT -) q_lend
+	q q_bell
 	now i64.const 5000000000 i64.add let late
-	while COVERQ q_back ! now late i64.lt_u & do relax end
+	while q q_back ! now late i64.lt_u & do relax end
 end

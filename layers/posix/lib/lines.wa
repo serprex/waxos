@@ -1,5 +1,5 @@
 # A buffer of lines, files, shell commands & addresses, for ed & ex. Includes sub.wa. The tool has
-#   t mkre -> i32     makes a regex of t with newre, or gives 0 with err set
+#   t mkre -> *edre   makes a regex of t with newre, or gives 0 with err set
 #   re i has -> i32   whether line i matches
 #   holds             calls held & heldre for all that outlives a command
 #   roots             calls reach & reachall for the lines only the tool has
@@ -19,9 +19,12 @@ data e_run "can't run the command\0"
 data e_write "can't write the file\0"
 data m_shc "sh\0-c\0"
 
-# A line: its text's ptr at 0, its length at 4, at 8 whether g still has to do it, & at 12 the line made before it. A line's
-# text never changes: a new line takes its place, so u only has to put back the list of lines
-const LSIZE 16
+# A line. Its text never changes: a new line takes its place, so u only has to put back the list of lines
+layout textline {
+	text:i32 len:i32
+	todo:i32	# whether g still has to do it. Between commands, whether it was reached
+	prev:*textline	# the one made before it
+}
 
 # the lines, a vec of pointers; how many; & the current one, from 1
 global lines:i32
@@ -50,39 +53,39 @@ global err:i32
 # the buffer isn't as in the file, & that was said once
 global changed:i32
 global warned:i32
-global lastre:i32
+global lastre:*edre
 global tmp:i32
 # how many bytes readlines read
 global nbytes:i64
 
-func line:i32 i:i32 lines i 4 * + i32.load end
-func setline i:i32 l:i32 lines i 4 * + l i32.store end
+func line:*textline i:i32 lines i 4 * + i32.load as *textline end
+func setline i:i32 l:*textline lines i 4 * + l i32.store end
 
 # the line made last, how many bytes of lines were made since sweep, & how many it left
-global lastmade:i32
+global lastmade:*textline
 global made:i32
 global left:i32
 
 # a line of len bytes, still to be filled in, with room for some more
-func lnew:i32 len:i32 more:i32
-	LSIZE len + more + tryalloc let l
+func lnew:*textline len:i32 more:i32
+	(textline) len + more + tryalloc as *textline let l
 	l ! if oom end
-	l l LSIZE + i32.store
-	l len i32.store offset=4
-	l 0 i32.store offset=8
-	l lastmade i32.store offset=12
+	l l (textline) + =.text
+	l len =.len
+	l 0 =.todo
+	l lastmade =.prev
 	l =lastmade
-	made LSIZE + len + more + =made
+	made (textline) + len + more + =made
 	l
 end
 
-func mkline:i32 s:i32 len:i32
+func mkline:*textline s:i32 len:i32
 	len 0 lnew let l
-	l LSIZE + s len memory.copy
+	l (textline) + s len memory.copy
 	l
 end
 
-func addnew l:i32
+func addnew l:*textline
 	NUMBUF l i32.store
 	new NUMBUF 4 bput
 end
@@ -97,14 +100,14 @@ func linesinit
 	0 reader =stdin
 end
 
-# Freeing lines. Between commands field 8 says whether a line was reached
+# Freeing lines
 
-func reach l:i32 l if l 1 i32.store offset=8 end end
+func reach l:*textline l if l 1 =.todo end end
 
 # k lines, whose pointers are at q
 func reachall q:i32 k:i32
 	while k do
-		q i32.load reach
+		q i32.load as *textline reach
 		q 4 + =q
 		dec k
 	end
@@ -113,7 +116,7 @@ end
 # frees the lines nothing leads to. Funcs have lines in locals, so it's only for between commands
 func sweep
 	lastmade let l
-	while l do l 0 i32.store offset=8 l i32.load offset=12 =l end
+	while l do l 0 =.todo l.prev =l end
 	lines 4 + n reachall
 	ulines 4 + un reachall
 	marks 27 reachall
@@ -122,12 +125,12 @@ func sweep
 	lastmade =l
 	0 =lastmade
 	while l do
-		l i32.load offset=12 let next
-		l i32.load offset=8 if
-			l 0 i32.store offset=8
-			l lastmade i32.store offset=12
+		l.prev let next
+		l.todo if
+			l 0 =.todo
+			l lastmade =.prev
 			l =lastmade
-			left LSIZE + l i32.load offset=4 + =left
+			left (textline) + l.len + =left
 		else l free end
 		next =l
 	end
@@ -137,7 +140,7 @@ end
 # What outlives a command. The rest is freed once it's done, by setting heap back, so this is moved to heap.wa's memory
 
 # what's there for each i now, & what was there before
-const NHELD 8
+const NHELD=8
 reserve HELD 32
 reserve WASHELD 32
 
@@ -160,9 +163,9 @@ end
 
 func held:i32 t:i32 i:i32 t t if:i32 t strlen 1 + else 0 end i hold end
 
-func heldre:i32 r:i32 i:i32
-	r r if:i32 r 16 + strlen 17 + else 0 end i hold =r
-	r if r 0 i32.store end
+func heldre:*edre r:*edre i:i32
+	r r if:i32 r (edre) + strlen (edre 1 +) + else 0 end i hold as *edre =r
+	r if r 0 =.re end
 	r
 end
 
@@ -189,32 +192,36 @@ func between
 	made left >u made (1 20 <<) >u & if sweep end
 end
 
-# Regexes: what bre made of it at 0, or 0 when that's to be done again, bre's flags at 4, whether it's to start & end where
-# a word does at 8 & 12, for ex, & its text at 16
+layout edre {
+	re:i32	# what bre made of it, or 0 when that's to be done again
+	flags:i32	# bre's
+	start:i32 stop:i32	# whether it's to start & end where a word does, for ex
+	# then its text
+}
 
 # 0 with err set when it's a bad one
-func newre:i32 t:i32 fl:i32 st:i32 e:i32
+func newre:*edre t:i32 fl:i32 st:i32 e:i32
 	# s in a g has the same one for each line
 	lastre if
-		lastre i32.load offset=4 fl == lastre i32.load offset=8 st == & lastre i32.load offset=12 e == &
-		if lastre 16 + t streq if lastre return end end
+		lastre.flags fl == lastre.start st == & lastre.stop e == &
+		if lastre (edre) + t streq if lastre return end end
 	end
 	t strlen 1 + let len
-	len 16 + alloc let r
-	r fl i32.store offset=4
-	r st i32.store offset=8
-	r e i32.store offset=12
-	r 16 + t len memory.copy
-	r rxof if:i32 r else 0 end
+	len (edre) + alloc as *edre let r
+	r fl =.flags
+	r st =.start
+	r e =.stop
+	r (edre) + t len memory.copy
+	r rxof if:*edre r else 0 end
 end
 
 # r as rexec takes it
-func rxof:i32 r:i32
-	r i32.load ! if
-		r r 16 + r i32.load offset=4 bre i32.store
+func rxof:i32 r:*edre
+	r.re ! if
+		r r (edre) + r.flags bre =.re
 		reerr if reerr =err end
 	end
-	r i32.load
+	r.re
 end
 
 # the buffer
@@ -350,9 +357,9 @@ func writelines a:i32 b:i32 f:i32 add:i32
 	a 1 <s if 1 =a end
 	while a b <=s do
 		a line let l
-		tmp l i32.load l i32.load offset=4 bput
+		tmp l.text l.len bput
 		tmp 10 bputc
-		nbytes l i32.load offset=4 1 + i64.extend_i32_u i64.add =nbytes
+		nbytes l.len 1 + i64.extend_i32_u i64.add =nbytes
 		tmp blen 65536 >=s a b == | if
 			fd tmp bptr tmp blen write if 1 =bad b =a end
 			tmp bclear
@@ -366,14 +373,14 @@ end
 # addresses
 
 # the regex up to d, or the last one when it's empty
-func getre:i32 d:i32
+func getre:*edre d:i32
 	p d 0 redelim let t
 	dlend =p
 	p i32.load8_u d == if inc p end
 	t i32.load8_u if
-		t mkre :=t
-		! if 0 return end
-		t =lastre
+		t mkre let r
+		r ! if 0 return end
+		r =lastre
 	end
 	lastre ! if e_nore =err end
 	lastre
@@ -381,7 +388,7 @@ end
 
 # the next line that matches after cur, or with back before it. It goes round, unless noround
 global noround:i32
-func search:i32 re:i32 back:i32
+func search:i32 re:*edre back:i32
 	local k:i32
 	cur let i
 	block $no

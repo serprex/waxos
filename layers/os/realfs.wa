@@ -7,40 +7,40 @@ func os_real:i32 p:i32 n:i32 at_:i32 an:i32
 	at_ i32.load8_u '/' != if EINVAL return end
 	RL_ROOT 0 p n real_do real_in let i
 	i ! if os_err return end
-	i ld IN_KIND S_DIR != if ENOTDIR return end
-	i ld IN_PARENT if EBUSY return end
-	fs_root i32.load at_ an 1 fs_look let d
+	i.kind S_DIR != if ENOTDIR return end
+	i.parent if EBUSY return end
+	fs_root i32.load as *inode at_ an 1 fs_look let d
 	d ! if at_ an S_DIR 0x1ed os_now fs_put =d end
 	d ! if os_err return end
-	d ld IN_KIND S_DIR != if ENOTDIR return end
-	d ld IN_H if EBUSY return end
+	d.kind S_DIR != if ENOTDIR return end
+	d.h if EBUSY return end
 	d fs_root i32.load ==
 	if
 		i in_hold
-		i i st IN_PARENT
+		i i =.parent
 		fs_root i i32.store
 		fs_devs
 		0 return
 	end
-	d ld IN_SIZE if ENOTEMPTY return end
-	d ld IN_PARENT let up
-	up ld IN_BUF let e
-	while e ld DE_IN d != do e DE_SZ + =e end
-	e i st DE_IN
+	d.size if ENOTEMPTY return end
+	d.parent let up
+	up.buf as *dirent let e
+	while e.in d != do e (dirent) + as *dirent =e end
+	e i =.in
 	i in_hold
-	i up st IN_PARENT
+	i up =.parent
 	d in_unlink
 	0
 end
 # Puts what's in dir i's path after that of the dir that was given at path_at, & gives the latter
-func real_path:i32 i:i32
-	local best:i32 len:i32
+func real_path:*inode i:*inode
+	local best:*inode len:i32
 	RL_PATH i real_h real_buf PATHMAX real_do let all
 	all 0 <s if all real_e fs_fail return end
-	real_first i32.load let r
+	real_first i32.load as *inode let r
 	while r do
 		# a box can have any real dir
-		r ld IN_PARENT 0 != box if:i32 r BD_DIR bx_dir 0 != else 0 end |
+		r.parent 0 != box if:i32 r (boxdir.dir) bx_dir 0 != else 0 end |
 		if
 			(PATHMAX real_buf +) let k
 			RL_PATH r real_h k PATHMAX real_do let n
@@ -50,7 +50,7 @@ func real_path:i32 i:i32
 			if:i32 n all == if:i32 1 else real_buf n + i32.load8_u '/' == end else 0 end
 			best ! n len >u | & if r =best n =len end
 		end
-		r ld IN_NEXT =r
+		r as *realinode .next =r
 	end
 	best ! if ENOENT fs_fail return end
 	all 1 != if real_buf len + all len - path_push ! if 0 return end end
@@ -58,7 +58,7 @@ func real_path:i32 i:i32
 end
 
 # whether real dir d has anything but dirs in it, at any depth
-func real_filled:i32 d:i32
+func real_filled:i32 d:*inode
 	local at_:i64 res:i32
 	REALSZ heap_new let b
 	b ! if 1 return end
@@ -89,28 +89,28 @@ end
 # ---- open files
 
 # Opens f's file, which is i. made is as in real_open
-func of_real:i32 f:i32 i:i32 cut:i32 made:i32
-	i ld IN_KIND S_FIFO ==
+func of_real:i32 f:*ofile i:*inode cut:i32 made:i32
+	i.kind S_FIFO ==
 	if
-		i ld IN_BUF ! if i PI_SZ heap_new st IN_BUF end
-		i ld IN_BUF if:i32 0 else ENOMEM end return
+		i.buf ! if i (fifo) heap_new =.buf end
+		i.buf if:i32 0 else ENOMEM end return
 	end
-	i ld IN_KIND S_CHR == if i ld IN_BUF dev_ours if:i32 0 else ENXIO end return end
-	i ld IN_KIND S_REG != if ENXIO return end
-	i f ld OF_R f ld OF_W 2 * | cut 4 * | made real_open let h
+	i.kind S_CHR == if i.buf dev_ours if:i32 0 else ENXIO end return end
+	i.kind S_REG != if ENXIO return end
+	i f.r f.w 2 * | cut 4 * | made real_open let h
 	h 0 <s if h real_e return end
-	f h 1 + st OF_H
+	f h 1 + =.h
 	0
 end
 # reads or writes n bytes. Gives how many, or an errno as a negative number
-func of_move:i32 f:i32 op:i32 p:i32 n:i32 at_:i64
-	op f ld OF_H 1 - p n 0 0 0 at_ host_real
+func of_move:i32 f:*ofile op:i32 p:i32 n:i32 at_:i64
+	op f.h 1 - p n 0 0 0 at_ host_real
 end
-# writes n bytes of me's call to f, at its end with OF_APPEND, or where at_ or it is
-func real_write:i32 f:i32 n:i32 at_:i64 seeks:i32 res:i32
+# writes n bytes of me's call to f, at its end with ofile.append, or where at_ or it is
+func real_write:i32 f:*ofile n:i32 at_:i64 seeks:i32 res:i32
 	local sum:i32
-	f ld OF_APPEND seeks ! & let end_
-	seeks ! if f ld8 OF_POS =at_ end
+	f.append seeks ! & let end_
+	seeks ! if f.pos =at_ end
 	via let v
 	v ! if os_err return end
 	while sum n <u do
@@ -126,13 +126,13 @@ func real_write:i32 f:i32 n:i32 at_:i64 seeks:i32 res:i32
 			at_ r i64.extend_i32_u + =at_
 		end
 	end
-	end_ if f ld OF_IN in_load f ld OF_IN in_size =at_ end
-	seeks ! if f at_ st8 OF_POS end
+	end_ if f.in in_load f.in in_size =at_ end
+	seeks ! if f at_ =.pos end
 	res sum i32.store
 	0
 end
 # as op_readdir
-func real_readdir:i32 d:i32 buf:i32 len:i32 at_:i64 res:i32
+func real_readdir:i32 d:*inode buf:i32 len:i32 at_:i64 res:i32
 	local used:i32
 	d at_ ! real_listed let r
 	r 0 >=s

@@ -54,20 +54,24 @@ global opts:i32
 global optu:i32
 global optn:i32
 global optp:i32
-# the files, 0 for stdin, & which is shown
+# the files, a vec of names, 0 for stdin, & which is shown
 global files:i32
 global nfiles:i32
 global fileat:i32
 # its reader, or 0 once it's all read
 global rd:i32
-# lines: 3 i32s each, its text, its length & its first row. The text is without \b
+# a line: its text without \b, as it was read, which is kept to make rows of again, & its first row
+layout line { text:i32 len:i32 raw:i32 rawlen:i32 row:i32 }
+# a row as it's shown. A line may take many
+layout row { text:i32 len:i32 line:i32 }
+# vecs of them, & how many have been made. After a change of size ln can have more, whose rows are made as they're needed
 global ln:i32
 global nln:i32
-global lnroom:i32
-# rows as they're shown, a line may take many: 3 i32s each, its text, its length & its line
 global rw:i32
 global nrw:i32
-global rwroom:i32
+# lines as they were read are freed with the file, & what's made of them when the size changes too
+arena rawtop rawroom rawback
+arena madetop maderoom madeback
 # the row at the top, & how many are shown
 global at:i32
 global page:i32
@@ -76,36 +80,41 @@ global half:i32
 global mks:i32
 global tmp:i32
 global msg:i32
-# the last regex, whether it's for lines without it, & whether it went back
+# the last regex, its pattern, a buf, whether it's for lines without it, & whether it went back
 global re:i32
+global pat:i32
 global renot:i32
 global reback:i32
 # keys to take before those typed
 global pend:i32
 global scrollby:i32
+# heap once started. Only the regex is allocated after that
+global started:i32
 
-# adds 3 i32s to a list
-func add3 l:i32 k:i32 a:i32 b:i32 c:i32
-	l k 12 * + =l
-	l a i32.store
-	l b i32.store offset=4
-	l c i32.store offset=8
-end
+# b's text in an arena
+macro keeper name top room {
+	func @name:i32 b:i32
+		@top b blen @room let p
+		p b bptr b blen memory.copy
+		p b blen + =@top
+		p
+	end
+}
+keeper keepraw rawtop rawroom
+keeper keepmade madetop maderoom
 
-func keep_:i32 b:i32
-	b blen 1 + alloc let s
-	s b bptr b blen memory.copy
-	s
-end
+func nthline:*line i:i32 i (line) * ln + as *line end
+func nthrow:*row i:i32 i (row) * rw + as *row end
+# how many lines ln has
+func lines:i32 ln vlen (line) /u end
 
 func addrow b:i32
-	nrw rwroom >=s if
-		rwroom 24 * alloc let q
-		q rw nrw 12 * memory.copy
-		q =rw
-		rwroom 2 * =rwroom
-	end
-	rw nrw b keep_ b blen nln add3
+	rw (row) vroom =rw
+	rw nrw 1 + (row) * vset
+	nrw nthrow let r
+	r b keepmade =.text
+	r b blen =.len
+	r nln =.line
 	inc nrw
 	b bclear
 end
@@ -123,10 +132,10 @@ end
 func readline_:i32
 	local s:i32 x:i32 on:i32
 	# after a change of size it takes the lines it has again
-	nln redo <s if
-		raw nln 3 << + let q
+	nln lines <s if
+		nln nthline let l
 		tmp bclear
-		tmp q i32.load q i32.load offset=4 bput
+		tmp l.raw l.rawlen bput
 	else
 	rd ! if 0 return end
 	loop $again
@@ -135,20 +144,13 @@ func readline_:i32
 			0 =rd
 			0 return
 		end
-		opts tmp blen ! & nln 0 != & if ln nln 1 - 12 * + i32.load offset=4 ! br_if $again end
+		opts tmp blen ! & nln 0 != & if nln 1 - nthline .len ! br_if $again end
 	end
-	nln lnroom >=s if
-		lnroom 24 * alloc let q
-		q ln nln 12 * memory.copy
-		q =ln
-		lnroom 16 * alloc =q
-		q raw nln 3 << memory.copy
-		q =raw
-		lnroom 2 * =lnroom
-	end
-	raw nln 3 << + let q
-	q tmp keep_ i32.store
-	q tmp blen i32.store offset=4
+	ln (line) vroom =ln
+	ln nln 1 + (line) * vset
+	nln nthline let l
+	l tmp keepraw =.raw
+	l tmp blen =.rawlen
 	end
 	nrw let first
 	buf1 let b
@@ -209,15 +211,23 @@ func readline_:i32
 	end
 	on if b 0 attr end
 	b addrow
-	ln nln t keep_ t blen first add3
+	nln nthline let l
+	l t keepmade =.text
+	l t blen =.len
+	l first =.row
 	inc nln
 	1
 end
 global buf1:i32
 global buf2:i32
-# each line as it was read, its text & length, to make rows of again, & how many are there already
-global raw:i32
-global redo:i32
+
+# frees all rows, & what lines have but for what was read
+func unmake
+	0 =nln
+	0 =nrw
+	rw 0 vset
+	0 madeback
+end
 
 # the terminal has another size: the rows are made again, & the line at the top stays there
 func resize
@@ -225,10 +235,8 @@ func resize
 	size
 	cols w != nrw 0 != & if
 		at nrw <s if:i32 at lineof else nln end let top
-		nln redo >s if nln =redo end
-		0 =nln
-		0 =nrw
-		while nln redo <s if:i32 nln top <=s else 0 end do readline_ drop end
+		unmake
+		while nln lines <s if:i32 nln top <=s else 0 end do readline_ drop end
 		top nln <s if:i32 top rowof else 0 end =at
 	end
 	redraw
@@ -243,15 +251,15 @@ func haveline:i32 i:i32
 	while i nln >=s do readline_ ! if 0 return end end
 	1
 end
-func rowof:i32 i:i32 ln i 12 * + i32.load offset=8 end
-func lineof:i32 i:i32 rw i 12 * + i32.load offset=8 end
+func rowof:i32 i:i32 i nthline .row end
+func lineof:i32 i:i32 i nthrow .line end
 
 # Drawing
 
 func putrow i:i32
 	13 tput
 	'K' tesc
-	i have if rw i 12 * + =i i i32.load i i32.load offset=4 tputn end
+	i have if i nthrow let r r.text r.len tputn end
 	13 tput
 	10 tput
 end
@@ -316,7 +324,12 @@ end
 func openfile i:i32
 	i =fileat
 	files i 2 << + i32.load let f
-	0 =nln 0 =nrw 0 =at 0 =redo
+	unmake
+	ln 0 vset
+	0 rawback
+	0 =at
+	# when it wasn't read to its end
+	rd if rd i32.load if rd i32.load fd_close drop end end
 	0 =rd
 	mks 255 108 memory.fill
 	f if
@@ -339,13 +352,17 @@ func first_
 	while i page <s if:i32 i have else 0 end do i putrow inc i end
 end
 
-func addfile f:i32
-	files let q
-	nfiles 2 + 4 * alloc =files
-	files q fileat 1 + 4 * memory.copy
-	files fileat 1 + 4 * + f i32.store
-	files fileat 2 + 4 * + q fileat 1 + 4 * + nfiles fileat 1 + - 4 * memory.copy
-	nfiles 1 + =nfiles
+# adds file f in place i, with a name of its own, as f is overwritten
+func addfile f:i32 i:i32
+	f strlen 1 + let n
+	n tryalloc let name
+	name ! if oom end
+	name f n memory.copy
+	files name vpush =files
+	files i 2 << + let q
+	q 4 + q nfiles i - 2 << memory.copy
+	q name i32.store
+	inc nfiles
 end
 
 # runs argv, with the terminal as it was
@@ -374,6 +391,7 @@ func edit
 	b 0 bputc
 	b f f strlen 1 + bput
 	b bptr b blen run_
+	b bfree
 	at =q
 	fileat openfile
 	0 =pend
@@ -384,8 +402,8 @@ end
 # Searching
 
 func matches:i32 i:i32
-	i 12 * ln + =i
-	re i i32.load i i32.load offset=4 0 RE_TEST rexec 0 != renot !=
+	i nthline let l
+	re l.text l.len 0 RE_TEST rexec 0 != renot !=
 end
 
 func search_ back:i32 cnt:i32
@@ -409,30 +427,37 @@ end
 
 # finds tag t in ./tags, & shows its file there
 func totag t:i32
-	local s:i32
 	m_tags 0 open let fd
 	fd -1 == if m_notag =msg return end
+	heap let was
 	fd reader let r
 	t strlen let len
 	loop $l
-		r tmp readln 1 != if fd fd_close drop m_notag =msg return end
-		tmp btext =s
-		s t len memeq if:i32 s len + i32.load8_u 9 == else 0 end ! br_if $l
+		r tmp readln 1 != if fd fd_close drop was =heap m_notag =msg return end
+		tmp 0 bputc
+		tmp blen len <=u br_if $l
+		tmp bptr t len memeq if:i32 tmp bptr len + i32.load8_u 9 == else 0 end ! br_if $l
 	end
 	fd fd_close drop
-	s len + 1 + =s
+	was =heap
+	tmp bptr len + 1 + let s
 	s s strlen + let e
 	s e 9 memchr let k
 	k e >=u if m_notag =msg return end
 	k 0 i32.store8
-	k 1 + let q
-	e q - 1 + alloc =k
-	k q e q - memory.copy
-	e s - 1 + alloc =q
-	q s s strlen memory.copy
-	nfiles ! if q alone else q addfile fileat 1 + =fileat end
+	# reading the file writes over tmp
+	buf let b
+	b k 1 + e k - bput
+	nfiles if fileat 1 + =fileat else 0 =fileat end
+	s fileat addfile
 	fileat openfile
 	0 =pend
+	b bptr toplace
+	b bfree
+end
+
+# to the place in the file that a tag gives: a line's number, or /text/. It's written over
+func toplace k:i32
 	k i32.load8_u isdigit if
 		k num i32.wrap_i64 1 - let i
 		i haveline if i rowof =at end
@@ -441,29 +466,22 @@ func totag t:i32
 	# /^text$/, & text is as it is but for \ before / & \
 	inc k
 	k i32.load8_u '^' == if inc k end
-	tmp bclear
-
+	k let text
+	k let e
 	while k i32.load8_u if:i32 k i32.load8_u '/' != k i32.load8_u '?' != & k i32.load16_u 0x2f24 != & k i32.load16_u 0x3f24 != & else 0 end do
 		k i32.load8_u '\\' == if inc k end
-		tmp k i32.load8_u bputc
+		e k i32.load8_u i32.store8
+		inc e
 		inc k
 	end
-	tmp btext =k
-	k strlen =len
+	e text - let len
 	0 let i
 	while i haveline do
-		ln i 12 * + =q
-		q i32.load offset=4 len >=s if q i32.load k len memeq if i rowof =at return end end
+		i nthline let l
+		l.len len >=s if l.text text len memeq if i rowof =at return end end
 		inc i
 	end
 	m_nomatch =msg
-end
-
-func alone f:i32
-	8 alloc =files
-	files f i32.store
-	1 =nfiles
-	0 =fileat
 end
 
 # Keys
@@ -487,16 +505,17 @@ end
 
 global asking:i32
 
-# reads text at the bottom, after c, or 0
+# reads text at the bottom, after c, or 0. The next one is written over it
 func ask:i32 c:i32
-	buf let b
+	asked let b
+	b bclear
 	loop $l
 		13 tput 'K' tesc c tput
 		b bptr b blen tputn
 		1 =asking
 		key_ tedit let k
 		0 =asking
-		k 10 == if b btext return end
+		k 10 == if b 0 bputc b bptr return end
 		k 27 == k 3 == | k 0 <s | if 0 return end
 		k 8 == k 127 == | if
 			b blen ! if 0 return end
@@ -512,6 +531,9 @@ func ask:i32 c:i32
 	end
 	unreachable
 end
+
+# what ask reads
+global asked:i32
 
 func quit
 	13 tput
@@ -547,7 +569,8 @@ func ended
 end
 
 func where
-	buf let b
+	whereis let b
+	b bclear
 	b fileat name_ fileat name_ strlen bput
 	b m_file 6 bput
 	b fileat 1 + bnum
@@ -560,8 +583,11 @@ func where
 		b i lineof 1 + bnum
 	else b '0' bputc end
 	rd ! if b m_of 4 bput b nln bnum end
-	b btext =msg
+	b 0 bputc
+	b bptr =msg
 end
+# the message where makes
+global whereis:i32
 func bnum b:i32 v:i32
 	v 10 >=u if b v 10 /u bnum end
 	b v 10 %u '0' + bputc
@@ -579,7 +605,7 @@ func coloncmd
 	c 'f' == if where return end
 	c 't' == if q totag redraw return end
 	c 'e' == if
-		q i32.load8_u if q addfile fileat 1 + =fileat end
+		q i32.load8_u if q fileat 1 + addfile inc fileat end
 		fileat openfile
 		show_
 		return
@@ -657,9 +683,15 @@ func command
 		s i32.load8_u '!' == =renot
 		s renot + =s
 		s i32.load8_u if
-			s opti if:i32 RE_ICASE else 0 end bre =k
-			k ! if reerr =msg br $sw end
-			k =re
+			s compile
+			re ! if
+				reerr =msg
+				# the last one still goes
+				pat blen if pat bptr compile end
+				br $sw
+			end
+			pat bclear
+			pat s s strlen 1 + bput
 		end
 		reback cnt search_
 	case 'n' reback cnt search_
@@ -682,6 +714,12 @@ func command
 		k 0 <s if quit end
 		7 tput
 	end
+end
+
+# makes re of pattern s, in place of what it was
+func compile s:i32
+	started =heap
+	s opti if:i32 RE_ICASE else 0 end bre =re
 end
 
 func size
@@ -736,13 +774,12 @@ func main
 	108 alloc =mks
 	argc optind - =nfiles
 	nfiles ! opttag ! & if 1 =nfiles end
-	nfiles 1 + 4 * alloc =files
-	0 =i
-	while optind i + argc <s do
-		files i 2 << + optind i + arg i32.store
-		files i 2 << + i32.load m_dash streq if files i 2 << + 0 i32.store end
-		inc i
+	while optind argc <s do
+		optind arg =i
+		files i m_dash streq if:i32 0 else i end vpush =files
+		inc optind
 	end
+	files ! if files 0 vpush =files end
 	1 isterm ! if copy end
 	0 isterm if:i32 0 else 2 end =tin
 	# with nothing to read but the keys
@@ -754,16 +791,16 @@ func main
 	1 =tout
 	traw if copy end
 	size
-	1024 =lnroom
-	lnroom 12 * alloc =ln
-	lnroom 3 << alloc =raw
-	1024 =rwroom
-	rwroom 12 * alloc =rw
 	buf =tmp
 	buf =buf1
 	buf =buf2
+	buf =pat
+	buf =asked
+	buf =whereis
+	heap =started
 	opttag if
 		0 =nfiles
+		files 0 vset
 		opttag totag
 		msg if tcook msg opttag 1 die end
 		redraw

@@ -2,35 +2,38 @@
 # What's shown is kept in memory & drawn from there, as reading the screen's own is slow. All cores share it, so it's on the heap
 include "font.wa"
 
-const MOSTCOLS 512
-const MOSTROWS 256
-const S_LOCK 0
-const S_ROWS 4
-const S_COLS 8
-const S_R 12	# where the cursor is. The column can be one past the last
-const S_C 16
-const S_ATTR 20	# AT_
-const S_STATE 24	# what comes next: IN_
-const S_ARGN 28	# of an escape code: the number that's being read
-const S_ARGS 32	# & all of them
-const S_CHAR 64	# of UTF-8: what there is of it, & how many bytes are to come
-const S_LEFT 68
-const S_AT 72	# where the screen is, as the CPU has it
-const S_PITCH 80	# bytes from one row of pixels to the next
-const S_ZOOM 84
-const S_COLOR 88	# plain & bold
-const S_SHOWN 96	# the cell with the cursor on the screen
-const S_DREW 104	# when it was last drawn
-const S_STOPS 128	# tab stops, a byte for each column
-const S_DIRTY (S_STOPS MOSTCOLS +)	# for each row, the first cell to draw & the one after the last, 16 bits each
-const S_CELLS (S_DIRTY MOSTROWS 4 * +)	# a char each, with its attributes from bit 24 on
-const ARGMOST 8
-const AT_BOLD 1
-const AT_LINE 2
-const AT_SWAP 4
-enum { IN_TEXT IN_ESC IN_CSI }
-const TALL 16
-global scr:i32	# 0 when there's none
+const MOSTCOLS=512
+const MOSTROWS=256
+const ARGMOST=8
+layout screen {
+	lock:i32
+	rows:i32
+	cols:i32
+	r:i32	# where the cursor is. The column can be one past the last
+	c:i32
+	attr:i32	# AT_
+	state:i32	# what comes next: IN_
+	argn:i32	# of an escape code: the number that's being read
+	args:void (ARGMOST 4 *)	# & all of them
+	char:i32	# of UTF-8: what there is of it, & how many bytes are to come
+	left:i32
+	at:i64	# where the screen is, as the CPU has it
+	pitch:i32	# bytes from one row of pixels to the next
+	zoom:i32
+	plain:i32	# colors of text, plain & bold
+	bold:i32
+	shown:i32 4	# the cell with the cursor on the screen
+	drew:i64	# when it was last drawn
+	stops:void (MOSTCOLS)	# tab stops, a byte for each column
+	dirty:void (MOSTROWS 4 *)	# for each row, the first cell to draw & the one after the last, 16 bits each
+	cells:void	# a char each, with its attributes from bit 24 on
+}
+const AT_BOLD=1
+const AT_LINE=2
+const AT_SWAP=4
+const IN_TEXT= IN_ESC= IN_CSI=
+const TALL=16
+global scr:*screen	# 0 when there's none
 global scr_line:i32	# a row of pixels
 
 func scr_open at_:i64 pitch:i32 w:i32 h:i32 plain:i32 bold:i32
@@ -41,16 +44,16 @@ func scr_open at_:i64 pitch:i32 w:i32 h:i32 plain:i32 bold:i32
 	cols MOSTCOLS >u if MOSTCOLS =cols end
 	rows MOSTROWS >u if MOSTROWS =rows end
 	cols 8 <u rows 2 <u | if return end
-	S_CELLS cols rows * 2 << + w 2 << + heap_new let s
+	(screen) cols rows * 2 << + w 2 << + heap_new as *screen let s
 	s ! if return end
-	s rows i32.store offset=(S_ROWS)
-	s cols i32.store offset=(S_COLS)
-	s at_ i64.store offset=(S_AT)
-	s pitch i32.store offset=(S_PITCH)
-	s zoom i32.store offset=(S_ZOOM)
-	s plain i32.store offset=(S_COLOR)
-	s bold i32.store offset=(S_COLOR 4 +)
-	s S_CELLS + cols rows * 2 << + =scr_line
+	s rows =.rows
+	s cols =.cols
+	s at_ =.at
+	s pitch =.pitch
+	s zoom =.zoom
+	s plain =.plain
+	s bold =.bold
+	s (screen.cells) + cols rows * 2 << + =scr_line
 	s =scr
 	at_ pitch h * far_zero
 	scr_reset
@@ -64,11 +67,11 @@ func scr_unlock
 	scr 0 i32.atomic.store
 end
 func scr_cell:i32 r:i32 c:i32
-	r scr i32.load offset=(S_COLS) * c + 2 << scr + S_CELLS +
+	r scr.cols * c + 2 << scr + (screen.cells) +
 end
 # cells a to b of row r have to be drawn
 func scr_mark r:i32 a:i32 b:i32
-	r 2 << scr + S_DIRTY + let d
+	r 2 << scr + (screen.dirty) + let d
 	d i32.load16_u offset=2 let e
 	e ! d i32.load16_u a >u | if d a i32.store16 end
 	b e >u if d b i32.store16 offset=2 end
@@ -82,22 +85,22 @@ func scr_blank r:i32 a:i32 b:i32
 end
 func scr_stops
 	local i:i32
-	for i MOSTCOLS do scr S_STOPS + i + i 7 & ! i32.store8 end
+	for i MOSTCOLS do scr (screen.stops) + i + i 7 & ! i32.store8 end
 end
 func scr_reset
 	local i:i32
 	scr_stops
-	scr 0 i32.store offset=(S_ATTR)
-	for i scr i32.load offset=(S_ROWS) do i 0 scr i32.load offset=(S_COLS) scr_blank end
-	scr 0 i32.store offset=(S_R)
-	scr 0 i32.store offset=(S_C)
+	scr 0 =.attr
+	for i scr.rows do i 0 scr.cols scr_blank end
+	scr 0 =.r
+	scr 0 =.c
 end
 func scr_newline
 	local i:i32
-	scr i32.load offset=(S_ROWS) 1 - let last
-	scr i32.load offset=(S_COLS) let cols
-	scr i32.load offset=(S_R) let r
-	r last <u if scr r 1 + i32.store offset=(S_R) return end
+	scr.rows 1 - let last
+	scr.cols let cols
+	scr.r let r
+	r last <u if scr r 1 + =.r return end
 	0 0 scr_cell 1 0 scr_cell last cols * 2 << memory.copy
 	for i last do i 0 cols scr_mark end
 	last 0 cols scr_blank
@@ -113,31 +116,31 @@ end
 func scr_char ch:i32
 	ch scr_width let w
 	w ! if return end
-	scr i32.load offset=(S_COLS) let cols
-	scr i32.load offset=(S_C) w + cols >u if scr 0 i32.store offset=(S_C) scr_newline end
-	scr i32.load offset=(S_R) let r
-	scr i32.load offset=(S_C) let c
+	scr.cols let cols
+	scr.c w + cols >u if scr 0 =.c scr_newline end
+	scr.r let r
+	scr.c let c
 	r c scr_cell let p
-	scr i32.load offset=(S_ATTR) 24 << let a
+	scr.attr 24 << let a
 	p ch a | i32.store
 	w 2 == if p ' ' a | i32.store offset=4 end
 	r c c w + scr_mark
-	scr c w + i32.store offset=(S_C)
+	scr c w + =.c
 end
 # number i of the escape code
 func scr_arg:i32 i:i32
-	i 2 << scr + i32.load offset=(S_ARGS)
+	i 2 << scr + i32.load offset=(screen.args)
 end
 func scr_escape k:i32
 	local i:i32
-	scr i32.load offset=(S_ROWS) let rows
-	scr i32.load offset=(S_COLS) let cols
-	scr i32.load offset=(S_R) let r
-	scr i32.load offset=(S_C) let c
+	scr.rows let rows
+	scr.cols let cols
+	scr.r let r
+	scr.c let c
 	k 'm' ==
 	if
-		scr i32.load offset=(S_ATTR) let a
-		scr i32.load offset=(S_ARGN) 1 + let n
+		scr.attr let a
+		scr.argn 1 + let n
 		for i n do
 			i scr_arg let v
 			v ! if 0 =a end
@@ -148,11 +151,11 @@ func scr_escape k:i32
 			v 24 == if a (AT_LINE -1 ^) & =a end
 			v 27 == if a (AT_SWAP -1 ^) & =a end
 		end
-		scr a i32.store offset=(S_ATTR)
+		scr a =.attr
 	else k 'g' ==
 	then
-		0 scr_arg 3 == if scr S_STOPS + 0 MOSTCOLS memory.fill end
-		0 scr_arg ! c cols <u & if scr c + 0 i32.store8 offset=(S_STOPS) end
+		0 scr_arg 3 == if scr (screen.stops) + 0 MOSTCOLS memory.fill end
+		0 scr_arg ! c cols <u & if scr c + 0 i32.store8 offset=(screen.stops) end
 	else k 'K' == then r c cols scr_blank
 	else k 'H' ==
 	then
@@ -160,8 +163,8 @@ func scr_escape k:i32
 		1 scr_arg let x
 		y y ! + =y
 		x x ! + =x
-		scr y rows y rows <u select 1 - i32.store offset=(S_R)
-		scr x cols x cols <u select 1 - i32.store offset=(S_C)
+		scr y rows y rows <u select 1 - =.r
+		scr x cols x cols <u select 1 - =.c
 	else k 'J' ==
 	then
 		0 scr_arg 2 == if:i32 0 else r c cols scr_blank r 1 + end =i
@@ -170,64 +173,64 @@ func scr_escape k:i32
 end
 func scr_control c:i32
 	local i:i32
-	scr i32.load offset=(S_COLS) 1 - let last
-	scr i32.load offset=(S_C) let at_
+	scr.cols 1 - let last
+	scr.c let at_
 	switch c
 	case 8
 		at_ last >u if last =at_ end
-		scr at_ at_ 0 != - i32.store offset=(S_C)
+		scr at_ at_ 0 != - =.c
 	case 9
 		at_ 1 + =i
-		while i last <u if:i32 scr i + i32.load8_u offset=(S_STOPS) ! else 0 end do i 1 + =i end
-		scr i last i last <u select i32.store offset=(S_C)
+		while i last <u if:i32 scr i + i32.load8_u offset=(screen.stops) ! else 0 end do i 1 + =i end
+		scr i last i last <u select =.c
 	case 10
 		scr_newline
-		scr 0 i32.store offset=(S_C)
-	case 13 scr 0 i32.store offset=(S_C)
-	case 27 scr IN_ESC i32.store offset=(S_STATE)
+		scr 0 =.c
+	case 13 scr 0 =.c
+	case 27 scr IN_ESC =.state
 	end
 end
 func scr_byte c:i32
 	local left:i32
-	switch scr i32.load offset=(S_STATE)
+	switch scr.state
 	case IN_ESC
 		c 0x20 >=u c 0x30 <u & if return end
-		scr IN_TEXT i32.store offset=(S_STATE)
+		scr IN_TEXT =.state
 		c '[' ==
 		if
-			scr IN_CSI i32.store offset=(S_STATE)
-			scr 0 i32.store offset=(S_ARGN)
-			scr S_ARGS + 0 (ARGMOST 4 *) memory.fill
+			scr IN_CSI =.state
+			scr 0 =.argn
+			scr (screen.args) + 0 (ARGMOST 4 *) memory.fill
 		end
-		c 'H' == if scr scr i32.load offset=(S_C) + 1 i32.store8 offset=(S_STOPS) end
+		c 'H' == if scr scr.c + 1 i32.store8 offset=(screen.stops) end
 		c 'c' == if scr_reset end
 		return
 	case IN_CSI
-		scr i32.load offset=(S_ARGN) let n
+		scr.argn let n
 		c '0' - 10 <u
 		if
 			n 2 << scr + let p
-			p p i32.load offset=(S_ARGS) 10 * c + '0' - 0xffff & i32.store offset=(S_ARGS)
+			p p i32.load offset=(screen.args) 10 * c + '0' - 0xffff & i32.store offset=(screen.args)
 		end
-		c ';' == n (ARGMOST 1 -) <u & if scr n 1 + i32.store offset=(S_ARGN) end
-		c 0x40 >=u if scr IN_TEXT i32.store offset=(S_STATE) c scr_escape end
+		c ';' == n (ARGMOST 1 -) <u & if scr n 1 + =.argn end
+		c 0x40 >=u if scr IN_TEXT =.state c scr_escape end
 		return
 	end
-	c 0x20 <u if scr 0 i32.store offset=(S_LEFT) c scr_control return end
-	c 0x7f <u if scr 0 i32.store offset=(S_LEFT) c scr_char return end
+	c 0x20 <u if scr 0 =.left c scr_control return end
+	c 0x7f <u if scr 0 =.left c scr_char return end
 	c 0xc0 >=u
 	if
 		# as many bytes as there are ones at the start
 		c 0xe0 >=u c 0xf0 >=u + 1 + =left
-		scr left i32.store offset=(S_LEFT)
-		scr c 0x3f left >>u & i32.store offset=(S_CHAR)
+		scr left =.left
+		scr c 0x3f left >>u & =.char
 		return
 	end
-	scr i32.load offset=(S_LEFT) =left
+	scr.left =left
 	left ! c 0x7f == | if return end
-	scr i32.load offset=(S_CHAR) 6 << c 0x3f & | let ch
-	scr ch i32.store offset=(S_CHAR)
-	scr left 1 - i32.store offset=(S_LEFT)
+	scr.char 6 << c 0x3f & | let ch
+	scr ch =.char
+	scr left 1 - =.left
 	left 1 == if ch scr_char end
 end
 func scr_put c:i32
@@ -245,8 +248,8 @@ end
 # cells a to b of row r
 func scr_row r:i32 a:i32 b:i32 cursor:i32
 	local y:i32 i:i32 x:i32 bits:i32 color:i32
-	scr i32.load offset=(S_ZOOM) let zoom
-	scr i32.load offset=(S_PITCH) let pitch
+	scr.zoom let zoom
+	scr.pitch let pitch
 	for y TALL do
 		scr_line let to
 		r a scr_cell let p
@@ -257,7 +260,7 @@ func scr_row r:i32 a:i32 b:i32 cursor:i32
 			v 24 >>u let how
 			how AT_LINE & 0 != y 14 == & if 255 =bits end
 			how AT_SWAP & 0 != p cursor == ^ if bits 255 ^ =bits end
-			scr how AT_BOLD & 2 << + i32.load offset=(S_COLOR) =color
+			scr how AT_BOLD & 2 << + i32.load offset=(screen.plain) =color
 			7 =i
 			while i 0 >=s do
 				0 =x
@@ -266,7 +269,7 @@ func scr_row r:i32 a:i32 b:i32 cursor:i32
 			end
 			p 4 + =p
 		end
-		scr i64.load offset=(S_AT) r TALL * y + zoom * pitch * a zoom * 5 << + i64.extend_i32_u + let at_
+		scr.at r TALL * y + zoom * pitch * a zoom * 5 << + i64.extend_i32_u + let at_
 		0 =x
 		for x zoom do
 			at_ scr_line phys to scr_line - far_move
@@ -276,20 +279,20 @@ func scr_row r:i32 a:i32 b:i32 cursor:i32
 end
 func scr_draw
 	local r:i32
-	scr i32.load offset=(S_ROWS) let rows
-	scr i32.load offset=(S_COLS) let cols
-	scr i32.load offset=(S_C) let c
+	scr.rows let rows
+	scr.cols let cols
+	scr.c let c
 	c cols 1 - >u if cols 1 - =c end
-	scr i32.load offset=(S_R) cols * c + let cursor
-	scr i32.load offset=(S_SHOWN) let old
+	scr.r cols * c + let cursor
+	scr.shown let old
 	cursor old !=
 	if
 		old cols /u old cols %u old cols %u 1 + scr_mark
-		scr i32.load offset=(S_R) c c 1 + scr_mark
-		scr cursor i32.store offset=(S_SHOWN)
+		scr.r c c 1 + scr_mark
+		scr cursor =.shown
 	end
 	for r rows do
-		r 2 << scr + S_DIRTY + let d
+		r 2 << scr + (screen.dirty) + let d
 		d i32.load16_u offset=2 let b
 		b
 		if
@@ -297,12 +300,12 @@ func scr_draw
 			d 0 i32.store
 		end
 	end
-	scr cpu_ticks i64.store offset=(S_DREW)
+	scr cpu_ticks =.drew
 end
 # Draws what has changed, but not more often than can be seen, unless now is 1
 func scr_flush now_:i32
 	scr ! if return end
-	now_ cpu_ticks scr i64.load offset=(S_DREW) - cpu_hz 60 /u >=u | ! if return end
+	now_ cpu_ticks scr.drew - cpu_hz 60 /u >=u | ! if return end
 	scr_lock
 	scr_draw
 	scr_unlock

@@ -5,7 +5,7 @@
 # k1 keeps no address of ours in its memory from one call to the next, as that moves when it grows. os_at gives one, & checks it.
 # If os traps, or gives an address it doesn't have, that's the end: all processes & files were in it
 
-global os_pr:i32	# also wa's, while that makes os
+global os_pr:*prog	# also wa's, while that makes os
 global os_m:i32	# its module
 global os_more:i32	# whether it may have events
 global os_doing:i32	# the name of what it does, for os_fail
@@ -16,8 +16,8 @@ global os_spare:i32	# how much of the heap os leaves for programs
 # goes with the last
 data os_exports "new\0drop\0init\0left\0?card\0?turn\0tar\0?real\0?redirect\0boot\0name\0call\0exit\0say\0event\0program\0compiled\0bind\0?net\0?only\0"
 	"?console\0?typed\0?room\0?keyed\0?eof\0?key\0?resized\0tick\0?modes\0?device\0?save\0killed\0?module\0\0"
-enum { OX_NEW OX_DROP OX_INIT OX_LEFT OX_CARD OX_TURN OX_TAR OX_REAL OX_REDIRECT OX_BOOT OX_NAME OX_CALL OX_EXIT OX_SAY OX_EVENT OX_PROGRAM OX_COMPILED OX_BIND OX_NET OX_ONLY
-	OX_CONSOLE OX_TYPED OX_ROOM OX_KEYED OX_EOF OX_KEY OX_RESIZED OX_TICK OX_MODES OX_DEVICE OX_SAVE OX_KILLED OX_MODULE OXN }
+const OX_NEW= OX_DROP= OX_INIT= OX_LEFT= OX_CARD= OX_TURN= OX_TAR= OX_REAL= OX_REDIRECT= OX_BOOT= OX_NAME= OX_CALL= OX_EXIT= OX_SAY= OX_EVENT= OX_PROGRAM= OX_COMPILED= OX_BIND= OX_NET= OX_ONLY=
+	OX_CONSOLE= OX_TYPED= OX_ROOM= OX_KEYED= OX_EOF= OX_KEY= OX_RESIZED= OX_TICK= OX_MODES= OX_DEVICE= OX_SAVE= OX_KILLED= OX_MODULE= OXN=
 reserve os_funcs (OXN 8 *)	# func or -1, name
 data s_os "k1: os: \0"
 data s_in " in \0"
@@ -36,8 +36,8 @@ func os_fail why:i32
 end
 # our address for n bytes at a of os's
 func os_at:i32 a:i32 n:i32
-	os_pr i32.load offset=(V_MEMS) let m
-	m i32.load offset=8 let len
+	os_pr i32.load offset=(prog.vmems vec.at +) as *extent let m
+	m.len let len
 	n len <=u if:i32 a len n - <=u else 0 end ! if w_address os_fail end
 	m i32.load GUEST - a +
 end
@@ -45,14 +45,14 @@ end
 # Calls it
 
 func os_arg8 k:i32 v:i64
-	os_pr i32.load offset=(PR_STACK) k 3 << + v i64.store
+	os_pr.slots k 3 << + v i64.store
 end
 func os_arg k:i32 v:i32
 	k v i64.extend_i32_u os_arg8
 end
 # what it gave
 func os_res:i32 k:i32
-	os_pr i32.load offset=(PR_STACK) k 3 << + i32.load
+	os_pr.slots k 3 << + i32.load
 end
 func os_lacks:i32 k:i32
 	k 3 << i32.load offset=(os_funcs) -1 ==
@@ -68,7 +68,7 @@ func os_run:i32 k:i32
 	k 3 << os_funcs + =k
 	k i32.load offset=4 =os_doing
 	1 =os_more
-	pr ticked i64.load i64.store offset=(X_SEEN)
+	pr ticked i64.load =.seen
 	k i32.load 0 first_func let why
 	why ! if go =why end
 	why if why os_fail end
@@ -97,7 +97,7 @@ func os_get:i32 a:i32 n:i32
 	p
 end
 # room for what's passed on at once
-const LENTSZ 1024
+const LENTSZ=1024
 global os_lent:i32
 
 # These are what layers/os/os.wa says of them
@@ -152,10 +152,10 @@ func os_event:i32
 	1 os_res =ev_a
 	os_more
 end
-func os_program p:i32 to:i32
+func os_program p:i32 to:*launch
 	0 p os_arg 1 os_lent os_arg
 	OX_PROGRAM os_run drop
-	to os_lent PG_SZ os_at PG_SZ memory.copy
+	to os_lent (launch) os_at (launch) memory.copy
 end
 func os_compiled p:i32 num:i32
 	0 p os_arg 1 num os_arg
@@ -219,7 +219,7 @@ func os_resized rows:i32 cols:i32
 end
 func os_tick:i64
 	OX_TICK os_run drop
-	os_pr i32.load offset=(PR_STACK) i64.load
+	os_pr.slots i64.load
 end
 func os_modes to:i32
 	0 os_lent os_arg
@@ -229,7 +229,7 @@ end
 
 # A program's call. What it's given is copied to a block of os's, which stays till it's answered: the args, then what they point to
 
-const OSROOM (ARGSZ COPYSZ +)
+const OSROOM=(ARGSZ COPYSZ +)
 # blocks of that size no program has, & larger ones to be dropped
 reserve os_blocks (PROGMAX 4 *)
 global os_nblocks:i32
@@ -248,38 +248,38 @@ func os_clean
 	end
 end
 # p makes no more calls
-func call_end p:i32
-	p i32.load offset=(PR_OSBIG) os_junked
-	p 0 i32.store offset=(PR_OSBIG)
-	p i32.load offset=(PR_OSAT) let a
+func call_end p:*prog
+	p.osbig os_junked
+	p 0 =.osbig
+	p.osat let a
 	a ! if return end
-	p 0 i32.store offset=(PR_OSAT)
+	p 0 =.osat
 	os_nblocks 2 << a i32.store offset=(os_blocks)
 	os_nblocks 1 + =os_nblocks
 end
 global os_r:i32
 global os_n:i32
 # Has os do the call in p's message. Gives one of OS_, with the result in os_r & how many bytes went in a buffer it gave in os_n
-func os_call:i32 p:i32 user:i64 sys_:i64
+func os_call:i32 p:*prog user:i64 sys_:i64
 	local a:i32
-	p i32.load offset=(PR_CSIZE) let size
+	p.csize let size
 	size COPYSZ >u
 	if
 		size ARGSZ + os_new =a
-		p a i32.store offset=(PR_OSBIG)
+		p a =.osbig
 	else
-		p i32.load offset=(PR_OSAT) =a
+		p.osat =a
 		a !
 		if
 			os_nblocks if os_nblocks 1 - =os_nblocks os_nblocks 2 << i32.load offset=(os_blocks) =a
 			else OSROOM os_new =a end
-			p a i32.store offset=(PR_OSAT)
+			p a =.osat
 		end
 	end
 	a ! if ENOMEM =os_r 0 =os_n OS_DONE return end
 	a size ARGSZ + os_at let to
-	to p (PR_MSG MS_ARGS +) + ARGSZ memory.copy
-	p i32.load offset=(PR_CPTRS) let bits
+	to p (prog.msg msg.args +) + ARGSZ memory.copy
+	p.cptrs let bits
 	to let at_
 	while bits do
 		bits 1 & if at_ at_ i32.load a + i32.store end
@@ -288,47 +288,47 @@ func os_call:i32 p:i32 user:i64 sys_:i64
 	end
 	# all but the room for what it writes
 	to ARGSZ + =to
-	p i32.load offset=(PR_CAT) =at_
-	p i32.load offset=(PR_CGAP) let gap
-	to at_ gap if:i32 p i32.load offset=(PR_CGAPN) else size end memory.copy
+	p.cat =at_
+	p.cgap let gap
+	to at_ gap if:i32 p.cgapn else size end memory.copy
 	gap
 	if
-		p i32.load offset=(PR_CGAPN) gap + =gap
+		p.cgapn gap + =gap
 		to gap + at_ gap + size gap - memory.copy
 	end
-	0 p i32.load offset=(PR_PID) os_arg
-	1 p i32.load offset=(PR_MSG MS_OP +) os_arg
+	0 p.pid os_arg
+	1 p i32.load offset=(prog.msg msg.op +) os_arg
 	2 a os_arg
 	3 user os_arg8
 	4 sys_ os_arg8
-	5 p i32.load offset=(PR_NUM) os_arg
+	5 p.num os_arg
 	OX_CALL os_run =bits
 	1 os_res =os_r
 	2 os_res =os_n
 	3 os_res =os_more
 	bits ! os_r ! & if p os_n call_back end
-	bits OS_WAIT != p i32.load offset=(PR_OSBIG) 0 != &
+	bits OS_WAIT != p.osbig 0 != &
 	if
-		p i32.load offset=(PR_OSBIG) os_drop
-		p 0 i32.store offset=(PR_OSBIG)
+		p.osbig os_drop
+		p 0 =.osbig
 	end
 	bits
 end
 # p's call went well, so it gets what os wrote. n of that are in a buffer it gave
-func call_back p:i32 n:i32
-	p i32.load offset=(PR_CSIZE) let size
+func call_back p:*prog n:i32
+	p.csize let size
 	size ! if return end
-	p i32.load offset=(PR_OSBIG) let from
-	from ! if p i32.load offset=(PR_OSAT) =from end
+	p.osbig let from
+	from ! if p.osat =from end
 	# its process ended meanwhile
 	from ! if return end
 	from ARGSZ + size os_at =from
-	p i32.load offset=(PR_CAT) let at_
-	p i32.load offset=(PR_CGAP) let gap
+	p.cat let at_
+	p.cgap let gap
 	gap ! if at_ from size memory.copy return end
 	n gap >u if gap =n end
-	at_ from p i32.load offset=(PR_CGAPN) n + memory.copy
-	p i32.load offset=(PR_CGAPN) gap + =gap
+	at_ from p.cgapn n + memory.copy
+	p.cgapn gap + =gap
 	at_ gap + from gap + size gap - memory.copy
 end
 
@@ -455,10 +455,10 @@ global os_middle:i32	# where it goes at first, if that's not 0
 # its memory i has n pages from now on, or gives 0
 func os_mem_to:i32 i:i32 n:i32
 	local a:i32
-	V_MEMS i 16 at_in let m
+	i mem_item let m
 	n 0x7fff >u if 0 return end
 	n 16 << let len
-	m i32.load offset=8 let had
+	m.len let had
 	m i32.load :=a !
 	if
 		heap_lock
@@ -481,30 +481,30 @@ func os_mem_to:i32 i:i32 n:i32
 		end
 	end
 	a had + 0 len had - memory.fill
-	m a phys i64.store
-	m len i32.store offset=8
+	m a phys =.at
+	m len =.len
 	1
 end
 # for tests, see shake in run.wa: its memory, stack & frames move
 global os_shakes:i32
 func os_shake
-	pr i32.load offset=(PR_NSLOTS) stack_to pr i32.load offset=(PR_NFRAMES) frames_to & drop
+	pr.nslots stack_to pr.nframes frames_to & drop
 	os_shakes 1 + =os_shakes
 	# there's much of it
 	os_shakes 63 & if return end
-	V_MEMS 0 16 at_in let m
-	m i32.load offset=8 heap_find let b
+	0 mem_item let m
+	m.len heap_find let b
 	b ! if return end
 	m i32.load GUEST - let a
-	b a m i32.load offset=8 memory.copy
+	b a m.len memory.copy
 	a heap_drop
-	m b phys i64.store
+	m b phys =.at
 	moved
 end
 # all that's free, in k1's & in os's
 func free_all:i32
 	OX_LEFT os_run heap_left +
-	os_pr i32.load offset=(V_MEMS) i32.load GUEST - heap_room + os_pr i32.load offset=(V_MEMS) i32.load offset=8 -
+	os_pr i32.load offset=(prog.vmems vec.at +) i32.load GUEST - heap_room + os_pr i32.load offset=(prog.vmems vec.at +) as *extent .len -
 	os_nblocks OSROOM 31 + -16 & * +
 end
 
@@ -512,8 +512,8 @@ end
 
 # wa & k1build read the tar, & write to memory. They're the only programs that run without os
 data filenames "wfd_read iiii:i\0" "wfd_write iiii:i\0" "wfd_close i:i\0" "wfd_prestat_get ii:i\0" "wpath_open iiiiiIIii:i\0" "\0"
-const TARFD 3	# the tar's top
-const FILESMAX 32
+const TARFD=3	# the tar's top
+const FILESMAX=32
 reserve files (FILESMAX 8 *)	# those that are open, from TARFD + 1 on: where the rest is, or 0, & its length
 global made_text:i32	# what it wrote, & how much that is
 global made_n:i32
@@ -645,16 +645,16 @@ data t_load "its start\0"
 func inline_new a:i32 n:i32
 	NOFILE a n mod_find let m
 	m ! if load_err os_fail end
-	PRSZ heap_new =pr
+	(prog) heap_new as *prog =pr
 	pr ! if w_room os_fail end
 	pr =os_pr
 	gc_init
 	0 =evp
-	pr -1 i32.store offset=(PR_MEMMOST)
-	pr -1 i32.store offset=(PR_SLOTMOST)
-	pr m i32.store offset=(PR_MODULE)
-	pr mod_mine i32.store offset=(PR_MINE)
-	pr ticked i64.load i64.store offset=(X_SEEN)
+	pr -1 =.memmost
+	pr -1 =.slotmost
+	pr m =.module
+	pr mod_mine =.mine
+	pr ticked i64.load =.seen
 	prog_load let why
 	why ! if go =why end
 	why if why os_fail end
@@ -670,12 +670,12 @@ func tool_run a:i32 n:i32 first:i32 firstn:i32 more:i32 moren:i32
 	a ! if w_room os_fail end
 	a first firstn memory.copy
 	a firstn + more moren memory.copy
-	pr a i32.store offset=(PR_ARGS)
-	pr n i32.store offset=(PR_ARGZ)
+	pr a =.args
+	pr n =.argz
 	prog_first let why
 	why ! if go =why end
 	why 1 >u if why os_fail end
-	pr i32.load offset=(PR_EXIT) made_n ! | if w_failed os_fail end
+	pr.exit made_n ! | if w_failed os_fail end
 	prog_free
 	pr heap_drop
 	0 =pr
@@ -739,7 +739,7 @@ func os_start p:i32 n:i32 bottom:i32 top:i32
 	0 =checks
 	faults_on
 	made_text heap_drop
-	0 inst i32.load offset=(N_M) =os_m
+	0 inst .module =os_m
 	os_exports let s
 	for i OXN do
 		s i32.load8_u '?' == let can

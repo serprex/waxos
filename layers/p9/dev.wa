@@ -3,7 +3,7 @@
 # ---- #c. Their qids are their places + 1
 
 data con_names "cons\0consctl\0cputime\0null\0pgrpid\0pid\0ppid\0random\0sysname\0time\0user\0zero\0\0"
-enum 1 { CQ_CONS CQ_CTL CQ_CPUTIME CQ_NULL CQ_PGRPID CQ_PID CQ_PPID CQ_RANDOM CQ_SYSNAME CQ_TIME CQ_USER CQ_ZERO }
+const CQ_CONS=1 CQ_CTL= CQ_CPUTIME= CQ_NULL= CQ_PGRPID= CQ_PID= CQ_PPID= CQ_RANDOM= CQ_SYSNAME= CQ_TIME= CQ_USER= CQ_ZERO=
 data con_perms 0xb0 0x01 0x90 0x00 0x24 0x01 0xb6 0x01 0x24 0x01 0x24 0x01 0x24 0x01 0x24 0x01 0x24 0x01 0x24 0x01 0xb6 0x01 0x24 0x01
 data t_waxos "waxos"
 func con_ent:i32 c:i32 k:i32
@@ -16,13 +16,13 @@ func con_ent:i32 c:i32 k:i32
 	1
 end
 global ctl_opens:i32	# of consctl. The console is raw no longer than that is open
-func con_open:i32 c:i32 how:i32
+func con_open:*chan c:*chan how:i32
 	c how gen_open =c
-	c if c ld C_QID CQ_CTL == if ctl_opens 1 + =ctl_opens end end
+	c if c.qid CQ_CTL == if ctl_opens 1 + =ctl_opens end end
 	c
 end
-func con_close c:i32
-	c ld C_QID CQ_CTL == c ld C_MODE -1 != & ! if return end
+func con_close c:*chan
+	c.qid CQ_CTL == c.mode -1 != & ! if return end
 	ctl_opens 1 - =ctl_opens
 	ctl_opens ! if 0 kb_rawness end
 end
@@ -39,24 +39,24 @@ end
 func ms_of:i64 ns:i64
 	ns 1000000 /u
 end
-func con_read:i32 c:i32 n:i32 pos:i64
-	c ld C_QID let q
+func con_read:i32 c:*chan n:i32 pos:i64
+	c.qid let q
 	0 =tx_n
 	switch $s q
 	case CQ_CONS n kb_read return
 	case CQ_CTL 0 return
 	case CQ_CPUTIME
-		me ld8 P_USER ms_of 11 tx_field
-		me ld8 P_SYS ms_of 11 tx_field
-		mono me ld8 P_START - ms_of 11 tx_field
-		me ld8 P_KUSER ms_of 11 tx_field
-		me ld8 P_KSYS ms_of 11 tx_field
+		me.user ms_of 11 tx_field
+		me.sys ms_of 11 tx_field
+		mono me.start - ms_of 11 tx_field
+		me.kuser ms_of 11 tx_field
+		me.ksys ms_of 11 tx_field
 		0 11 tx_field
 		br $s
 	case CQ_NULL 0 return
-	case CQ_PGRPID me i64.load32_u offset=(P_NGRP) 11 tx_field br $s
-	case CQ_PID me i64.load32_u offset=(P_PID) 11 tx_field br $s
-	case CQ_PPID me ld P_PARENT if:i64 me ld P_PARENT i64.load32_u offset=(P_PID) else i64.const 0 end 11 tx_field br $s
+	case CQ_PGRPID me i64.load32_u offset=(process.ngrp) 11 tx_field br $s
+	case CQ_PID me i64.load32_u offset=(process.pid) 11 tx_field br $s
+	case CQ_PPID me.parent if:i64 me.parent i64.load32_u offset=(process.pid) else i64.const 0 end 11 tx_field br $s
 	case CQ_RANDOM
 		dst n random ! if e_dev bad return end
 		n =io_n
@@ -79,8 +79,8 @@ func con_read:i32 c:i32 n:i32 pos:i64
 end
 data s_rawon "rawon"
 data s_rawoff "rawoff"
-func con_write:i32 c:i32 n:i32 pos:i64
-	c ld C_QID let q
+func con_write:i32 c:*chan n:i32 pos:i64
+	c.qid let q
 	n =io_n
 	q CQ_CONS == if 1 src n con_out 0 return end
 	q CQ_NULL == if 0 return end
@@ -88,7 +88,7 @@ func con_write:i32 c:i32 n:i32 pos:i64
 	if
 		# there's no way back
 		src n t_none 4 text_same ! if e_perm bad return end
-		me 1 st P_NONE
+		me 1 =.none
 		0 return
 	end
 	# the rest can't be opened to write, but for consctl
@@ -99,32 +99,29 @@ func con_write:i32 c:i32 n:i32 pos:i64
 end
 
 # the keyboard: what was typed & isn't read yet, a line each, or a key each if it's raw. One with nothing in it is end of file
-const KB_N 4
-const KB_AT 8	# how much was read
-const KB_TEXT 12
-global kb_first:i32
+global kb_first:*chunk
 global kb_have:i32	# bytes in there
-const KBMOST 4096
-const KBLINE 1024
+const KBMOST=4096
+const KBLINE=1024
 reserve kb_line (KBLINE)
 global kb_n:i32	# how much there is of the line that's typed
 global kb_raw:i32
 global kb_ended:i32
 global kb_group:i32	# whose note group ^C is for: that of who last read from it
-data kb_chars 4 0 127 3 21 1 0 0 0 0 0 0	# as TT_CHARS
+data kb_chars 4 0 127 3 21 1 0 0 0 0 0 0	# as tty.chars
 data kb_back "\x08 \x08"
-const KEY_INTR 3
+const KEY_INTR=3
 func kb_add p:i32 n:i32
-	n KB_TEXT + heap_new let a
+	n (chunk) + heap_new as *chunk let a
 	a ! if return end
-	a n st KB_N
-	a KB_TEXT + p n memory.copy
+	a n =.n
+	a (chunk) + p n memory.copy
 	kb_have n + =kb_have
 	kb_first ! if a =kb_first
 	else
 		kb_first let l
-		while l i32.load do l i32.load =l end
-		l a i32.store
+		while l.next do l.next =l end
+		l a =.next
 	end
 	KEY_KB wake
 end
@@ -152,8 +149,8 @@ func kb_modes to:i32
 end
 func kb_drop
 	kb_first let a
-	kb_have a ld KB_N a ld KB_AT - - =kb_have
-	a i32.load =kb_first
+	kb_have a.n a.at - - =kb_have
+	a.next =kb_first
 	a heap_drop
 end
 data t_interrupt "interrupt\0"
@@ -188,7 +185,7 @@ func kb_key c:i32
 	c 10 == if kb_done end
 end
 func kb_read:i32 n:i32
-	me ld P_NGRP =kb_group
+	me.ngrp =kb_group
 	n ! if 0 return end
 	kb_first !
 	if
@@ -197,15 +194,15 @@ func kb_read:i32 n:i32
 	end
 	loop $more
 		kb_first let a
-		a ld KB_N a ld KB_AT - let k
+		a.n a.at - let k
 		k n io_n - >u if n io_n - =k end
-		dst io_n + a KB_TEXT + a ld KB_AT + k memory.copy
-		a a ld KB_AT k + st KB_AT
+		dst io_n + a (chunk) + a.at + k memory.copy
+		a a.at k + =.at
 		kb_have k - =kb_have
 		io_n k + =io_n
-		a ld KB_AT a ld KB_N == if kb_drop end
+		a.at a.n == if kb_drop end
 		# lines one at a time, but as many keys as there are
-		kb_raw io_n n <u & kb_first 0 != & if kb_first ld KB_N br_if $more end
+		kb_raw io_n n <u & kb_first 0 != & if kb_first.n br_if $more end
 	end
 	0
 end
@@ -213,149 +210,149 @@ end
 # ---- #d: a name for each fd that's open. Opening one gives what that is, as dup does
 
 func fd_ent:i32 c:i32 k:i32
-	me ld P_FDS let g
-	while k g ld G_N <u if:i32 g ld G_TAB k 2 << + i32.load ! else 0 end do k 1 + =k end
-	k g ld G_N >=u if 0 return end
-	g ld G_TAB k 2 << + i32.load ld C_MODE let m
+	me.fds let g
+	while k g.n <u if:i32 g.tab k 2 << + i32.load ! else 0 end do k 1 + =k end
+	k g.n >=u if 0 return end
+	g.tab k 2 << + i32.load as *chan .mode let m
 	k i64.extend_i32_u num_text let n
 	k 1 + 0x1b6 0x92 0x124 m OWRITE == select m ORDWR == select num_at n de_set
 	k 1 + =de_next
 	1
 end
-func fd_open:i32 c:i32 how:i32
-	c ld C_TYPE QT_DIR & if c how gen_open return end
-	c ld C_QID 1 - fd_at let d
+func fd_open:*chan c:*chan how:i32
+	c.type QT_DIR & if c how gen_open return end
+	c.qid 1 - fd_at let d
 	c ch_drop
 	d ! if 0 return end
-	how (OTRUNC ORCLOSE |) & if e_perm fail return end
-	d ld C_MODE let m
-	m ORDWR == m how 3 & == | ! if e_use fail return end
+	how (OTRUNC ORCLOSE |) & if e_perm fail as *chan return end
+	d.mode let m
+	m ORDWR == m how 3 & == | ! if e_use fail as *chan return end
 	d ch_hold
 	d
 end
 
 # ---- #|: a pipe has two ends, data & data1. What's written to one is read from the other. Both are for reading & writing
 
-const PIPEMOST 0x8000	# a write waits till there's less than this
-const PIPEONE 0x10000	# more than this isn't kept in one piece
+const PIPEMOST=0x8000	# a write waits till there's less than this
+const PIPEONE=0x10000	# more than this isn't kept in one piece
 global pipe_id:i32
 data t_data1 "data1"
-func pipe_attach:i32 c:i32
-	PQ_SZ heap_new let q
+func pipe_attach:i32 c:*chan
+	(pipe) heap_new as *pipe let q
 	q ! if e_mem fail return end
 	pipe_id 1 + =pipe_id
-	q 1 st PQ_REFS
-	q pipe_id st PQ_ID
-	c q st C_AUX
-	c pipe_id 2 << st C_QID
-	c QT_DIR st C_TYPE
+	q 1 =.refs
+	q pipe_id =.id
+	c q =.aux
+	c pipe_id 2 << =.qid
+	c QT_DIR =.type
 	1
 end
-func pipe_hold c:i32
-	c ld C_AUX let q
-	q q ld PQ_REFS 1 + st PQ_REFS
+func pipe_hold c:*chan
+	c.aux as *pipe let q
+	q q.refs 1 + =.refs
 end
 # which end c is, * 4
-func pipe_end:i32 c:i32
-	c ld C_QID 3 & 1 - 2 <<
+func pipe_end:i32 c:*chan
+	c.qid 3 & 1 - 2 <<
 end
-func pipe_ent:i32 c:i32 k:i32
-	c ld C_AUX let q
+func pipe_ent:i32 c:*chan k:i32
+	c.aux as *pipe let q
 	k 2 >=u if 0 return end
-	q ld PQ_ID 2 << 1 + k + 0x180 t_data1 4 k + de_set
-	q k 2 << + i64.load32_u offset=(PQ_HAVE) =de_len
+	q.id 2 << 1 + k + 0x180 t_data1 4 k + de_set
+	q k 2 << + i64.load32_u offset=(pipeend.have) =de_len
 	k 1 + =de_next
 	1
 end
-func pipe_open:i32 c:i32 how:i32
+func pipe_open:*chan c:*chan how:i32
 	c how gen_open =c
 	c ! if 0 return end
-	c ld C_TYPE QT_DIR & if c return end
-	c ld C_AUX c pipe_end + let e
-	e e ld PQ_OPENS 1 + st PQ_OPENS
-	e 0 st PQ_SHUT
+	c.type QT_DIR & if c return end
+	c.aux c pipe_end + as *pipeend let e
+	e e.opens 1 + =.opens
+	e 0 =.shut
 	c
 end
-func pipe_close c:i32
-	local e:i32 k:i32
-	c ld C_AUX let q
+func pipe_close c:*chan
+	local e:*pipeend k:i32
+	c.aux as *pipe let q
 	q ! if return end
-	c ld C_MODE -1 != c ld C_TYPE QT_DIR & ! &
+	c.mode -1 != c.type QT_DIR & ! &
 	if
-		q c pipe_end + =e
-		e e ld PQ_OPENS 1 - st PQ_OPENS
-		e ld PQ_OPENS !
+		q c pipe_end + as *pipeend =e
+		e e.opens 1 - =.opens
+		e.opens !
 		if
-			e 1 st PQ_SHUT
+			e 1 =.shut
 			q wake
-			q c pipe_end 4 ^ + ld PQ_CN let cn
+			q c pipe_end 4 ^ + as *pipeend .cn let cn
 			cn if cn e_hungup cn_dead end
 		end
 	end
-	q q ld PQ_REFS 1 - st PQ_REFS
-	q ld PQ_REFS if return end
+	q q.refs 1 - =.refs
+	q.refs if return end
 	for k 2 do
-		q k 2 << + =e
-		while e ld PQ_Q do
-			e ld PQ_Q let b
-			e b i32.load st PQ_Q
+		q k 2 << + as *pipeend =e
+		while e.queue do
+			e.queue let b
+			e b.next =.queue
 			b heap_drop
 		end
 	end
 	q heap_drop
 end
 # as much as there is, but no more than one write
-func pipe_read:i32 c:i32 n:i32 pos:i64
-	c ld C_AUX let q
+func pipe_read:i32 c:*chan n:i32 pos:i64
+	c.aux let q
 	c pipe_end let k
-	q k + let e
+	q k + as *pipeend let e
 	n ! if 0 return end
-	e ld PQ_Q let b
+	e.queue let b
 	b !
 	if
-		q k 4 ^ + let w
-		w ld PQ_SHUT let s
+		q k 4 ^ + as *pipeend let w
+		w.shut let s
 		# the end, 3 times. Then an error, as servers don't stop at 0 bytes, which could be a write of none
 		s 3 >u if e_hungup bad return end
-		s if w s 1 + st PQ_SHUT 0 return end
+		s if w s 1 + =.shut 0 return end
 		q 0 wait return
 	end
-	b ld PB_N b ld PB_AT - let have
+	b.n b.at - let have
 	n have n have <u select =n
-	dst b PB_TEXT + b ld PB_AT + n memory.copy
+	dst b (chunk) + b.at + n memory.copy
 	n =io_n
-	b b ld PB_AT n + st PB_AT
-	e e ld PQ_HAVE n - st PQ_HAVE
-	b ld PB_AT b ld PB_N == if e b i32.load st PQ_Q b heap_drop end
+	b b.at n + =.at
+	e e.have n - =.have
+	b.at b.n == if e b.next =.queue b heap_drop end
 	q wake
 	0
 end
 # n bytes more to read at end k of q, & then n2, all in one block. Gives 0 when there's no memory
 func pipe_put:i32 q:i32 k:i32 p:i32 n:i32 p2:i32 n2:i32
-	q k + let e
-	n n2 + PB_TEXT + heap_get let b
+	q k + as *pipeend let e
+	n n2 + (chunk) + heap_get as *chunk let b
 	b ! if 0 return end
-	b 0 i32.store
-	b n n2 + st PB_N
-	b 0 st PB_AT
-	b PB_TEXT + p n memory.copy
-	b PB_TEXT + n + p2 n2 memory.copy
-	e PQ_Q + let l
+	b 0 =.next
+	b n n2 + =.n
+	b 0 =.at
+	b (chunk) + p n memory.copy
+	b (chunk) + n + p2 n2 memory.copy
+	e (pipeend.queue) + let l
 	while l i32.load do l i32.load =l end
 	l b i32.store
-	e e ld PQ_HAVE n + n2 + st PQ_HAVE
+	e e.have n + n2 + =.have
 	q wake
-	e ld PQ_CN if e ld PQ_CN cn_pump end
+	e.cn if e.cn cn_pump end
 	1
 end
 data t_hungup "sys: write on closed pipe\0"
-func pipe_write:i32 c:i32 n:i32 pos:i64
+func pipe_write:i32 c:*chan n:i32 pos:i64
 	local sum:i32
-	c ld C_AUX let q
+	c.aux let q
 	c pipe_end 4 ^ let end_
-	q end_ + let e
-	e ld PQ_SHUT if me t_hungup note_post e_hungup bad return end
-	e ld PQ_HAVE PIPEMOST >=u if q 0 wait return end
+	q end_ + as *pipeend let e
+	e.shut if me t_hungup note_post e_hungup bad return end
+	e.have PIPEMOST >=u if q 0 wait return end
 	loop $more
 		n sum - let k
 		k PIPEONE >u if PIPEONE =k end

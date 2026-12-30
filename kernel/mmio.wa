@@ -6,41 +6,43 @@
 #   irq_done n                  another n can come
 # QEMU only has them as 1.0 does with -global virtio-mmio.force-legacy=false
 
-# In V_REGS. All are 32 bits
-const VM_MAGIC 0	# "virt"
-const VM_VERSION 4	# 2 is 1.0
-const VM_KIND 8	# 0 if there's none
-const VM_DEV 0x10	# what it can do, 32 bits at a time
-const VM_DEVSEL 0x14
-const VM_DRV 0x20	# which of those we use
-const VM_DRVSEL 0x24
-const VM_QSEL 0x30
-const VM_QMOST 0x34
-const VM_QSIZE 0x38
-const VM_QON 0x44
-const VM_NOTIFY 0x50
-const VM_INT 0x60	# why it interrupts
-const VM_ACK 0x64
-const VM_STATUS 0x70
-const VM_QDESC 0x80
-const VM_QAVAIL 0x90
-const VM_QUSED 0xa0
-const VM_CONFIG 0x100
+# All are read & written 32 bits at a time
+layout vioregs {
+	magic:i32	# "virt"
+	version:i32	# 2 is 1.0
+	kind:i32 4	# 0 if there's none
+	dev:i32	# what it can do, 32 bits at a time
+	devsel:i32 8
+	drv:i32	# which of those we use
+	drvsel:i32 8
+	qsel:i32
+	qmost:i32
+	qsize:i32 8
+	qon:i32 8
+	notify:i32 12
+	int:i32	# why it interrupts
+	ack:i32 8
+	status:i32 12
+	qdesc:i64 8
+	qavail:i64 8
+	qused:i64 88
+	config:void	# what only its kind has
+}
 
 func vio_at:i64 a:i32
 	a phys
 end
-func vio_find:i32 v:i32 kind:i32 n:i32
+func vio_find:i32 v:*viodev kind:i32 n:i32
 	local k:i32
 	for k VIO_MOST do
-		k VIO_STEP * VIO_AT + let a
-		a i32.load offset=(VM_MAGIC) 0x74726976 == a i32.load offset=(VM_VERSION) 2 == & a i32.load offset=(VM_KIND) kind == &
+		k VIO_STEP * VIO_AT + as *vioregs let a
+		a.magic 0x74726976 == a.version 2 == & a.kind kind == &
 		if
 			n !
 			if
-				v a i32.store offset=(V_REGS)
-				v a VM_CONFIG + i32.store offset=(V_CONFIG)
-				v k VIO_INT + i32.store offset=(V_INT)
+				v a =.regs
+				v a (vioregs.config) + =.config
+				v k VIO_INT + =.int
 				1 return
 			end
 			n 1 - =n
@@ -48,57 +50,57 @@ func vio_find:i32 v:i32 kind:i32 n:i32
 	end
 	0
 end
-func vio_int:i32 v:i32
-	v i32.load offset=(V_INT) irq_let
+func vio_int:i32 v:*viodev
+	v.int irq_let
 	1
 end
 # it goes on interrupting till it's told that we know why
-func vio_ack v:i32
-	v i32.load offset=(V_REGS) let a
-	a a i32.load offset=(VM_INT) i32.store offset=(VM_ACK)
+func vio_ack v:*viodev
+	v.regs let a
+	a a.int =.ack
 	store_sync
-	v i32.load offset=(V_INT) irq_done
+	v.int irq_done
 	# what's looked at next is newer than that
 	store_sync
 end
-func vio_status:i32 v:i32
-	v i32.load offset=(V_REGS) i32.load offset=(VM_STATUS)
+func vio_status:i32 v:*viodev
+	v.regs.status
 end
-func vio_status_put v:i32 s:i32
+func vio_status_put v:*viodev s:i32
 	store_sync
-	v i32.load offset=(V_REGS) s i32.store offset=(VM_STATUS)
+	v.regs s =.status
 end
-func vio_can:i32 v:i32 k:i32
-	v i32.load offset=(V_REGS) =v
-	v k i32.store offset=(VM_DEVSEL)
+func vio_can:i32 v:*viodev k:i32
+	v.regs let r
+	r k =.devsel
 	store_sync
-	v i32.load offset=(VM_DEV)
+	r.dev
 end
-func vio_use v:i32 k:i32 bits:i32
-	v i32.load offset=(V_REGS) =v
-	v k i32.store offset=(VM_DRVSEL)
+func vio_use v:*viodev k:i32 bits:i32
+	v.regs let r
+	r k =.drvsel
 	store_sync
-	v bits i32.store offset=(VM_DRV)
+	r bits =.drv
 end
-func vio_queue:i32 v:i32 k:i32 q:i32 how:i32
-	v i32.load offset=(V_REGS) let a
-	a k i32.store offset=(VM_QSEL)
+func vio_queue:i32 v:*viodev k:i32 q:*vioq how:i32
+	v.regs let a
+	a k =.qsel
 	store_sync
-	a i32.load offset=(VM_QMOST) let n
+	a.qmost let n
 	n ! if 0 return end
 	n QN >u if QN =n end
-	q a VM_NOTIFY + i32.store offset=(Q_BELL)
-	a n i32.store offset=(VM_QSIZE)
-	a q vio_at i64.store32 offset=(VM_QDESC)
-	a 0 i32.store offset=(VM_QDESC 4 +)
-	a q Q_AVAIL + vio_at i64.store32 offset=(VM_QAVAIL)
-	a 0 i32.store offset=(VM_QAVAIL 4 +)
-	a q Q_USED + vio_at i64.store32 offset=(VM_QUSED)
-	a 0 i32.store offset=(VM_QUSED 4 +)
+	q a (vioregs.notify) + =.bell
+	a n =.qsize
+	a q vio_at i64.store32 offset=(vioregs.qdesc)
+	a 0 i32.store offset=(vioregs.qdesc 4 +)
+	a q (vioq.avail) + vio_at i64.store32 offset=(vioregs.qavail)
+	a 0 i32.store offset=(vioregs.qavail 4 +)
+	a q (vioq.used) + vio_at i64.store32 offset=(vioregs.qused)
+	a 0 i32.store offset=(vioregs.qused 4 +)
 	store_sync
-	a 1 i32.store offset=(VM_QON)
+	a 1 =.qon
 	n
 end
-func vio_bell q:i32
-	q i32.load offset=(Q_BELL) q i32.load offset=(Q_NUM) i32.store
+func vio_bell q:*vioq
+	q.bell q.num i32.store
 end

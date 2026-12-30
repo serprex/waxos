@@ -8,24 +8,30 @@ wa a.wa >a.wasm             # the same
 On an error it writes `file:line: what's wrong`, exits with 1, & leaves `a.wasm` as it was. For what comes from a macro, it's the line the macro is used on.
 
 Source is whitespace separated tokens, lines don't matter. `#` starts a comment.
-`"text"` & `'c'` are single tokens, with escapes `\n \t \r \0 \\ \" \' \xHH`.
+`"text"` & `'c'` are single tokens, with escapes `\n \t \r \0 \\ \" \' \xHH`. One right after a `=` is part of the same token: `NAME="text"`.
 
 ## Before assembly
 
 - `include "file"` reads a file, relative to the including file. Each file is read once
-- `const NAME token` replaces each later token `NAME` with `token`
-- `const? NAME token` is the same, but only when there's no const `NAME` yet. A `const NAME` after it is an error
+- `const NAME=token ..` replaces each later token `NAME` with `token`. It takes any number of them, up to the first token that's no `NAME=`.
+  There's no blank after the `=`: `NAME=` alone is 1 more than the const before it, which has to be a number, or 0 when it's first
+- `const NAME token` is one const, as `w0` has it
+- `const? NAME=token` is one const, but only when there's no const `NAME` yet. A `const NAME=` after it is an error
 - `when N` leaves out what comes after it when N is 0, up to the next `when`. What's left out still has to have whole strings & `( )`.
-  It can be anywhere but in the `{ }` of an `enum`, `header`, `oneof` or `rec`.
+  It can be anywhere but in the `{ }` of a `header`, `oneof` or `rec`.
 
 ```
-const? DEBUG 0             # const DEBUG 1 include "main.wa" has it on
+const RED= GREEN= BLUE=    # 0 1 2
+const
+	OPEN=16 CLOSE=         # 16 17
+	READ=32 WRITE=         # 32 33
+const HELLO="hello\n"
+const? DEBUG=0             # const DEBUG=1 include "main.wa" has it on
 when DEBUG
 func check ..
 when 1
 ```
 
-- `enum [start] { A B C }` consts counting up, from 0 when start isn't given
 - `macro NAME p1 p2 { body }` defines a macro. `NAME x y` puts in its body with `@p1` replaced by `x` & `@p2` by `y`,
   also within a token: `=@p1`, `$@p2.top`. An arg written `{ tokens }` is several tokens, used where a body token is just `@p`.
   `@@` becomes a number new to each expansion, for labels. Macros are expanded wherever they appear, including in args
@@ -37,7 +43,7 @@ when 1
 `(N 8 * tab +)` is a number, worked out by `wa`. It's written as code is, & can be anywhere a number can, but not where a float is wanted:
 
 ```
-const RECSZ (FIELDS 4 * 8 +)
+const RECSZ=(FIELDS 4 * 8 +)
 reserve tab (N RECSZ *)
 i RECSZ * i32.load offset=(tab 4 +)     # field 4 of record i
 ```
@@ -46,7 +52,8 @@ i RECSZ * i32.load offset=(tab 4 +)     # field 4 of record i
   A `( )` can be in another, & `@p` in one is replaced
 - It's worked out in 64 bits, & then has to fit where it's used
 - It ends on the line it starts on
-- `at=`, `dataspan`, `enum`, `oneof`, `case` & the size of a `reserve` can't use addresses. Nor can anything in an `object`, where they aren't known yet
+- A layout's name in it is its size, & `name.field` where that field is: `(16 line *)`, `offset=(line.len)`. The layout has to come first
+- `at=`, `dataspan`, `oneof`, `case`, the size of a `reserve` & the const before a `NAME=` can't use addresses. Nor can anything in an `object`, where they aren't known yet
 - `offset=` is added to the address without wrapping round, so `i i32.load offset=(tab)` traps when `i` is negative, where `i tab + i32.load` doesn't
 
 ## Declarations
@@ -55,6 +62,7 @@ i RECSZ * i32.load offset=(tab 4 +)     # field 4 of record i
 type NAME func:results.. [open] [sub=SUPER] params
 type NAME struct [open] [sub=SUPER] { [mut] field:type .. }
 type NAME array [open] [sub=SUPER] [mut] elemtype
+layout NAME[:LAYOUT] { field:type, field:void or a number of bytes .. }
 rec { types.. }
 func NAME:results.. p:type ..  code.. end
 func NAME:FUNCTYPE p ..  code.. end
@@ -75,7 +83,7 @@ elem NAME:type [table=TABLE at=offset] { items.. }
 custom "name" [before=section] "text" or bytes..
 ops NAME [at=offset] "text" or bytes..
 dataspan FROM TO
-reserve NAME size
+reserve NAME size or LAYOUT
 export NAME ["as"]
 start NAME
 object
@@ -131,6 +139,24 @@ Value types are `i32 i64 f32 f64 v128`, `&T` for a ref & `?T` for a nullable ref
 `any eq i31 struct array func extern none noextern nofunc exn`, & the short forms `anyref eqref` etc.
 Fields can also be `i8 i16`. A sub struct starts with its super's fields, its own follow.
 
+`layout` says what's where in a record in memory, & `*NAME` is the type of its address:
+
+```
+layout line { text:i32 len:i32 next:*line kind:i8 3 }
+func after:i32 p:*line   p.next.len end
+```
+
+- Fields go one after another with nothing between them. A number leaves out that many bytes, as the 3 above do to make the size 16.
+  They can be `i32 i64 f32 f64 v128`, `i8 i16`, which are read as unsigned, or a `*` type, but no ref
+- `name:void` names an offset, & adds nothing to the size. It can't be read or written, but `p (NAME.items) +` is the address of `items` in the `NAME` at `p`.
+  A number after it is what takes space: `items:void 64` is 64 bytes with a name, & `at:void (line)` is as many as a `line` has
+- To wasm a `*line` is an i32, & it can be used as one: `p 8 +` is an i32 again. An i32, or another layout's `*`, is only a `*line` after
+  `as *line`: `i (line) * lines + as *line`. The number `0` is one too, for none
+- Fields are read & written in the first memory, which needs i32 addresses
+- `layout bold:line { .. }` starts with the fields of `line`, & its `*` can be used as a `*line`
+- `reserve NAME LAYOUT` is room for one, & then `NAME.field` works too
+- Func types that differ in a `*` aren't the same to `wa`, but they're written as one type, so wasm can't tell them apart
+
 Types can refer to each other in any order, & func types with the same signature are the same type,
 unless they're in a `rec`, or have `open` or `sub=`. A super type comes before its sub types & is marked `open`.
 
@@ -150,7 +176,9 @@ Ops with no `$label` use numbers for depth. On top of those:
 - `x` gets local or global x, or calls function x, or pushes the address of reserve x, or of data x.
   A local hides data of the same name, a global or function can't share its name
 - `x.f` gets field f of the struct in local or global x, by x's type. `x.f.g` goes on to field g of that, & so on.
-  `.f` gets it from the ref on the stack: `v ref.cast &str .s`. `=.f` sets it, `n v =.next` being `n v struct.set node next`
+  `.f` gets it from the ref on the stack: `v ref.cast &str .s`. `=.f` sets it, `n v =.next` being `n v struct.set node next`.
+  With x a `*line` these load & store field f of the layout
+- `as *line` takes the i32 on the stack as the address of a `line`
 - `=x` sets local or global x, `:=x` tees local x
 - `local x:i32 y:?node` declares locals, anywhere in a function. One of type `&T` has to be set before it's read, & what's set in a block isn't after it
 - `let x` declares local x with the type of what's on the stack, & sets it to that: `v ref.cast &str let s`
@@ -179,7 +207,7 @@ Ops with no `$label` use numbers for depth. On top of those:
   `v128.load8_lane offset=N 3`. No shorthand for these: `0 i8x16.splat` is 16 zero bytes
 - `typeidx T` & `datalen D` push an i32 of a type's index & a data segment's length
 - `strlit T "text"` makes an array T (of bytes, or wider) from a data segment holding the text.
-  To name the text use a const: `const HI "hi"`, then `strlit bytes HI`
+  To name the text use a const: `const HI="hi"`, then `strlit bytes HI`
 
 ### Types
 

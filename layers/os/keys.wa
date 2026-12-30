@@ -1,29 +1,29 @@
 # The keys, mouse, & gamepads of a screen: which events wait, till they're read, & what's down. It's shared by layers/os & layers/p9. Who includes
-# it has os_now, the time in ns, & pc_wake, which has the calls that wait for a key done again. v is an AV_ record, see layout.wa
+# it has os_now, the time in ns, & pc_wake, which has the calls that wait for a key done again. v is an avdev, see layout.wa
 
-# n more things to say, if there's room for that & for what AV_HELD counts
-func scr_room:i32 v:i32 n:i32
-	v ld AV_N v ld AV_HELD + n + EVMOST <=u
+# n more things to say, if there's room for that & for what avdev.held counts
+func scr_room:i32 v:*avdev n:i32
+	v.n v.held + n + EVMOST <=u
 end
 # where event k of those that wait is
-func scr_at:i32 v:i32 k:i32
-	v ld AV_AT k + EVMOST %u 4 << v + AV_EVENTS +
+func scr_at:i32 v:*avdev k:i32
+	v.at k + EVMOST %u 4 << v + (avdev.events) +
 end
-func scr_add v:i32 kind:i32 code:i32 value:i32
-	v v ld AV_N scr_at let e
-	v v ld AV_N 1 + st AV_N
+func scr_add v:*avdev kind:i32 code:i32 value:i32
+	v v.n scr_at let e
+	v v.n 1 + =.n
 	e kind i32.store
 	e code i32.store offset=4
 	e value i32.store offset=8
 	e os_now 1000000 /u i32.wrap_i64 i32.store offset=12
 	v K_KEYS + pc_wake
 end
-func scr_hold v:i32 n:i32
-	v v ld AV_HELD n + st AV_HELD
+func scr_hold v:*avdev n:i32
+	v v.held n + =.held
 end
-# k is its bit in AV_DOWN
-func scr_press v:i32 k:i32 kind:i32 code:i32 value:i32
-	v AV_DOWN + k 3 >>u + let at_
+# k is its bit in avdev.down
+func scr_press v:*avdev k:i32 kind:i32 code:i32 value:i32
+	v (avdev.down) + k 3 >>u + let at_
 	1 k 7 & << let b
 	at_ i32.load8_u b & let was
 	value !
@@ -47,18 +47,18 @@ func scr_press v:i32 k:i32 kind:i32 code:i32 value:i32
 	v kind code value scr_add
 end
 # the last event, if it still waits & is of that kind, or 0
-func scr_last:i32 v:i32 kind:i32
-	v ld AV_N ! if 0 return end
-	v v ld AV_N 1 - scr_at let e
+func scr_last:i32 v:*avdev kind:i32
+	v.n ! if 0 return end
+	v v.n 1 - scr_at let e
 	e 0 e i32.load kind == select
 end
 # an axis only has its last value, so that takes the place of one that waits
-func scr_axis v:i32 code:i32 value:i32
+func scr_axis v:*avdev code:i32 value:i32
 	local k:i32
-	code 16 >>u AXES * code 0xffff & + 2 << v + AV_AXES + let at_
+	code 16 >>u AXES * code 0xffff & + 2 << v + (avdev.axes) + let at_
 	at_ i32.load let was
 	value was == if return end
-	while k v ld AV_N <u do
+	while k v.n <u do
 		v k scr_at let e
 		e i32.load SE_AXIS == e i32.load offset=4 code == &
 		if
@@ -77,10 +77,10 @@ func scr_axis v:i32 code:i32 value:i32
 	v SE_AXIS code value scr_add
 end
 # nothing of pad n is pressed any more
-func scr_rest v:i32 n:i32
+func scr_rest v:*avdev n:i32
 	n 1 + KEYMOST * let k
 	k KEYMOST + let end_
-	while v ld AV_HELD 0 != k end_ <u & do
+	while v.held 0 != k end_ <u & do
 		v k SE_PADBUTTON n 16 << k KEYMOST %u | 0 scr_press
 		k 1 + =k
 	end
@@ -88,19 +88,19 @@ func scr_rest v:i32 n:i32
 	for k AXES do v n 16 << k | 0 scr_axis end
 end
 # no key or button is down any more
-func scr_ups v:i32
+func scr_ups v:*avdev
 	local k:i32
-	while v ld AV_HELD 0 != k KEYMOST <u & do
+	while v.held 0 != k KEYMOST <u & do
 		v k k 0x110 - 8 <u if:i32 SE_BUTTON else SE_KEY end k 0 scr_press
 		k 1 + =k
 	end
 	0 =k
 	for k PADS do v k scr_rest end
 end
-func scr_pad v:i32 n:i32 on:i32
+func scr_pad v:*avdev n:i32 on:i32
 	n PADS >=u if return end
 	on 0 != =on
-	v ld AV_PADS n >>u 1 & on == if return end
+	v.pads n >>u 1 & on == if return end
 	on
 	if
 		v 2 scr_room ! if return end
@@ -109,11 +109,11 @@ func scr_pad v:i32 n:i32 on:i32
 		v n scr_rest
 		v -1 scr_hold
 	end
-	v v ld AV_PADS 1 n << ^ st AV_PADS
+	v v.pads 1 n << ^ =.pads
 	v SE_PAD n on scr_add
 end
-func scr_event v:i32 kind:i32 code:i32 value:i32
-	v ld AV_OF ! if return end
+func scr_event v:*avdev kind:i32 code:i32 value:i32
+	v.of ! if return end
 	code 16 >>u let pad
 	switch $s kind
 	case SE_KEY
@@ -123,12 +123,12 @@ func scr_event v:i32 kind:i32 code:i32 value:i32
 		return
 	case SE_PADBUTTON
 		pad PADS >=u code 0xffff & KEYMOST >=u | if return end
-		v ld AV_PADS pad >>u 1 & ! if return end
+		v.pads pad >>u 1 & ! if return end
 		v pad 1 + KEYMOST * code 0xffff & + kind code value scr_press
 		return
 	case SE_AXIS
 		pad PADS >=u code 0xffff & AXES >=u | if return end
-		v ld AV_PADS pad >>u 1 & if v code value scr_axis end
+		v.pads pad >>u 1 & if v code value scr_axis end
 		return
 	case SE_PAD v code value scr_pad return
 	# in a row these are one, so a click between two stays at its place

@@ -206,9 +206,9 @@ global state:i32
 # has pid do the call with the args given. Its result, or -1 & what became of it is in state
 # has a program for pid, as it would once the host took its START
 func bound pid:i32
-	local p:i32
+	local p:*proc
 	pid pc_find =p
-	p if p ld PC_THREADS ld PT_HOST ! if pid pid os_bind drop end end
+	p if p.threads.host ! if pid pid os_bind drop end end
 end
 global asker:i32	# the thread that calls, or 0 for the first
 func does:i32 pid:i32 op:i32
@@ -282,11 +282,11 @@ func close:i32 pid:i32 fd:i32
 	fd a
 	pid OP_CLOSE does
 end
-reserve prog (PG_SZ)
+reserve prog launch
 func events
 	local k:i32
 	while os_event :=k do
-		k EV_EXEC <=u if ev_a prog os_program 902 prog ld PG_PID prog ld PG_PID os_bind check end
+		k EV_EXEC <=u if ev_a as *proc prog os_program 902 prog.pid prog.pid os_bind check end
 	end
 end
 
@@ -785,7 +785,7 @@ func test_key
 	spawn =kid
 	-3 a
 	1 OP_GROUP does drop
-	160 con ld TT_FRONT kid == check
+	160 con.front kid == check
 	kid a 9 a
 	1 OP_KILL does drop
 	os_enter
@@ -894,7 +894,7 @@ end
 
 # the same fds, dir & signals, but none of its own yet
 func test_fork
-	local p:i32 up:i32 kid:i32 k:i32 r:i32
+	local p:*proc up:*proc kid:i32 k:i32 r:i32
 	res a
 	1 OP_PIPE does drop
 	res i32.load =r
@@ -910,9 +910,9 @@ func test_fork
 	os_enter
 	1 pc_find =up
 	kid pc_find =p
-	122 p ld PC_THREADS ld PT_HOST kid == p ld PC_PARENT up == & check
-	123 p ld PC_NFDS up ld PC_NFDS == check
-	for k p ld PC_NFDS do 124 p ld PC_FDS k 2 << + i32.load up ld PC_FDS k 2 << + i32.load == check end
+	122 p.threads.host kid == p.parent up == & check
+	123 p.nfds up.nfds == check
+	for k p.nfds do 124 p.fds k 2 << + i32.load up.fds k 2 << + i32.load == check end
 
 	kid 0 0 os_exit drop
 	-1 a 0 a res a
@@ -955,10 +955,10 @@ func th_sigwait:i32 h:i32 set_:i32 until:i64
 	h OP_SIGWAIT th_does
 end
 func test_threads
-	local kid:i32 p:i32
+	local kid:i32 p:*proc
 	1 pc_find =p
 	# no copy, no thread
-	700 1 0 th_new EAGAIN == p ld PC_THREADS ld PT_NEXT ! & check
+	700 1 0 th_new EAGAIN == p.threads.next ! & check
 	701 1 900 th_new ! res i32.load 900 == & forked 1 == & check
 	702 900 901 th_new ! check
 	703 900 OP_TSELF th_does 900 == 900 OP_GETPID th_does 1 == & check
@@ -1082,7 +1082,7 @@ func test_threads
 	0 =woke
 	715 901 OP_TEXIT th_does -1 == state OS_GONE == & woke 900 == & check
 	fork_kid =kid
-	716 kid pc_find ld PC_THREADS ld PT_NEXT ! check
+	716 kid pc_find .threads.next ! check
 	os_enter
 	kid 0 0 os_exit drop
 	-1 a 0 a res a 1 OP_WAIT does drop
@@ -1092,7 +1092,7 @@ func test_threads
 	0 =ended
 	os_enter
 	1 1 os_only
-	717 ended 900 == p ld PC_THREADS ld PT_NEXT ! & check
+	717 ended 900 == p.threads.next ! & check
 	# the last one is to end by itself
 	0 a
 	718 1 OP_TEXIT th_does ! state ! & check
@@ -1135,7 +1135,7 @@ end
 func test_nomem
 	local all_:i32 hole:i32 rest:i32 p:i32 n:i32 s:i32 left:i32 r:i32 fails:i32 kid:i32 env:i32
 	fork_kid =kid
-	kid pc_find ld PC_ENV =env
+	kid pc_find .env =env
 	0x4000 heap_get =hole
 	0x8000000 =n
 	while n 16 >=u do
@@ -1146,7 +1146,7 @@ func test_nomem
 	hole heap_drop
 	heap_left =left
 	p_bin z 0 a 0x8000 a 0 a 0 a
-	127 kid OP_EXEC does ENOMEM == heap_left left == & kid pc_find ld PC_ENV env == & check
+	127 kid OP_EXEC does ENOMEM == heap_left left == & kid pc_find .env env == & check
 	0x4000 heap_get =hole
 	loop $l
 		s 32 + =s
@@ -1187,7 +1187,7 @@ func test_group
 	a_ a a_ a
 	400 1 OP_SETPGID does ! check
 	os_enter
-	401 a_ pc_find ld PC_GROUP a_ == b_ pc_find ld PC_GROUP 1 pc_find ld PC_GROUP == & check
+	401 a_ pc_find .group a_ == b_ pc_find .group 1 pc_find .group == & check
 	0 a 10 a
 	402 b_ OP_KILL does ! check
 	403 1 OP_SIGTAKE does 10 == b_ OP_SIGTAKE does 10 == & a_ OP_SIGTAKE does ! & check
@@ -1201,9 +1201,9 @@ func test_group
 	407 1 OP_KILL does ESRCH == check
 	# group 1 is an orphan, so TSTP does nothing there, but it stops a_
 	b_ a 20 a
-	408 1 OP_KILL does ! b_ pc_find ld PC_STOPPED ! & check
+	408 1 OP_KILL does ! b_ pc_find .stopped ! & check
 	a_ a 20 a
-	409 1 OP_KILL does ! a_ pc_find ld PC_STOPPED & check
+	409 1 OP_KILL does ! a_ pc_find .stopped & check
 	a_ a 18 a
 	1 OP_KILL does drop
 	p_bin z 0 a -1 a 0 a 0 a
@@ -1223,7 +1223,7 @@ func test_group
 end
 # a program is run as it was, also when its file changes before the host looks
 func test_start
-	local kid:i32 e:i32 fd:i32 p:i32
+	local kid:i32 e:i32 fd:i32 p:*inode
 	spawn =kid
 	1 p_bin 8 64 0 open =fd
 	130 fd -1 != check
@@ -1234,8 +1234,8 @@ func test_start
 		e EV_START != e 0 != & br_if $l
 	end
 	131 e EV_START == check
-	ev_a ld PC_PROG =p
-	132 p ld IN_SIZE 9 == p ld IN_BUF i32.load 0x6d736100 == & check
+	ev_a as *proc .prog =p
+	132 p.size 9 == p.buf i32.load 0x6d736100 == & check
 	os_enter
 	kid 0 0 os_exit drop
 	-1 a 0 a res a
@@ -1296,7 +1296,7 @@ func test_keys
 	0 =shown_
 	typed_ 3 type_
 	# a, b, & 3 to take b back
-	420 shown_ 5 == con ld TT_HAVE ! & check
+	420 shown_ 5 == con.have ! & check
 	typed_ 3 + 2 type_
 	421 1 OP_READ 0 buf 100 rw 3 == buf i32.load 0xffffff & 'ac\n' == & check
 	typed_kill 5 type_
@@ -1486,7 +1486,7 @@ func fork_kid:i32
 	1 OP_FORK does drop
 	res i32.load offset=32
 end
-const HOME4 0x100007f
+const HOME4=0x100007f
 func test_tcp
 	local l:i32 c:i32 s:i32 k:i32 d:i32 e:i32
 	1 AF_INET 1 sock =l
@@ -1672,7 +1672,7 @@ func test_udp
 	events
 end
 
-const PEER 0x900000a
+const PEER=0x900000a
 func test_net
 	local s:i32 l:i32 c:i32
 	1 =net_on
@@ -1842,34 +1842,34 @@ func test_screen
 	DV_EVENT SE_KEY 30 1 tells
 	DV_EVENT SE_KEY 768 1 tells
 	DV_EVENT SE_TEXT 0 'a' tells
-	618 1 fd SE_KEY 30 2 next_is 1 fd SE_TEXT 0 'a' next_is & av ld AV_N ! & check
+	618 1 fd SE_KEY 30 2 next_is 1 fd SE_TEXT 0 'a' next_is & av.n ! & check
 	# too many: the up still has room
 	for i 300 do DV_EVENT SE_TEXT 0 i tells end
 	DV_UPS 0 0 0 tells
-	619 av ld AV_N EVMOST == av ld AV_HELD ! & check
+	619 av.n EVMOST == av.held ! & check
 	620 1 OP_READ fd buf 0x1fff rw 0x1000 == buf i32.load offset=(255 16 *) SE_KEY == & buf i32.load offset=(255 16 * 8 +) ! & check
 	# it's shown while one that has it runs
 	DV_EVENT SE_KEY 30 1 tells
-	621 k 19 sig ! av ld AV_ON & check
+	621 k 19 sig ! av.on & check
 	fd a
 	k OP_CLOSE does drop
 	k 18 sig drop
 	k 4 4 0 screen drop
 	fd a
 	1 OP_CLOSE does drop
-	622 av ld AV_OF ! scr_opens ! & check
+	622 av.of ! scr_opens ! & check
 	# only the child has it now
 	k 10 8 4 screen drop
 	res i32.load =fd
 	DV_EVENT SE_KEY 30 1 tells
-	623 k 19 sig ! av ld AV_ON ! & scr_did SC_SHOW == & scr_did_a ! & check
-	624 k 18 sig ! av ld AV_ON & scr_did_a 1 == & check
+	623 k 19 sig ! av.on ! & scr_did SC_SHOW == & scr_did_a ! & check
+	624 k 18 sig ! av.on & scr_did_a 1 == & check
 	625 k fd SE_KEY 30 1 next_is k fd SE_KEY 30 0 next_is & k fd SE_DRAW 0 0 next_is & check
 	626 k OP_READ fd buf 16 rw (0 EAGAIN -) == check
 	627 k fd 4 0 0 1 1 0 show ! k fd 4 0 0 1 1 0 show EAGAIN == & check
 	# the way out
 	DV_KILL 0 0 0 tells
-	628 ended k == av ld AV_OF ! & scr_opens ! & check
+	628 ended k == av.of ! & scr_opens ! & check
 	-1 a 0 a res a
 	1 OP_WAIT does drop
 	# buttons aren't keys, & aren't repeated. A click between two moves stays there
@@ -1886,18 +1886,18 @@ func test_screen
 	DV_EVENT SE_BUTTON 30 1 tells
 	DV_EVENT SE_KEY 0x110 1 tells
 	DV_EVENT SE_MOVE -5 6 tells
-	661 1 fd SE_MOVE 3 4 next_is 1 fd SE_BUTTON 0x110 1 next_is & 1 fd SE_MOVE -5 6 next_is & av ld AV_N ! & check
+	661 1 fd SE_MOVE 3 4 next_is 1 fd SE_BUTTON 0x110 1 next_is & 1 fd SE_MOVE -5 6 next_is & av.n ! & check
 	DV_EVENT SE_TURN 1 -2 tells
 	DV_EVENT SE_TURN 3 -4 tells
 	DV_EVENT SE_WHEEL 0 120 tells
 	DV_EVENT SE_WHEEL 0 -40 tells
 	DV_UPS 0 0 0 tells
-	662 1 fd SE_TURN 4 -6 next_is 1 fd SE_WHEEL 0 80 next_is & 1 fd SE_BUTTON 0x110 0 next_is & av ld AV_N ! & av ld AV_HELD ! & check
+	662 1 fd SE_TURN 4 -6 next_is 1 fd SE_WHEEL 0 80 next_is & 1 fd SE_BUTTON 0x110 0 next_is & av.n ! & av.held ! & check
 	# a pad says nothing before it's there, & there are 4
 	DV_EVENT SE_PADBUTTON 0x10130 1 tells
 	DV_EVENT SE_AXIS 0x10000 5 tells
 	DV_EVENT SE_PAD 4 1 tells
-	663 av ld AV_N ! check
+	663 av.n ! check
 	DV_EVENT SE_PAD 1 1 tells
 	DV_EVENT SE_PAD 1 1 tells
 	DV_EVENT SE_PAD 3 1 tells
@@ -1905,22 +1905,22 @@ func test_screen
 	DV_EVENT SE_AXIS 0x30000 7 tells
 	DV_EVENT SE_PADBUTTON 0x10130 1 tells
 	DV_EVENT SE_AXIS 0x10000 6 tells
-	664 1 fd SE_PAD 1 1 next_is 1 fd SE_PAD 3 1 next_is & 1 fd SE_AXIS 0x10000 6 next_is & 1 fd SE_AXIS 0x30000 7 next_is & 1 fd SE_PADBUTTON 0x10130 1 next_is & av ld AV_N ! & check
+	664 1 fd SE_PAD 1 1 next_is 1 fd SE_PAD 3 1 next_is & 1 fd SE_AXIS 0x10000 6 next_is & 1 fd SE_AXIS 0x30000 7 next_is & 1 fd SE_PADBUTTON 0x10130 1 next_is & av.n ! & check
 	# all of one that's gone is at rest, also with no room for more. The other isn't
 	0 =i
 	for i 300 do DV_EVENT SE_TEXT 0 i tells end
 	DV_EVENT SE_AXIS 0x10001 9 tells
 	DV_EVENT SE_PAD 1 0 tells
-	665 av ld AV_HELD 2 == av ld AV_N EVMOST 2 - == & check
+	665 av.held 2 == av.n EVMOST 2 - == & check
 	666 1 OP_READ fd buf ((EVMOST 5 -) 16 *) rw ((EVMOST 5 -) 16 *) == check
-	667 1 fd SE_PADBUTTON 0x10130 0 next_is 1 fd SE_AXIS 0x10000 0 next_is & 1 fd SE_PAD 1 0 next_is & av ld AV_N ! & check
+	667 1 fd SE_PADBUTTON 0x10130 0 next_is 1 fd SE_AXIS 0x10000 0 next_is & 1 fd SE_PAD 1 0 next_is & av.n ! & check
 	# one that goes back before it was read
 	DV_EVENT SE_AXIS 0x30001 9 tells
 	DV_EVENT SE_AXIS 0x30001 0 tells
-	668 1 fd SE_AXIS 0x30001 0 next_is av ld AV_N ! & av ld AV_HELD 2 == & check
+	668 1 fd SE_AXIS 0x30001 0 next_is av.n ! & av.held 2 == & check
 	fd a
 	1 OP_CLOSE does drop
-	669 av ld AV_OF ! check
+	669 av.of ! check
 	0 =dev_on
 	events
 end
@@ -2055,7 +2055,7 @@ func test_pty
 	# nobody had it open yet, so this isn't the end
 	704 1 OP_READ m buf 10 rw (0 EAGAIN -) == check
 	1 p_pts 0 66 0 open =t
-	705 t -1 != 1 t 1 0 0 tty_is_on & 1 0 0 1 con ld TT_FRONT tty_is_on & check
+	705 t -1 != 1 t 1 0 0 tty_is_on & 1 0 0 1 con.front tty_is_on & check
 	# lines are edited, & echo goes to the master, but nothing to the console
 	0 =shown_
 	706 1 OP_WRITE m typed_ 5 rw 5 == shown_ ! & check
@@ -2098,9 +2098,9 @@ func test_pty
 	j a j a
 	720 k OP_SETPGID does ! check
 	0 =ended
-	721 j OP_READ 0 buf 10 rw drop state OS_WAIT == j pc_find ld PC_STOPPED & check
+	721 j OP_READ 0 buf 10 rw drop state OS_WAIT == j pc_find .stopped & check
 	1 OP_WRITE m typed_susp 1 rw drop
-	722 k pc_find ld PC_STOPPED ! check
+	722 k pc_find .stopped ! check
 	j a
 	k OP_FRONT does drop
 	j a 18 a
@@ -2109,7 +2109,7 @@ func test_pty
 	1 OP_WRITE m typed_ 4 + 1 rw drop
 	723 woke j == check
 	1 OP_WRITE m typed_susp 1 rw drop
-	724 j pc_find ld PC_STOPPED k pc_find ld PC_STOPPED ! & check
+	724 j pc_find .stopped k pc_find .stopped ! & check
 	j a 9 a
 	k OP_KILL does drop
 	k a
@@ -2171,7 +2171,7 @@ func test_pty
 	740 ended k == 1 OP_READ t buf 10 rw ! & 1 OP_WRITE t hello 5 rw (0 EIO -) == & check
 	1 t close drop
 	ended_all
-	741 con ld TT_NEXT ! check
+	741 con.next ! check
 	0 a res a
 	1 OP_PTY does drop
 	res i32.load =m
@@ -2189,7 +2189,7 @@ func test_pty
 	1 t close drop
 	1 m close drop
 	ended_all
-	744 con ld TT_NEXT ! check
+	744 con.next ! check
 	# after setsid there's none, till it opens one. 16 is O_NOCTTY
 	res 64 + a
 	1 OP_FORK does drop
@@ -2205,7 +2205,7 @@ func test_pty
 	os_enter
 	k 0 0 os_exit drop
 	ended_all
-	748 con ld TT_NEXT ! check
+	748 con.next ! check
 end
 data p_pts2 "/dev/pts/2\0"
 data typed_int "\x03"
@@ -2229,20 +2229,20 @@ func shot:i32 fd:i32 n:i32 at_:i32
 	res i32.load 16 << res i32.load offset=4 |
 end
 func test_headless
-	local h:i32 k:i32 fd:i32 s_:i32 i:i32
+	local h:i32 k:*proc fd:i32 s_:i32 i:i32
 	# a parent of its own, as who makes one has it too
 	res a
 	751 1 OP_HEADLESS does ! check
 	res i32.load =h
-	fork_kid =k
+	fork_kid as *proc =k
 	752 h 64 0 shot ! check
 	# one that ends leaves it to the rest
-	k pc_find ld PC_AV ld AV_REFS =i
+	k pc_find .av as *headdev .refs =i
 	res 64 + a
 	k OP_FORK does drop
 	os_enter
 	res i32.load offset=64 0 0 os_exit drop
-	776 k pc_find ld PC_AV ld AV_REFS i == check
+	776 k pc_find .av as *headdev .refs i == check
 	# in a box with none too
 	753 k p_top 0 0 enter ! check
 	754 h SE_KEY 16 1 ev_to drop state OS_WAIT == check
@@ -2297,9 +2297,9 @@ func test_headless
 	k 0 0 os_exit drop
 	1 h close drop
 	1 pc_find =k
-	k ld PC_AV av_drop
-	k 0 st PC_AV
-	775 av ld AV_NEXT ! check
+	k.av av_drop
+	k 0 =.av
+	775 av.next ! check
 	ended_all
 end
 func corner:i32 pid:i32 op:i32 fd:i32 p:i32 x:i32 y:i32 w:i32 h:i32
@@ -2308,7 +2308,7 @@ func corner:i32 pid:i32 op:i32 fd:i32 p:i32 x:i32 y:i32 w:i32 h:i32
 end
 # Files on a disk: random changes, written after each step. The power goes at each write in turn, & then all has to be as it was after the last
 # step that was written
-const VSTEPS 240
+const VSTEPS=240
 reserve v_sums (VSTEPS 8 *)
 reserve v_name 16
 global v_rand:i32
@@ -2329,8 +2329,8 @@ func v_path:i32
 end
 reserve v_other 16
 func v_change
-	local n:i32 m:i32 k:i32 i:i32 top:i32
-	fs_root i32.load =top
+	local n:i32 m:i32 k:i32 i:*inode top:*inode
+	fs_root i32.load as *inode =top
 	v_path =m
 	v_other v_name 16 memory.copy
 	v_path =n
@@ -2339,38 +2339,38 @@ func v_change
 	k 1 == if top v_other m top v_name n fs_rename drop return end
 	k 2 == if top v_other m 0 fs_look top v_name n fs_link drop return end
 	k 3 == if top v_name n 2 v_next fs_remove drop return end
-	k 4 == if top v_name n S_LNK 0x1ff fs_make =i i if i 5 heap_new st IN_BUF i 5 st IN_CAP i 5 st IN_SIZE i ld IN_BUF 'x' 5 memory.fill end return end
+	k 4 == if top v_name n S_LNK 0x1ff fs_make =i i if i 5 heap_new =.buf i 5 =.cap i 5 =.size i.buf 'x' 5 memory.fill end return end
 	top v_name n 0 fs_look =i
 	i ! if top v_name n S_REG 0x1a4 fs_make =i end
 	i ! if return end
-	i ld IN_KIND S_REG != if return end
+	i.kind S_REG != if return end
 	k 5 == if i 30000 v_next i64.extend_i32_u in_resize drop return end
-	k 6 == if i 0x100 v_next st IN_MODE i in_changes return end
+	k 6 == if i 0x100 v_next =.mode i in_changes return end
 	buf v_rand i32.store8
 	buf 1 + 0 0x1fff memory.fill
 	buf 1 + v_rand 7 >>u 3000 memory.fill
 	i 4000 v_next i64.extend_i32_u buf 3000 v_next 1 + in_write drop
 end
 # a sum of all in dir d that should last
-func v_sum:i64 h:i64 d:i32
-	local e:i32 end_:i32 i:i32 k:i32
-	d ld IN_BUF =e
-	e d ld IN_SIZE DE_SZ * + =end_
+func v_sum:i64 h:i64 d:*inode
+	local e:*dirent end_:i32 i:*inode k:i32
+	d.buf as *dirent =e
+	e d.size (dirent) * + =end_
 	while e end_ != do
-		e ld DE_IN =i
-		while k e ld DE_NAME i32.load 4 + <u do h e ld DE_NAME k + i64.load8_u v_mix =h k 1 + =k end
+		e.in =i
+		while k e.name i32.load 4 + <u do h e.name k + i64.load8_u v_mix =h k 1 + =k end
 		0 =k
-		h i i64.load32_u offset=(IN_INO) v_mix i i64.load32_u offset=(IN_KIND) v_mix i i64.load32_u offset=(IN_MODE) v_mix =h
-		h i i64.load32_u offset=(IN_NLINK) v_mix i i64.load32_u offset=(IN_SIZE) v_mix i ld8 IN_MTIME v_mix i ld8 IN_CTIME v_mix =h
-		i ld IN_KIND S_REG ==
+		h i i64.load32_u offset=(inode.ino) v_mix i i64.load32_u offset=(inode.kind) v_mix i i64.load32_u offset=(inode.mode) v_mix =h
+		h i i64.load32_u offset=(inode.nlink) v_mix i i64.load32_u offset=(inode.size) v_mix i.mtime v_mix i.ctime v_mix =h
+		i.kind S_REG ==
 		if
-			811 i 0 buf i ld IN_HAVE in_copy ! check
-			while k i ld IN_HAVE <u do h buf k + i64.load8_u v_mix =h k 1 + =k end
+			811 i 0 buf i.have in_copy ! check
+			while k i.have <u do h buf k + i64.load8_u v_mix =h k 1 + =k end
 			0 =k
 		end
-		i ld IN_KIND S_LNK == if h i ld IN_BUF i64.load32_u v_mix =h end
-		i ld IN_KIND S_DIR == if i ld IN_PARENT d != if i64.const 0 =h end h i v_sum =h end
-		e DE_SZ + =e
+		i.kind S_LNK == if h i.buf i64.load32_u v_mix =h end
+		i.kind S_DIR == if i.parent d != if i64.const 0 =h end h i v_sum =h end
+		e (dirent) + as *dirent =e
 	end
 	h
 end
@@ -2400,9 +2400,9 @@ end
 func v_stop
 	local i:i32
 	0 =vol_on
-	while vol_first i32.load :=i do i in_clean end
-	fs_root i32.load fs_empty
-	fs_root i32.load ld IN_BUF heap_drop
+	while vol_first i32.load :=i do i as *inode in_clean end
+	fs_root i32.load as *inode fs_empty
+	fs_root i32.load as *inode .buf heap_drop
 	fs_root i32.load heap_drop
 	fs_count fs_count i32.load 1 - i32.store
 	vol_buf heap_drop
@@ -2418,18 +2418,18 @@ func v_steps:i32 k:i32 first_:i32
 		v_change v_change v_change
 		vol_save if k return end
 		first_
-		if v_sums k 3 << + i64.const 0 fs_root i32.load v_sum i64.store
-		else k VSTEPS 1 - == if 802 v_sums k 3 << + i64.load i64.const 0 fs_root i32.load v_sum i64.eq check end end
+		if v_sums k 3 << + i64.const 0 fs_root i32.load as *inode v_sum i64.store
+		else k VSTEPS 1 - == if 802 v_sums k 3 << + i64.load i64.const 0 fs_root i32.load as *inode v_sum i64.eq check end end
 		k 1 + =k
 	end
 	k
 end
 # writes n bytes of c at at_ in i, & whether all it has then is right
-func v_put i:i32 at_:i32 c:i32 n:i32
+func v_put i:*inode at_:i32 c:i32 n:i32
 	buf c n memory.fill
 	820 i at_ i64.extend_i32_u buf n in_write ! check
 end
-func v_all:i32 i:i32 at_:i32 c:i32 n:i32
+func v_all:i32 i:*inode at_:i32 c:i32 n:i32
 	local k:i32
 	i at_ buf n in_copy if 0 return end
 	while k n <u do
@@ -2444,8 +2444,8 @@ data v_tb "/tmp/b"
 data v_t "/tmp"
 # what random changes seldom do
 func test_pages
-	local top:i32 i:i32 j:i32 g:i64 k:i32
-	fs_root i32.load =top
+	local top:*inode i:*inode j:*inode g:i64 k:i32
+	fs_root i32.load as *inode =top
 	top v_a 2 S_REG 0x1a4 fs_make =i
 	i in_hold
 	i 0 'a' 0x2000 v_put
@@ -2483,51 +2483,51 @@ func test_pages
 	830 dirt_n 4 <u i 0x100 'e' 0x2000 v_all & i 0x2100 'f' 0x2000 v_all & i 0x4100 'g' 0x2000 v_all & check
 	0x1000 =dirt_most
 	# there's no more than fits, & a file isn't changed when it doesn't
-	831 i i64.const 0x16000 buf 0x2000 in_write ENOSPC == i ld IN_HAVE 0x6100 == & check
+	831 i i64.const 0x16000 buf 0x2000 in_write ENOSPC == i.have 0x6100 == & check
 	# /tmp is another file system, & never goes to the disk
 	832 top v_ta 6 S_REG 0x1a4 fs_make =j j check
 	j 0 'h' 0x2000 v_put
-	833 j ld IN_PAGED ! j ld IN_DPREV ! & j vol_first i32.load != & j in_dev i in_dev != & check
+	833 j.paged ! j.dprev ! & j vol_first i32.load != & j in_dev i in_dev != & check
 	834 top v_ta 6 top v_a 2 fs_rename EXDEV == i top v_tb 6 fs_link EXDEV == & top v_t 4 1 fs_remove EBUSY == & check
 	839 vol_save ! check
 	v_stop
-	835 v_start 1 == fs_root i32.load v_ta 6 0 fs_look ! & fs_root i32.load v_t 4 0 fs_look 0 != & check
-	fs_root i32.load v_a 2 0 fs_look =i
+	835 v_start 1 == fs_root i32.load as *inode v_ta 6 0 fs_look ! & fs_root i32.load as *inode v_t 4 0 fs_look 0 != & check
+	fs_root i32.load as *inode v_a 2 0 fs_look =i
 	836 i 0 0 0x100 v_all i 0x100 'e' 0x2000 v_all & i 0x4100 'g' 0x2000 v_all & check
 	v_stop
 end
 func test_volume
-	local was_:i32 count_:i32 n:i32 k:i32 left:i32 writes:i32 sum:i64
-	fs_root i32.load =was_
+	local was_:*inode count_:i32 n:i32 k:i32 left:i32 writes:i32 sum:i64
+	fs_root i32.load as *inode =was_
 	fs_count i32.load =count_
 	0x30000 heap_new =dk_mem
 	dk_mem 0 0x30000 memory.fill
 	0x30000 =dk_size
 	100000 =dk_left
 	2 =kept_most
-	fs_ino was_ ld IN_INO 1000 + i32.store
+	fs_ino was_.ino 1000 + i32.store
 	803 v_start ! vol_err ! & check
-	i64.const 0 fs_root i32.load v_sum =v_new
+	i64.const 0 fs_root i32.load as *inode v_sum =v_new
 	0 1 v_steps drop
 	100000 dk_left - =writes
 	# it has gone to the other half some times
 	804 vol_gen i64.const 2 i64.gt_u writes VSTEPS >u & check
 	v_stop
 	heap_left =left
-	805 v_start 1 == v_sums (VSTEPS 1 - 8 *) + i64.load i64.const 0 fs_root i32.load v_sum i64.eq & check
+	805 v_start 1 == v_sums (VSTEPS 1 - 8 *) + i64.load i64.const 0 fs_root i32.load as *inode v_sum i64.eq & check
 	v_stop
 	3 =n
 	while n writes <=u do
 		dk_mem 0 0x30000 memory.fill
 		n =dk_left
-		fs_ino was_ ld IN_INO 1000 + i32.store
+		fs_ino was_.ino 1000 + i32.store
 		806 v_start ! check
 		vol_err if:i32 -1 else 0 0 v_steps end =k
 		v_stop
 		100000 =dk_left
-		fs_ino was_ ld IN_INO 1000 + i32.store
+		fs_ino was_.ino 1000 + i32.store
 		807 v_start k 0 >=s >=s vol_err ! & check
-		i64.const 0 fs_root i32.load v_sum =sum
+		i64.const 0 fs_root i32.load as *inode v_sum =sum
 		# what a step wrote can be there though it was cut short, if that was after its end
 		k 0 >=s if:i32 v_sums k 3 << + i64.load sum i64.eq else 0 end if k 1 + =k
 		else 808 k 0 >s if:i64 v_sums k 1 - 3 << + i64.load else v_new end sum i64.eq check end
@@ -2615,8 +2615,8 @@ func _start
 	fs_devs
 	# its words are split, whatever is between them
 	t_init 1 + 14 S_REG 0x1a4 clock_ fs_put i64.const 0 p_init 13 in_write drop
-	2 0 0 p_top 1 p_top 1 os_boot ! check
-	3 1 pc_find ld PC_ARGZ 8 == 1 pc_find ld PC_ARGS 5 + i32.load16_u '-i' == & check
+	2 0 0 p_top 1 p_top as *inode 1 os_boot ! check
+	3 1 pc_find .argz 8 == 1 pc_find .args 5 + i32.load16_u '-i' == & check
 	events
 	all
 	# the first times leave blocks where there is room. From then on another leaves all as it was, so nothing leaks

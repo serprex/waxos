@@ -6,52 +6,63 @@
 #
 # A DFA is in DFA_SIZE bytes, so nothing is allocated while matching. Once that's full it's emptied, & re_sim
 # does that match. One that fills up after little text isn't used again
-#   0 where the next state goes, 4 how many there are, 8 columns (0 before the first use), 12 how much
-#   text was read since it was emptied, 16 how many times that was too little, 20 the states a match starts in:
-#   1 on with ^ matching, 2 on with $, 64 the column of each byte, 320 a hash table of states,
-#   1344 the last steps on characters past ASCII, 2368 states
+layout re_dtab {
+	next:i32	# where the next state goes
+	count:i32	# how many there are
+	cols:i32	# 0 before the first use
+	read:i32	# how much text was read since it was emptied
+	bad:i32	# how many times that was too little
+	start:i32 40	# the states a match starts in: 1 on with ^ matching, 2 on with $
+	class:i8 255	# the column of each byte
+	hash:i16 1022	# a table of states
+	past:i32 1020	# a table of re_past
+	# then the states
+}
+# the last steps on characters past ASCII
+layout re_past { st:i32 c:i32 to:i32 }
 # A state: DF_ flags & 256 * its groups, its key's length, a step for each column, then its key: flags, & for each group
 # its size & its places in the program, in order. A $ stays in its group until the next step, as the text may end there.
 # The last 2 columns are the end of the text, & characters past ASCII, which is always -1.
 # A step is -1 when not known, or a state's offset / 4. Its top half has the offset / 4 of a list of the
 # groups that live, when those aren't the first ones
-const DFA_SIZE 32768
-const DFA_MAX 400
+layout re_dhead { flags:i32 keylen:i32 }
+const DFA_SIZE=32768
+const DFA_MAX=400
 # longer programs don't get one
-const DFA_PROG 1500
+const DFA_PROG=1500
 
 # the last group started here; the last group has just matched; there are no groups; there's been a match, so
 # no more groups start
-const DF_FRESH 1
-const DF_HIT 2
-const DF_DONE 4
-const DF_MATCHED 8
+const DF_FRESH=1
+const DF_HIT=2
+const DF_DONE=4
+const DF_MATCHED=8
 
 # where the key being made goes on, & whether its last group has matched
 global re_dp:i32
 global re_dhit:i32
 
-func re_dempty d:i32
-	d 2368 i32.store
-	d 0 i32.store offset=4
-	d 0 i32.store offset=12
-	d 20 + 0 16 memory.fill
-	d 320 + 0 2048 memory.fill
+func re_dempty d:*re_dtab
+	d (re_dtab) =.next
+	d 0 =.count
+	d 0 =.read
+	d (re_dtab.start) + 0 16 memory.fill
+	d (re_dtab.hash) + 0 2048 memory.fill
 end
 
 # it's full. Gives whether it's still worth using
-func re_dfull:i32 d:i32
-	d i32.load offset=12 d i32.load offset=4 32 * <u if d d i32.load offset=16 1 + i32.store offset=16 end
+func re_dfull:i32 d:*re_dtab
+	d.read d.count 32 * <u if d d.bad 1 + =.bad end
 	d re_dempty
-	d i32.load offset=16 4 <s
+	d.bad 4 <s
 end
 
 # Gives each byte its column. Those that every step of the program, n long, treats alike have the same one
-func re_dcols d:i32 n:i32
+func re_dcols d:*re_dtab n:i32
 	local i:i32 last:i32
-	d 64 + let cls
+	d (re_dtab.class) + let cls
 	# room for a table
-	d 2368 + let m
+	d (re_dtab) + let m
 	cls 0 256 memory.fill
 	m 0 1024 memory.fill
 	128 let lim
@@ -59,10 +70,10 @@ func re_dcols d:i32 n:i32
 	1 let nc
 	# each char has its own. m says which do
 	for i n do
-		re_prog i 12 * + let in
-		in i32.load offset=4 let x
+		re_at i let in
+		in.x let x
 		x 0x110000 >=s if x 0x110000 - =x end
-		in i32.load K_CHAR == x lim <u & if
+		in.op K_CHAR == x lim <u & if
 			m x + i32.load8_u ! if
 				m x + 1 i32.store8
 				cls x + nc i32.store8
@@ -73,29 +84,29 @@ func re_dcols d:i32 n:i32
 	# a set splits each in two. m has the new column for each old one, outside & in the set
 	0 =i
 	for i n do block $sets
-		re_prog i 12 * + let in
-		in i32.load offset=4 let x
-		in i32.load K_SET != x last == | br_if $sets
+		re_at i let in
+		in.x let x
+		in.op K_SET != x last == | br_if $sets
 		x =last
 		m 255 nc 4 * memory.fill
 		0 =nc
 		0 let b
 		for b lim do
 			cls b + let p
-			b 128 <u if:i32 x b re_has else x b 0x110000 + re_hasw end let k
+			b 128 <u if:i32 x b re_has else x as *re_charset b 0x110000 + re_hasw end let k
 			m p i32.load8_u 2 * k + 2 * + =k
 			k i32.load16_u 65535 == if k nc i32.store16 inc nc end
 			p k i32.load16_u i32.store8
 		end
 	end end
 	re_bytes ! if cls 128 + nc 1 + 128 memory.fill end
-	d nc 2 + i32.store offset=8
+	d nc 2 + =.cols
 end
 
 # whether there's room for another state & a list
-func re_droom:i32 d:i32
-	d i32.load d i32.load offset=8 4 * + re_stop 6 * + 32 + DFA_SIZE <=u
-	d i32.load offset=4 DFA_MAX <u &
+func re_droom:i32 d:*re_dtab
+	d.next d.cols 4 * + re_stop 6 * + 32 + DFA_SIZE <=u
+	d.count DFA_MAX <u &
 end
 
 # adds where the program goes from pc without reading a character to the key. ^ matches with bol set, $ with eol
@@ -109,12 +120,12 @@ func re_dclose pc:i32 bol:i32 eol:i32
 		re_mark pc 4 * + let p
 		p i32.load re_gen_ == br_if $l
 		p re_gen_ i32.store
-		re_prog pc 12 * + let in
-		in i32.load let op
+		re_at pc let in
+		in.op let op
 		op K_BOL >=u if
 			op I_SPLIT >=u if
-				op I_SPLIT == if re_push { in i32.load offset=8 } end
-				re_push { in i32.load offset=4 }
+				op I_SPLIT == if re_push { in.y } end
+				re_push { in.x }
 				br $l
 			end
 			op K_BOL == if
@@ -153,44 +164,44 @@ func re_dgroup:i32 p:i32
 end
 
 # The state with the key made at the end of d, of ng groups. It's added if it's new. Gives its offset / 4
-func re_dstate:i32 d:i32 ng:i32 fl:i32
+func re_dstate:i32 d:*re_dtab ng:i32 fl:i32
 	local s:i32
-	d d i32.load + let st
-	d i32.load offset=8 4 * 8 + let p
+	d d.next + as *re_dhead let st
+	d.cols 4 * 8 + let p
 	st p + let key
 	key fl i32.store16
 	fl ng 8 << | =fl
 	re_dp key - let n
-	st fl i32.store
-	st n i32.store offset=4
+	st fl =.flags
+	st n =.keylen
 	key n memhash let h
 	while
 		h 511 & =h
-		d h 2 * + i32.load16_u offset=320 :=s
+		d h 2 * + i32.load16_u offset=(re_dtab.hash) :=s
 	do
 		d s 4 * + =s
-		s i32.load fl == s i32.load offset=4 n == & if
+		s as *re_dhead .flags fl == s as *re_dhead .keylen n == & if
 			s p + key n memeq if s d - 2 >>u return end
 		end
 		inc h
 	end
 	st 8 + 255 p 8 - memory.fill
-	d i32.load 2 >>u =s
-	d h 2 * + s i32.store16 offset=320
-	d re_dp 3 + -4 & d - i32.store
-	d d i32.load offset=4 1 + i32.store offset=4
+	d.next 2 >>u =s
+	d h 2 * + s i32.store16 offset=(re_dtab.hash)
+	d re_dp 3 + -4 & d - =.next
+	d d.count 1 + =.count
 	s
 end
 
 # the state a match starts in. 0 when it's full
-func re_dinit:i32 d:i32 bol:i32 eol:i32
+func re_dinit:*re_dhead d:*re_dtab bol:i32 eol:i32
 	local ng:i32
-	d 20 + bol 4 * + eol 8 * + let p
-	p i32.load if d p i32.load + return end
+	d (re_dtab.start) + bol 4 * + eol 8 * + let p
+	p i32.load if d p i32.load + as *re_dhead return end
 	d re_droom ! if 0 return end
 	inc re_gen_
 	0 =re_dhit
-	d d i32.load + d i32.load offset=8 4 * + 10 + let k
+	d d.next + d.cols 4 * + 10 + let k
 	k 2 + =re_dp
 	0 bol eol re_dclose
 	DF_DONE let fl
@@ -200,17 +211,17 @@ func re_dinit:i32 d:i32 bol:i32 eol:i32
 		re_dhit if 11 =fl end
 	end
 	p d ng fl re_dstate 4 * i32.store
-	d p i32.load +
+	d p i32.load + as *re_dhead
 end
 
 # works out the step from the state at st on character c, or with -1 at the end of the text. -1 when it's full
-func re_dstep:i32 d:i32 st:i32 c:i32
+func re_dstep:i32 d:*re_dtab st:*re_dhead c:i32
 	local gi:i32 ns:i32 j:i32 x:i32
 	d re_droom ! if -1 return end
-	d i32.load offset=8 4 * 8 + let v
-	d d i32.load + v + 2 + =re_dp
+	d.cols 4 * 8 + let v
+	d d.next + v + 2 + =re_dp
 	st v + let o
-	o st i32.load offset=4 + let e
+	o st.keylen + let e
 	o i32.load16_u DF_MATCHED & let fl
 	o 2 + =o
 	inc re_gen_
@@ -224,11 +235,11 @@ func re_dstep:i32 d:i32 st:i32 c:i32
 			while o ge <u do
 				o i32.load16_u let pc
 				o 2 + =o
-				re_prog pc 12 * + let in
-				in i32.load let op
+				re_at pc let in
+				in.op let op
 				c 0 <s if op K_EOL == =x
-				else op K_CHAR == then in i32.load offset=4 c == =x
-				else op K_SET == then in i32.load offset=4 c re_in =x
+				else op K_CHAR == then in.x c == =x
+				else op K_SET == then in.x as *re_charset c re_in =x
 				else op K_ANY == =x end
 				x if pc 1 + 0 c 0 <s re_dclose end
 			end
@@ -260,24 +271,24 @@ func re_dstep:i32 d:i32 st:i32 c:i32
 	d ng fl re_dstate =v
 	while j ns <s if:i32 re_l2 j 2 * + i32.load16_u j == else 0 end do inc j end
 	j ns == if v return end
-	d d i32.load + let at
+	d d.next + let at
 	at ns i32.store16
 	at 2 + re_l2 ns 2 * memory.copy
-	v d i32.load 14 << | =v
-	d d i32.load ns 2 * + 5 + -4 & i32.store
+	v d.next 14 << | =v
+	d d.next ns 2 * + 5 + -4 & =.next
 	v
 end
 
 # As re_sim from start 0, looking for a match anywhere from offset from on. With test set only whether there's
 # one matters, not where. -2 when the DFA is full
-func re_dfa:i32 d:i32 from:i32 test:i32
-	local st:i32 v:i32 inf:i32 z:i32
-	d i32.load offset=8 ! if d re_dempty d re_stop re_dcols end
+func re_dfa:i32 d:*re_dtab from:i32 test:i32
+	local st:*re_dhead v:i32 inf:i32 z:i32
+	d.cols ! if d re_dempty d re_stop re_dcols end
 	-1 let best
 	re_s let s
 	s re_n + let e
 	s from + let pos
-	d 64 + let cls
+	d (re_dtab.class) + let cls
 	# the state where only a match from here is going on, when there's a set of bytes to skip to
 	re_first if d 0 0 re_dinit =z end
 	d from ! re_fl RE_NOTBOL & ! &
@@ -286,7 +297,7 @@ func re_dfa:i32 d:i32 from:i32 test:i32
 	pos e == let fin
 	block $done
 		loop $l
-			st i32.load :=inf
+			st.flags :=inf
 			7 & if
 				re_l1 inf 8 >>u 4 * + let p
 				inf DF_FRESH & if p pos i32.store end
@@ -315,14 +326,14 @@ func re_dfa:i32 d:i32 from:i32 test:i32
 					else
 						pos 1 - e re_get =c
 						re_next =pos
-						d 1344 + c st 2 >>u ^ 63 & 16 * + =p
-						p i32.load st == p i32.load offset=4 c == & if p i32.load offset=8 =v
+						d (re_dtab.past) + c st 2 >>u ^ 63 & 16 * + as *re_past let q
+						q.st st == q.c c == & if q.to =v
 						else
 							d st c re_dstep :=v
 							-1 != if
-								p st i32.store
-								p c i32.store offset=4
-								p v i32.store offset=8
+								q st =.st
+								q c =.c
+								q v =.to
 							end
 						end
 					end
@@ -330,7 +341,7 @@ func re_dfa:i32 d:i32 from:i32 test:i32
 			else
 				re_fl RE_NOTEOL & br_if $done
 				1 =fin
-				st d i32.load offset=8 4 * + let p
+				st d.cols 4 * + let p
 				p i32.load :=v
 				-1 == if
 					d st -1 re_dstep =v
@@ -351,10 +362,10 @@ func re_dfa:i32 d:i32 from:i32 test:i32
 					end
 				end
 				v 65535 & =v
-				d v 4 * + =st
+				d v 4 * + as *re_dhead =st
 				br $l
 			end
-			d v 4 * + let next
+			d v 4 * + as *re_dhead let next
 			next st == fin ! & if
 				# pass all that stays in this state. What its flags say only matters where that ends
 				while pos e <u if:i32 st cls pos i32.load8_u + i32.load8_u 4 * + i32.load offset=8 v == else 0 end do inc pos end
@@ -364,6 +375,6 @@ func re_dfa:i32 d:i32 from:i32 test:i32
 		end
 	end
 	pos s - =re_pos
-	d d i32.load offset=12 pos s - from - + i32.store offset=12
+	d d.read pos s - from - + =.read
 	best
 end

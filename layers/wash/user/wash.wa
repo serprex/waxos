@@ -28,6 +28,7 @@ include "../../base/arena.wa"
 include "../../base/fnmatch.wa"
 include "../../base/signal.wa"
 include "../../base/plug.wa"
+include "../../base/job.wa"
 
 import func spawn:i32 "waxos" "spawn" argv:i32 len:i32 env:i32 envlen:i32 fds:i32 n:i32 res:i32
 import func exec:i32 "waxos" "exec" argv:i32 len:i32 env:i32 envlen:i32 fds:i32 n:i32
@@ -56,12 +57,12 @@ import func fd_fdstat_set_flags:i32 "wasi_snapshot_preview1" "fd_fdstat_set_flag
 
 # Memory, past what wasi.wa uses: 64 a call's results, 80 to 160 a command's fds, 160 a stat's, 1024 to HEAPAT texts & what has a
 # fixed size, then the args & all that grows, see heap.wa
-const HEAPAT 0x10000
+const HEAPAT=0x10000
 dataspan 1024 HEAPAT
-const RES 64
-const STAT 160
+const RES=64
+const STAT=160
 # a command's fds 0..9 for spawn: the number & ours, or -1
-const FDS 80
+const FDS=80
 # our fds 0..9, & a copy with a command's redirects: which fd of the program each is, or -1
 reserve SFD 40
 reserve TFD 40
@@ -69,28 +70,24 @@ reserve TFD 40
 reserve DASH 64
 # numbers are made here, up to NUMEND
 reserve NUMS 32
-const NUMEND (NUMS 32 +)
+const NUMEND=(NUMS 32 +)
 # what's read from infd
-const INLEN 16384
+const INLEN=16384
 reserve INBUF INLEN
-const DIRLEN 16384
+const DIRLEN=16384
 reserve DIRBUF DIRLEN
 # paths of files found, & of plugins. The os may take longer ones, but PATH_MAX says they can't be
-const PATHMAX 4096
+const PATHMAX=4096
 reserve GPATH PATHMAX
 reserve PPATH PATHMAX
 # for each signal its trap, or 0: a 1, or a 2 when it's only there to be listed, then its text
 reserve TRAPS (NSIG 4 *)
-# jobs, see newjob. Plugins know that there are 64
-const MAXJOBS 64
-const JOBSZ 36
-reserve JOBS (MAXJOBS JOBSZ *)
-enum { JS_RUN JS_DONE JS_STOP }
+reserve JOBS (MAXJOBS job *)
 # the texts of a command's words, see put. They're in chunks as an arena's are, but only half of each is for text
-const WCHUNK 16384
-const EBADF 8
-const ENOENT 44
-const ENOMEM 48
+const WCHUNK=16384
+const EBADF=8
+const ENOENT=44
+const ENOMEM=48
 
 data M_WASH "wash: \0"
 data M_JOIN " \\\n\0"
@@ -234,38 +231,38 @@ data ONS "allexport\0errexit\0ignoreeof\0monitor\0noclobber\0noglob\0noexec\0nol
 # A word's fd is 1 when it's name=value before the command, or 2 when that has $ in it & is still to be read,
 # after the redirects are done. Its word is where it is in the text then
 # T_LATER is a redirect with $ in it, read once the command's words are: its word is where it is in the text
-enum { T_WORD T_LT T_GT T_GTGT T_CLOB T_RW T_DUP T_DUPOUT T_HERE T_LATER }
+const T_WORD= T_LT= T_GT= T_GTGT= T_CLOB= T_RW= T_DUP= T_DUPOUT= T_HERE= T_LATER=
 # what ends a command
-enum { E_END E_SEMI E_AMP E_AND E_OR E_PIPE E_ERR E_DSEMI E_SEMIAMP E_CLOSE }
+const E_END= E_SEMI= E_AMP= E_AND= E_OR= E_PIPE= E_ERR= E_DSEMI= E_SEMIAMP= E_CLOSE=
 # keywords, in KWS's order
-enum 1 { K_IF K_THEN K_ELIF K_ELSE K_FI K_WHILE K_UNTIL K_DO K_DONE K_FOR K_IN K_CASE K_ESAC K_LB K_RB K_BANG K_PAREN }
+const K_IF=1 K_THEN= K_ELIF= K_ELSE= K_FI= K_WHILE= K_UNTIL= K_DO= K_DONE= K_FOR= K_IN= K_CASE= K_ESAC= K_LB= K_RB= K_BANG= K_PAREN=
 # builtins, in BNS's order. Up to B_SPECIAL they're POSIX's special builtins
-enum 1 { B_BRK B_COLON B_CONT B_DOT B_EVAL B_EXEC B_EXIT B_EXPORT B_RDONLY B_RET B_SET B_SHIFT B_TIMES B_TRAP B_UNSET
-	B_ALIAS B_CD B_CMD B_FALSE B_GETOPTS B_HASH B_KILL B_PWD B_READ B_TRUE B_TYPE B_ULIMIT B_UMASK B_UNALIAS B_WAIT }
-const B_SPECIAL 15
+const B_BRK=1 B_COLON= B_CONT= B_DOT= B_EVAL= B_EXEC= B_EXIT= B_EXPORT= B_RDONLY= B_RET= B_SET= B_SHIFT= B_TIMES= B_TRAP= B_UNSET=
+	B_ALIAS= B_CD= B_CMD= B_FALSE= B_GETOPTS= B_HASH= B_KILL= B_PWD= B_READ= B_TRUE= B_TYPE= B_ULIMIT= B_UMASK= B_UNALIAS= B_WAIT=
+const B_SPECIAL=15
 # a plugin's builtin is this + its place in pnames
-const B_PLUG 256
+const B_PLUG=256
 # what break, continue & return leave to do
-enum { J_NONE J_BREAK J_CONT J_RET }
+const J_NONE= J_BREAK= J_CONT= J_RET=
 # set's options, bits in ONS's order
-const O_A 1
-const O_E 2
-const O_I 4
-const O_M 8
-const O_C 16
-const O_F 32
-const O_N 64
-const O_U 512
-const O_PF 1024
-const O_V 2048
-const O_X 8192
+const O_A=1
+const O_E=2
+const O_I=4
+const O_M=8
+const O_C=16
+const O_F=32
+const O_N=64
+const O_U=512
+const O_PF=1024
+const O_V=2048
+const O_X=8192
 # how words are read: not split, & no file names
-const X_NOSPLIT 1
-const X_NOGLOB 2
-const X_ONE 3
+const X_NOSPLIT=1
+const X_NOGLOB=2
+const X_ONE=3
 # a variable's flags
-const F_EXP 1
-const F_RO 2
+const F_EXP=1
+const F_RO=2
 
 macro dec v { @v 1 - =@v }
 macro addto v n { @v @n + =@v }
@@ -3876,19 +3873,19 @@ func pluggot p:i32 n:i32
 end
 
 # the job the text w names: %n, or what a plugin knows. 0 when there's none
-func jobof:i32 w:i32
-	local j:i32 k:i32 g:?plug
+func jobof:*job w:i32
+	local k:i32 g:?plug
 	w 1 + isnum if
-		w 1 + atoi 1 - :=j
+		w 1 + atoi 1 - :=k
 		MAXJOBS >=u if 0 return end
-		j jobslot =j
-		j i32.load if:i32 j else 0 end return
+		k jobslot let j
+		j.pid if:*job j else 0 end return
 	end
 	M_FGW plugged :=k
 	if k plugof =g end
 	g ref.is_null if 0 return end
 	g.jobof ref.is_null if 0 return end
-	w g.jobof call_ref p_run
+	w g.jobof call_ref p_run as *job
 end
 
 # Functions: each is the one made before it, its text's length, its name's length, where its body starts in its text
@@ -5065,55 +5062,51 @@ func isfndef:i32
 	r
 end
 
-# Jobs: commands started with & & ones that were stopped. A slot is i32s:
-#   0 the pid of its last command, or 0 when the slot's free. 4 its process group, or 0. 8 JS_ its state
-#   12 its status, or the signal that stopped it. 16 how many of its commands haven't ended. 20 jseq when it started
-#   or stopped. 24 whether that's still to be told. 28 the commands that haven't ended, a vec. 32 the text.
-#   Those two are freed when the slot is used again
+# Jobs, see base/job.wa. What pids & text have is freed when the slot is used again
 
-func jobslot:i32 n:i32
-	JOBS n JOBSZ * +
+func jobslot:*job n:i32
+	JOBS n (job) * + as *job
 end
 
 # makes a job for pid, whose text is from s to e. Gives its slot, or 0
-func newjob:i32 pid:i32 s:i32 e:i32
-	local n:i32 j:i32 k:i32
+func newjob:*job pid:i32 s:i32 e:i32
+	local n:i32 j:*job k:*job
 	block $free
-		for n MAXJOBS do n jobslot :=j i32.load ! br_if $free end
+		for n MAXJOBS do n jobslot :=j .pid ! br_if $free end
 		# the oldest that ended makes room
 		reap
 		0 =n
 		0 =j
 		for n MAXJOBS do block $n
 			n jobslot :=k
-			i32.load offset=8 JS_DONE != br_if $n
-			j if j i32.load offset=20 k i32.load offset=20 <s br_if $n end
+			.state JS_DONE != br_if $n
+			j if j.seq k.seq <s br_if $n end
 			k =j
 		end end
 		j ! if M_JOBS say 0 return end
 	end
-	j i32.load offset=28 vfree
-	j i32.load offset=32 free
-	j 0 JOBSZ memory.fill
+	j.pids vfree
+	j.text free
+	j 0 (job) memory.fill
 	# the text, without the blanks at its end
 	while e s >u if:i32 e 1 - i32.load8_u 33 <u else 0 end do dec e end
 	e s - 1 + alloc let text
 	text s e s - memory.copy
-	j text i32.store offset=32
-	j 0 pid vpush i32.store offset=28
+	j text =.text
+	j 0 pid vpush =.pids
 	inc jseq
-	j pid i32.store
-	j 1 i32.store offset=16
-	j jseq i32.store offset=20
+	j pid =.pid
+	j 1 =.left
+	j jseq =.seq
 	j
 end
 
 # adds a job in the background
 func addjob pid:i32 s:i32 e:i32
-	local j:i32
+	local j:*job
 	pid s e newjob :=j
 	! if return end
-	jobctl if j pid i32.store offset=4 end
+	jobctl if j pid =.group end
 	inter if
 		err M_LB puts
 		err j jobnum putnum
@@ -5124,20 +5117,20 @@ func addjob pid:i32 s:i32 e:i32
 end
 
 # the number of the job in slot j
-func jobnum:i32 j:i32
-	j JOBS - JOBSZ /u 1 +
+func jobnum:i32 j:*job
+	j JOBS - (job) /u 1 +
 end
 
 # the job that has command pid, or whose last command that was, or 0
-func jobwith:i32 pid:i32
+func jobwith:*job pid:i32
 	local n:i32
 	for n MAXJOBS do block $n
 		n jobslot let j
-		j i32.load ! br_if $n
-		j i32.load pid == if j return end
-		j i32.load offset=28 let v
+		j.pid ! br_if $n
+		j.pid pid == if j return end
+		j.pids let v
 		0 let i
-		for i j i32.load offset=16 do
+		for i j.left do
 			v i 2 << + i32.load pid == if j return end
 		end
 	end end
@@ -5145,38 +5138,38 @@ func jobwith:i32 pid:i32
 end
 
 # job j's command pid ended with status st, or was stopped
-func jobend j:i32 pid:i32 st:i32
+func jobend j:*job pid:i32 st:i32
 	local i:i32 k:i32
 	st 256 >=s if
-		j i32.load offset=8 JS_STOP == if return end
+		j.state JS_STOP == if return end
 		inc jseq
-		j JS_STOP i32.store offset=8
-		j st 256 - i32.store offset=12
-		j jseq i32.store offset=20
-		j 1 i32.store offset=24
+		j JS_STOP =.state
+		j st 256 - =.status
+		j jseq =.seq
+		j 1 =.tell
 		return
 	end
-	j i32.load pid == if j st i32.store offset=12 end
-	j i32.load offset=16 let n
-	j i32.load offset=28 let v
+	j.pid pid == if j st =.status end
+	j.left let n
+	j.pids let v
 	for i n do
 		v i 2 << + i32.load pid != if
 			v k 2 << + v i 2 << + i32.load i32.store
 			inc k
 		end
 	end
-	j k i32.store offset=16
-	k ! if j JS_DONE i32.store offset=8 j 1 i32.store offset=24 end
+	j k =.left
+	k ! if j JS_DONE =.state j 1 =.tell end
 end
 
 # a command ended or was stopped. If it was a job's that's noted, or with keep 0 forgotten once all of it ended.
 # When no plugin does, says so
 func jobdone pid:i32 st:i32 keep:i32
-	local j:i32
+	local j:*job
 	pid jobwith :=j
 	! if return end
 	j pid st jobend
-	j i32.load offset=8 JS_DONE != if return end
+	j.state JS_DONE != if return end
 	inter plugs ref.is_null & if
 		err M_LB puts
 		err j jobnum putnum
@@ -5184,11 +5177,11 @@ func jobdone pid:i32 st:i32 keep:i32
 		err M_DONE puts
 		err st putnum
 		err M_SP2 puts
-		err j i32.load offset=32 puts
+		err j.text puts
 		err newline
 		0 =keep
 	end
-	keep ! if j 0 i32.store end
+	keep ! if j 0 =.pid end
 end
 
 # takes in what has ended of our jobs, but not of a pipeline that still runs
@@ -5196,11 +5189,11 @@ func reapjobs
 	local n:i32
 	for n MAXJOBS do block $n
 		n jobslot let j
-		j i32.load ! br_if $n
-		j i32.load offset=16 let i
+		j.pid ! br_if $n
+		j.left let i
 		while i do
 			dec i
-			j i32.load offset=28 i 2 << + i32.load let p
+			j.pids i 2 << + i32.load let p
 			p 3 RES wait ! if RES i32.load if j p RES i32.load offset=4 jobend end end
 		end
 	end end
@@ -5218,12 +5211,12 @@ end
 
 # waits for job j to end, & forgets it. Gives its status, or 128 & the signal that stopped it. With intr, one that came for us
 # ends the wait
-func waitjob:i32 j:i32 intr:i32
+func waitjob:i32 j:*job intr:i32
 	while $l
-		j i32.load offset=8 JS_STOP == jobctl & if j i32.load offset=12 128 + return end
-		j i32.load offset=16
+		j.state JS_STOP == jobctl & if j.status 128 + return end
+		j.left
 	do
-		j i32.load offset=28 i32.load let p
+		j.pids i32.load let p
 		p jobctl 1 << RES wait let e
 		e EINTR == if
 			gotsig let st
@@ -5232,8 +5225,8 @@ func waitjob:i32 j:i32 intr:i32
 		end
 		j p e if:i32 127 else RES i32.load offset=4 end jobend
 	end
-	j i32.load offset=12 let st
-	j 0 i32.store
+	j.status let st
+	j 0 =.pid
 	st
 end
 
@@ -5664,13 +5657,13 @@ func dokill:i32
 	i nargs >s if M_KILLW M_WANTPID say2 2 return end
 	for i nargs 1 + do block $p
 		i ba =a
-		0 let j
+		0 as *job let j
 		a i32.load8_u '%' == if
 			a jobof :=j
 			! if a M_NOPROC badarg drop 1 =st br $p end
 			# its group, if it has one
-			j i32.load offset=4 =p
-			p if:i32 0 p - else j i32.load end =p
+			j.group =p
+			p if:i32 0 p - else j.pid end =p
 		else
 			a a i32.load8_u '-' == + =p
 			p isnum ! if a M_BADNUM badarg drop 1 =st br $p end
@@ -5679,7 +5672,7 @@ func dokill:i32
 		p k sendsig if a M_NOPROC badarg drop 1 =st end
 		# a job that's stopped has to go on to end
 		j if
-			j i32.load offset=8 JS_STOP == k SIGTERM == k SIGHUP == | k SIGCONT == | & if
+			j.state JS_STOP == k SIGTERM == k SIGHUP == | k SIGCONT == | & if
 				p SIGCONT sendsig drop
 				j JS_RUN i32.store offset=8
 				j 0 i32.store offset=24
@@ -6326,7 +6319,7 @@ func wputb fd:i32 c:i32
 end
 
 func dowait:i32
-	local j:i32 st:i32 p:i32
+	local j:*job st:i32 p:i32
 	nargs ! if
 		while $l
 			-1 0 RES wait =st
@@ -6336,7 +6329,7 @@ func dowait:i32
 			gotsig :=st
 			if st return end
 		end
-		inter ! if for p MAXJOBS do p jobslot 0 i32.store end end
+		inter ! if for p MAXJOBS do p jobslot 0 =.pid end end
 		0 return
 	end
 	1 let i
@@ -6344,7 +6337,7 @@ func dowait:i32
 		i ba i32.load8_u '%' == if
 			i ba jobof :=p
 			! if 127 =st br $i end
-			p 1 waitjob =st
+			p as *job 1 waitjob =st
 			sigs if st return end
 			br $i
 		end
@@ -6353,7 +6346,7 @@ func dowait:i32
 		# one that ended & was noted
 		p jobwith :=j
 		if
-			j i32.load offset=8 JS_DONE == if j i32.load offset=12 =st j 0 i32.store br $i end
+			j.state JS_DONE == if j.status =st j 0 =.pid br $i end
 		end
 		while
 			p 0 RES wait =st

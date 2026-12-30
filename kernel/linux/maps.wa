@@ -1,10 +1,10 @@
 # See ../maps.wa. All pages of segments are in one file, which all cores have mapped as a whole. Page p is number p - 1 of it.
 # But each core is a process, so what a program's pages are has to be changed in each: one that sees that a range had a new turn maps
-# what changed since the last it saw. PE_OWN is the turn an entry changed in
+# what changed since the last it saw. bookent.own is the turn an entry changed in
 
-const S_MADVISE_REMOVE 9
-const SEGSAT 0x140000000000	# after the ranges
-const SEGSZ 0x4000000000
+const S_MADVISE_REMOVE=9
+const SEGSAT=0x140000000000	# after the ranges
+const SEGSZ=0x4000000000
 global segs_fd:i32
 reserve turns_seen (NRANGES 4 *)
 reserve page_link 4
@@ -53,38 +53,38 @@ func range_num:i32 a:i64
 	a range_of range_list - RSZ /u
 end
 # These are for who has MAPLOCK. The range of book b has a new turn
-func turn_new:i32 b:i32
-	b i64.load offset=(BK_BASE) range_num 2 << range_turns + 1 add_at
+func turn_new:i32 b:*book
+	b.base range_num 2 << range_turns + 1 add_at
 end
-func pages_own b:i32
-	b i64.load offset=(BK_BASE) range_num 2 << range_whole + b turn_new i32.store
+func pages_own b:*book
+	b.base range_num 2 << range_whole + b turn_new i32.store
 end
-func page_put b:i32 i:i32
-	b i entry_at b turn_new i32.store offset=(PE_OWN)
+func page_put b:*book i:i32
+	b i entry_at b turn_new =.own
 end
-func page_of:i64 b:i32 i:i32
-	b i64.load offset=(BK_BASE) i i64.extend_i32_u 16 << +
+func page_of:i64 b:*book i:i32
+	b.base i i64.extend_i32_u 16 << +
 end
-func page_own:i64 b:i32 i:i32
+func page_own:i64 b:*book i:i32
 	b i entry_at let e
-	e i32.load offset=(PE_HOW)
+	e.how
 	if
 		S_MPROTECT b i page_of 0x10000 3 0 0 0 sys64 if 125 quit end
 		# as if this core hadn't seen the turn that changed it
-		b i64.load offset=(BK_BASE) range_num 2 << turns_seen + let r
-		e i32.load offset=(PE_OWN) 1 - let seen
+		b.base range_num 2 << turns_seen + let r
+		e.own 1 - let seen
 		seen r i32.load - 0 <s if r seen i32.store end
 	end
 	b i page_of
 end
 # maps page k of book b as its entry says. Gives whether Linux didn't
-func page_again:i32 b:i32 k:i32
+func page_again:i32 b:*book k:i32
 	local f:i32 at_:i32
 	b k entry_at let e
 	e page_how let how
-	e i32.load 0 != how NOUSE & ! &
-	if segs_fd =f e i32.load e i32.load offset=(PE_AT) seg_page 1 - =at_
-	else range_fds b i64.load offset=(BK_BASE) range_num 2 << + i32.load =f k =at_ end
+	e.seg 0 != how NOUSE & ! &
+	if segs_fd =f e.seg e.at seg_page 1 - =at_
+	else range_fds b.base range_num 2 << + i32.load =f k =at_ end
 	S_MMAP b k page_of 0x10000 how NOUSE & if:i64 0 else 1 i64.const 3 how NOWRITE & select end
 	0x4011 f i64.extend_i32_u at_ i64.extend_i32_u 16 << sys_all
 	b k page_of i32.wrap_i64 !=
@@ -98,9 +98,9 @@ func range_again i:i32 seen:i32
 	a book_of let b
 	b
 	if
-		for k b i32.load offset=(BK_N) do
+		for k b.n do
 			b k entry_at let e
-			all_ if:i32 e i32.load e i32.load offset=(PE_HOW) | else e i32.load offset=(PE_OWN) seen - 0 >s end
+			all_ if:i32 e.seg e.how | else e.own seen - 0 >s end
 			if b k page_again bad | =bad end
 		end
 	end

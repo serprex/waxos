@@ -110,7 +110,7 @@ done
 # with vector ops made of scalar ones
 kernel_in "$t/src"
 mkdir "$t/src/src/waxos/kernel/linux-nosimd"
-printf 'const NOSIMD 1\ninclude "../linux/main.wa"\n' >"$t/src/src/waxos/kernel/linux-nosimd/main.wa"
+printf 'const NOSIMD=1\ninclude "../linux/main.wa"\n' >"$t/src/src/waxos/kernel/linux-nosimd/main.wa"
 tar --format=ustar -cf "$t/files.tar" -C "$t/src" src -C "$t/s" .
 
 # damaged NAME: many copies of some modules, more of those with exceptions, refs with types & so on

@@ -7,11 +7,11 @@ export ram "memory"
 export _start
 include "../cache.wa"
 include "../wasm/area.wa"
-reserve cache_mods (NMODS MSZ *)
+reserve cache_mods (NMODS mod *)
 reserve cache_hash 1024
 reserve cache_words 8
 # what ends it: test.sh has a file for each CPU, which sets this & includes us
-const? CPU 0	# 0 x86, 1 linux, 2 arm64, 3 riscv
+const? CPU=0	# 0 x86, 1 linux, 2 arm64, 3 riscv
 when (CPU 0 ==)
 data quit "\x66\xba\xf4\x00\x31\xc0\xee\xf4"	# mov dx 0xf4, xor eax eax, out dx al, hlt
 when (CPU 1 ==)
@@ -24,15 +24,15 @@ when 1
 data t_ok "ok\n"
 reserve line 16
 # The area here is 64 units of 16 bytes, from 1 on. For each: the module whose code is there
-const UNITS 64
+const UNITS=64
 reserve owner 512
-const NFILES 24
+const NFILES=24
 reserve slots 128	# the number each has for its module
 reserve vers 128	# which code a file should have
-const NTEXTS 48
+const NTEXTS=48
 reserve texts 4096	# 64 bytes each
 # Who uses what: a module & its version
-const NUSES 40
+const NUSES=40
 reserve uses 512
 global gones:i32
 global seed:i32
@@ -56,10 +56,10 @@ func check n:i32 good:i32
 	2 line 9 write
 	unreachable
 end
-func cache_gone m:i32
+func cache_gone m:*mod
 	gones 1 + =gones
-	900 m i32.load offset=(M_USERS) ! check
-	901 m i32.load offset=(M_LEN) ! check
+	900 m.users ! check
+	901 m.len ! check
 end
 # there are no funcs
 func codes_drop m:i32
@@ -70,23 +70,23 @@ func rnd:i32 n:i32
 end
 
 # puts code in m, n units of it
-func fill m:i32 n:i32
+func fill m:*mod n:i32
 	local i:i32 e:i32
-	m i32.load offset=(M_AT) 4 >>u =i
+	m.at 4 >>u =i
 	i n + =e
 	910 i 0 >u e (UNITS 1 +) <=u & check
 	while i e <u do
-		i 2 << m i32.load offset=(M_INFO) i32.store offset=(owner)
+		i 2 << m.info i32.store offset=(owner)
 		i 1 + =i
 	end
 	m n 4 << cache_ready
-	912 m i32.load READY == check
+	912 m.state READY == check
 end
 # whether m's code is still what was put there for version v
-func whole:i32 m:i32 v:i32
+func whole:i32 m:*mod v:i32
 	local i:i32 e:i32
-	m i32.load offset=(M_AT) 4 >>u =i
-	i m i32.load offset=(M_LEN) 4 >>u + =e
+	m.at 4 >>u =i
+	i m.len 4 >>u + =e
 	i e == if 0 return end
 	while i e <u do
 		i 2 << i32.load offset=(owner) v != if 0 return end
@@ -94,11 +94,11 @@ func whole:i32 m:i32 v:i32
 	end
 	1
 end
-func slot_mod:i32 slot:i32 slot i32.load cache_num end
-func slot_file:i32 slot:i32 slot i32.load cache_file end
+func slot_mod:*mod slot:i32 slot i32.load cache_num end
+func slot_file:*mod slot:i32 slot i32.load cache_file end
 func slot_forget slot:i32 slot i32.load cache_forget end
-func made:i32 slot:i32 a:i32 n:i32 units:i32
-	local m:i32
+func made:*mod slot:i32 a:i32 n:i32 units:i32
+	local m:*mod
 	a n cache_new =m
 	m if:i32 m units 4 << code_room ! else 0 end
 	if
@@ -109,9 +109,9 @@ func made:i32 slot:i32 a:i32 n:i32 units:i32
 	end
 	m
 	if
-		slot if slot m i32.load offset=(M_NUM) i32.store end
+		slot if slot m.num i32.store end
 		ver 1 + =ver
-		m ver i32.store offset=(M_INFO)
+		m ver =.info
 	end
 	m
 end
@@ -124,7 +124,7 @@ func reset
 end
 
 func files
-	local a:i32 b:i32 c:i32
+	local a:*mod b:*mod c:*mod
 	reset
 	1 slots slot_file ! check
 	slots 0 0 40 made =a
@@ -151,7 +151,7 @@ func files
 	# the file of b changes while it runs
 	slots 4 + slot_forget
 	14 slots 4 + slot_file ! gones 1 == & check
-	15 b b i32.load offset=(M_INFO) whole check
+	15 b b.info whole check
 	b cache_drop
 	16 gones 2 == check
 	# & one's that doesn't
@@ -176,12 +176,12 @@ func files
 	slots slot_file drop
 	23 a 1040 code_room ! check
 	a cache_failed
-	24 a i32.load BAD == slots slot_file ! & check
-	gones =c
+	24 a.state BAD == slots slot_file ! & check
+	gones let was
 	a cache_drop
-	25 gones c == check
+	25 gones was == check
 	a cache_drop
-	26 gones c 1 + == check
+	26 gones was 1 + == check
 end
 # the least recently used goes first
 func order
@@ -200,7 +200,7 @@ func order
 	43 cache_evict cache_evict & cache_evict ! & check
 end
 func same_
-	local a:i32 b:i32 i:i32 n:i32
+	local a:*mod b:*mod i:i32 n:i32
 	reset
 	# texts of 0 to 47 bytes that differ only in their length or last byte
 	texts 7 4096 memory.fill
@@ -228,7 +228,7 @@ end
 
 # different texts with the same hash. cache_sum starts from the length, so 4 & no bytes both give 0
 func collide
-	local a:i32 b:i32
+	local a:*mod b:*mod
 	reset
 	texts 4 i32.store
 	60 texts 0 cache_sum texts 4 cache_sum == check
@@ -255,25 +255,25 @@ end
 
 # all lists & counts, against what we know
 func sound
-	local i:i32 n:i32 m:i32 p:i32 at:i32 total:i32 used:i32
+	local i:i32 n:i32 m:*mod p:*mod at:i32 total:i32 used:i32
 	# the area's are in order & apart
 	area =m
 	16 =at
-	while m i32.load offset=(M_HIGHER) :=m do
-		100 m i32.load offset=(M_AT) at >=u check
-		m i32.load offset=(M_AT) m i32.load offset=(M_LEN) + =at
+	while m.room as *mod :=m do
+		100 m.at at >=u check
+		m.at m.len + =at
 		101 at (UNITS 1 + 16 *) <=u check
 		total 1 + =total
-		m i32.load offset=(M_USERS) if used 1 + =used end
+		m.users if used 1 + =used end
 	end
 	# those with no users
 	FILES =p
 	while
 		0 =n
 		p =m
-		while m i32.load offset=(M_NEXT) :=m p != do
-			102 m i32.load offset=(M_USERS) ! m i32.load offset=(M_LIST) p == & check
-			103 m i32.load offset=(M_NEXT) i32.load offset=(M_PREV) m == check
+		while m.next :=m p != do
+			102 m.users ! m.list p == & check
+			103 m.next.prev m == check
 			n 1 + =n
 		end
 		p FILES ==
@@ -281,11 +281,11 @@ func sound
 	104 n cache_words i32.load offset=(c_texts) == n MAXTEXTS <=u & check
 	105 total used n + == check
 	# free ones & those in use are all there are
-	cache_words i32.load offset=(c_free) =m
-	while m do total 1 + =total m i32.load offset=(M_CHAIN) =m end
+	cache_words i32.load offset=(c_free) as *mod =m
+	while m do total 1 + =total m.chain =m end
 	106 total (NMODS 2 -) == check
 	for i NUSES do
-		i 3 << uses + i32.load =m
+		i 3 << uses + i32.load as *mod =m
 		m if 107 m i 3 << i32.load offset=(uses 4 +) whole check end
 	end
 	0 =i
@@ -293,14 +293,14 @@ func sound
 		i 2 << slots + slot_mod =m
 		m
 		if
-			108 m i32.load offset=(M_LIST) FILES == check
+			108 m.list FILES == check
 			109 m i 2 << i32.load offset=(vers) whole check
 		end
 	end
 end
 # starts, ends & changes at random
 func random times:i32
-	local i:i32 u:i32 m:i32 f:i32 n:i32 want:i32
+	local i:i32 u:i32 m:*mod f:i32 n:i32 want:i32
 	reset
 	texts 0 4096 memory.fill
 	for i NTEXTS do texts i 6 << + i i32.store8 offset=9 end
@@ -308,7 +308,7 @@ func random times:i32
 	for i times do
 		NUSES rnd 3 << uses + =u
 		NFILES rnd 2 << =f
-		u i32.load =m
+		u i32.load as *mod =m
 		m
 		if
 			m cache_drop
@@ -317,11 +317,11 @@ func random times:i32
 			f slots + slot_forget
 		else
 			2 rnd =n
-			n if:i32 f slots + slot_file else NTEXTS rnd 6 << texts + =f f 10 cache_text end =m
+			n if:*mod f slots + slot_file else NTEXTS rnd 6 << texts + =f f 10 cache_text end =m
 			m !
 			if
 				6 rnd 1 + =want
-				n if:i32 f slots + 0 0 want made else 0 f 10 want made end =m
+				n if:*mod f slots + 0 0 want made else 0 f 10 want made end =m
 				m
 				if
 					8 rnd !
@@ -332,14 +332,14 @@ func random times:i32
 					else
 						4 rnd ! if want 2 + =want m want 4 << code_room ! if m cache_failed m cache_drop 0 =m end end
 						m if m want rnd 1 + fill end
-						m 0 != n & if f m i32.load offset=(M_INFO) i32.store offset=(vers) end
+						m 0 != n & if f m.info i32.store offset=(vers) end
 					end
 				end
 			end
 			m
 			if
 				u m i32.store
-				u m i32.load offset=(M_INFO) i32.store offset=4
+				u m.info i32.store offset=4
 			end
 		end
 		sound
@@ -347,13 +347,13 @@ func random times:i32
 	# with no users left all can go
 	0 =i
 	for i NUSES do
-		i 3 << uses + i32.load =m
+		i 3 << uses + i32.load as *mod =m
 		m if m cache_drop end
 	end
 	uses 0 512 memory.fill
 	while cache_evict do end
 	sound
-	110 area i32.load offset=(M_HIGHER) ! check
+	110 area.room ! check
 	111 gones 100 >u check
 end
 

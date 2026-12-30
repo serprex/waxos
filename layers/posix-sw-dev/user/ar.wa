@@ -27,7 +27,7 @@ global newer:i32
 global times:i32
 global verbose:i32
 global path:i32
-global first:i32
+global first:*member
 # the time files get, or 0
 global epoch:i32
 # a byte for each arg, 1 when a member of its name was found
@@ -46,12 +46,12 @@ func base:i32 p:i32
 end
 
 # whether m's name is among the files given, or none were
-func chosen:i32 m:i32
+func chosen:i32 m:*member
 	optind argc >=s if 1 return end
 	optind let i
 	for i argc do
 		seen i + i32.load8_u ! if
-			i arg base m i32.load offset=4 streq if seen i + 1 i32.store8 1 return end
+			i arg base m.name streq if seen i + 1 i32.store8 1 return end
 		end
 	end
 	0
@@ -63,7 +63,7 @@ func tell c:i32 name:i32
 end
 
 # makes m file p
-func load m:i32 p:i32
+func load m:*member p:i32
 	local fd:i32 n:i32 e:i32
 	p 1 stat :=e if p e ffail done end
 	p 0 open :=fd
@@ -71,82 +71,82 @@ func load m:i32 p:i32
 	fd slurp :=n
 	-1 == if p 8 i32.load ffail done end
 	fd fd_close drop
-	m p base i32.store offset=4
-	m slurped i32.store offset=8
-	m n i32.store offset=12
-	m epoch if:i64 epoch needed else ST i64.load offset=48 i64.const 1000000000 i64.div_s end i64.store offset=16
-	m ST i32.load offset=16 i32.store offset=24
-	m epoch if:i32 0 else ST i32.load offset=24 end i32.store offset=28
-	m epoch if:i32 0 else ST i32.load offset=28 end i32.store offset=32
+	m p base =.name
+	m slurped =.data
+	m n =.size
+	m epoch if:i64 epoch needed else ST.mtime i64.const 1000000000 i64.div_s end =.time
+	m ST.mode =.mode
+	m epoch if:i32 0 else ST.uid end =.uid
+	m epoch if:i32 0 else ST.gid end =.gid
 end
 
 # the member after which new ones go, or 0 for the start
-func spot:i32
-	local last:i32
+func spot:*member
+	local last:*member
 	first let m
 	while m do
 		pos if
-			m i32.load offset=4 pos streq if place 'a' == if m return end last return end
+			m.name pos streq if place 'a' == if m return end last return end
 		end
 		m =last
-		m i32.load =m
+		m.next =m
 	end
 	pos if pos m_nopos gripe done end
 	last
 end
 # puts m & those up to last after p
-func insert m:i32 last:i32 p:i32
+func insert m:*member last:*member p:*member
 	p if
-		last p i32.load i32.store
-		p m i32.store
+		last p.next =.next
+		p m =.next
 	else
-		last first i32.store
+		last first =.next
 		m =first
 	end
 end
 
-func list m:i32
+func list m:*member
 	local i:i32
 	verbose if
-		m i32.load offset=24 let mode
+		m.mode let mode
 		for i 9 do
 			mode 8 i - >>u 1 & if:i32 i i32.load8_u offset=(permc) else '-' end putc
 		end
 		' ' putc
-		m i64.load32_u offset=28 outnum
+		m.uid i64.extend_i32_u outnum
 		'/' putc
-		m i64.load32_u offset=32 outnum
+		m.gid i64.extend_i32_u outnum
 		' ' putc
-		m i64.load32_u offset=12 outnum
+		m.size i64.extend_i32_u outnum
 		' ' putc
-		TM m i64.load offset=16 settm
+		TM m.time settm
 		DATE (DATE 32 +) v_time TM strftimep let n
 		DATE n putn
 		' ' putc
 	end
-	m i32.load offset=4 outs
+	m.name outs
 	10 putc
 end
 
-func extract m:i32
+func extract m:*member
 	local fd:i32 e:i32
-	m i32.load offset=4 let p
+	m.name let p
 	keep if p 1 stat ! if return end end
 	'x' p tell
 	p 0 openout :=fd
 	-1 == if done end
-	fd m i32.load offset=8 m i32.load offset=12 write :=e
+	fd m.data m.size write :=e
 	if p e ffail done end
 	fd fd_close drop
-	p m i32.load offset=24 511 & chmod drop
+	p m.mode 511 & chmod drop
 	times if
-		m i64.load offset=16 i64.const 1000000000 i64.mul let t
+		m.time i64.const 1000000000 i64.mul let t
 		p t t 5 1 utimes drop
 	end
 end
 
 func main
-	local s:i32 c:i32 fd:i32 n:i32 prev:i32 out:i32 last:i32
+	local s:i32 c:i32 fd:i32 n:i32 prev:*member out:*member last:*member
 	init
 	1 let i
 	block $end
@@ -209,22 +209,22 @@ func main
 				op 't' == if m list
 				else op 'x' == then m extract
 				else
-					verbose if v_pre outs m i32.load offset=4 outs v_post outs end
-					m i32.load offset=8 m i32.load offset=12 putn
+					verbose if v_pre outs m.name outs v_post outs end
+					m.data m.size putn
 				end
 			end
-			m i32.load =m
+			m.next =m
 		end
 	case 'd' case 'm'
 		optind argc >=s if done end
 		# those taken out, in their order
 		while m do
-			m i32.load let next
+			m.next let next
 			m chosen if
-				op m i32.load offset=4 tell
-				prev if prev next i32.store else next =first end
-				m 0 i32.store
-				last if last m i32.store else m =out end
+				op m.name tell
+				prev if prev next =.next else next =first end
+				m 0 =.next
+				last if last m =.next else m =out end
 				m =last
 			else m =prev end
 			next =m
@@ -242,18 +242,18 @@ func main
 			0 =m
 			op 'r' == if
 				first =m
-				while m if:i32 m i32.load offset=4 s base strcmp else 0 end do m i32.load =m end
+				while m if:i32 m.name s base strcmp else 0 end do m.next =m end
 			end
 			m if
 				newer if
 					s 1 stat ! if
-						ST i64.load offset=48 i64.const 1000000000 i64.div_s m i64.load offset=16 i64.le_s br_if $file
+						ST.mtime i64.const 1000000000 i64.div_s m.time i64.le_s br_if $file
 					end
 				end
 				m s load
 				'r' s tell
 			else
-				AMEM alloc =m
+				(member) alloc as *member =m
 				m s load
 				'a' s tell
 				m m prev insert

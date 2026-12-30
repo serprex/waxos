@@ -29,14 +29,18 @@ global base:i32
 # whether files are named on lines of their own
 global heads:i32
 
-# A name, SYM bytes: 0 text, 4 type, 8 value, 12 size. They're at syms, nsym of them, with room for capsym
-const SYM 16
+# A name. They're at syms, nsym of them, with room for capsym
+layout sym { text:i32 type:i32 value:i32 size:i32 }
 global syms:i32
 global nsym:i32
 global capsym:i32
-# What's known of each func & global by its index, IDX bytes: 0 whether it has a name so far, 4 its value, 8 its size,
-# 12 its type as a name for others, 16 whether it's thread-local. nimp are imported
-const IDX 20
+# What's known of each func & global, by its index. nimp are imported
+layout idx {
+	named:i32	# whether it has a name so far
+	value:i32 size:i32
+	type:i32	# as a name for others
+	tls:i32	# whether it's thread-local
+}
 global funcs:i32
 global nfunc:i32
 global nfimp:i32
@@ -55,27 +59,27 @@ func addsym p:i32 n:i32 type:i32 value:i32 size:i32
 	ext type isup ! & undef type 'U' != & | if return end
 	nsym capsym == if
 		capsym 1 << 64 + =capsym
-		capsym SYM * alloc let s
-		s syms nsym SYM * memory.copy
+		capsym (sym) * alloc let s
+		s syms nsym (sym) * memory.copy
 		s =syms
 	end
-	syms nsym SYM * + let s
+	syms nsym (sym) * + as *sym let s
 	inc nsym
-	s n 1 + alloc i32.store
-	s i32.load p n memory.copy
-	s type i32.store offset=4
-	s value i32.store offset=8
-	s size i32.store offset=12
+	s n 1 + alloc =.text
+	s.text p n memory.copy
+	s type =.type
+	s value =.value
+	s size =.size
 end
 
 # func or global i's record. One that isn't there sets wbad
-func rec:i32 at:i32 n:i32 i:i32
-	i n >=u if 1 =wbad at return end
-	at i IDX * +
+func rec:*idx at:i32 n:i32 i:i32
+	i n >=u if 1 =wbad at as *idx return end
+	at i (idx) * + as *idx
 end
 
 # global i's record, or func i's
-func record:i32 glob:i32 i:i32
+func record:*idx glob:i32 i:i32
 	glob if globs nglob i rec return end
 	funcs nfunc i rec
 end
@@ -89,8 +93,8 @@ end
 
 # room for n more records at the end of the have there
 func grow:i32 at:i32 have:i32 n:i32
-	have n + 1 + IDX * alloc let new
-	new at have IDX * memory.copy
+	have n + 1 + (idx) * alloc let new
+	new at have (idx) * memory.copy
 	new
 end
 
@@ -207,12 +211,12 @@ func globals
 		valtype
 		wb let mut_
 		place let v
-		globs nglob IDX * + let g
+		globs nglob (idx) * + as *idx let g
 		inc nglob
 		# data is a const. 'b' until a segment for it is seen
-		g mut_ v 0 <s | if:i32 0 else v end i32.store offset=4
-		g tls i32.store offset=16
-		g mut_ v 0 <s | if:i32 '?' else membase 0 >=s if:i32 'B' else 'A' end end i32.store offset=12
+		g mut_ v 0 <s | if:i32 0 else v end =.value
+		g tls =.tls
+		g mut_ v 0 <s | if:i32 '?' else membase 0 >=s if:i32 'B' else 'A' end end =.type
 	end
 end
 
@@ -220,8 +224,8 @@ end
 func hasdata v:i32
 	ngimp let i
 	for i nglob do
-		globs i IDX * + let g
-		g i32.load offset=12 'B' == g i32.load offset=4 v == & g i32.load offset=16 tls == & if g 'D' i32.store offset=12 end
+		globs i (idx) * + as *idx let g
+		g.type 'B' == g.value v == & g.tls tls == & if g 'D' =.type end
 	end
 end
 
@@ -247,7 +251,7 @@ func codes
 		n 1 - =n
 		wu let k
 		k wskip drop
-		funcs nfunc i rec k i32.store offset=8
+		funcs nfunc i rec k =.size
 		inc i
 	end
 end
@@ -256,14 +260,14 @@ func waxlink
 	wcount let n
 	while n 0 != wbad ! & do
 		n 1 - =n
-		globs nglob wu rec wu i32.store offset=8
+		globs nglob wu rec wu =.size
 		wu drop
 	end
 	wcount =n
 	while n 0 != wbad ! & do
 		n 1 - =n
-		wb if globs nglob wu rec 'V' i32.store offset=12
-		else funcs nfunc wu rec 'W' i32.store offset=12 end
+		wb if globs nglob wu rec 'V' =.type
+		else funcs nfunc wu rec 'W' =.type end
 	end
 end
 
@@ -277,8 +281,8 @@ func exports
 		wb let kind
 		kind ! kind 3 == | if
 			kind wu record let r
-			r 1 i32.store
-			p len r i32.load offset=12 r i32.load offset=4 r i32.load offset=8 addsym
+			r 1 =.named
+			p len r.type r.value r.size addsym
 		else wu drop end
 	end
 end
@@ -300,10 +304,10 @@ func names
 				wu =len
 				len wskip let p
 				id 1 != i record let r
-				i id 1 == if:i32 nfimp else ngimp end >=u r i32.load ! & if
-					id 1 == if p len 't' i r i32.load offset=8 addsym
-					else r i32.load offset=12 'B' == r i32.load offset=12 'D' == | then
-						p len r i32.load offset=12 32 | r i32.load offset=4 r i32.load offset=8 addsym
+				i id 1 == if:i32 nfimp else ngimp end >=u r.named ! & if
+					id 1 == if p len 't' i r.size addsym
+					else r.type 'B' == r.type 'D' == | then
+						p len r.type 32 | r.value r.size addsym
 					end
 				end
 			end
@@ -332,9 +336,9 @@ func module d:i32 n:i32
 			nfunc i + =nfunc
 			0 =i
 			for i nfunc do
-				funcs i IDX * + let r
-				r i i32.store offset=4
-				r 'T' i32.store offset=12
+				funcs i (idx) * + as *idx let r
+				r i =.value
+				r 'T' =.type
 			end
 		case 6 globals
 		case 10 codes
@@ -350,14 +354,14 @@ func module d:i32 n:i32
 end
 
 # whether name a goes before b
-func before:i32 a:i32 b:i32
+func before:i32 a:*sym b:*sym
 	local c:i32
 	byval if
-		a i32.load offset=8 b i32.load offset=8 != if a i32.load offset=8 b i32.load offset=8 <u return end
+		a.value b.value != if a.value b.value <u return end
 	end
-	a i32.load b i32.load strcmp :=c
+	a.text b.text strcmp :=c
 	if c 0 <s return end
-	a i32.load offset=8 b i32.load offset=8 <u
+	a.value b.value <u
 end
 
 func number v:i32 w:i32
@@ -373,17 +377,17 @@ func where p:i32 m:i32 end_:i32
 end
 
 func show p:i32 m:i32
-	local i:i32 s:i32 last:i32
+	local i:i32 s:*sym last:*sym
 	nsym 2 << alloc let v
-	for i nsym do v i 2 << + syms i SYM * + i32.store end
+	for i nsym do v i 2 << + syms i (sym) * + i32.store end
 	# a shell sort
 	nsym 1 >>u let gap
 	while gap do
 		gap =i
 		for i nsym do
-			v i 2 << + i32.load let t
+			v i 2 << + i32.load as *sym let t
 			i let j
-			while j gap >=s if:i32 t v j gap - 2 << + i32.load before else 0 end do
+			while j gap >=s if:i32 t v j gap - 2 << + i32.load as *sym before else 0 end do
 				v j 2 << + v j gap - 2 << + i32.load i32.store
 				j gap - =j
 			end
@@ -393,31 +397,31 @@ func show p:i32 m:i32
 	end
 	0 =i
 	for i nsym do block $next
-		v i 2 << + i32.load =s
-		s i32.load offset=4 let t
+		v i 2 << + i32.load as *sym =s
+		s.type let t
 		# a func can be imported once for each way it's called
-		last 0 != t 'U' == & if last i32.load offset=4 'U' == if last i32.load s i32.load streq br_if $next end end
+		last 0 != t 'U' == & if last.type 'U' == if last.text s.text streq br_if $next end end
 		s =last
 		all if p m ' ' where end
 		port if
-			s i32.load outs
+			s.text outs
 			' ' putc t putc ' ' putc
-			s i32.load offset=8 1 number
+			s.value 1 number
 			' ' putc
-			s i32.load offset=12 1 number
+			s.size 1 number
 		else
 			t 'U' == if
 				0 let j
 				for j base 16 == if:i32 18 else 24 end do ' ' putc end
 			else
-				s i32.load offset=8 base 16 == if:i32 8 else 11 end number
+				s.value base 16 == if:i32 8 else 11 end number
 				' ' putc
-				s i32.load offset=12 base 16 == if:i32 8 else 11 end number
+				s.size base 16 == if:i32 8 else 11 end number
 				' ' putc
 			end
 			t putc
 			' ' putc
-			s i32.load outs
+			s.text outs
 		end
 		10 putc
 	end end
@@ -455,8 +459,8 @@ func file p:i32
 		arbad if p arbad ar_not == if:i32 m_not else arbad end gripe return end
 		m ! if p 0 m_nosyms note end
 		while m do
-			p m i32.load offset=4 m i32.load offset=8 m i32.load offset=12 object
-			m i32.load =m
+			p m.name m.data m.size object
+			m.next =m
 		end
 	end
 end

@@ -8,10 +8,10 @@ data sysnames "wargs_sizes_get ii:i\0" "wargs_get ii:i\0" "wenviron_sizes_get ii
 	"xmem_read iiii:i\0" "xmem_write iiii:i\0" "wclock_time_get iIi:i\0" "wclock_res_get ii:i\0" "wsched_yield :i\0" "wrandom_get ii:i\0" "xcores :i\0"
 	"msin D:D\0" "mcos D:D\0" "mtan D:D\0" "masin D:D\0" "macos D:D\0" "matan D:D\0" "mexp D:D\0" "mlog D:D\0"
 	"matan2 DD:D\0" "mfmod DD:D\0" "mpow DD:D\0" "\0"
-const FILECALLS 32	# for wa, while it makes os. See os.wa
-const HOSTCALLS 40	# what os asks of us
-const OSCALLS 64	# + its place in os's list, for os's: see os_names in layers/os/os.wa
-const OSMOST 128	# how many os can have
+const FILECALLS=32	# for wa, while it makes os. See os.wa
+const HOSTCALLS=40	# what os asks of us
+const OSCALLS=64	# + its place in os's list, for os's: see os_names in layers/os/os.wa
+const OSMOST=128	# how many os can have
 reserve os_kinds (OSMOST 4 *)	# for each of those, what it's given
 # for each of KC_, in that order
 data kc_names "xfork\0" "xthread_new\0" "xthread_exit\0" "xmmap\0" "xthread_wait32\0" "xthread_wait64\0" "imem_wait32\0" "imem_wait64\0"
@@ -136,18 +136,18 @@ func os_types:i32 kinds:i32 a:i32 n:i32
 end
 # whether what sys_find found, number k, has type t
 func sys_fits:i32 k:i32 t:i32
-	t coretype =t
+	t coretype let ty
 	k OSCALLS >=u
 	if
 		# some have no result
-		t i32.load offset=(T_NR) 1 >u if 0 return end
-		t i32.load offset=(T_NR) if t i32.load offset=(T_RP) i32.load16_u I32 != if 0 return end end
-		sys_sig t i32.load offset=(T_PP) t i32.load os_types return
+		ty.nr 1 >u if 0 return end
+		ty.nr if ty.rp i32.load16_u I32 != if 0 return end end
+		sys_sig ty.pp ty.np os_types return
 	end
-	t i32.load offset=(T_PP) t i32.load ':' sys_types if:i32 t i32.load offset=(T_RP) t i32.load offset=(T_NR) 0 sys_types else 0 end
+	ty.pp ty.np ':' sys_types if:i32 ty.rp ty.nr 0 sys_types else 0 end
 end
 
-const ASTRAY 0x80000001	# what a call gives when one isn't, which ends the program
+const ASTRAY=0x80000001	# what a call gives when one isn't, which ends the program
 # Programs give addresses in the first instance's memory, whichever one calls. Whether n bytes at a are all in it
 func in_mem:i32 a:i32 n:i32
 	our_mem a n mem_has
@@ -174,15 +174,15 @@ func far_put8 to:i64 v:i64
 	far_num v i64.store
 	to far_num phys 8 far_copy
 end
-reserve no_mem 16
-func our_mem:i32
-	0 inst i32.load offset=(N_INFO) O_MEMS many_ ! if no_mem return end
-	0 I_MEMS 0 numbered mem_at
+reserve no_mem extent
+func our_mem:*extent
+	0 inst .info (out.mems) many_ ! if no_mem return end
+	0 (instance.mems) 0 numbered mem_at
 end
 
 func obj_free i:i32
-	V_OBJS i 8 at_in let o
-	o i32.load OB_MOD == if o i32.load offset=4 mod_drop end
+	(prog.vobjs) i 8 at_in let o
+	o i32.load OB_MOD == if o i32.load offset=4 as *mod mod_drop end
 	o i32.load OB_ERR == if o i32.load offset=4 heap_drop end
 	o OB_NONE i32.store
 end
@@ -196,9 +196,9 @@ func obj_add:i32 kind:i32 v:i32
 		a v n memory.copy
 		a =v
 	end
-	while i V_OBJS many_in <u if:i32 V_OBJS i 8 at_in i32.load else 0 end do i 1 + =i end
-	i V_OBJS many_in == if V_OBJS 8 add_to drop end
-	V_OBJS i 8 at_in let a
+	while i (prog.vobjs) many_in <u if:i32 (prog.vobjs) i 8 at_in i32.load else 0 end do i 1 + =i end
+	i (prog.vobjs) many_in == if (prog.vobjs) 8 add_to drop end
+	(prog.vobjs) i 8 at_in let a
 	a kind i32.store
 	a v i32.store offset=4
 	i 1 + =i
@@ -207,8 +207,8 @@ end
 # what handle h is, when it's of that kind, or -1
 func obj:i32 h:i32 kind:i32
 	h 1 - =h
-	h V_OBJS many_in >=u if -1 return end
-	V_OBJS h 8 at_in =h
+	h (prog.vobjs) many_in >=u if -1 return end
+	(prog.vobjs) h 8 at_in =h
 	h i32.load kind == if:i32 h i32.load offset=4 else -1 end
 end
 
@@ -251,14 +251,14 @@ func sys_module:i32 slot:i32
 	a heap_drop
 	m ! if slot OB_ERR load_err obj_give 0 return end
 	# there it goes with the program if that ends
-	pr m i32.store offset=(PR_MODULE)
+	pr m =.module
 	mod_mine slot module_done
 end
-# once PR_MODULE is compiled, module_new gives it
+# once prog.module is compiled, module_new gives it
 func module_done:i32 mine:i32 slot:i32
-	pr i32.load offset=(PR_MODULE) mine mod_ready let m
-	m WAITS == if pr AF_MODULE i32.store offset=(PR_AFTER) pr slot i32.store offset=(PR_SLOT) WAITS return end
-	pr 0 i32.store offset=(PR_MODULE)
+	pr.module as *mod mine mod_ready let m
+	m WAITS == if pr AF_MODULE =.after pr slot =.slot WAITS return end
+	pr 0 =.module
 	slot m if:i32 OB_MOD else OB_ERR end m if:i32 m else load_err end obj_give
 	0
 end
@@ -292,8 +292,8 @@ func sys_instantiate:i32 slot:i32
 		arg 1 OB_INST obj =rt
 		rt -1 == if slot OB_ERR w_notinst obj_give 0 return end
 	end
-	pr i32.load offset=(X_INST) let from
-	m rt from arg 2 arg 3 make_inst let why
+	pr.inst let from
+	m as *mod rt from arg 2 arg 3 make_inst let why
 	why if slot OB_ERR why obj_give 0 return end
 	made start_of =m
 	m -1 == if slot OB_INST made obj_give 0 return end
@@ -311,18 +311,18 @@ func sys_export:i32
 	n a arg 2 0 find_export =n let f
 	a heap_drop
 	n ! if 0 return end
-	arg 3 if f V_FUNCS arg 3 1 - 12 at_in i32.load as_type =f moved end
+	arg 3 if f (prog.vfuncs) arg 3 1 - 12 at_in i32.load as_type =f moved end
 	f 1 +
 end
 # the first memory an instance exports, or -1
 func mem_of:i32 n:i32
 	n -1 == if -1 return end
-	n inst i32.load offset=(N_INFO) let info
-	info O_EXPORTS list_ let p
-	info O_EXPORTS many_ let k
+	n inst .info let info
+	info (out.exports) list_ as *exported let p
+	info (out.exports) many_ let k
 	while k do
-		p i32.load offset=8 2 == if n I_MEMS p i32.load offset=12 numbered return end
-		p 16 + =p
+		p.kind 2 == if n (instance.mems) p.index numbered return end
+		p (exported) + as *exported =p
 		k 1 - =k
 	end
 	-1
@@ -334,29 +334,29 @@ func sys_mem:i32 at_:i32 ours:i32 n:i32 out_:i32
 	ours n has ! if EFAULT return end
 	at_ n + let end_
 	end_ at_ <u if EFAULT return end
-	end_ m mem_at i32.load offset=8 >u
+	end_ m mem_at .len >u
 	if
 		out_ ! if EFAULT return end
 		m end_ 1 - 16 >>u 1 + mem_to ! if EFAULT return end
 		moved
 	end
-	m mem_at i64.load at_ i64.extend_i32_u + let a
+	m mem_at .at at_ i64.extend_i32_u + let a
 	out_ if a ours user_at n far_copy else ours user_at a n far_copy end
 	0
 end
 
-enum { C_CHECK C_IN C_OUT }	# what sys_args does
+const C_CHECK= C_IN= C_OUT=	# what sys_args does
 # a call's result goes in slot. Gives 0, as do_sys does
 func sys_give:i32 slot:i32 v:i32
 	slot slot_at v i64.extend_i32_u i64.store
 	0
 end
 data w_nocall "os can't do that\0"
-# Has os do op, & then what's k in PR_AFTER. Gives what do_sys does
+# Has os do op, & then what's k in prog.after. Gives what do_sys does
 func sys_os:i32 k:i32 op:i32 slot:i32
 	op 0 <s if w_nocall return end
 	op slot sys_ask let state_
-	state_ OS_WAIT == if pr k i32.store offset=(PR_AFTER) WAITS return end
+	state_ OS_WAIT == if pr k =.after WAITS return end
 	k slot state_ sys_after
 end
 # what's left of a call once os has said state_, & os_said
@@ -366,7 +366,7 @@ func sys_after:i32 k:i32 slot:i32 state_:i32
 	case AF_MMAP state_ ! if slot map_done return end br $s
 	case AF_TEXIT
 		# the program ends if that was the last one
-		state_ os_said | ! if pr 0 i32.store offset=(PR_EXIT) 1 return end
+		state_ os_said | ! if pr 0 =.exit 1 return end
 		br $s
 	case AF_DONE 1 return
 	case AF_MWAIT
@@ -383,45 +383,45 @@ end
 global os_said:i32
 func sys_ask:i32 op:i32 slot:i32
 	op i32.load8_u offset=(kc_of) let k
-	pr i32.load offset=(PR_PID) =os_said
+	pr.pid =os_said
 	k KC_GETPID == if OS_DONE return end
-	k KC_TSELF == if pr i32.load offset=(PR_NUM) =os_said OS_DONE return end
+	k KC_TSELF == if pr.num =os_said OS_DONE return end
 	0 =os_said
-	k KC_SIGTAKE == pr i32.load offset=(PR_SIG) ! & if OS_DONE return end
+	k KC_SIGTAKE == pr.sig ! & if OS_DONE return end
 	op 2 << i32.load offset=(os_kinds) let kinds
 	kinds C_CHECK 0 sys_args let n
 	n 0 <s if OS_DONE return end
-	pr PR_COPY + let at_
+	pr (prog.copy) + let at_
 	n COPYSZ >u
 	if
 		n heap_get =at_
 		at_ ! if ENOMEM =os_said OS_DONE return end
-		pr at_ i32.store offset=(PR_LIST)
+		pr at_ =.list
 	end
-	pr n i32.store offset=(PR_CSIZE)
-	pr at_ i32.store offset=(PR_CAT)
+	pr n =.csize
+	pr at_ =.cat
 	kinds C_IN at_ sys_args 0 <s if sys_drop OS_DONE return end
-	pr op i32.store offset=(PR_OP)
-	pr slot i32.store offset=(PR_SLOT)
-	pr op i32.store offset=(PR_MSG MS_OP +)
+	pr op =.op
+	pr slot =.slot
+	pr op i32.store offset=(prog.msg msg.op +)
 	MS_CALL ask if OS_WAIT return end
 	sys_said
 end
 # the second part, once there's an answer. Never gives OS_WAIT
 func sys_said:i32
 	# others ran meanwhile
-	pr i32.load offset=(PR_SLOT) slot_at =argsat
+	pr.slot slot_at =argsat
 	answered let n
 	n if sys_drop n return end
-	pr i32.load offset=(PR_MSG MS_RES +) =n
-	n ! if pr i32.load offset=(PR_OP) 2 << i32.load offset=(os_kinds) C_OUT pr i32.load offset=(PR_CAT) sys_args drop end
+	pr i32.load offset=(prog.msg msg.res +) =n
+	n ! if pr.op 2 << i32.load offset=(os_kinds) C_OUT pr.cat sys_args drop end
 	sys_drop
 	n =os_said
 	OS_DONE
 end
 func sys_drop
-	pr i32.load offset=(PR_LIST) heap_drop
-	pr 0 i32.store offset=(PR_LIST)
+	pr.list heap_drop
+	pr 0 =.list
 end
 # Goes through a call's args, which are of these kinds: see os_names
 #   C_CHECK    gives how many bytes the copy takes, or -1 if one isn't in the program's memory, or can't be right. os_said says which
@@ -432,9 +432,9 @@ func sys_args:i32 kinds:i32 how:i32 at_:i32
 	local c:i32 len:i32
 	argsat let a
 	at_ let start_
-	pr (PR_MSG MS_ARGS +) + let to
+	pr (prog.msg msg.args +) + let to
 	how C_OUT != if ASTRAY =os_said end
-	how C_IN == if pr 0 i32.store offset=(PR_NPARTS) pr 0 i32.store offset=(PR_CPTRS) pr 0 i32.store offset=(PR_CGAP) end
+	how C_IN == if pr 0 =.nparts pr 0 =.cptrs pr 0 =.cgap end
 	while kinds i32.load8_u :=c do
 		kinds 1 + =kinds
 		a i32.load let p
@@ -445,13 +445,13 @@ func sys_args:i32 kinds:i32 how:i32 at_:i32
 			# core 0 looks at the word, see mail_word
 			c 'A' == if:i32 8 else 4 end =len
 			p len has p len 1 - & ! & ! if -1 return end
-			# host.wa adds the low half to PR_BASE
+			# host.wa adds the low half to prog.base
 			how C_IN ==
 			if
 				p user_at maps_key let key
 				key ! if p i64.extend_i32_u =key end
 				to key i64.store
-				pr p user_at key i64.const 0xffffffff & - i64.store offset=(PR_BASE)
+				pr p user_at key i64.const 0xffffffff & - =.base
 			end
 			br $s
 		case 'i' case 'I' case 'F'
@@ -477,18 +477,18 @@ func sys_args:i32 kinds:i32 how:i32 at_:i32
 				# an address can be 0. Of a list only its size is given
 				p len | 0 != c 'r' != & c 'w' != & if to at_ start_ sys_point end
 				to n i32.store offset=8
-				c 'b' == if pr at_ start_ - i32.store offset=(PR_CGAPN) pr len i32.store offset=(PR_CGAP) end
+				c 'b' == if pr at_ start_ - =.cgapn pr len =.cgap end
 			end
 			c 'r' == c 'w' == | how C_IN == &
 			if
 				p n at_ c 'r' == sys_list ! if -1 return end
 				to list_size i32.store
-				pr at_ i32.store offset=(PR_PARTS)
-				pr our_mem i64.load i64.store offset=(PR_BASE)
-				pr n i32.store offset=(PR_NPARTS)
+				pr at_ =.parts
+				pr our_mem i64.load =.base
+				pr n =.nparts
 			else how C_OUT ==
 			# never more than there's room for
-			then c 'b' == if p at_ pr i32.load offset=(PR_MSG MS_N +) len pr i32.load offset=(PR_MSG MS_N +) len <u select sys_back end
+			then c 'b' == if p at_ pr i32.load offset=(prog.msg msg.n +) len pr i32.load offset=(prog.msg msg.n +) len <u select sys_back end
 			else p len at_ c 'b' == how sys_bring ! if -1 return end end
 			a 8 + =a
 			to 8 + =to
@@ -535,7 +535,7 @@ end
 # the arg at to is the address of what's at at_, in a copy that starts at start_. In os's memory that's after the args
 func sys_point to:i32 at_:i32 start_:i32
 	to at_ start_ - ARGSZ + i32.store
-	pr pr i32.load offset=(PR_CPTRS) 1 to pr - (PR_MSG MS_ARGS +) - 3 >>u << | i32.store offset=(PR_CPTRS)
+	pr pr.cptrs 1 to pr - (prog.msg msg.args +) - 3 >>u << | =.cptrs
 end
 # checks that n bytes at p are the program's, & copies them to at_, unless it's only to be room
 func sys_bring:i32 p:i32 n:i32 at_:i32 room:i32 how:i32
@@ -563,7 +563,7 @@ func sys_list:i32 from:i32 n:i32 to:i32 writes:i32
 	1
 end
 
-const RANDSZ 1024
+const RANDSZ=1024
 reserve sys_rand (RANDSZ)
 # puts n random bytes at p of the program's. Gives 0 when there are none
 func sys_random:i32 p:i32 n:i32
@@ -602,17 +602,17 @@ func do_sys:i32 n:i32 slot:i32
 	end
 	n MATH0 >=u if argsat n MATH0 - math i64.store 0 return end
 	switch $s n
-	case 0 pr i32.load offset=(PR_ARGS) pr i32.load offset=(PR_ARGZ) sys_sizes =r br $s
-	case 1 pr i32.load offset=(PR_ARGS) pr i32.load offset=(PR_ARGZ) sys_texts =r br $s
-	case 2 pr i32.load offset=(PR_ENV) pr i32.load offset=(PR_ENVZ) sys_sizes =r br $s
-	case 3 pr i32.load offset=(PR_ENV) pr i32.load offset=(PR_ENVZ) sys_texts =r br $s
+	case 0 pr.args pr.argz sys_sizes =r br $s
+	case 1 pr.args pr.argz sys_texts =r br $s
+	case 2 pr.env pr.envz sys_sizes =r br $s
+	case 3 pr.env pr.envz sys_texts =r br $s
 	case 4
-		pr arg 0 i32.store offset=(PR_EXIT)
+		pr arg 0 =.exit
 		1 return
 	case 5 slot sys_module return
 	case 6 sys_error =r br $s
 	case 7
-		arg 0 1 - V_OBJS many_in <u if arg 0 1 - obj_free end
+		arg 0 1 - (prog.vobjs) many_in <u if arg 0 1 - obj_free end
 		0 return
 	case 8 slot sys_instantiate return
 	case 9 sys_export =r br $s

@@ -1,22 +1,22 @@
 # Where compiled code is on a real CPU: each module's is in a block of the heap. See cache.wa for what these do. wasm/area.wa has the same for wasm.
 # None of them may be called by who has the heap's lock, & code_room not by who has the cache's either, as making room takes that
+# mod.room is the block it's in
 # A place is an address of ours, & has 31 bits
 
 # Code has pages to itself. QEMU, where it emulates a CPU, is slow to write to a page with code: small programs took up to 3 times as long
-const CODEPAGE 4096
-const M_BLOCK (M_ROOM)	# the block it's in
+const CODEPAGE=4096
 
 func code_init
 end
 func code_pages:i32 n:i32
 	n n ! + (CODEPAGE 1 -) + (0 CODEPAGE -) &
 end
-func code_free m:i32
-	m i32.load offset=(M_LEN) ! if return end
-	m i32.load offset=(M_BLOCK) heap_drop
-	m 0 i32.store offset=(M_LEN)
+func code_free m:*mod
+	m.len ! if return end
+	m.room heap_drop
+	m 0 =.len
 end
-func code_room:i32 m:i32 n:i32
+func code_room:i32 m:*mod n:i32
 	m code_free
 	n 0x40000000 >u if 0 return end
 	n code_pages =n
@@ -26,14 +26,14 @@ func code_room:i32 m:i32 n:i32
 	a code_pages let at_
 	# the first block that's large enough is taken, so one that's too high means there's no other
 	at_ 0x80000000 n - >u if a heap_drop 0 return end
-	m a i32.store offset=(M_BLOCK)
-	m at_ i32.store offset=(M_AT)
-	m n i32.store offset=(M_LEN)
+	m a =.room
+	m at_ =.at
+	m n =.len
 	1
 end
-func code_fit m:i32 n:i32
-	m i32.load offset=(M_BLOCK) let a
+func code_fit m:*mod n:i32
+	m.room let a
 	n code_pages =n
-	a m i32.load offset=(M_AT) n + a - heap_trim
-	m n i32.store offset=(M_LEN)
+	a m.at n + a - heap_trim
+	m n =.len
 end

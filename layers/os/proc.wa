@@ -7,62 +7,62 @@
 reserve pc_first 4
 reserve pc_last 4	# the last pid given
 reserve pt_waiting 4	# how many threads wait
-reserve pt_todo 4	# threads with something in PT_TODO
+reserve pt_todo 4	# threads with something in thread.todo
 reserve pt_todolast 4
 reserve pc_restart 8	# when to start the first process again, or 0
 
 # Where the processes last asked for are, by the end of their pid, as each call looks for its own. pc_unlink takes them out
-const PIDS 256
+const PIDS=256
 reserve pc_pids (PIDS 4 *)
 func pc_pid:i32 pid:i32
 	pid (PIDS 1 -) & 2 << pc_pids +
 end
-func pc_find:i32 pid:i32
-	pid pc_pid i32.load let p
-	p if:i32 p ld PC_PID pid != else 1 end
+func pc_find:*proc pid:i32
+	pid pc_pid i32.load as *proc let p
+	p if:i32 p.pid pid != else 1 end
 	if
-		pc_first i32.load =p
-		while p if:i32 p ld PC_PID pid != else 0 end do p ld PC_NEXT =p end
+		pc_first i32.load as *proc =p
+		while p if:i32 p.pid pid != else 0 end do p.next =p end
 		p if pid pc_pid p i32.store end
 	end
-	p if:i32 p ld PC_DEAD else 1 end if ESRCH fs_fail return end
+	p if:i32 p.dead else 1 end if ESRCH fs_fail as *proc return end
 	p
 end
 
-func pt_do t:i32 bits:i32
-	t ld PT_PC ld PC_DEAD if return end
-	t ld PT_TODO !
+func pt_do t:*thread bits:i32
+	t.pc.dead if return end
+	t.todo !
 	if
-		t 0 st PT_TNEXT
-		pt_todo i32.load if pt_todolast i32.load t st PT_TNEXT else pt_todo t i32.store end
+		t 0 =.tnext
+		pt_todo i32.load if pt_todolast i32.load as *thread t =.tnext else pt_todo t i32.store end
 		pt_todolast t i32.store
 	end
-	t t ld PT_TODO bits | st PT_TODO
+	t t.todo bits | =.todo
 end
-func pt_undo t:i32
-	local prev:i32
-	t ld PT_TODO ! if return end
-	t 0 st PT_TODO
-	pt_todo i32.load let q
-	while q t != do q =prev q ld PT_TNEXT =q end
-	prev if prev t ld PT_TNEXT st PT_TNEXT else pt_todo t ld PT_TNEXT i32.store end
+func pt_undo t:*thread
+	local prev:*thread
+	t.todo ! if return end
+	t 0 =.todo
+	pt_todo i32.load as *thread let q
+	while q t != do q =prev q.tnext =q end
+	prev if prev t.tnext =.tnext else pt_todo t.tnext i32.store end
 	pt_todolast i32.load t == if pt_todolast prev i32.store end
 end
 # one more thread of p, or 0 when there's no memory
-func pt_new:i32 p:i32
-	PT_SZ heap_new let t
+func pt_new:*thread p:*proc
+	(thread) heap_new as *thread let t
 	t ! if 0 return end
-	t p st PT_PC
-	t os_mono st8 PT_SINCE
-	p PC_THREADS + let prev
+	t p =.pc
+	t os_mono =.since
+	p (proc.threads) + let prev
 	while prev i32.load do prev i32.load =prev end
 	prev t i32.store
 	t
 end
 # p's thread whose program is the host's number h, or its first with 0. 0 when it's gone
-func pt_find:i32 p:i32 h:i32
-	p ld PC_THREADS let t
-	h if while t if:i32 t ld PT_HOST h != else 0 end do t ld PT_NEXT =t end end
+func pt_find:*thread p:*proc h:i32
+	p.threads let t
+	h if while t if:i32 t.host h != else 0 end do t.next =t end end
 	t
 end
 
@@ -70,89 +70,89 @@ end
 
 # one more thing me's call waits for
 func pc_key k:i32
-	os_th ld PT_NKEYS let n
-	n 4 <u if os_th n 2 << + k st PT_KEYS end
-	os_th n 1 + st PT_NKEYS
+	os_th.nkeys let n
+	n 4 <u if os_th n 2 << + as *thread k =.keys end
+	os_th n 1 + =.nkeys
 end
 # the caught signals t can take
-func pt_sigs:i32 t:i32
-	t ld PT_PC ld PC_PEND t ld PT_PEND | t ld PT_PC ld PC_CAUGHT & t ld PT_HELD -1 ^ &
+func pt_sigs:i32 t:*thread
+	t.pc.pend t.pend | t.pc.caught & t.held -1 ^ &
 end
 # Has me's call wait for its keys, or until a time that's not 0. It's done again then
 func pc_wait:i32 until:i64
 	# a signal that came since its last call
-	os_th pt_sigs 0 != os_th ld PT_POKE | os_th ld PT_KEYS K_OUT != &
+	os_th pt_sigs 0 != os_th.poke | os_th.keys K_OUT != &
 	if
-		os_th 0 st PT_POKE
+		os_th 0 =.poke
 		os_th pt_cancel
 		os_th pt_unwait
 		EINTR return
 	end
-	os_th 1 st PT_WAITS
-	os_th until st8 PT_UNTIL
+	os_th 1 =.waits
+	os_th until =.until
 	pt_waiting pt_waiting i32.load 1 + i32.store
 	until ! ! if until os_due end
 	OS_WAIT =os_state
 	0
 end
-func pt_unwait t:i32
-	t 0 st PT_NKEYS
-	t 0 st PT_KEYS
-	t 0 st8 PT_UNTIL
-	t ld PT_WANT if t ld PT_WANT heap_drop t 0 st PT_WANT end
-	t ld PT_WAITS ! if return end
-	t 0 st PT_WAITS
+func pt_unwait t:*thread
+	t 0 =.nkeys
+	t 0 =.keys
+	t 0 =.until
+	t.want if t.want heap_drop t 0 =.want end
+	t.waits ! if return end
+	t 0 =.waits
 	pt_waiting pt_waiting i32.load 1 - i32.store
 end
 func pc_wake k:i32
 	pt_waiting i32.load ! if return end
-	pc_first i32.load let p
+	pc_first i32.load as *proc let p
 	while p do
-		p ld PC_THREADS let t
+		p.threads let t
 		while t do
-			t ld PT_WAITS
+			t.waits
 			if
-				t ld PT_NKEYS let n
+				t.nkeys let n
 				n 4 >u if t DO_RETRY pt_do
-				else 0 let i for i n do t i 2 << + ld PT_KEYS k == if t DO_RETRY pt_do end end end
+				else 0 let i for i n do t i 2 << + as *thread .keys k == if t DO_RETRY pt_do end end end
 			end
-			t ld PT_NEXT =t
+			t.next =t
 		end
-		p ld PC_NEXT =p
+		p.next =p
 	end
 end
 # t's call ends with EINTR. A fifo that waited for its other end was open already
-func pt_cancel t:i32
-	t ld PT_OP OP_OPEN == t ld PT_OP OP_XOPEN == | t ld PT_ST2 0 != & if t ld PT_PC t ld PT_ST2 1 - fd_shut end
+func pt_cancel t:*thread
+	t.op OP_OPEN == t.op OP_XOPEN == | t.st2 0 != & if t.pc t.st2 1 - fd_shut end
 end
-func pt_answer t:i32 r:i32
-	t r st PT_RES
-	t os_mono st8 PT_SINCE
-	t ld PT_PC ld PC_STOPPED if t PT_RESUME_ANS st PT_RESUME else t ld PT_HOST r t ld PT_USED host_woke end
+func pt_answer t:*thread r:i32
+	t r =.res
+	t os_mono =.since
+	t.pc.stopped if t PT_RESUME_ANS =.resume else t.host r t.used host_woke end
 end
 
 # t is gone, but its process goes on
-func pt_drop t:i32
-	t ld PT_PC let p
-	t ld PT_TODO DO_END & let ends
+func pt_drop t:*thread
+	t.pc let p
+	t.todo DO_END & let ends
 	t pt_unwait
 	t pt_undo
-	p PC_THREADS + let prev
+	p (proc.threads) + let prev
 	while prev i32.load t != do prev i32.load =prev end
-	prev t ld PT_NEXT i32.store
+	prev t.next i32.store
 	t heap_drop
 	# what was for the first one is for the next
-	ends if p ld PC_THREADS DO_END pt_do else p pc_act end
+	ends if p.threads DO_END pt_do else p pc_act end
 end
 # whether t's call isn't answered yet
-func pt_asleep:i32 t:i32
-	t ld PT_WAITS t ld PT_RESUME | t os_caller == | t os_th == | 0 !=
+func pt_asleep:i32 t:*thread
+	t.waits t.resume | t os_caller == | t os_th == | 0 !=
 end
 # ends all of p's threads but t
-func pc_only p:i32 t:i32
-	local o:i32
-	while p ld PC_THREADS :=o t == if:i32 t ld PT_NEXT =o o else 1 end do
-		o ld PT_HOST o pt_asleep host_end
+func pc_only p:*proc t:*thread
+	local o:*thread
+	while p.threads :=o t == if:i32 t.next =o o else 1 end do
+		o.host o pt_asleep host_end
 		o pt_drop
 	end
 end
@@ -160,16 +160,16 @@ end
 # ---- groups
 
 # whether p has a parent that can look after its group: one in its session but another group
-func pc_linked:i32 p:i32
-	p ld PC_PARENT let q
-	q if:i32 q ld PC_SESSION p ld PC_SESSION == q ld PC_GROUP p ld PC_GROUP != & else 0 end
+func pc_linked:i32 p:*proc
+	p.parent let q
+	q if:i32 q.session p.session == q.group p.group != & else 0 end
 end
 # whether none in group g has such a parent, so if one stopped nobody would have it go on
 func pc_orphaned:i32 g:i32
-	pc_first i32.load let p
+	pc_first i32.load as *proc let p
 	while p do
-		p ld PC_GROUP g == p ld PC_DEAD ! & if:i32 p pc_linked else 0 end if 0 return end
-		p ld PC_NEXT =p
+		p.group g == p.dead ! & if:i32 p pc_linked else 0 end if 0 return end
+		p.next =p
 	end
 	1
 end
@@ -177,71 +177,71 @@ end
 func pc_left g:i32
 	local any_:i32
 	g pc_orphaned ! if return end
-	pc_first i32.load let p
+	pc_first i32.load as *proc let p
 	while p do
-		p ld PC_GROUP g == p ld PC_DEAD ! & p ld PC_STOPPED & if 1 =any_ end
-		p ld PC_NEXT =p
+		p.group g == p.dead ! & p.stopped & if 1 =any_ end
+		p.next =p
 	end
 	any_ ! if return end
-	pc_first i32.load =p
+	pc_first i32.load as *proc =p
 	while p do
-		p ld PC_GROUP g == p ld PC_DEAD ! &
+		p.group g == p.dead ! &
 		if
 			p SIG_HUP 0 0 0 0 pc_signal
 			p SIG_CONT 0 0 0 0 pc_signal
 		end
-		p ld PC_NEXT =p
+		p.next =p
 	end
 end
 
 # ---- the end
 
-func pc_unlink p:i32
-	local t:i32
+func pc_unlink p:*proc
+	local t:*thread
 	pc_first let prev
 	while prev i32.load p != do prev i32.load =prev end
-	prev p i32.load i32.store
-	p ld PC_PID pc_pid =prev
+	prev p.next i32.store
+	p.pid pc_pid =prev
 	prev i32.load p == if prev 0 i32.store end
-	while p ld PC_THREADS :=t do p t ld PT_NEXT st PC_THREADS t heap_drop end
+	while p.threads :=t do p t.next =.threads t heap_drop end
 	p heap_drop
 end
-func tm_stop p:i32 id:i32
-	local t:i32
-	p PC_TIMERS + let prev
-	while prev i32.load :=t do
-		t ld TM_ID id == id -1 == | id -2 == t ld TM_ID 0 != & |
-		if prev t i32.load i32.store t heap_drop else t =prev end
+func tm_stop p:*proc id:i32
+	local t:*alarm
+	p (proc.timers) + let prev
+	while prev i32.load as *alarm :=t do
+		t.id id == id -1 == | id -2 == t.id 0 != & |
+		if prev t.next i32.store t heap_drop else t =prev end
 	end
 end
 # lets go of a box's dir e
-func bd_drop e:i32
-	e ld BD_HOW HOW_TMP & if e ld BD_DIR fs_empty e ld BD_DIR in_unlink else e ld BD_DIR in_drop end
-	e ld BD_AT in_drop
+func bd_drop e:*boxdir
+	e.how HOW_TMP & if e.dir fs_empty e.dir in_unlink else e.dir in_drop end
+	e.at in_drop
 end
-func box_drop b:i32
+func box_drop b:*boxinfo
 	while b do
-		b b ld BX_REFS 1 - st BX_REFS
-		b ld BX_REFS if return end
-		b ld BX_DEV if b ld BX_DEV fs_empty b ld BX_DEV in_unlink end
+		b b.refs 1 - =.refs
+		b.refs if return end
+		b.dev if b.dev fs_empty b.dev in_unlink end
 		# those seen in others go first
-		b ld BX_N let k
+		b.n let k
 		while k do
 			k 1 - =k
-			b BX_DIRS + k BD_SZ * + bd_drop
+			b (boxinfo.dirs) + k (boxdir) * + as *boxdir bd_drop
 		end
-		b ld BX_UP let up
+		b.up let up
 		b heap_drop
 		up =b
 	end
 end
 # whether the box sees process p: it's in it, or in one made there
-func pc_seen:i32 p:i32
+func pc_seen:i32 p:*proc
 	box ! if 1 return end
-	p ld PC_BOX let b
+	p.box let b
 	while b do
 		b box == if 1 return end
-		b ld BX_UP =b
+		b.up =b
 	end
 	0
 end
@@ -249,68 +249,68 @@ end
 func pc_close fds:i32 n:i32
 	local i:i32
 	for i n do
-		fds i 2 << + i32.load -2 & let f
+		fds i 2 << + i32.load -2 & as *ofile let f
 		f if f of_drop end
 	end
 	fds heap_drop
 end
 # by is the thread whose end this is, which the host knows of, or 0. It has to end the others
-func pc_end p:i32 status:i32 sig:i32 by:i32
+func pc_end p:*proc status:i32 sig:i32 by:*thread
 	local g:i32 n:i32
-	p ld PC_DEAD if return end
+	p.dead if return end
 	# the groups that may have no one to look after them now
-	p pc_linked if p ld PC_GROUP =g end
-	pc_first i32.load let o
+	p pc_linked if p.group =g end
+	pc_first i32.load as *proc let o
 	while o do
-		o o ld PC_PARENT p == if:i32 o ld PC_DEAD ! o pc_linked & else 0 end st PC_MARK
-		o ld PC_NEXT =o
+		o o.parent p == if:i32 o.dead ! o pc_linked & else 0 end =.mark
+		o.next =o
 	end
-	p ld PC_THREADS let t
+	p.threads let t
 	while t do
 		t pt_asleep let asleep
 		t pt_unwait
 		t pt_undo
-		t by != if t ld PT_HOST asleep host_end end
-		t ld PT_NEXT =t
+		t by != if t.host asleep host_end end
+		t.next =t
 	end
-	p 1 st PC_DEAD
-	p status st PC_STATUS
-	p sig st PC_ENDSIG
-	p ld PC_PID p ld PC_SESSION == if p tty_left end
-	p ld PC_PARENT let up
+	p 1 =.dead
+	p status =.status
+	p sig =.endsig
+	p.pid p.session == if p tty_left end
+	p.parent let up
 	# those it started
-	pc_first i32.load =o
+	pc_first i32.load as *proc =o
 	while o do
-		o ld PC_NEXT let next
-		o ld PC_PARENT p == if o ld PC_DEAD if o pc_unlink else o 0 st PC_PARENT end end
+		o.next let next
+		o.parent p == if o.dead if o pc_unlink else o 0 =.parent end end
 		next =o
 	end
 	g if g pc_left end
-	pc_first i32.load =o
+	pc_first i32.load as *proc =o
 	while o do
-		o ld PC_MARK if o ld PC_GROUP pc_left end
-		o ld PC_NEXT =o
+		o.mark if o.group pc_left end
+		o.next =o
 	end
-	for n p ld PC_NFDS do p n fd_shut end
-	p ld PC_FDS heap_drop
+	for n p.nfds do p n fd_shut end
+	p.fds heap_drop
 	p -1 tm_stop
-	p ld PC_ARGS heap_drop
-	p ld PC_ARG0 heap_drop
-	p ld PC_ENV heap_drop
-	p ld PC_CWD in_drop
-	p ld PC_BOX box_drop
-	p 0 st PC_BOX
-	p ld PC_AV if p ld PC_AV av_drop p 0 st PC_AV end
-	p ld PC_STARTS if p ld PC_PROG p ld PC_PROG ld IN_STARTS p ld PC_STARTS - st IN_STARTS end
-	p ld PC_PROG in_drop
+	p.args heap_drop
+	p.arg0 heap_drop
+	p.env heap_drop
+	p.cwd in_drop
+	p.box box_drop
+	p 0 =.box
+	p.av if p.av av_drop p 0 =.av end
+	p.starts if p.prog p.prog.starts p.starts - =.starts end
+	p.prog in_drop
 	up
 	if
 		up pc_wake
-		up SIG_CHLD p ld PC_PID WHY_KILLED WHY_EXITED sig select sig status sig select 0 pc_signal
-		up ld PC_KIDHOW KIDS_NOWAIT & if p pc_unlink end
+		up SIG_CHLD p.pid WHY_KILLED WHY_EXITED sig select sig status sig select 0 pc_signal
+		up.kidhow KIDS_NOWAIT & if p pc_unlink end
 		return
 	end
-	p ld PC_PID 1 == =g
+	p.pid 1 == =g
 	p pc_unlink
 	g pc_restart i64.load ! &
 	if
@@ -320,10 +320,10 @@ func pc_end p:i32 status:i32 sig:i32 by:i32
 end
 func pc_endall
 	loop $again
-		pc_first i32.load let p
+		pc_first i32.load as *proc let p
 		while p do
-			p ld PC_PID 1 != p ld PC_DEAD ! & if p 130 0 0 pc_end br $again end
-			p ld PC_NEXT =p
+			p.pid 1 != p.dead ! & if p 130 0 0 pc_end br $again end
+			p.next =p
 		end
 	end
 end
@@ -331,24 +331,24 @@ end
 # ---- signals
 
 # signals b no longer wait, for p or a thread of it
-func pc_unpend p:i32 b:i32
+func pc_unpend p:*proc b:i32
 	b -1 ^ =b
-	p p ld PC_PEND b & st PC_PEND
-	p ld PC_THREADS let t
-	while t do t t ld PT_PEND b & st PT_PEND t ld PT_NEXT =t end
+	p p.pend b & =.pend
+	p.threads let t
+	while t do t t.pend b & =.pend t.next =t end
 end
-func pc_signal p:i32 n:i32 pid:i32 code:i32 status:i32 over:i32
-	p ld PC_DEAD if return end
+func pc_signal p:*proc n:i32 pid:i32 code:i32 status:i32 over:i32
+	p.dead if return end
 	1 n << let b
 	n SIG_CONT == if p SIGS_STOP pc_unpend
 	else b SIGS_STOP & if p (1 SIG_CONT <<) pc_unpend end end
-	p ld PC_IGN b &
+	p.ign b &
 	if
 		n SIG_CONT == if p pc_go end
 		return
 	end
-	p PC_WHYS + n 4 << + let y
-	p ld PC_PEND b & !
+	p (proc.whys) + n 4 << + let y
+	p.pend b & !
 	if
 		y pid i32.store
 		y code i32.store offset=4
@@ -357,103 +357,103 @@ func pc_signal p:i32 n:i32 pid:i32 code:i32 status:i32 over:i32
 	else code WHY_TIMER == y i32.load offset=4 WHY_TIMER == & y i32.load offset=8 status == &
 		then y y i32.load offset=12 1 + over + i32.store offset=12
 	end
-	p p ld PC_PEND b | st PC_PEND
+	p p.pend b | =.pend
 	n SIG_CONT == if p pc_go else p pc_act end
 end
 # has p's threads stop, or go on
-func pc_halt p:i32 on:i32
-	p on st PC_STOPPED
-	p ld PC_THREADS let t
-	while t do t ld PT_HOST on host_stop t ld PT_NEXT =t end
+func pc_halt p:*proc on:i32
+	p on =.stopped
+	p.threads let t
+	while t do t.host on host_stop t.next =t end
 	of_seen
 end
 # has a stopped process go on
-func pc_go p:i32
-	p ld PC_STOPPED
+func pc_go p:*proc
+	p.stopped
 	if
-		p SIG_CONT st PC_STOPSIG
+		p SIG_CONT =.stopsig
 		p 0 pc_halt
 		p WHY_CONTINUED SIG_CONT pc_moved
 	end
 	p pc_act
 	# what it did while it was stopped waited for this
-	p ld PC_THREADS let t
-	while t do t ld PT_RESUME if t DO_RESUME pt_do end t ld PT_NEXT =t end
+	p.threads let t
+	while t do t.resume if t DO_RESUME pt_do end t.next =t end
 end
 # p stopped or went on, by signal n. Its parent may wait for that
-func pc_moved p:i32 code:i32 n:i32
-	p ld PC_PARENT let up
+func pc_moved p:*proc code:i32 n:i32
+	p.parent let up
 	up ! if return end
 	up pc_wake
-	up ld PC_KIDHOW KIDS_NOSTOP & ! if up SIG_CHLD p ld PC_PID code n 0 pc_signal end
+	up.kidhow KIDS_NOSTOP & ! if up SIG_CHLD p.pid code n 0 pc_signal end
 end
-func pc_kill p:i32 sig:i32
-	p ld PC_THREADS ld PT_TODO DO_END & if return end
-	p sig st PC_ENDSIG
-	p 128 sig + st PC_STATUS
-	p ld PC_THREADS DO_END pt_do
+func pc_kill p:*proc sig:i32
+	p.threads.todo DO_END & if return end
+	p sig =.endsig
+	p 128 sig + =.status
+	p.threads DO_END pt_do
 end
 # Does what the signals that came to p do. Caught ones wait for sigtake, & end a call that waits
-func pc_act p:i32
-	p ld PC_DEAD if return end
-	p ld PC_PEND 1 SIG_KILL << & if p SIG_KILL pc_kill return end
+func pc_act p:*proc
+	p.dead if return end
+	p.pend 1 SIG_KILL << & if p SIG_KILL pc_kill return end
 	-1 let held
-	p ld PC_THREADS let t
+	p.threads let t
 	while t do
 		# what isn't caught is for the whole process once the thread doesn't hold it
-		t ld PT_PEND p ld PC_CAUGHT t ld PT_HELD | -1 ^ & let b
-		t t ld PT_PEND b ^ st PT_PEND
-		p p ld PC_PEND b | st PC_PEND
-		held t ld PT_HELD & =held
-		t ld PT_NEXT =t
+		t.pend p.caught t.held | -1 ^ & let b
+		t t.pend b ^ =.pend
+		p p.pend b | =.pend
+		held t.held & =held
+		t.next =t
 	end
 	# one that some thread doesn't hold does what it does by default
-	p ld PC_CAUGHT held | let keep_
-	p p ld PC_PEND SIGS_NONE keep_ -1 ^ & -1 ^ & st PC_PEND
-	p ld PC_PEND SIGS_STOP & keep_ -1 ^ & let b
+	p.caught held | let keep_
+	p p.pend SIGS_NONE keep_ -1 ^ & -1 ^ & =.pend
+	p.pend SIGS_STOP & keep_ -1 ^ & let b
 	# only STOP stops one in a group that nobody would have go on
 	b 1 SIG_STOP << -1 ^ & let term_
-	term_ if:i32 p ld PC_GROUP pc_orphaned else 0 end
+	term_ if:i32 p.group pc_orphaned else 0 end
 	if
-		p p ld PC_PEND term_ -1 ^ & st PC_PEND
+		p p.pend term_ -1 ^ & =.pend
 		b term_ ^ =b
 	end
 	b
 	if
-		p b i32.ctz st PC_STOPSIG
-		p p ld PC_PEND SIGS_STOP -1 ^ keep_ | & st PC_PEND
-		p ld PC_STOPPED !
+		p b i32.ctz =.stopsig
+		p p.pend SIGS_STOP -1 ^ keep_ | & =.pend
+		p.stopped !
 		if
 			p 1 pc_halt
 		end
 		p WHY_STOPPED b i32.ctz pc_moved
 	end
-	p ld PC_STOPPED if return end
-	p ld PC_PEND keep_ -1 ^ & =b
+	p.stopped if return end
+	p.pend keep_ -1 ^ & =b
 	b if p b i32.ctz pc_kill return end
 	# those in sigwait come first
-	p ld PC_PEND =b
-	p ld PC_THREADS =t
+	p.pend =b
+	p.threads =t
 	while t do
-		t ld PT_WAITS t ld PT_OP OP_SIGWAIT == &
+		t.waits t.op OP_SIGWAIT == &
 		if
-			t ld PT_ARGP i32.load b t ld PT_PEND | & =term_
+			t.argp i32.load b t.pend | & =term_
 			term_ if t DO_RETRY pt_do b term_ -1 ^ & =b end
 		end
-		t ld PT_NEXT =t
+		t.next =t
 	end
 	# all that may take a caught one are told, but only one wait ends for it
 	b let new_
-	p ld PC_THREADS =t
+	p.threads =t
 	while t do
-		b t ld PT_PEND | p ld PC_CAUGHT & t ld PT_HELD -1 ^ & =term_
+		b t.pend | p.caught & t.held -1 ^ & =term_
 		term_
 		if
-			t ld PT_HOST 1 host_sig
+			t.host 1 host_sig
 			# what's shown on the console isn't cut short
-			t ld PT_WAITS t ld PT_KEYS K_OUT != & term_ new_ t ld PT_PEND | & 0 != & if t DO_INTR pt_do new_ term_ -1 ^ & =new_ end
+			t.waits t.keys K_OUT != & term_ new_ t.pend | & 0 != & if t DO_INTR pt_do new_ term_ -1 ^ & =new_ end
 		end
-		t ld PT_NEXT =t
+		t.next =t
 	end
 end
 
@@ -463,7 +463,7 @@ end
 reserve cm_path PATHMAX
 global cm_n:i32
 data t_bin "/bin/"
-func pc_command:i32 name:i32 n:i32 cwd:i32
+func pc_command:*inode name:i32 n:i32 cwd:*inode
 	local k:i32 slash_:i32
 	0 =cm_n
 	n ! n PATHMAX 512 - >u | if ENOENT fs_fail return end
@@ -480,7 +480,7 @@ func pc_command:i32 name:i32 n:i32 cwd:i32
 	cm_path cm_n + name n memory.copy
 	cm_n n + =cm_n
 	fs_top cm_path cm_n 1 fs_look let i
-	i if:i32 i ld IN_KIND S_REG == else 0 end if i return end
+	i if:i32 i.kind S_REG == else 0 end if i return end
 	ENOENT fs_fail
 end
 
@@ -494,48 +494,48 @@ end
 func space_:i32 c:i32
 	c ' ' == c 9 - 5 <u |
 end
-# Has p's args start with its PC_ARG0, if it has one. Gives 0 when there's no memory
-func pc_named:i32 p:i32
-	p ld PC_ARG0 let s
+# Has p's args start with its proc.arg0, if it has one. Gives 0 when there's no memory
+func pc_named:i32 p:*proc
+	p.arg0 let s
 	s ! if 1 return end
 	s text_n 1 + let n
-	p ld PC_ARGS text_n 1 + let rest
-	p ld PC_ARGZ rest - let z
+	p.args text_n 1 + let rest
+	p.argz rest - let z
 	n z + heap_new let a
 	a ! if 0 return end
 	a s n memory.copy
-	a n + p ld PC_ARGS rest + z memory.copy
-	p ld PC_ARGS heap_drop
-	p a st PC_ARGS
-	p n z + st PC_ARGZ
+	a n + p.args rest + z memory.copy
+	p.args heap_drop
+	p a =.args
+	p n z + =.argz
 	s heap_drop
-	p 0 st PC_ARG0
+	p 0 =.arg0
 	1
 end
 data t_sh "#!/bin/sh"
 # Sets p's program for its args, which a script changes to its interpreter's. Gives 0, or the status when it can't run
 # A file that's neither a program nor a script with #! is one for sh, if it can be run at all
-func pc_load:i32 p:i32
+func pc_load:i32 p:*proc
 	local k:i32
-	p ld PC_ARGS p ld PC_ARGS text_n p ld PC_CWD pc_command let i
+	p.args p.args text_n p.cwd pc_command let i
 	i ! if 127 return end
 	i in_text =i
 	i ! if 126 return end
-	i ld IN_BUF let b
-	i ld IN_HAVE let n
+	i.buf let b
+	i.have let n
 	n 2 >=u if:i32 b i32.load16_u '#!' == else 0 end ! n 4 >=u if:i32 b i32.load 0x6d736100 == else 0 end ! &
-	i ld IN_MODE 0x49 & 0 != &
+	i.mode 0x49 & 0 != &
 	if t_sh =b 9 =n end
 	n 2 >=u if:i32 b i32.load16_u '#!' == else 0 end
 	if
 		# "#!interp arg" runs interp arg file args .. All after interp is one arg
 		# file is as it was given, or where its name was found
-		p ld PC_ARGS let s
+		p.args let s
 		s text_n let m
 		while k m <u if:i32 s k + i32.load8_u '/' != else 0 end do k 1 + =k end
 		k m == if cm_path =s cm_n =m end
-		p ld PC_ARG0 heap_drop
-		p 0 st PC_ARG0
+		p.arg0 heap_drop
+		p 0 =.arg0
 		b n + let end_
 		b 2 + =b
 		b let e
@@ -547,8 +547,8 @@ func pc_load:i32 p:i32
 		while e end_ <u if:i32 e i32.load8_u space_ ! else 0 end do e 1 + =e end
 		e let arg_
 		while arg_ end_ <u if:i32 arg_ i32.load8_u space_ else 0 end do arg_ 1 + =arg_ end
-		p ld PC_ARGS text_n 1 + let rest
-		e b - 1 + end_ arg_ - end_ arg_ != + + m + 1 + p ld PC_ARGZ + rest - let z
+		p.args text_n 1 + let rest
+		e b - 1 + end_ arg_ - end_ arg_ != + + m + 1 + p.argz + rest - let z
 		z heap_new let a
 		a ! if i in_free 126 return end
 		a b e b - memory.copy
@@ -561,14 +561,14 @@ func pc_load:i32 p:i32
 		k s m memory.copy
 		k =arg_
 		k m 1 + + =k
-		k p ld PC_ARGS rest + p ld PC_ARGZ rest - memory.copy
-		p ld PC_ARGS heap_drop
-		p a st PC_ARGS
-		p z st PC_ARGZ
+		k p.args rest + p.argz rest - memory.copy
+		p.args heap_drop
+		p a =.args
+		p z =.argz
 		i in_free
-		a a text_n p ld PC_CWD pc_command in_text =i
+		a a text_n p.cwd pc_command in_text =i
 		# an interpreter can't be a script
-		i if:i32 i ld IN_HAVE 2 >=u else 0 end if:i32 i ld IN_BUF i32.load16_u '#!' == else 0 end i ! |
+		i if:i32 i.have 2 >=u else 0 end if:i32 i.buf i32.load16_u '#!' == else 0 end i ! |
 		if
 			i if i in_free end
 			p arg_ arg_ text_n pc_say
@@ -579,34 +579,34 @@ func pc_load:i32 p:i32
 		end
 	end
 	p pc_named ! if i in_free 126 return end
-	p i st PC_PROG
+	p i =.prog
 	i in_hold
 	0
 end
 # Writes to p's stderr for us, if it can be done now
-func pc_say p:i32 s:i32 n:i32
+func pc_say p:*proc s:i32 n:i32
 	p 2 fd_get let f
 	f ! if return end
-	f ld OF_T OF_CON == if 2 s n con_out return end
-	f ld OF_PIPE let q
+	f.t OF_CON == if 2 s n con_out return end
+	f.pipe let q
 	q
 	if
 		q pipe_room n <u if q pipe_room =n end
-		q ld PI_R if q 0 s n pipe_put drop end
+		q.r if q 0 s n pipe_put drop end
 		return
 	end
-	f ld OF_H if f RL_WRITE s n -1 f ld8 OF_POS f ld OF_APPEND select of_move =n f f ld8 OF_POS n 0 n 0 >s select i64.extend_i32_u + st8 OF_POS return end
-	f ld OF_IN let i
-	i if:i32 i ld IN_KIND S_REG == else 0 end ! if return end
-	f ld OF_APPEND if f i i64.load32_u offset=(IN_SIZE) st8 OF_POS end
-	i f ld8 OF_POS s n in_write ! if f f ld8 OF_POS n i64.extend_i32_u + st8 OF_POS end
+	f.h if f RL_WRITE s n -1 f.pos f.append select of_move =n f f.pos n 0 n 0 >s select i64.extend_i32_u + =.pos return end
+	f.in let i
+	i if:i32 i.kind S_REG == else 0 end ! if return end
+	f.append if f i i64.load32_u offset=(inode.size) =.pos end
+	i f.pos s n in_write ! if f f.pos n i64.extend_i32_u + =.pos end
 end
 # the host is to run p's program
-func pc_run p:i32 ev:i32
-	p ld PC_PROG let i
-	i i ld IN_STARTS 1 + st IN_STARTS
-	p p ld PC_STARTS 1 + st PC_STARTS
-	ev p ld PC_PID 0 ev_add
+func pc_run p:*proc ev:i32
+	p.prog let i
+	i i.starts 1 + =.starts
+	p p.starts 1 + =.starts
+	ev p.pid 0 ev_add
 end
 
 # a copy of n bytes, or 0
@@ -627,9 +627,9 @@ end
 # A new table of fds for a program p runs: those p was given, changed by n pairs at list, of its fd & ours, or -1 to close it.
 # Then each program has "." & "/"
 global fds_n:i32
-func fds_for:i32 p:i32 list:i32 n:i32
+func fds_for:*inode p:*proc list:i32 n:i32
 	local top:i32 k:i32
-	p if p ld PC_NFDS =top end
+	p if p.nfds =top end
 	for k n do
 		list k 3 << + i32.load let to
 		to FDMAX >=u if EBADF fs_fail return end
@@ -641,26 +641,26 @@ func fds_for:i32 p:i32 list:i32 n:i32
 	p
 	if
 		0 =k
-		for k p ld PC_NFDS do
-			p ld PC_FDS k 2 << + i32.load let f
-			f 1 & if t k 2 << + f i32.store f -2 & of_hold end
+		for k p.nfds do
+			p.fds k 2 << + i32.load let f
+			f 1 & if t k 2 << + f i32.store f -2 & as *ofile of_hold end
 		end
 	end
 	0 =k
 	for k n do
 		list k 3 << + i32.load let to
 		list k 3 << + i32.load offset=4 let from
-		0 let f
+		0 as *ofile let f
 		from -1 !=
 		if
 			p from fd_get =f
 			f ! if t top pc_close EBADF fs_fail return end
 			# it gets preopened dirs of its own
-			f ld OF_T OF_DIR == f ld OF_IN ! & if p f of_in of_dir =f f ! if t top pc_close ENOMEM fs_fail return end end
+			f.t OF_DIR == f.in ! & if p f of_in of_dir =f f ! if t top pc_close ENOMEM fs_fail return end end
 			f of_hold
 		end
 		t to 2 << + let e
-		e i32.load if e i32.load -2 & of_drop end
+		e i32.load if e i32.load -2 & as *ofile of_drop end
 		e f if:i32 f 1 | else 0 end i32.store
 	end
 	# 0 to 2 are never free, or the next file opened would be taken for stdout.
@@ -682,17 +682,17 @@ func fds_for:i32 p:i32 list:i32 n:i32
 		while t n 2 << + i32.load do n 1 + =n end
 		OF_DIR of_new let f
 		f ! if t top pc_close ENOMEM fs_fail return end
-		f k 1 + st OF_N
+		f k 1 + =.n
 		f of_hold
 		t n 2 << + f i32.store
 	end
 	top =fds_n
-	t
+	t as *inode
 end
 # Whether args can be run from p. They are args_p & args_n
 global args_p:i32
 global args_n:i32
-func args_for:i32 argv:i32 n:i32 cwd:i32
+func args_for:i32 argv:i32 n:i32 cwd:*inode
 	argv n texts_of let a
 	a ! if ENOMEM fs_fail return end
 	texts_n =n
@@ -706,96 +706,96 @@ func pc_next:i32
 	pc_last i32.load 1 +
 end
 # puts new process p in the list
-func pc_add p:i32
+func pc_add p:*proc
 	pc_last pc_next i32.store
-	p pc_last i32.load st PC_PID
-	p os_now st8 PC_START
+	p pc_last i32.load =.pid
+	p os_now =.start
 	pc_first let q
 	while q i32.load do q i32.load =q end
 	q p i32.store
 end
 # p has up's nice value, limits, box, screen & sound, or those of the first process
-func pc_inherit p:i32 up:i32
+func pc_inherit p:*proc up:*proc
 	up
 	if
-		p PC_NICE + up PC_NICE + (PC_SZ PC_NICE -) memory.copy
-		p ld PC_BOX if p ld PC_BOX p ld PC_BOX ld BX_REFS 1 + st BX_REFS end
-		p ld PC_AV if p ld PC_AV av_hold end
+		p (proc.nice) + up (proc.nice) + (proc proc.nice -) memory.copy
+		p.box if p.box p.box.refs 1 + =.refs end
+		p.av if p.av av_hold end
 		return
 	end
-	p PC_LIMITS + 0xff (NLIMITS 16 *) memory.fill
-	p FDMAX i64.store offset=(PC_LIMITS LM_FILES 16 * +)
-	p FDMAX i64.store offset=(PC_LIMITS LM_FILES 16 * + 8 +)
+	p (proc.limits) + 0xff (NLIMITS 16 *) memory.fill
+	p FDMAX i64.store offset=(proc.limits LM_FILES 16 * +)
+	p FDMAX i64.store offset=(proc.limits LM_FILES 16 * + 8 +)
 end
 # what p's limit k is now
-func pc_limit:i64 p:i32 k:i32
-	p k 4 << + i64.load offset=(PC_LIMITS)
+func pc_limit:i64 p:*proc k:i32
+	p k 4 << + i64.load offset=(proc.limits)
 end
 # Sends p what's due for the CPU time it had: XCPU once at the limit, & KILL at the most it can be set to
-func pc_spent p:i32
+func pc_spent p:*proc
 	p LM_CPU pc_limit let most
-	most -1 == p ld PC_STOPPED | if return end
-	p ld8 PC_USER p ld8 PC_SYS + 1000000000 /u let had
+	most -1 == p.stopped | if return end
+	p.user p.sys + 1000000000 /u let had
 	had most <u if return end
-	p ld PC_XCPU ! if p 1 st PC_XCPU p SIG_XCPU 0 0 0 0 pc_signal return end
-	had p i64.load offset=(PC_LIMITS LM_CPU 16 * + 8 +) >=u if p SIG_KILL 0 0 0 0 pc_signal end
+	p.xcpu ! if p 1 =.xcpu p SIG_XCPU 0 0 0 0 pc_signal return end
+	had p i64.load offset=(proc.limits LM_CPU 16 * + 8 +) >=u if p SIG_KILL 0 0 0 0 pc_signal end
 end
 # tells the host p's nice value & limits
-func pc_limited p:i32
+func pc_limited p:*proc
 	p LM_AS pc_limit let mem
 	p LM_DATA pc_limit let data_
 	data_ mem <u if data_ =mem end
-	p ld PC_THREADS let t
+	p.threads let t
 	while t do
-		t ld PT_HOST p ld PC_NICE mem p LM_STACK pc_limit p LM_CPU pc_limit -1 != host_limit
-		t ld PT_NEXT =t
+		t.host p.nice mem p LM_STACK pc_limit p LM_CPU pc_limit -1 != host_limit
+		t.next =t
 	end
 end
 # Starts one with args_p & args_n, fds & env, which it has from then on. It's up's child
-func pc_new:i32 up:i32 env:i32 envz:i32 cwd:i32 umask:i32 fds:i32
-	local t:i32
-	PC_SZ heap_new let p
+func pc_new:*proc up:*proc env:i32 envz:i32 cwd:*inode umask:i32 fds:i32
+	local t:*thread
+	(proc) heap_new as *proc let p
 	p if p pt_new =t end
-	t ! if p heap_drop ENOMEM fs_fail return end
+	t ! if p heap_drop ENOMEM fs_fail as *proc return end
 	p pc_add
-	p up st PC_PARENT
-	p args_p st PC_ARGS
-	p args_n st PC_ARGZ
-	p env st PC_ENV
-	p envz st PC_ENVZ
-	p cwd st PC_CWD
+	p up =.parent
+	p args_p =.args
+	p args_n =.argz
+	p env =.env
+	p envz =.envz
+	p cwd =.cwd
 	cwd in_hold
-	p umask st PC_UMASK
-	p fds st PC_FDS
-	p fds_n st PC_NFDS
+	p umask =.umask
+	p fds =.fds
+	p fds_n =.nfds
 	-3 let kids
 	p up pc_inherit
 	up
 	if
-		up ld PC_KIDGROUP =kids
-		p up ld PC_ARG0 st PC_ARG0
-		up 0 st PC_ARG0
-		p up ld PC_GROUP st PC_GROUP
-		p up ld PC_SESSION st PC_SESSION
-		p up ld PC_IGN os_th ld PT_KIDDEF -1 ^ & st PC_IGN
-		t os_th ld PT_KIDHELD st PT_HELD
-		t os_th ld PT_KIDHELD st PT_KIDHELD
+		up.kidgroup =kids
+		p up.arg0 =.arg0
+		up 0 =.arg0
+		p up.group =.group
+		p up.session =.session
+		p up.ign os_th.kiddef -1 ^ & =.ign
+		t os_th.kidheld =.held
+		t os_th.kidheld =.kidheld
 	end
-	kids 0 >s if p kids st PC_GROUP else kids if p p ld PC_PID st PC_GROUP end end
-	kids -3 <=s if p p ld PC_PID st PC_SESSION end
+	kids 0 >s if p kids =.group else kids if p p.pid =.group end end
+	kids -3 <=s if p p.pid =.session end
 	# -4 is for one that gets the terminal on its stdin
 	kids -4 ==
 	if
-		p 0 fd_get let k
-		k if:i32 k of_istty else 0 end =k
-		k if:i32 k ld TT_SESSION ! else 0 end if k p tty_give end
+		p 0 fd_get let f
+		f if:*tty f of_istty else 0 end let c
+		c if:i32 c.session ! else 0 end if c p tty_give end
 	end
-	kids -2 == up 0 != & if p pc_tty let k k if k p ld PC_PID st TT_FRONT k up ld PC_PID st TT_BY end end
+	kids -2 == up 0 != & if p pc_tty let c c if c p.pid =.front c up.pid =.by end end
 	p pc_load let k
 	k
 	if
-		p k st PC_STATUS
-		p 0 st PC_ENDSIG
+		p k =.status
+		p 0 =.endsig
 		t DO_END pt_do
 	else p EV_START pc_run end
 	p

@@ -1,77 +1,77 @@
 # Processes, their groups, notes, & how they start & end
 
-const NOTEMOST 5
+const NOTEMOST=5
 
-global procs:i32
+global procs:*process
 global pid_last:i32
 global group_last:i32	# the last number a group got
-global me:i32	# whose call it is
-func pr_find:i32 pid:i32
+global me:*process	# whose call it is
+func pr_find:*process pid:i32
 	procs let p
-	while p if:i32 p ld P_PID pid != p ld P_GONE | else 0 end do p ld P_NEXT =p end
+	while p if:i32 p.pid pid != p.gone | else 0 end do p.next =p end
 	p
 end
-func pr_add p:i32
+func pr_add p:*process
 	procs let l
 	pid_last 1 + =pid_last
-	p pid_last st P_PID
-	p mono st8 P_START
+	p pid_last =.pid
+	p mono =.start
 	l ! if p =procs return end
-	while l ld P_NEXT do l ld P_NEXT =l end
-	l p st P_NEXT
+	while l.next do l.next =l end
+	l p =.next
 end
 func group_new:i32
 	group_last 1 + =group_last
 	group_last
 end
-func env_new:i32
+func env_new:*node
 	t_dot 1 (DM_DIR 0x1ed |) nd_new let d
 	# it's in no dir, so it goes with the last that has it
-	d if d 1 st N_GONE d nd_hold end
+	d if d 1 =.gone d nd_hold end
 	d
 end
-func env_copy:i32 from:i32
+func env_copy:*node from:*node
 	env_new let d
 	d ! if 0 return end
-	from ld N_KIDS let i
+	from.kids let i
 	while i do
-		i ld N_NAME i ld N_NAME text_n i ld N_MODE nd_new let k
+		i.name i.name text_n i.mode nd_new let k
 		k ! if d nd_drop 0 return end
 		d k nd_add
-		k i ld N_SIZE nd_size ! if d nd_drop 0 return end
-		k ld N_BUF i ld N_BUF i ld N_SIZE memory.copy
-		i ld N_NEXT =i
+		k i.size nd_size ! if d nd_drop 0 return end
+		k.buf i.buf i.size memory.copy
+		i.next =i
 	end
 	d
 end
 data t_none "none"
 # its user, as a text
-func user_of:i32:i32 p:i32
-	p ld P_NONE if t_none 4 return end
+func user_of:i32:i32 p:*process
+	p.none if t_none 4 return end
 	t_user USERN
 end
 func pr_spent pid:i32 user:i64 sys:i64
 	pid pr_find let p
 	p ! if return end
-	p p ld8 P_USER user + st8 P_USER
-	p p ld8 P_SYS sys + st8 P_SYS
+	p p.user user + =.user
+	p p.sys sys + =.sys
 end
 
 # ---- waiting
 
 global state:i32	# what became of me's call: OS_
-global again:i32	# whether some process has P_AGAIN
+global again:i32	# whether some process has process.again
 # whether me's call ends instead of waiting
 func pr_intr:i32
-	me ld P_INTR if me 0 st P_INTR 1 return end
-	me ld P_NOTES 0 !=
+	me.intr if me 0 =.intr 1 return end
+	me.notes 0 !=
 end
 # Has me's call wait for key, or till a time that's not 0. It's done again then. Gives 0, or BAD if there's a note first
 func wait:i32 key:i32 until:i64
 	pr_intr if e_intr bad return end
-	me key st P_KEY
-	me until st8 P_UNTIL
-	me 1 st P_WAITS
+	me key =.key
+	me until =.until
+	me 1 =.waits
 	until ! ! if EV_TICK 0 ev_add end
 	OS_WAIT =state
 	0
@@ -79,8 +79,8 @@ end
 func wake key:i32
 	procs let p
 	while p do
-		p ld P_WAITS p ld P_KEY key == & if p 1 st P_AGAIN 1 =again end
-		p ld P_NEXT =p
+		p.waits p.key key == & if p 1 =.again 1 =again end
+		p.next =p
 	end
 end
 
@@ -94,100 +94,100 @@ func chain_drop l:i32
 	end
 end
 # p ended & said s, nothing if all went well. s can be in what p has
-func pr_end p:i32 s:i32 n:i32
-	local a:i32 q:i32
-	p ld P_GONE if return end
-	p 1 st P_GONE
+func pr_end p:*process s:i32 n:i32
+	local q:*process
+	p.gone if return end
+	p 1 =.gone
 	p log_of
-	p ld P_PARENT let up
+	p.parent let up
 	up
 	if
-		p ld8 P_USER p ld8 P_KUSER + ms_of let user
-		p ld8 P_SYS p ld8 P_KSYS + ms_of let sys
+		p.user p.kuser + ms_of let user
+		p.sys p.ksys + ms_of let sys
 		# what await gives has the text in '', so that's made first
 		0 =tx_n
 		n
 		if
-			p ld P_NAME tx_text
+			p.name tx_text
 			' ' tx_char
-			p i64.load32_u offset=(P_PID) tx_num
+			p i64.load32_u offset=(process.pid) tx_num
 			':' tx_char
 			' ' tx_char
 			n ERRMAX >u if ERRMAX =n end
 			s n tx_put
 		end
 		tx_n let len
-		tx len text_new =a
+		tx len text_new let said
 		0 =tx_n
-		p i64.load32_u offset=(P_PID) tx_num
+		p i64.load32_u offset=(process.pid) tx_num
 		' ' tx_char
 		user tx_num
 		' ' tx_char
 		sys tx_num
 		' ' tx_char
-		mono p ld8 P_START - ms_of tx_num
+		mono p.start - ms_of tx_num
 		' ' tx_char
-		a if a len 0 tx_quote end
-		a heap_drop
-		24 tx_n + heap_new =a
+		said if said len 0 tx_quote end
+		said heap_drop
+		(ending) tx_n + heap_new as *ending let a
 		a
 		if
-			a tx_n st 4
-			a user i64.store offset=8
-			a sys i64.store offset=16
-			a 24 + tx tx_n memory.copy
-			up P_ENDED + let l
+			a tx_n =.n
+			a user =.user
+			a sys =.sys
+			a (ending) + tx tx_n memory.copy
+			up (process.ended) + let l
 			while l i32.load do l i32.load =l end
 			l a i32.store
 		end
 		up wake
 	end
-	p ld P_PID 1 ==
+	p.pid 1 ==
 	if
-		n if:i32 s n status_of else 0 end =a
+		n if:i32 s n status_of else 0 end let status
 		procs =q
 		while q do
-			q ld P_GONE ! if q 0 st P_PARENT q 0 0 pr_end end
-			q ld P_NEXT =q
+			q.gone ! if q 0 =.parent q 0 0 pr_end end
+			q.next =q
 		end
-		EV_HALT a ev_add
+		EV_HALT status ev_add
 	end
 	# whoever does me's call sees to that one
-	p me != p ld P_HOST 0 != &
+	p me != p.host 0 != &
 	if
-		p ld P_WAITS if p ld P_HOST OS_GONE 0 0 answer
-		else EV_KILL p ld P_HOST ev_add end
+		p.waits if p.host OS_GONE 0 0 answer
+		else EV_KILL p.host ev_add end
 	end
-	p 0 st P_WAITS
+	p 0 =.waits
 	# who reads its wait file
 	p wake
 	procs =q
 	while q do
-		q ld P_PARENT p == if q 0 st P_PARENT end
-		q ld P_NEXT =q
+		q.parent p == if q 0 =.parent end
+		q.next =q
 	end
-	p ld P_FDS fg_drop
-	p ld P_ENV nd_drop
-	p ld P_DOT ch_drop
-	p ld P_NS ns_drop
-	p ld P_PROG in_drop
-	p ld P_ARGS heap_drop
-	p ld P_NAME heap_drop
-	p ld P_NOTES chain_drop
-	p ld P_ENDED chain_drop
+	p.fds fg_drop
+	p.env nd_drop
+	p.dot ch_drop
+	p.ns ns_drop
+	p.prog in_drop
+	p.args heap_drop
+	p.name heap_drop
+	p.notes chain_drop
+	p.ended chain_drop
 	1 =gone
 end
-global gone:i32	# whether some process has P_GONE
+global gone:i32	# whether some process has process.gone
 func pr_sweep
 	gone ! if return end
 	0 =gone
-	0 let prev
+	0 as *process let prev
 	procs let p
 	while p do
-		p ld P_NEXT let next
-		p ld P_GONE
+		p.next let next
+		p.gone
 		if
-			prev if prev next st P_NEXT else next =procs end
+			prev if prev next =.next else next =procs end
 			p heap_drop
 		else p =prev end
 		next =p
@@ -221,30 +221,30 @@ end
 # ---- notes
 
 # sends p the note s, which ends in 0
-func note_post p:i32 s:i32
+func note_post p:*process s:i32
 	local k:i32
-	p ld P_GONE if return end
-	p ld P_CATCH ! if p s s text_n pr_end return end
-	p P_NOTES + let l
+	p.gone if return end
+	p.catch ! if p s s text_n pr_end return end
+	p (process.notes) + let l
 	while l i32.load do l i32.load =l k 1 + =k end
 	k NOTEMOST >=u if return end
 	s text_n let n
 	n (ERRMAX 1 -) >u if (ERRMAX 1 -) =n end
-	n 5 + heap_new let a
+	n (note 1 +) + heap_new let a
 	a ! if return end
-	a 4 + s n memory.copy
+	a (note) + s n memory.copy
 	l a i32.store
-	p ld P_HOST 1 host_sig
+	p.host 1 host_sig
 	p pr_wakes drop
 end
 # Has the call that p waits in end. Gives 0 if it's in none
-func pr_wakes:i32 p:i32
-	p ld P_WAITS let was
-	p ld P_WAITS p me != & if:i32 p rp_note ! else 0 end
+func pr_wakes:i32 p:*process
+	p.waits let was
+	p.waits p me != & if:i32 p rp_note ! else 0 end
 	if
 		p log_of
-		p 0 st P_WAITS
-		p 0 st P_AGAIN
+		p 0 =.waits
+		p 0 =.again
 		e_intr bad drop
 		p BAD 0 pr_answer
 	end
@@ -253,8 +253,8 @@ end
 func note_group g:i32 s:i32
 	procs let p
 	while p do
-		p ld P_NGRP g == if p s note_post end
-		p ld P_NEXT =p
+		p.ngrp g == if p s note_post end
+		p.next =p
 	end
 end
 
@@ -265,32 +265,32 @@ func last_name:i32 p:i32 n:i32
 	while k if:i32 p k + 1 - i32.load8_u '/' != else 0 end do k 1 - =k end
 	p k + n k - text_new
 end
-const SCRIPTLINE 128
+const SCRIPTLINE=128
 # The program p n leads to, & its args in run_args & run_argz, or 0. It gets args at a, but a script's #! line goes before those, & then its
 # name in place of the first. The program is held
 global run_args:i32
 global run_argz:i32
-func pr_look:i32 p:i32 n:i32 a:i32 an:i32
+func pr_look:*inode p:i32 n:i32 a:i32 an:i32
 	p n prog_at let i
 	i ! if p n bad_name drop 0 return end
-	i ld IN_BUF let b
-	i ld IN_HAVE let size
+	i.buf let b
+	i.have let size
 	size 2 >u if:i32 b i32.load16_u '#!' == else 0 end !
 	if
-		size 8 <u if:i32 1 else b i32.load 0x6d736100 != end if i in_drop e_exec fail return end
+		size 8 <u if:i32 1 else b i32.load 0x6d736100 != end if i in_drop e_exec fail as *inode return end
 		a an text_new =run_args
 		an =run_argz
-		run_args ! if i in_drop e_mem fail return end
+		run_args ! if i in_drop e_mem fail as *inode return end
 		i return
 	end
 	size SCRIPTLINE >u if SCRIPTLINE =size end
 	2 let k
 	while k size <u if:i32 b k + i32.load8_u 10 != else 0 end do k 1 + =k end
-	k size == if i in_drop e_exec fail return end
+	k size == if i in_drop e_exec fail as *inode return end
 	b k + let end_
 	an a text_n 1 + - let rest
 	k n + 3 + rest + heap_new let to
-	to ! if i in_drop e_mem fail return end
+	to ! if i in_drop e_mem fail as *inode return end
 	to let t
 	b 2 + =b
 	while $word 1 do
@@ -306,14 +306,14 @@ func pr_look:i32 p:i32 n:i32 a:i32 an:i32
 			br $word
 		end
 		i in_drop
-		t to == if to heap_drop e_exec fail return end
+		t to == if to heap_drop e_exec fail as *inode return end
 		t p n memory.copy
 		t n 1 + + =t
 		t a a text_n + 1 + rest memory.copy
 		t rest + to - =run_argz
 		to =run_args
 		to to text_n prog_at =i
-		i if:i32 i ld IN_HAVE 8 >=u else 0 end if:i32 i ld IN_BUF i32.load 0x6d736100 == else 0 end !
+		i if:i32 i.have 8 >=u else 0 end if:i32 i.buf i32.load 0x6d736100 == else 0 end !
 		if
 			i if i in_drop e_exec fail drop end
 			to to text_n bad_name drop
@@ -325,23 +325,23 @@ func pr_look:i32 p:i32 n:i32 a:i32 an:i32
 	0
 end
 # A file with no name, & n bytes of data that are still to come. It's held
-func prog_new:i32 n:i32
+func prog_new:*inode n:i32
 	S_REG 0x1ed in_new let i
-	i ! if e_mem fail return end
-	i 0 st IN_NLINK
+	i ! if e_mem fail as *inode return end
+	i 0 =.nlink
 	i in_hold
-	i n 1 + in_room ! if i in_drop e_mem fail return end
+	i n 1 + in_room ! if i in_drop e_mem fail as *inode return end
 	i n in_have
-	i n st IN_SIZE
+	i n =.size
 	i
 end
 # the file p n leads to, if it can be run, with its data in one piece. It's held
-func prog_at:i32 p:i32 n:i32
-	local i:i32
+func prog_at:*inode p:i32 n:i32
+	local i:*inode
 	p n ch_look let c
 	c ! if 0 return end
-	c ld C_AUX let a
-	c ld C_TYPE QT_DIR & if:i32 -1 else c ld C_DEV end let dev
+	c.aux as *inode let a
+	c.type QT_DIR & if:i32 -1 else c.dev end let dev
 	dev DEV_MNT == if c mnt_load return end
 	dev DEV_ROOT ==
 	if
@@ -353,26 +353,27 @@ func prog_at:i32 p:i32 n:i32
 		end
 	else dev DEV_ENV ==
 	then
-		a ld N_MODE OEXEC may_open
+		c.aux as *node let e
+		e.mode OEXEC may_open
 		if
-			a ld N_SIZE prog_new =i
-			i if i ld IN_BUF a ld N_BUF a ld N_SIZE memory.copy end
+			e.size prog_new =i
+			i if i.buf e.buf e.size memory.copy end
 		end
 	else e_perm fail drop end
 	c ch_drop
 	i
 end
 # has p run i with run_args from now on, once k1 is told
-func pr_load:i32 p:i32 i:i32 name:i32 n:i32
+func pr_load:i32 p:*process i:*inode name:i32 n:i32
 	name n last_name let s
 	s ! if run_args heap_drop i in_drop e_mem fail return end
-	p ld P_NAME heap_drop
-	p s st P_NAME
-	p ld P_ARGS heap_drop
-	p run_args st P_ARGS
-	p run_argz st P_ARGZ
-	p ld P_PROG in_drop
-	p i st P_PROG
+	p.name heap_drop
+	p s =.name
+	p.args heap_drop
+	p run_args =.args
+	p run_argz =.argz
+	p.prog in_drop
+	p i =.prog
 	1
 end
 func do_exec:i32 name:i32 n:i32 a:i32 an:i32
@@ -382,18 +383,18 @@ func do_exec:i32 name:i32 n:i32 a:i32 an:i32
 	name n a an pr_look let i
 	i ! if BAD return end
 	me i name n pr_load ! if BAD return end
-	me ld P_FDS let g
+	me.fds let g
 	0 let k
-	for k g ld G_N do
-		g ld G_TAB k 2 << + let e
-		e i32.load let c
-		c if g G_EXEC + k 3 >>u + i32.load8_u k 7 & >>u 1 & if e 0 i32.store c ch_drop end end
+	for k g.n do
+		g.tab k 2 << + let e
+		e i32.load as *chan let c
+		c if g (fdtab.exec) + k 3 >>u + i32.load8_u k 7 & >>u 1 & if e 0 i32.store c ch_drop end end
 	end
-	me 0 st P_CATCH
-	me ld P_NOTES chain_drop
-	me 0 st P_NOTES
-	me 0 st P_HOST
-	EV_EXEC me ld P_PID ev_add
+	me 0 =.catch
+	me.notes chain_drop
+	me 0 =.notes
+	me 0 =.host
+	EV_EXEC me.pid ev_add
 	OS_EXEC =state
 	0
 end
@@ -413,8 +414,8 @@ func words_of:i32 p:i32 n:i32 a:i32 an:i32
 	i if i in_text =i end
 	i ! if 0 return end
 	i in_hold
-	i ld IN_HAVE =n
-	i ld IN_BUF =p
+	i.have =n
+	i.buf =p
 	while n if:i32 p n + 1 - i32.load8_u ' ' <=u else 0 end do n 1 - =n end
 	n an + 1 + heap_new let own
 	own ! if i in_drop 0 return end
@@ -429,7 +430,7 @@ end
 # Starts the first process, with args that each end in 0. With none it's the command in /etc/waxos/init. If there's a file /etc/waxos/start, its words
 # go before the args, so it's a program that sets things up & runs them. A name with no / or # is one in /bin
 func pr_first args:i32 n:i32 cwd:i32 cwdn:i32
-	local i:i32 k:i32
+	local i:*inode k:i32
 	0 =pid_last
 	0 =group_last
 	d_start 16 args n words_of let own
@@ -450,22 +451,22 @@ func pr_first args:i32 n:i32 cwd:i32 cwdn:i32
 		# bad_name makes its text in tx
 		tx len text_new let name
 		name ! br_if $no
-		P_SZ heap_new let p
+		(process) heap_new as *process let p
 		p ! if name heap_drop br $no end
 		p pr_add
 		p =me
-		p ns_new st P_NS
-		p ld P_NS ! br_if $no
-		p DEV_ROOT t_slash 1 ch_attach st P_DOT
-		p env_new st P_ENV
-		p fg_new st P_FDS
-		p group_new st P_REND
-		p group_new st P_NGRP
-		p ld P_NGRP =kb_group
-		p ld P_DOT 0 != p ld P_ENV 0 != & p ld P_FDS 0 != & if:i32 ns_start else 0 end
+		p ns_new =.ns
+		p.ns ! br_if $no
+		p DEV_ROOT t_slash 1 ch_attach =.dot
+		p env_new =.env
+		p fg_new =.fds
+		p group_new =.rend
+		p group_new =.ngrp
+		p.ngrp =kb_group
+		p.dot 0 != p.env 0 != & p.fds 0 != & if:i32 ns_start else 0 end
 		if
-			cwdn if:i32 cwd cwdn ch_look else 0 end =k
-			k if p ld P_DOT ch_drop p k st P_DOT end
+			cwdn if:*chan cwd cwdn ch_look else 0 end let dot
+			dot if p.dot ch_drop p dot =.dot end
 			name len args n pr_look =i
 			i if p i name len pr_load ! if 0 =i end end
 			0 =k
@@ -477,7 +478,7 @@ func pr_first args:i32 n:i32 cwd:i32 cwdn:i32
 		end
 		name heap_drop
 		i ! br_if $no
-		EV_START p ld P_PID ev_add
+		EV_START p.pid ev_add
 		0 =me
 		own heap_drop
 		return

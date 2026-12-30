@@ -4,9 +4,9 @@
 #   ctl      Reads as 6 numbers: how large the screen is, how large the window is that it's shown in, how often a second that shows a picture, & 1 for
 #            keys + 2 for a mouse. What's 0 isn't known. It takes `size W H`, for the next to open screen, & `mouse HOW`, as SC_MOUSE does
 
-const SCRMOST 0x4000	# of its width & height
-const SCRPIXELS 0x800000
-reserve av (AV_MIX)
+const SCRMOST=0x4000	# of its width & height
+const SCRPIXELS=0x800000
+reserve av avdev
 global vid_w:i32
 global vid_h:i32
 func pc_wake key:i32
@@ -15,7 +15,7 @@ end
 include "../os/keys.wa"
 
 data vid_names "ctl\0screen\0"
-enum 1 { VQ_CTL VQ_SCREEN }
+const VQ_CTL=1 VQ_SCREEN=
 func vid_ent:i32 c:i32 k:i32
 	k 2 >=u if 0 return end
 	vid_names k 2 << + let s
@@ -25,20 +25,20 @@ func vid_ent:i32 c:i32 k:i32
 end
 data e_noscreen "no screen\0"
 data e_busy "device or object already in use\0"
-func vid_open:i32 c:i32 how:i32
+func vid_open:*chan c:*chan how:i32
 	c how gen_open =c
 	c ! if 0 return end
-	c ld C_QID VQ_SCREEN != if c return end
+	c.qid VQ_SCREEN != if c return end
 	# it's this one that gets it, so till then closing it does nothing
-	c -1 st C_MODE
-	av ld AV_OF if c ch_drop e_busy fail return end
-	SC_OPEN 0 vid_size 0 0 0 host_screen 0 <s if c ch_drop e_noscreen fail return end
+	c -1 =.mode
+	av.of if c ch_drop e_busy fail as *chan return end
+	SC_OPEN 0 vid_size 0 0 0 host_screen 0 <s if c ch_drop e_noscreen fail as *chan return end
 	c how ch_opened
-	av AV_OF + 0 (AV_SOUNDS AV_OF -) memory.fill
-	av c st AV_OF
-	av vid_w st AV_W
-	av vid_h st AV_H
-	av 1 st AV_ON
+	av (avdev.of) + 0 (avdev.sounds avdev.of -) memory.fill
+	av c =.of
+	av vid_w =.w
+	av vid_h =.h
+	av 1 =.on
 	c
 end
 func vid_size:i32:i32
@@ -46,14 +46,14 @@ func vid_size:i32:i32
 	vid_w vid_h
 end
 func vid_close c:i32
-	av ld AV_OF c != if return end
+	av.of c != if return end
 	SC_CLOSE 0 0 0 0 0 0 host_screen drop
-	av 0 st AV_OF
+	av 0 =.of
 end
 reserve vid_info 16
-func vid_read:i32 c:i32 n:i32 pos:i64
+func vid_read:i32 c:*chan n:i32 pos:i64
 	local i:i32
-	c ld C_QID VQ_CTL ==
+	c.qid VQ_CTL ==
 	if
 		vid_info 0 16 memory.fill
 		SC_INFO 0 vid_info 0 0 0 0 host_screen drop
@@ -66,19 +66,19 @@ func vid_read:i32 c:i32 n:i32 pos:i64
 		n pos tx_read return
 	end
 	n 16 <u if e_short bad return end
-	av ld AV_N ! if av K_KEYS + 0 wait return end
-	while av ld AV_N 0 != io_n 16 + n <=u & do
+	av.n ! if av K_KEYS + 0 wait return end
+	while av.n 0 != io_n 16 + n <=u & do
 		dst io_n + av 0 scr_at 16 memory.copy
-		av av ld AV_AT 1 + EVMOST %u st AV_AT
-		av av ld AV_N 1 - st AV_N
+		av av.at 1 + EVMOST %u =.at
+		av av.n 1 - =.n
 		io_n 16 + =io_n
 	end
 	0
 end
 data s_size "size "
 data s_mouse "mouse "
-func vid_write:i32 c:i32 n:i32 pos:i64
-	c ld C_QID VQ_CTL != if e_use bad return end
+func vid_write:i32 c:*chan n:i32 pos:i64
+	c.qid VQ_CTL != if e_use bad return end
 	n =io_n
 	n if:i32 src n + 1 - i32.load8_u 10 == else 0 end if n 1 - =n end
 	n 6 >u if:i32 src 6 s_mouse 6 text_same else 0 end
@@ -103,15 +103,15 @@ end
 func do_put:i32 k:i32 n:i32 x:i32 y:i32 w:i32 h:i32 stride:i32
 	k hold_fd let c
 	c ! if BAD return end
-	av ld AV_OF c != if e_use bad return end
-	w av ld AV_W >u h av ld AV_H >u | if e_arg bad return end
-	x av ld AV_W w - >u y av ld AV_H h - >u | if e_arg bad return end
+	av.of c != if e_use bad return end
+	w av.w >u h av.h >u | if e_arg bad return end
+	x av.w w - >u y av.h h - >u | if e_arg bad return end
 	w ! h ! | if 0 return end
 	stride w 2 << <u stride (SCRMOST 2 <<) >u | if e_arg bad return end
 	stride h 1 - * w 2 << + n >u if e_arg bad return end
-	av ld AV_BUSY if av K_SCREEN + 0 wait return end
-	SC_PUT me ld P_HOST x y w h stride host_screen let e
-	av e 0 >s st AV_BUSY
+	av.busy if av K_SCREEN + 0 wait return end
+	SC_PUT me.host x y w h stride host_screen let e
+	av e 0 >s =.busy
 	e 0 <s if e_noscreen bad return end
 	0
 end
@@ -119,23 +119,23 @@ end
 func vid_event op:i32 a:i32 b:i32 c:i32
 	local i:i32 hit:i32
 	switch $s op
-	case DV_SHOWN av 0 st AV_BUSY av K_SCREEN + wake br $s
+	case DV_SHOWN av 0 =.busy av K_SCREEN + wake br $s
 	case DV_EVENT av a b c scr_event br $s
 	case DV_UPS av scr_ups br $s
 	# all who have it end
 	case DV_KILL
-		av ld AV_OF let f
+		av.of let f
 		f ! if return end
 		procs let p
 		while p do
 			0 =hit
-			p ld P_GONE !
+			p.gone !
 			if
-				p ld P_FDS let g
-				for i g ld G_N do g ld G_TAB i 2 << + i32.load f == if 1 =hit end end
+				p.fds let g
+				for i g.n do g.tab i 2 << + i32.load f == if 1 =hit end end
 			end
 			hit if p t_killed 6 pr_end end
-			p ld P_NEXT =p
+			p.next =p
 		end
 	end
 end

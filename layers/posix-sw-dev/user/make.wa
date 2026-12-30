@@ -90,7 +90,7 @@ data d_rules at=(BUF) ".SUFFIXES: .o .c .y .l .a .sh .c~ .y~ .l~ .sh~\n"
 	".l~.c:\n\t$(GET) $(GFLAGS) -p $< > $*.l\n\t$(LEX) $(LFLAGS) $*.l\n\tmv lex.yy.c $@\n\0"
 
 # Special targets, by number
-enum 1 { S_DEFAULT S_IGNORE S_NOTPARALLEL S_PHONY S_POSIX S_PRECIOUS S_SILENT S_SUFFIXES S_WAIT S_GET }
+const S_DEFAULT=1 S_IGNORE= S_NOTPARALLEL= S_PHONY= S_POSIX= S_PRECIOUS= S_SILENT= S_SUFFIXES= S_WAIT= S_GET=
 data specials ".DEFAULT\0.IGNORE\0.NOTPARALLEL\0.PHONY\0.POSIX\0.PRECIOUS\0.SILENT\0.SUFFIXES\0.WAIT\0.SCCS_GET\0\0"
 
 # Options
@@ -105,34 +105,44 @@ global o_silent:i32
 global o_touch:i32
 global o_jobs:i32
 
-# Tables: 1024 lists by hash, then the first & last of all. An entry has: next with its hash 0, name 4, next of all 8.
-# Then a macro has:
-#   12 value   16 where it's from, below   20 1 when its value isn't expanded again   24 1 while it's being expanded
-# & a target or file, a node:
-#   12 flags   16 first & 20 last of what it's made from   24 first & 28 last command
-#   32 time i64, OLD when it's not there & NEW when it's newer than all   40 the pass it was made in   44 state
-const HASHES 1024
-const MACRO 28
-const NODE 48
+# Tables: 1024 lists by hash, then the first & last of all
+layout entry { hashnext:*entry name:i32 next:*entry }
+layout mac:entry {
+	value:i32
+	by:i32		# where it's from, below
+	fixed:i32	# whether its value isn't expanded again
+	busy:i32	# whether it's being expanded
+}
+layout cons { next:*cons what:i32 }
+layout list { first:*cons last:*cons }
+# a target or file
+layout target:entry {
+	flags:i32
+	needs:*cons needsend:*cons	# what it's made from, a list of targets
+	cmds:*cons cmdsend:*cons
+	time:i64	# OLD when it's not there & NEW when it's newer than all
+	pass:i32	# the pass it was made in
+	state:i32
+}
+const HASHES=1024
 global macros:i32
 global nodes:i32
 # Where a macro's from. A lower number wins, but the makefile, the last, wins over the env & the built-in ones
-enum 1 { BY_ARG BY_FLAGS BY_ENV BY_BUILTIN BY_FILE }
-const RULE 1
-const CMDS 2
-const PHONY 4
-const SILENT 8
-const IGNORE 16
-const SUFFIX 32
-const PRECIOUS 64
+const BY_ARG=1 BY_FLAGS= BY_ENV= BY_BUILTIN= BY_FILE=
+const RULE=1
+const CMDS=2
+const PHONY=4
+const SILENT=8
+const IGNORE=16
+const SUFFIX=32
+const PRECIOUS=64
 macro OLD { i64.const -1 }
 macro NEW { i64.const 0x7fffffffffffffff }
 # states. After BUSY, what update gives
-enum { SAME MADE FAILED BUSY }
+const SAME= MADE= FAILED= BUSY=
 
-# Cells of lists: 0 next, 4 what
-global suffixes:i32
-global sufend:i32
+global suffixes:*cons
+global sufend:*cons
 # the makefile being read, & the line
 global file:i32
 global line:i32
@@ -140,7 +150,7 @@ global depth:i32
 global from:i32
 # the rule being read: its targets, & whether it has had no command so far
 global inrule:i32
-global rules:i32
+global rules:*cons
 global fresh:i32
 # numbers the passes: each include makes things in one of its own
 global pass:i32
@@ -161,14 +171,14 @@ global project:i32
 
 # Of the target whose commands are run: its node, lib & member if it's lib(member), its stem, & $<.
 # implicit is what the inference rule found, when that isn't in its list. newer is $?
-global cur:i32
+global cur:*target
 global curlib:i32
 global curmem:i32
 global stem:i32
 global source:i32
 global implicit:i32
-global newer:i32
-global newend:i32
+global newer:*cons
+global newend:*cons
 
 # Errors
 
@@ -198,28 +208,29 @@ func slot:i32 t:i32 p:i32 n:i32
 end
 
 # the entry for the n bytes at p, or 0
-func find:i32 t:i32 p:i32 n:i32
-	t p n slot i32.load let e
+func find:*entry t:i32 p:i32 n:i32
+	t p n slot i32.load as *entry let e
 	while e do
-		e i32.load offset=4 let s
+		e.name let s
 		s strlen n == if s p n memeq if e return end end
-		e i32.load =e
+		e.hashnext =e
 	end
 	0
 end
 
 # the same, made with size bytes when it isn't there
-func enter:i32 t:i32 p:i32 n:i32 size:i32
-	local e:i32
+func enter:*entry t:i32 p:i32 n:i32 size:i32
+	local e:*entry
 	t p n find :=e
 	if e return end
-	size alloc =e
-	e p n strndup i32.store offset=4
+	size alloc as *entry =e
+	e p n strndup =.name
 	t p n slot let at
-	e at i32.load i32.store
+	e at i32.load as *entry =.hashnext
 	at e i32.store
 	t (HASHES 2 <<) + =t
-	t i32.load offset=4 if t i32.load offset=4 e i32.store offset=8 else t e i32.store end
+	t i32.load offset=4 as *entry let last
+	last if last e =.next else t e i32.store end
 	t e i32.store offset=4
 	e
 end
@@ -231,20 +242,20 @@ func strndup:i32 p:i32 n:i32
 	r
 end
 
-func node:i32 p:i32 n:i32 nodes p n NODE enter end
-func has:i32 n:i32 f:i32 n i32.load offset=12 f & 0 != end
-func flag n:i32 f:i32 n n i32.load offset=12 f | i32.store offset=12 end
+func node:*target p:i32 n:i32 nodes p n (target) enter as *target end
+func has:i32 n:*target f:i32 n.flags f & 0 != end
+func flag n:*target f:i32 n n.flags f | =.flags end
 
-func cell:i32 v:i32
-	8 alloc let c
-	c v i32.store offset=4
+func cell:*cons v:i32
+	(cons) alloc as *cons let c
+	c v =.what
 	c
 end
 # adds v to the list whose first & last are at p
-func append p:i32 v:i32
+func append p:*list v:i32
 	v cell let c
-	p i32.load if p i32.load offset=4 c i32.store else p c i32.store end
-	p c i32.store offset=4
+	p.first if p.last c =.next else p c =.first end
+	p c =.last
 end
 
 # Words
@@ -406,7 +417,7 @@ end
 
 # adds the value of the macro named by the n bytes at p
 func value b:i32 p:i32 n:i32
-	local m:i32 df:i32
+	local m:*mac df:i32
 	p i32.load8_u let c
 	n 2 == if p i32.load8_u offset=1 =df end
 	n 1 == n 2 == df 'D' == df 'F' == | & | if
@@ -414,14 +425,14 @@ func value b:i32 p:i32 n:i32
 		c '^' == | c '+' == |
 		if cur if b c df auto end return end
 	end
-	macros p n find :=m
+	macros p n find as *mac :=m
 	! if return end
 	n 4 == if p w_make 4 memeq if 1 =usedmake end end
-	m i32.load offset=20 if b m i32.load offset=12 m i32.load offset=12 strlen putvalue return end
-	m i32.load offset=24 if m_self m i32.load offset=4 bad end
-	m 1 i32.store offset=24
-	b m i32.load offset=12 expandz
-	m 0 i32.store offset=24
+	m.fixed if b m.value m.value strlen putvalue return end
+	m.busy if m_self m.name bad end
+	m 1 =.busy
+	b m.value expandz
+	m 0 =.busy
 end
 
 # adds the name p, or its dir with df D, or what's past that with F
@@ -439,7 +450,7 @@ end
 func auto b:i32 c:i32 df:i32
 	local any:i32
 	switch c
-	case '@' b curlib if:i32 curlib else cur i32.load offset=4 end df putname return
+	case '@' b curlib if:i32 curlib else cur.name end df putname return
 	case '%' curmem if b curmem df putname end return
 	case '<' source if b source df putname end return
 	case '*' stem if b stem df putname end return
@@ -448,23 +459,23 @@ func auto b:i32 c:i32 df:i32
 		while l do
 			any if b ' ' bputc end
 			1 =any
-			b l i32.load offset=4 df putname
-			l i32.load =l
+			b l.what df putname
+			l.next =l
 		end
 	default
 		# $^ & $+
-		cur i32.load offset=16 let l
+		cur.needs let l
 		while $next l do
 			c '^' == if
 				# not one that came before
-				cur i32.load offset=16 let q
-				while q l != if:i32 q i32.load offset=4 l i32.load offset=4 != else 0 end do q i32.load =q end
-				q l != if l i32.load =l br $next end
+				cur.needs let q
+				while q l != if:i32 q.what l.what != else 0 end do q.next =q end
+				q l != if l.next =l br $next end
 			end
 			any if b ' ' bputc end
 			1 =any
-			b l i32.load offset=4 i32.load offset=4 df putname
-			l i32.load =l
+			b l.what as *target .name df putname
+			l.next =l
 		end
 		implicit if
 			any if b ' ' bputc end
@@ -474,9 +485,9 @@ func auto b:i32 c:i32 df:i32
 end
 
 # the macro's record if one from by can be set, else 0
-func settable:i32 p:i32 n:i32 by:i32
-	macros p n MACRO enter let m
-	m i32.load offset=16 let was
+func settable:*mac p:i32 n:i32 by:i32
+	macros p n (mac) enter as *mac let m
+	m.by let was
 	was ! was by == | if m return end
 	by BY_FILE == if was BY_FLAGS >u was BY_ENV != o_env ! | & if m return end 0 return end
 	by was <u if m return end
@@ -485,12 +496,12 @@ end
 
 # sets it to v, text it keeps
 func setmacro p:i32 n:i32 v:i32 fixed:i32 by:i32
-	local m:i32
+	local m:*mac
 	p n by settable :=m
 	! if return end
-	m v i32.store offset=12
-	m by i32.store offset=16
-	m fixed i32.store offset=20
+	m v =.value
+	m by =.by
+	m fixed =.fixed
 end
 func setz name:i32 v:i32 by:i32 name name strlen v 1 by setmacro end
 
@@ -521,8 +532,8 @@ func assign:i32 p:i32 e:i32 at:i32 by:i32
 	p name bptr name blen + rtrim p - let n
 	n ! if m_noname 0 bad end
 	p p n + wordend p n + != if m_blank p n strndup bad end
-	macros p n find let m
-	m if m i32.load offset=16 ! if 0 =m end end
+	macros p n find as *mac let m
+	m if m.by ! if 0 =m end end
 	op '?' == m 0 != & if 1 return end
 	p n by settable ! if 1 return end
 	buf let b
@@ -538,9 +549,9 @@ func assign:i32 p:i32 e:i32 at:i32 by:i32
 		b v capture
 	case '+'
 		m if
-			b m i32.load offset=12 m i32.load offset=12 strlen bput
+			b m.value m.value strlen bput
 			b ' ' bputc
-			m i32.load offset=20 =k
+			m.fixed =k
 		end
 		k if b at e expand else b at e at - bput end
 		p n b btext k by setmacro
@@ -568,24 +579,24 @@ func getenvs
 	for i n do block $next
 		ptrs i 4 * + i32.load =p
 		p p p strlen + '=' memchr let q
-		macros p q p - find let m
+		macros p q p - find as *mac let m
 		p q p - w_flags same br_if $next
 		p q p - w_curdir same m 0 != & if envs p q p - bput m addenv br $next end
-		m if m i32.load offset=16 BY_ARG == br_if $next end
+		m if m.by BY_ARG == br_if $next end
 		envs p p strlen 1 + bput
 	end end
-	macros (HASHES 2 <<) + i32.load let m
+	macros (HASHES 2 <<) + i32.load as *mac let m
 	while m do
-		m i32.load offset=4 =p
-		m i32.load offset=16 BY_ARG == p w_shell streq ! & p w_flags streq ! &
+		m.name =p
+		m.by BY_ARG == p w_shell streq ! & p w_flags streq ! &
 		p w_curdir streq w_curdir_ getenv 0 != & ! & if
 			envs p p strlen bput
 			m addenv
 		end
-		m i32.load offset=8 =m
+		m.next as *mac =m
 	end
 	envs w_flageq 9 bput
-	macros w_flags 9 find addenv
+	macros w_flags 9 find as *mac addenv
 end
 data w_curdir_ "CURDIR=\0"
 func same:i32 p:i32 n:i32 text:i32
@@ -593,11 +604,11 @@ func same:i32 p:i32 n:i32 text:i32
 	0
 end
 # adds = & m's value to envs
-func addenv m:i32
+func addenv m:*mac
 	envs '=' bputc
 	m if
-		m i32.load offset=20 if envs m i32.load offset=12 m i32.load offset=12 strlen bput
-		else envs m i32.load offset=12 expandz end
+		m.fixed if envs m.value m.value strlen bput
+		else envs m.value expandz end
 	end
 	envs 0 bputc
 end
@@ -631,12 +642,12 @@ func ended pid:i32
 		while pid 0 NUMBUF wait EINTR == do sigtake drop end
 	end
 	cur if
-		cur i32.load offset=4 let p
+		cur.name let p
 		cur (PHONY PRECIOUS |) has o_precious | ! if
 			p split
 			curlib ! if p 0 stat ! if
 				# not a directory
-				ST i32.load offset=16 61440 & 16384 != ST i64.load offset=48 curtime i64.ne & if
+				ST.mode 61440 & 16384 != ST.mtime curtime i64.ne & if
 					p unlink ! if m_removed p say end
 				end
 			end end
@@ -676,21 +687,21 @@ func capture b:i32 cmd:i32
 end
 
 # runs or writes n's commands, those of rule. Gives 1 when one failed
-func run:i32 n:i32 rule:i32
+func run:i32 n:*target rule:*target
 	local dry:i32 ask:i32 touch:i32
-	n PHONY has if:i64 OLD else n i32.load offset=4 mtime end =curtime
+	n PHONY has if:i64 OLD else n.name mtime end =curtime
 	n =cur
 	0 ended
 	really ! if o_dry =dry o_ask =ask o_touch =touch end
 	o_silent n SILENT has | let quiet
 	quiet 1 << =quiet
 	touch dry ! & ask ! & if n PHONY has ! if n quiet dotouch end end
-	rule i32.load offset=24 let c
+	rule.cmds let c
 	while $next c do
 		0 =usedmake
 		buf let b
-		b c i32.load offset=4 expandz
-		c i32.load =c
+		b c.what expandz
+		c.next =c
 		b btext let p
 		quiet 2 & =quiet
 		0 let force
@@ -711,7 +722,7 @@ func run:i32 n:i32 rule:i32
 		finish let st
 		st if
 			flush
-			2 tool puts 2 colon 2 write drop 2 n i32.load offset=4 puts 2 m_status puts 2 st putnum
+			2 tool puts 2 colon 2 write drop 2 n.name puts 2 m_status puts 2 st putnum
 			ignore if 2 m_ignored puts end
 			2 newline
 			ignore ! if 0 =cur 1 return end
@@ -723,17 +734,17 @@ func run:i32 n:i32 rule:i32
 end
 
 # for -t
-func dotouch n:i32 quiet:i32
+func dotouch n:*target quiet:i32
 	local e:i32
-	n i32.load offset=4 let p
+	n.name let p
 	inc nrun
 	quiet ! if m_touch outs p outs 10 putc end
 	curlib if
 		curlib members let a
 		a let m
-		while m if:i32 m i32.load offset=4 curmem streq ! else 0 end do m i32.load =m end
+		while m if:i32 m.name curmem streq ! else 0 end do m.next =m end
 		m if
-			m 0 now i64.const 1000000000 i64.div_s i64.store offset=16
+			m 0 now i64.const 1000000000 i64.div_s =.time
 			curlib a arwrite
 		end
 		return
@@ -750,16 +761,16 @@ end
 # Files
 
 # the members of archive p, or 0
-func members:i32 p:i32
+func members:*member p:i32
 	local fd:i32
 	p 0 open :=fd
 	-1 == if 0 return end
 	fd slurp let n
 	fd fd_close drop
 	n 0 <=s if 0 return end
-	slurped n arread =n
+	slurped n arread let m
 	arbad if p arbad gripe 2 proc_exit end
-	n
+	m
 end
 
 # sets curlib & curmem from name when it's lib(member), else to 0
@@ -780,17 +791,17 @@ func mtime:i64 name:i32
 	name split
 	curlib ! if
 		name 1 stat if OLD return end
-		ST i64.load offset=48 return
+		ST.mtime return
 	end
 	# archives can be large, & only the time is kept
 	heap let was
 	OLD let t
 	curlib members let m
 	while m do
-		m i32.load offset=4 curmem streq if
-			m i64.load offset=16 i64.const 1000000000 i64.mul =t
+		m.name curmem streq if
+			m.time i64.const 1000000000 i64.mul =t
 			0 =m
-		else m i32.load =m end
+		else m.next =m end
 	end
 	was =heap
 	t
@@ -817,30 +828,30 @@ func sfile:i32 p:i32
 end
 # whether name, changed at t, should come from its s-file
 func fromsccs:i32 name:i32 t:i64
-	local r:i32
-	nodes w_get 9 find :=r
+	local r:*target
+	nodes w_get 9 find as *target :=r
 	! if 0 return end
 	r CMDS has ! if 0 return end
 	name sfile 1 stat if 0 return end
 	t OLD i64.eq if 1 return end
-	ST i64.load offset=48 t i64.le_s if 0 return end
+	ST.mtime t i64.le_s if 0 return end
 	name 1 stat if 0 return end
-	ST i32.load offset=16 0x92 & !
+	ST.mode 0x92 & !
 end
 
 # Inference rules
 
 # what findrule found: the rule, the file it makes the target from, & the target's stem
-global f_rule:i32
+global f_rule:*target
 global f_from:i32
 global f_stem:i32
 
 # whether the rule with suffixes a & b, after the stem, can be used. Its file has to be there,
 # or with made, which isn't in POSIX, have a rule with commands
 func try:i32 a:i32 b:i32 made:i32
-	local r:i32
+	local r:*target
 	a b cat2 let n
-	nodes n n strlen find :=r
+	nodes n n strlen find as *target :=r
 	! if 0 return end
 	r CMDS has ! if 0 return end
 	f_stem a cat2 let p
@@ -849,9 +860,9 @@ func try:i32 a:i32 b:i32 made:i32
 		p d_s under =p
 	end
 	made if
-		nodes p p strlen find :=n
-		! if 0 return end
-		n CMDS has ! if 0 return end
+		nodes p p strlen find as *target let from_
+		from_ ! if 0 return end
+		from_ CMDS has ! if 0 return end
 	else p 1 stat if p sfile 1 stat if 0 return end end end
 	r =f_rule
 	p =f_from
@@ -861,8 +872,8 @@ end
 func issuffix:i32 p:i32
 	suffixes let s
 	while s do
-		s i32.load offset=4 p streq if 1 return end
-		s i32.load =s
+		s.what p streq if 1 return end
+		s.next =s
 	end
 	0
 end
@@ -901,8 +912,8 @@ func findrule:i32 p:i32
 	while
 		suffixes let s
 		while s do
-			s i32.load offset=4 to made try if 1 return end
-			s i32.load =s
+			s.what to made try if 1 return end
+			s.next =s
 		end
 		made !
 	do 1 =made end
@@ -914,39 +925,39 @@ end
 # adds p to newer
 func addnewer p:i32
 	p cell let c
-	newer if newend c i32.store else c =newer end
+	newer if newend c =.next else c =newer end
 	c =newend
 end
 
-func fails:i32 n:i32
-	n FAILED i32.store offset=44
+func fails:i32 n:*target
+	n FAILED =.state
 	1 =status
 	FAILED
 end
 
 # Makes n, once all it's made from is. Gives SAME, MADE or FAILED
-func update:i32 n:i32
-	local rule:i32 src:i32 p:i32 r:i32 failed:i32 stem_:i32 new:i32 newe:i32 old:i32 dflt:i32 have:i32 fetch:i32
-	n i32.load offset=4 let name
-	n i32.load offset=40 pass == if
-		n i32.load offset=44 =r
+func update:i32 n:*target
+	local rule:*target src:*target p:*target r:i32 failed:i32 stem_:i32 new:*cons newe:*cons old:i32 dflt:i32 have:i32 fetch:i32
+	n.name let name
+	n.pass pass == if
+		n.state =r
 		r BUSY == if name m_loop say n fails return end
 		r return
 	end
-	n pass i32.store offset=40
-	n BUSY i32.store offset=44
+	n pass =.pass
+	n BUSY =.state
 	n PHONY has if:i64 OLD else name mtime end let t
 	n CMDS has if n =rule
 	else n PHONY has ! then
 		name findrule if
 			f_rule =rule
 			f_stem =stem_
-			nodes f_from f_from strlen NODE enter =src
+			f_from f_from strlen node =src
 		else name t fromsccs then
-			nodes w_get 9 find =rule
+			nodes w_get 9 find as *target =rule
 			1 =fetch
 		else n RULE has t OLD i64.ne | ! then
-			nodes specials 8 find =rule
+			nodes specials 8 find as *target =rule
 			rule if rule CMDS has ! if 0 =rule end end
 			rule ! if m_noway name say n fails return end
 			1 =dflt
@@ -960,14 +971,14 @@ func update:i32 n:i32
 	stem_ ! if mem if:i32 mem else name end stemof =stem_ end
 
 	# what it's made from: those in its rules, then the one an inference rule found
-	n i32.load offset=16 let l
+	n.needs let l
 	while
 		l if
-			l i32.load offset=4 =p
-			l i32.load =l
+			l.what as *target =p
+			l.next =l
 			p src == if 1 =have end
 		else
-			have if:i32 0 else src end =p
+			have if:*target 0 else src end =p
 			1 =have
 		end
 		p
@@ -977,9 +988,9 @@ func update:i32 n:i32
 			1 =failed
 			o_keep ! if n fails return end
 		end
-		p i64.load offset=32 t i64.gt_s if
-			p i32.load offset=4 cell let c
-			new if newe c i32.store else c =new end
+		p.time t i64.gt_s if
+			p.name cell let c
+			new if newe c =.next else c =new end
 			c =newe
 			1 =old
 		end
@@ -996,17 +1007,17 @@ func update:i32 n:i32
 			newe =newend
 			0 =implicit
 			src if
-				src i32.load offset=4 =source
+				src.name =source
 				source =implicit
-				n i32.load offset=16 =l
+				n.needs =l
 				while l do
-					l i32.load offset=4 src == if 0 =implicit end
-					l i32.load =l
+					l.what src == if 0 =implicit end
+					l.next =l
 				end
 			else dflt if name =source
 			else
-				n i32.load offset=16 =l
-				l if:i32 l i32.load offset=4 i32.load offset=4 else 0 end =source
+				n.needs =l
+				l if:i32 l.what as *target .name else 0 end =source
 			end end
 			n rule run if n fails return end
 			name mtime =t
@@ -1019,8 +1030,8 @@ func update:i32 n:i32
 		end
 	else SAME =r end
 	lib 0 != t NEW i64.ne & r SAME == & if t i64.const 999999999 i64.sub =t end
-	n t i64.store offset=32
-	n r i32.store offset=44
+	n t =.time
+	n r =.state
 	r
 end
 
@@ -1076,13 +1087,13 @@ func command p:i32 e:i32
 	b btext let q
 	rules let t
 	while t do
-		t i32.load offset=4 =p
+		t.what as *target let n
 		fresh if
-			p 0 i32.store offset=24
-			p CMDS flag
+			n 0 =.cmds
+			n CMDS flag
 		end
-		q q strlen q + skipblank i32.load8_u if p 24 + q append end
-		t i32.load =t
+		q q strlen q + skipblank i32.load8_u if n (target.cmds) + as *list q append end
+		t.next =t
 	end
 	0 =fresh
 end
@@ -1114,13 +1125,13 @@ func notfirst:i32 p:i32
 end
 # whether the n bytes at p were ever a suffix
 func given:i32 p:i32 n:i32
-	nodes p n find =p
-	p if:i32 p SUFFIX has else 0 end
+	nodes p n find as *target let t
+	t if:i32 t SUFFIX has else 0 end
 end
 
 # a rule: targets p..pe, already expanded, & what they're made from, q..qe
 func rule p:i32 pe:i32 q:i32 qe:i32
-	local l:i32
+	local l:*cons
 	0 =rules
 	1 =inrule
 	1 =fresh
@@ -1131,9 +1142,9 @@ func rule p:i32 pe:i32 q:i32 qe:i32
 		p pe wordend let w
 		p w p - node let n
 		w =p
-		n i32.load offset=4 special let s
+		n.name special let s
 		s if s S_DEFAULT == s S_GET == | if n l addrule =l end else
-			from BY_FILE == if (lists 16 +) n i32.load offset=4 append end
+			from BY_FILE == if mkgoals n.name append end
 			n RULE flag
 			n l addrule =l
 		end
@@ -1146,11 +1157,11 @@ func rule p:i32 pe:i32 q:i32 qe:i32
 			v qe wordend =w
 			inc k
 			s ! if
-				v w v - w_wait same ! if n 16 + v w v - node append end
+				v w v - w_wait same ! if n (target.needs) + as *list v w v - node append end
 			else s S_SUFFIXES == then
 				v w v - node SUFFIX flag
 				v w v - strndup cell let last
-				suffixes if sufend last i32.store else last =suffixes end
+				suffixes if sufend last =.next else last =suffixes end
 				last =sufend
 			else
 				s S_PHONY == if v w v - node PHONY flag end
@@ -1171,14 +1182,14 @@ end
 data w_wait ".WAIT\0"
 
 # adds n to rules, whose last cell is l, unless it's there. Gives the last
-func addrule:i32 n:i32 l:i32
+func addrule:*cons n:*target l:*cons
 	rules let c
 	while c do
-		c i32.load offset=4 n == if l return end
-		c i32.load =c
+		c.what n == if l return end
+		c.next =c
 	end
 	n cell =c
-	l if l c i32.store else c =rules end
+	l if l c =.next else c =rules end
 	c
 end
 
@@ -1211,7 +1222,7 @@ func includes p:i32 e:i32 soft:i32
 		p e wordend let w
 		p w p - node let n
 		w =p
-		n i32.load offset=4 let name
+		n.name let name
 		# it's made now, if there's a way to
 		n CMDS has if:i32 1 else name findrule end if
 			inc pass
@@ -1417,14 +1428,14 @@ func writeflags
 		b w_j 2 bput
 		b o_jobs o_jobs strlen bput
 	end
-	macros (HASHES 2 <<) + i32.load let m
+	macros (HASHES 2 <<) + i32.load as *mac let m
 	while m do
-		m i32.load offset=16 let v
+		m.by let v
 		v BY_ARG == v BY_FLAGS == | if
 			b blen if b ' ' bputc end
-			b m i32.load offset=4 quoted
-			m i32.load offset=12 =v
-			m i32.load offset=20 if
+			b m.name quoted
+			m.value =v
+			m.fixed if
 				b w_imm 3 bput
 				1 =keep
 				buf let p
@@ -1434,7 +1445,7 @@ func writeflags
 			else b '=' bputc end
 			b v quoted
 		end
-		m i32.load offset=8 =m
+		m.next as *mac =m
 	end
 	w_flags b btext BY_BUILTIN setz
 end
@@ -1443,36 +1454,36 @@ data w_imm "::="
 
 # the macros & rules, for -p
 func print
-	macros (HASHES 2 <<) + i32.load let m
+	macros (HASHES 2 <<) + i32.load as *mac let m
 	while m do
-		m i32.load offset=16 if
-			m i32.load offset=4 outs
+		m.by if
+			m.name outs
 			' ' putc
-			m i32.load offset=20 if w_imm 3 putn else '=' putc end
+			m.fixed if w_imm 3 putn else '=' putc end
 			' ' putc
-			m i32.load offset=12 outs
+			m.value outs
 			10 putc
 		end
-		m i32.load offset=8 =m
+		m.next as *mac =m
 	end
 	suffixes if
 		specials (S_SUFFIXES 1 -) nth outs ':' putc
 		suffixes let l
-		while l do ' ' putc l i32.load offset=4 outs l i32.load =l end
+		while l do ' ' putc l.what outs l.next =l end
 		10 putc
 	end
-	nodes (HASHES 2 <<) + i32.load =m
-	while m do
-		m RULE has m CMDS has | if
+	nodes (HASHES 2 <<) + i32.load as *target let t
+	while t do
+		t RULE has t CMDS has | if
 			10 putc
-			m i32.load offset=4 outs ':' putc
-			m i32.load offset=16 let l
-			while l do ' ' putc l i32.load offset=4 i32.load offset=4 outs l i32.load =l end
+			t.name outs ':' putc
+			t.needs let l
+			while l do ' ' putc l.what as *target .name outs l.next =l end
 			10 putc
-			m i32.load offset=24 =l
-			while l do 9 putc l i32.load offset=4 outs 10 putc l i32.load =l end
+			t.cmds =l
+			while l do 9 putc l.what outs 10 putc l.next =l end
 		end
-		m i32.load offset=8 =m
+		t.next as *target =t
 	end
 end
 func nth:i32 l:i32 i:i32
@@ -1524,7 +1535,7 @@ func main
 	1 =pass
 	w_flageq getenv :=p
 	if p readflags end
-	lists 0 24 memory.fill
+	files 0 (3 list *) memory.fill
 	while $o
 		block $arg
 			rest br_if $arg
@@ -1533,7 +1544,7 @@ func main
 			end
 			spec getopt :=c
 			-1 == br_if $arg
-			c 'f' == if lists optarg append else c optarg option end
+			c 'f' == if files optarg append else c optarg option end
 			br $o
 		end
 		optind argc <s
@@ -1541,7 +1552,7 @@ func main
 		optind arg =p
 		inc optind
 		p p strlen + let e
-		p e p e set_op outside BY_ARG assign ! if (lists 8 +) p append end
+		p e p e set_op outside BY_ARG assign ! if goals p append end
 	end
 	writeflags
 	BY_BUILTIN =from
@@ -1571,28 +1582,28 @@ func main
 	end end
 	f_builtin d_macros d_macros d_macros strlen + makefile
 	BY_FILE =from
-	lists i32.load let l
+	files.first let l
 	l if
 		while l do
-			l i32.load offset=4 readfile ! if l i32.load offset=4 44 fail 2 proc_exit end
-			l i32.load =l
+			l.what readfile ! if l.what 44 fail 2 proc_exit end
+			l.next =l
 		end
 	else
 		f_lower readfile if:i32 1 else f_upper readfile end let any
 		any ! if fetchmk =any end
-		any lists i32.load offset=8 | ! if m_nomk 0 2 die end
+		any goals.first | ! if m_nomk 0 2 die end
 	end
 	0 =file
 	o_print if print end
-	lists i32.load offset=8 =l
+	goals.first =l
 	l ! if
-		lists i32.load offset=16 =l
-		while l if:i32 l i32.load offset=4 notfirst else 0 end do l i32.load =l end
+		mkgoals.first =l
+		while l if:i32 l.what notfirst else 0 end do l.next =l end
 		l ! if o_print if done end m_notgt 0 2 die end
-		l i32.load offset=4 cell =l
+		l.what cell =l
 	end
 	while l do
-		l i32.load offset=4 =p
+		l.what =p
 		nrun let was
 		p p strlen node update =c
 		c FAILED == if
@@ -1601,11 +1612,13 @@ func main
 		else nrun was == o_silent o_ask | ! & then
 			tool outs colon 2 putn p outs m_uptodate outs 10 putc
 		end
-		l i32.load =l
+		l.next =l
 	end
 	status if 2 =status end
 	done
 end
 # the makefiles given, the targets given, then the makefiles' targets, each a list's first & last
-reserve lists 24
+reserve files list
+reserve goals list
+reserve mkgoals list
 export main "_start"

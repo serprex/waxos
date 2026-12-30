@@ -14,19 +14,19 @@ global rec:i32
 global walk:i32
 global mask:i32
 # the stat of the dir made for the operand being copied, which may be inside source
-reserve MADE 80
+reserve MADE filestat
 
 # keeps what -p keeps, from the stat at sb. When the owner can't be kept, set-uid & set-gid go
-func keep dst:i32 sb:i32 follow:i32
-	dst dst strlen sb i32.load offset=24 sb i32.load offset=28 follow wchown let e
-	follow if dst sb i32.load offset=16 e if:i32 1023 else 4095 end & chmod drop end
-	dst sb i64.load offset=40 sb i64.load offset=48 5 follow utimes drop
+func keep dst:i32 sb:*filestat follow:i32
+	dst dst strlen sb.uid sb.gid follow wchown let e
+	follow if dst sb.mode e if:i32 1023 else 4095 end & chmod drop end
+	dst sb.atime sb.mtime 5 follow utimes drop
 end
 
 func copy src:i32 dst:i32 top:i32
-	local e:i32 sb:i32 have:i32 list:i32 made:i32 t:i32
+	local e:i32 sb:*filestat have:i32 list:i32 made:i32 t:i32
 	rec if:i32 walk 'L' == walk 'H' == top & | else walk 'P' != end let follow
-	80 alloc =sb
+	(filestat) alloc as *filestat =sb
 	src follow sb statto :=e if src e ffail return end
 	dst 0 stat ! =have
 	have if
@@ -52,7 +52,7 @@ func copy src:i32 dst:i32 top:i32
 			src t join dst t join 0 copy
 			inc i
 		end
-		made if dst sb i32.load offset=16 mask -1 ^ & 4095 & chmod drop end
+		made if dst sb.mode mask -1 ^ & 4095 & chmod drop end
 		pres if dst sb 1 keep end
 		return
 	end
@@ -65,13 +65,13 @@ func copy src:i32 dst:i32 top:i32
 	end
 	rec k S_IFIFO == & if
 		have if dst unlink drop end
-		dst dst strlen sb i32.load offset=16 4095 & wmkfifo :=e if dst e ffail return end
+		dst dst strlen sb.mode 4095 & wmkfifo :=e if dst e ffail return end
 		pres if dst sb 1 keep end
 		return
 	end
 	rec oneof k { S_IFCHR S_IFBLK } & if
 		have if dst unlink drop end
-		dst dst strlen sb i32.load offset=16 sb i64.load offset=72 wmknod :=e if dst e ffail return end
+		dst dst strlen sb.mode sb.rdev wmknod :=e if dst e ffail return end
 		pres if dst sb 1 keep end
 		return
 	end
@@ -84,6 +84,6 @@ func copy src:i32 dst:i32 top:i32
 		end
 		e if dst e ffail return end
 	end
-	have ! if dst sb i32.load offset=16 mask -1 ^ & 4095 & chmod drop end
+	have ! if dst sb.mode mask -1 ^ & 4095 & chmod drop end
 	pres if dst sb 1 keep end
 end

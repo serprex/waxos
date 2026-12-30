@@ -1,119 +1,144 @@
 # What a program has: its modules' instances, & lists of their funcs, tables & so on, which go by number.
 # Here are types, constant expressions & linking.
 
-const TOPBIT 0x80000000
-const NOSYS 0x10000	# + a number in V_HOSTS, for a func that isn't compiled or a call of ours
+const TOPBIT=0x80000000
+const NOSYS=0x10000	# + a number in prog.vhosts, for a func that isn't compiled or a call of ours
 
-# A program. The context comes first
-const PR_FREE 176	# the GC heap's lists of free cells
-# Lists: where it is, how many it has, & has room for. Their items move when they grow
-const V_FUNCS 304	# 12 bytes each: type, instance or -1, place or number
-const V_GSLOTS 316	# 8: globals' values
-const V_TABLES 328	# 16: address, length
-const V_TABX 340	# 16: type, whether there's a max, max, room
-const V_MEMS 352	# 16: address, length, or for a shared one where its record is. See mem_at
-const V_MEMX 364	# 16: 1 if there's a max + SHAREDMEM, max in pages, a word of blocks.wa's, & a shared one's record or 0
-const V_INSTS 376	# 128: see N_M
-const V_TYPES 388	# TYPESZ: as the compiler has them, but heap types are numbers in this list
-const V_CASTS 400	# 16: what compiled code knows of types: supertypes, how many, kind
-const V_GLOBALS 412	# 12: slot, type, whether it can be set
-const V_TAGS 424	# 8: type, the type of its exceptions
-const V_HOSTS 436	# 16: one of HK_, & what goes with it
-const V_OBJS 448	# 8: what module_new & instantiate gave: one of OB_, & a module, instance or text
-const PR_STACK 460
-const PR_NSLOTS 464
-const PR_FRAMES 468
-const PR_NFRAMES 472
-const PR_ARGS 476	# args, each ending in a 0
-const PR_DEAD 480	# as PR_GONE, for core 0
-const PR_ARGZ 484
-const PR_EXIT 488
-const PR_NAME 492	# for messages: the first of the args
-const PR_ENV 496	# as PR_ARGS
-const PR_ENVZ 500
-const PR_HOW 504	# what it ends with, if it isn't what it says itself
-const PR_PHASE 508	# one of PH_
-const PR_MSG 512	# what it asks os, see host.wa. Those up to PR_SEEN are for that too
-const PR_AFTER 640	# what to do first when it goes on, one of AF_
-const PR_SLOT 644	# for that: the slot its call has its args from
-const PR_NEXT 648	# in the list of those that can go on
-const PR_READY 652	# whether it is in there
-const PR_STOPPED 656	# by a signal
-const PR_PARKED 660	# it could go on, but for that
-const PR_GONE 664	# os ended it, so it has to stop
-const PR_ENDED 668	# it did, & its record isn't needed any more
-const PR_SIG 672	# a signal waits for sigtake
-const PR_PID 676
-const PR_MODULE 680	# of its file, until there is an instance of it, or one that module_new waits for
-const PR_LIST 684	# the same when PR_COPY is too small
-const PR_USER 688	# CPU time in cpu_ticks since it last asked for something: in its own code, & in ours
-const PR_SYS 696
-const PR_SINCE 704	# up to when that is counted
-const PR_SLICE 712	# cpu_ticks it ran for since its turn began
-const PR_OP 720	# what it asked os for. MS_OP can be another by now, see mail_word
-const PR_KILLED 724	# whether it ends because of a page it may not use
-const PR_GC 744	# see gc_save
-const PR_SEEN 784
-const PR_CORE 912	# where it runs, see cores.wa
-const PR_TOLD 916	# what core 0 has told that core & it hasn't seen yet
-const PR_LINK 920	# in that core's mail
-const PR_MINE 924	# whether it's the one to compile PR_MODULE
-const PR_BUCKETS 928	# the compiler's buckets, for V_TYPES
-const PR_SAID 1952	# a message for os to show
-const PR_STARTS 2464	# how many start funcs instantiate waits for
-const PR_NICE 2468	# -20 to 19. Core 0 changes these four while the program runs, see host_limit
-const PR_MEMMOST 2472	# bytes its memories & GC heap can have, & slots its stack can. -1 is any
-const PR_SLOTMOST 2476
-const PR_SKIPS 2480	# how often others went before it, or -1 while it has its turn, see ready_skip
-const PR_WEIGHT 2484	# what it counts for when a new program gets a core. From its nice value at the start, 1 to 40
-const PR_COPY 2488	# what a call of os is given & what it writes, see sys_os
-const COPYSZ 512
-const PR_PARTS (PR_COPY COPYSZ +)	# the list of what its call of os reads to or writes from, & how many that has. See host_in
-const PR_NPARTS (PR_PARTS 4 +)
-const PR_NUM (PR_PARTS 8 +)	# what os knows it by, or 0, see prog_of
-const PR_KID (PR_PARTS 12 +)	# the copy a fork made, till that has a process
-const PR_OSAT (PR_PARTS 16 +)	# core 0's, see os_call: its block in os's memory, & one for a call that needs more, or 0
-const PR_OSBIG (PR_PARTS 20 +)
-const PR_CAT (PR_PARTS 24 +)	# the copy of what its call was given, how many bytes that is, & a bit for each arg that says where in it something is
-const PR_CSIZE (PR_PARTS 28 +)
-const PR_CPTRS (PR_PARTS 32 +)
-const PR_CGAPN (PR_PARTS 36 +)	# where in it the room of a b starts, which only os writes to, & how much that is, or 0
-const PR_CGAP (PR_PARTS 40 +)
-const PR_THREAD (PR_PARTS 44 +)	# whether thread_new or the like made it, so its end needn't be the end of its process
-const PR_BASE (PR_PARTS 48 +)	# where the memory is that those are in, for far_copy, or the word that thread_wait32, thread_wait64 & thread_exit are about
-const PR_SPLOW (PR_PARTS 56 +)	# for a thread: where its stack in memory ends, or 0, & the global that says how far it is now
-const PR_SPAT (PR_PARTS 60 +)
-const PR_SEG (PR_PARTS 64 +)	# what os gave for its mmap, till it has the pages: a segment's id * 2, + 1 if they can't be written to
-const PR_TIMED (PR_PARTS 68 +)	# whether os limits its CPU time
-const PRSZ (PR_PARTS 72 +)
+# A list: where it is, how many it has, & has room for. Its items move when it grows
+layout vec { at:i32 n:i32 room:i32 }
+# What gc.wa has in globals while the program runs, see gc_save
+layout gcstate { base:i32 blocks:i32 marks:i32 kinds:i32 todo:i32 todos:i32 over:i32 used:i32 limit:i32 hint:i32 }
+const COPYSZ=512
+# A program's message, which it has only one of
+layout msg {
+	next:*msg
+	from:*prog
+	kind:i32
+	pid:i32
+	op:i32	# or its exit status, or a text
+	n:i32	# the text's length, or, with an answer, how many bytes a b got, see os_names
+	user:i64	# CPU time it had since the last one, in cpu_ticks
+	sys:i64
+	state:i32	# the answer: one of OS_, & the result
+	res:i32
+	args:void 80
+}
+# An instance
+layout instance:jinst {
+	module:*mod	# & what the compiler gave for that
+	info:i32
+	elems:i32	# address & length of each elem's items
+	gone:i32	# a byte for each data: whether it was dropped
+	globals:i64	# as funcs, for prog.vglobals
+	gbase:i32	# the slot of its own first global
+	block:i32	# the block its lists are in
+	tags:i64 8	# as funcs
+}
+# A memory: where it is, & its length in bytes
+layout extent { at:i64 len:i32 4 }
+# What else there is to know of it. flags: 1 if there's a max, & SHAREDMEM. max is in pages, & room is for blocks.wa
+layout memx { flags:i32 max:i32 room:i32 shared:*shmem }
+# The record of a shared one. Each thread is a program of its own, & those that have the memory all have this
+layout shmem:extent {
+	x:void (memx)	# only flags & room are used
+	lock:i32	# for growing
+	users:i32 8	# how many programs have it. The last one frees it
+}
+# A program
+layout prog:ctx {
+	16
+	gfree:void 128	# the GC heap's lists of free cells
+	# vecs
+	vfuncs:void (vec)	# 12 bytes each: type, instance or -1, place or number
+	vgslots:void (vec)	# 8: globals' values
+	vtables:void (vec)	# 16: address, length
+	vtabx:void (vec)	# 16: type, whether there's a max, max, room
+	vmems:void (vec)	# extent, or for a shared one where its record is. See mem_at
+	vmemx:void (vec)	# memx
+	vinsts:void (vec)	# instance
+	vtypes:void (vec)	# typedefs, as the compiler has them, but heap types are numbers in this list
+	vcasts:void (vec)	# 16: what compiled code knows of types: supertypes, how many, kind
+	vglobals:void (vec)	# 12: slot, type, whether it can be set
+	vtags:void (vec)	# 8: type, the type of its exceptions
+	vhosts:void (vec)	# 16: one of HK_, & what goes with it
+	vobjs:void (vec)	# 8: what module_new & instantiate gave: one of OB_, & a module, instance or text
+	slots:i32	# the stack
+	nslots:i32
+	frames:i32
+	nframes:i32
+	args:i32	# each ends in a 0
+	dead:i32	# as gone, for core 0
+	argz:i32
+	exit:i32
+	name:i32	# for messages: the first of the args
+	env:i32	# as args
+	envz:i32
+	how:i32	# what it ends with, if it isn't what it says itself
+	phase:i32	# one of PH_
+	msg:void (msg)	# what it asks os
+	after:i32	# what to do first when it goes on, one of AF_
+	slot:i32	# for that: the slot its call has its args from
+	next:*prog	# in the list of those that can go on
+	ready:i32	# whether it is in there
+	stopped:i32	# by a signal
+	parked:i32	# it could go on, but for that
+	gone:i32	# os ended it, so it has to stop
+	ended:i32	# it did, & its record isn't needed any more
+	sig:i32	# a signal waits for sigtake
+	pid:i32
+	module:*mod	# of its file, until there is an instance of it, or one that module_new waits for
+	list:i32	# as copy, when that's too small
+	user:i64	# CPU time in cpu_ticks since it last asked for something: in its own code, & in ours
+	sys:i64
+	since:i64	# up to when that is counted
+	slice:i64	# cpu_ticks it ran for since its turn began
+	op:i32	# what it asked os for. msg.op can be another by now, see mail_word
+	killed:i32 16	# whether it ends because of a page it may not use
+	gc:void (gcstate)
+	gseen:void 128	# for each class of cells, see gc.wa
+	core:i32	# where it runs, see cores.wa
+	told:i32	# what core 0 has told that core & it hasn't seen yet
+	link:i32	# in that core's mail
+	mine:i32	# whether it's the one to compile module
+	buckets:void 1024	# the compiler's buckets, for vtypes
+	said:void 512	# a message for os to show
+	starts:i32	# how many start funcs instantiate waits for
+	nice:i32	# -20 to 19. Core 0 changes these four while the program runs, see host_limit
+	memmost:i32	# bytes its memories & GC heap can have, & slots its stack can. -1 is any
+	slotmost:i32
+	skips:i32	# how often others went before it, or -1 while it has its turn, see ready_skip
+	weight:i32	# what it counts for when a new program gets a core. From its nice value at the start, 1 to 40
+	copy:void (COPYSZ)	# what a call of os is given & what it writes, see sys_os
+	parts:i32	# the list of what its call of os reads to or writes from, & how many that has. See host_in
+	nparts:i32
+	num:i32	# what os knows it by, or 0, see prog_of
+	kid:*prog	# the copy a fork made, till that has a process
+	osat:i32	# core 0's, see os_call: its block in os's memory, & one for a call that needs more, or 0
+	osbig:i32
+	cat:i32	# the copy of what its call was given, how many bytes that is, & a bit for each arg that says where in it something is
+	csize:i32
+	cptrs:i32
+	cgapn:i32	# where in it the room of a b starts, which only os writes to, & how much that is, or 0
+	cgap:i32
+	thread:i32	# whether thread_new or the like made it, so its end needn't be the end of its process
+	base:i64	# where the memory is that those are in, for far_copy, or the word that thread_wait32, thread_wait64 & thread_exit are about
+	splow:i32	# for a thread: where its stack in memory ends, or 0, & the global that says how far it is now
+	spat:i32
+	seg:i32	# what os gave for its mmap, till it has the pages: a segment's id * 2, + 1 if they can't be written to
+	timed:i32	# whether os limits its CPU time
+}
 # It has no instance yet; runs its first one's start func; runs _start; has said why it ends; waits till its other threads don't use its memory; has told os
-enum { PH_LOAD PH_START PH_MAIN PH_SAID PH_ONLY PH_EXIT }
+const PH_LOAD= PH_START= PH_MAIN= PH_SAID= PH_ONLY= PH_EXIT=
 # Nothing; it had to let others have their turn; what it gives module_new is being compiled. The rest is once os has answered: a call like most;
 # memory.atomic.notify; memory.atomic.wait; fork & thread_new; mmap; thread_exit; the same as its func returned. See go_after
-enum { AF_NONE AF_TURN AF_MODULE AF_CALL AF_NOTIFY AF_MWAIT AF_KID AF_MMAP AF_TEXIT AF_DONE }
-global pr:i32
+const AF_NONE= AF_TURN= AF_MODULE= AF_CALL= AF_NOTIFY= AF_MWAIT= AF_KID= AF_MMAP= AF_TEXIT= AF_DONE=
+global pr:*prog
 
-# More of an instance's record, that's only for us
-const I_TAGS 64
-const N_M 80	# its module, & what the compiler gave for that
-const N_INFO 84
-const N_ELEMS 88	# address & length of each elem's items
-const N_GONE 92	# a byte for each data: whether it was dropped
-const N_GLOBALS 96	# as I_FUNCS, for globals
-const N_GBASE 104	# the slot of its own first global
-const N_BLOCK 108	# the block its lists are in
-const I_SHARED 112	# where the address & length of its memory 0 are, for a module that has a shared one
-const NSZ 128
-# The record of a shared memory. Each thread is a program of its own, & those that have the memory all have this
-const MR_X 16	# this & what's before it are as in V_MEMX & V_MEMS. blocks.wa's word is used here, & SHAREDMEM
-const MR_LOCK 32	# for growing
-const MR_USERS 36	# how many programs have it. The last one frees it
-const MRSZ 48
-enum { HK_MISSING HK_OTHER HK_CAST }	# not done, with the import's name; can't be called; func, its type, the type it's called as
-enum { OB_NONE OB_MOD OB_INST OB_ERR }
-const TRACED 2	# in F_MUT: the GC has to look at it. Only in V_TYPES
-const HOSTTYPE 1	# types 0 & 1 are for free cells & refs of the host's
-const MAXTABLE 0x1000000
+const HK_MISSING= HK_OTHER= HK_CAST=	# not done, with the import's name; can't be called; func, its type, the type it's called as
+const OB_NONE= OB_MOD= OB_INST= OB_ERR=
+const TRACED=2	# in a field's mut: the GC has to look at it. Only in prog.vtypes
+const HOSTTYPE=1	# types 0 & 1 are for free cells & refs of the host's
+const MAXTABLE=0x1000000
 
 data w_types "too many types\0"
 data w_import "incompatible import type for `\0"
@@ -128,27 +153,27 @@ end
 # Lists
 
 func many_in:i32 v:i32
-	pr v + i32.load offset=4
+	pr v + as *vec .n
 end
 func at_in:i32 v:i32 i:i32 sz:i32
-	pr v + i32.load i sz * +
+	pr v + as *vec .at i sz * +
 end
 # the address of a new item, all 0
 func add_to:i32 v:i32 sz:i32
-	pr v + =v
-	v i32.load offset=4 let n
-	v i32.load offset=8 let cap
+	pr v + as *vec let l
+	l.n let n
+	l.room let cap
 	n cap ==
 	if
 		cap 2 * 8 + =cap
 		cap sz * get_room let a
-		a v i32.load n sz * memory.copy
-		v i32.load heap_drop
-		v a i32.store
-		v cap i32.store offset=8
+		a l.at n sz * memory.copy
+		l.at heap_drop
+		l a =.at
+		l cap =.room
 	end
-	v n 1 + i32.store offset=4
-	v i32.load n sz * + let a
+	l n 1 + =.n
+	l.at n sz * + let a
 	a 0 sz memory.fill
 	a
 end
@@ -158,43 +183,43 @@ func get_room:i32 n:i32
 	n ! if w_room die end
 	n
 end
-func inst:i32 n:i32
-	V_INSTS n NSZ at_in
+func inst:*instance n:i32
+	(prog.vinsts) n (instance) at_in as *instance
 end
-# what number an instance's own i is. l is one of its lists, as I_FUNCS
+# what number an instance's own i is. l is one of its lists, as instance.funcs
 func numbered:i32 n:i32 l:i32 i:i32
 	n inst l + i32.load GUEST - i 2 << + i32.load
 end
-func coretype:i32 i:i32
-	V_TYPES i TYPESZ at_in
+func coretype:*typedef i:i32
+	(prog.vtypes) i (typedef) at_in as *typedef
 end
 
 # Has the records say where all is. After anything they point to moved
 func moved
 	local i:i32
-	pr CODEAT phys i64.store offset=(X_CODE)
-	pr ticked phys i64.store offset=(X_TICKS)
-	pr pr PR_FREE + phys i64.store offset=(X_FREE)
-	pr V_FUNCS 0 0 at_in phys i64.store offset=(X_FUNCS)
-	pr V_GSLOTS 0 0 at_in phys i64.store offset=(X_GSLOTS)
-	pr V_INSTS 0 0 at_in phys i64.store offset=(X_INSTS)
-	pr V_TABLES 0 0 at_in phys i64.store offset=(X_TABLES)
-	pr V_MEMS 0 0 at_in phys i64.store offset=(X_MEMS)
-	pr V_CASTS 0 0 at_in phys i64.store offset=(X_TYPES)
-	while i V_MEMS many_in <u do
+	pr CODEAT phys =.code
+	pr ticked phys =.ticks
+	pr pr (prog.gfree) + phys =.free
+	pr (prog.vfuncs) 0 0 at_in phys =.funcs
+	pr (prog.vgslots) 0 0 at_in phys =.gslots
+	pr (prog.vinsts) 0 0 at_in phys =.insts
+	pr (prog.vtables) 0 0 at_in phys =.tables
+	pr (prog.vmems) 0 0 at_in phys =.mems
+	pr (prog.vcasts) 0 0 at_in phys =.types
+	while i (prog.vmems) many_in <u do
 		i mem_rec let m
-		m if V_MEMS i 16 at_in m phys i64.store end
+		m if i mem_item m phys =.at end
 		i 1 + =i
 	end
 	0 =i
-	while i V_INSTS many_in <u do
+	while i (prog.vinsts) many_in <u do
 		i inst let a
-		a V_GSLOTS a i32.load offset=(N_GBASE) 8 at_in phys i64.store offset=(I_GLOBALS)
-		a i32.load offset=(N_INFO) O_MEMS many_
+		a (prog.vgslots) a.gbase 8 at_in phys =.gvals
+		a.info (out.mems) many_
 		if
-			i I_MEMS 0 numbered let m
-			m mem_rec ! if a I_MEM + m mem_at 16 memory.copy end
-			a m mem_at phys i64.store offset=(I_SHARED)
+			i (instance.mems) 0 numbered let m
+			m mem_rec ! if a (instance.mem) + m mem_at (extent) memory.copy end
+			a m mem_at phys =.shared
 		end
 		i 1 + =i
 	end
@@ -202,12 +227,12 @@ end
 
 # Types
 
-global typesof:i32	# the program whose types the compiler's funcs see
+global typesof:*prog	# the program whose types the compiler's funcs see
 # has isheap, isa, topof & known work on the program's types
 func see_types
-	OUT V_TYPES many_in i32.store offset=(O_TYPES)
-	OUT V_TYPES 0 0 at_in i32.store offset=(O_TYPES 4 +)
-	typesof pr != if buckets pr PR_BUCKETS + 1024 memory.copy pr =typesof end
+	OUT (prog.vtypes) many_in i32.store offset=(out.types)
+	OUT (prog.vtypes) 0 0 at_in i32.store offset=(out.types listing.at +)
+	typesof pr != if buckets pr (prog.buckets) + 1024 memory.copy pr =typesof end
 end
 # type t of a module, where map has what number each of its types is
 func mapped:i32 t:i32 map:i32
@@ -219,55 +244,55 @@ func istraced:i32 t:i32
 	t REF & if:i32 t heapof topof H_FUNC != else 0 end
 end
 # says which fields of type t the GC looks at
-func set_traced t:i32
-	t i32.load offset=(T_KIND) ! if return end
-	t i32.load let n
-	t i32.load offset=(T_RP) let f
+func set_traced t:*typedef
+	t.kind ! if return end
+	t.np let n
+	t.rp as *field let f
 	while n do
-		f i32.load16_u istraced if f f i32.load16_u offset=(F_MUT) TRACED | i32.store16 offset=(F_MUT) end
-		f 8 + =f
+		f.type istraced if f f.mut TRACED | =.mut end
+		f (field) + as *field =f
 		n 1 - =n
 	end
 end
 # the record for casts to type i, the next one
 func add_cast i:i32
 	local n:i32
-	V_CASTS 16 add_to let a
-	i coretype i32.load offset=(T_SUP) let sup
-	sup if V_CASTS sup 1 - 16 at_in =sup sup i32.load offset=(Y_COUNT) =n end
+	(prog.vcasts) 16 add_to let a
+	i coretype .sup let sup
+	sup if (prog.vcasts) sup 1 - 16 at_in =sup sup i32.load offset=(Y_COUNT) =n end
 	n 1 + 2 << get_room let l
 	sup if l sup i32.load GUEST - n 2 << memory.copy end
 	l n 2 << + i i32.store
 	a l phys i64.store
 	a n 1 + i32.store offset=(Y_COUNT)
-	a i coretype i32.load offset=(T_KIND) i32.store offset=(Y_KIND)
+	a i coretype .kind i32.store offset=(Y_KIND)
 end
 # a struct no module can name, which has an i32 & then the n types at p
 func add_hidden:i32 p:i32 n:i32
-	V_TYPES many_in let i
-	n 1 + 3 << get_room let f
-	V_TYPES TYPESZ add_to let t
+	(prog.vtypes) many_in let i
+	n 1 + 3 << get_room as *field let f
+	(prog.vtypes) (typedef) add_to as *typedef let t
 	see_types
-	t f i32.store offset=(T_RP)
-	t n 1 + i32.store
-	t STRUCT i32.store offset=(T_KIND)
-	t 1 i32.store offset=(T_FINAL)
-	t i i32.store offset=(T_SAME)
-	f I32 i32.store16
-	f 8 i32.store offset=(F_AT)
+	t f =.rp
+	t n 1 + =.np
+	t STRUCT =.kind
+	t 1 =.final
+	t i =.same
+	f I32 =.type
+	f 8 =.at
 	12 let at_
 	while n do
-		f 8 + =f
-		f p i32.load16_u i32.store16
+		f (field) + as *field =f
+		f p i32.load16_u =.type
 		p i32.load16_u sizelog let log
 		1 log 3 <u if:i32 log else 3 end << let al
 		at_ al + 1 - 0 al - & =at_
-		f at_ i32.store offset=(F_AT)
+		f at_ =.at
 		at_ 1 log << + =at_
 		p 2 + =p
 		n 1 - =n
 	end
-	t at_ i32.store offset=(T_NR)
+	t at_ =.nr
 	t set_traced
 	i add_cast
 	i
@@ -275,13 +300,13 @@ end
 # Adds all a module's types & writes their numbers to map. A group that's here already isn't added again
 func add_types info:i32 map:i32
 	local i:i32
-	info O_TYPES many_ let nt
+	info (out.types) many_ let nt
 	while $next i nt <u do
-		info O_TYPES list_ i TYPESZ * + let t
-		t i32.load offset=(T_SAME) let k
+		info (out.types) list_ i (typedef) * + as *typedef let t
+		t.same let k
 		k i != if map i 2 << + map k 2 << + i32.load i32.store i 1 + =i br $next end
-		t i32.load offset=(T_GROUP) let n
-		V_TYPES many_in let base_
+		t.group let n
+		(prog.vtypes) many_in let base_
 		base_ n + ABS >=u if w_types die end
 		0 =k
 		while k n <u do
@@ -290,44 +315,44 @@ func add_types info:i32 map:i32
 		end
 		0 =k
 		while k n <u do
-			info O_TYPES list_ i k + TYPESZ * + =t
-			t i32.load let np
-			t i32.load offset=(T_KIND) if:i32 np 3 << else t i32.load offset=(T_NR) 1 << end let sz
+			info (out.types) list_ i k + (typedef) * + as *typedef =t
+			t.np let np
+			t.kind if:i32 np 3 << else t.nr 1 << end let sz
 			np 1 << 7 + -8 & sz + get_room let p
-			V_TYPES TYPESZ add_to let a
-			a t TYPESZ memory.copy
-			p t i32.load offset=(T_PP) np 1 << memory.copy
-			a p i32.store offset=(T_PP)
+			(prog.vtypes) (typedef) add_to as *typedef let a
+			a t (typedef) memory.copy
+			p t.pp np 1 << memory.copy
+			a p =.pp
 			p np 1 << 7 + -8 & + =p
-			p t i32.load offset=(T_RP) sz memory.copy
-			a p i32.store offset=(T_RP)
-			a base_ k + i32.store offset=(T_SAME)
-			a 0 i32.store offset=(T_GROUP)
-			a 0 i32.store offset=(T_NEXT)
-			t i32.load offset=(T_SUP) =t
-			t if a map t 1 - 2 << + i32.load 1 + i32.store offset=(T_SUP) end
-			a i32.load offset=(T_PP) np 2 map map_list
-			a i32.load offset=(T_KIND) if p np 8 map map_list else p a i32.load offset=(T_NR) 2 map map_list end
+			p t.rp sz memory.copy
+			a p =.rp
+			a base_ k + =.same
+			a 0 =.group
+			a 0 =.next
+			t.sup let sup
+			sup if a map sup 1 - 2 << + i32.load 1 + =.sup end
+			a.pp np 2 map map_list
+			a.kind if p np 8 map map_list else p a.nr 2 map map_list end
 			k 1 + =k
 		end
 		see_types
 		0 =k
 		while k n <u do base_ k + coretype set_traced k 1 + =k end
 		base_ n known
-		pr PR_BUCKETS + buckets 1024 memory.copy
-		base_ coretype i32.load offset=(T_SAME) =t
-		t base_ ==
+		pr (prog.buckets) + buckets 1024 memory.copy
+		base_ coretype .same let first
+		first base_ ==
 		if
 			0 =k
 			while k n <u do base_ k + add_cast k 1 + =k end
 		else
 			0 =k
 			while k n <u do
-				map i k + 2 << + t k + i32.store
-				base_ k + coretype i32.load offset=(T_PP) heap_drop
+				map i k + 2 << + first k + i32.store
+				base_ k + coretype .pp heap_drop
 				k 1 + =k
 			end
-			pr base_ i32.store offset=(V_TYPES 4 +)
+			pr base_ i32.store offset=(prog.vtypes 4 +)
 		end
 		i n + =i
 	end
@@ -345,8 +370,8 @@ end
 
 # 0 when it can't
 func table_to:i32 i:i32 n:i32
-	V_TABLES i 16 at_in let t
-	V_TABX i 16 at_in let x
+	(prog.vtables) i 16 at_in let t
+	(prog.vtabx) i 16 at_in let x
 	n MAXTABLE >u if 0 return end
 	x i32.load offset=4 1 & if n x i32.load offset=8 >u if 0 return end end
 	t i32.load offset=8 let have
@@ -363,7 +388,7 @@ func table_to:i32 i:i32 n:i32
 	1
 end
 func table_fill i:i32 from:i32 n:i32 v:i32
-	V_TABLES i 16 at_in i32.load GUEST - from 2 << + let a
+	(prog.vtables) i 16 at_in i32.load GUEST - from 2 << + let a
 	while n do
 		a v i32.store
 		a 4 + =a
@@ -371,21 +396,27 @@ func table_fill i:i32 from:i32 n:i32 v:i32
 	end
 end
 # the record of memory i, or 0 if it isn't shared
-func mem_rec:i32 i:i32
-	V_MEMX i 16 at_in i32.load offset=12
+func mem_rec:*shmem i:i32
+	i mem_x .shared
+end
+func mem_x:*memx i:i32
+	(prog.vmemx) i (memx) at_in as *memx
+end
+func mem_item:*extent i:i32
+	(prog.vmems) i (extent) at_in as *extent
 end
 # where memory i's address & length are
-func mem_at:i32 i:i32
+func mem_at:*extent i:i32
 	i mem_rec let r
-	r if:i32 r else V_MEMS i 16 at_in end
+	r if:*extent r else i mem_item end
 end
 func mem_lock i:i32
 	i mem_rec =i
-	i if i MR_LOCK + lock_ end
+	i if i (shmem.lock) + lock_ end
 end
 func mem_unlock i:i32
 	i mem_rec =i
-	i if i MR_LOCK + unlock_ end
+	i if i (shmem.lock) + unlock_ end
 end
 # memory i has at least n pages. Gives 0 if it can't
 func mem_to:i32 i:i32 n:i32
@@ -397,7 +428,7 @@ end
 # memory i gets n pages more. Gives how many it had, or -1 if it can't
 func mem_more:i32 i:i32 n:i32
 	i mem_lock
-	i mem_at i32.load offset=8 16 >>u let had
+	i mem_at .len 16 >>u let had
 	n 0x10000 >u if:i32 0 else i had n + mem_grow end ! if -1 =had end
 	i mem_unlock
 	had
@@ -405,31 +436,31 @@ end
 # as mem_to, for who has the lock
 func mem_grow:i32 i:i32 n:i32
 	i mem_at let m
-	V_MEMX i 16 at_in let x
-	n x i32.load 1 & if:i32 x i32.load offset=4 else 0x10000 end >u if 0 return end
+	i mem_x let x
+	n x.flags 1 & if:i32 x.max else 0x10000 end >u if 0 return end
 	n MAXPAGES >u if 0 return end
 	# there are no ranges till os runs
 	pr os_pr == checks | if i n os_mem_to return end
 	n 16 << let len
-	m i64.load ! !
+	m.at ! !
 	if
 		# another thread was first
-		len m i32.load offset=8 <=u if 1 return end
-		len m i32.load offset=8 - mem_allowed ! if 0 return end
+		len m.len <=u if 1 return end
+		len m.len - mem_allowed ! if 0 return end
 	else len mem_allowed ! if 0 return end end
-	i mem_rec if m MR_X + =x end
-	m i64.load let was_
+	i mem_rec if m (shmem.x) + as *memx =x end
+	m.at let was_
 	m x len room_to ! if 0 return end
-	was_ ! was_ m i64.load == | ! if was_ m i64.load bases_moved end
+	was_ ! was_ m.at == | ! if was_ m.at bases_moved end
 	# others may use what's new as soon as they see this
-	m len i32.atomic.store offset=8
+	m len i32.atomic.store offset=(extent.len)
 	1
 end
 # frees memory i, unless another thread has it
 func mem_drop i:i32
 	i mem_rec let r
-	r if r MR_USERS + -1 add_at if return end end
-	i mem_at i64.load let a
+	r if r (shmem.users) + -1 add_at if return end end
+	i mem_at .at let a
 	a ! ! if a room_drop end
 	r heap_drop
 end
@@ -486,11 +517,11 @@ func eval:i32 n:i32
 		else c 0x44 == then pc i64.load ev_num pc 8 + =pc
 		else c 0x23 == then
 			num let k
-			V_GLOBALS n N_GLOBALS k numbered 12 at_in let t
+			(prog.vglobals) n (instance.globals) k numbered 12 at_in let t
 			t i32.load offset=4 width ev_push =s
-			s V_GSLOTS t i32.load 8 at_in t i32.load offset=4 width 3 << memory.copy
+			s (prog.vgslots) t i32.load 8 at_in t i32.load offset=4 width 3 << memory.copy
 		else c 0xd0 == then 33 1 leb drop 0 ev_num
-		else c 0xd2 == then n I_FUNCS num numbered 1 + i64.extend_i32_u ev_num
+		else c 0xd2 == then n (instance.funcs) num numbered 1 + i64.extend_i32_u ev_num
 		else c 0xfd == then
 			byte drop
 			2 ev_push pc 16 memory.copy
@@ -504,11 +535,11 @@ func eval:i32 n:i32
 				s s i32.load 1 << 1 | i64.extend_i32_u i64.store
 				br $l
 			end
-			n I_TYPES num numbered let k
+			n (instance.types) num numbered let k
 			k coretype let t
 			switch $s c
 			case 0
-				t i32.load t i32.load offset=(T_PP) widths =w
+				t.np t.pp widths =w
 				w ! if 0 ev_num 1 =w end
 				w ev_args
 				k 0 new_struct
@@ -520,7 +551,7 @@ func eval:i32 n:i32
 				k 1 new_struct
 				br $s
 			case 6
-				t i32.load offset=(T_RP) i32.load16_u width 1 + =w
+				t.rp i32.load16_u width 1 + =w
 				w ev_args
 				k argsat w 1 - 3 << + i32.load fill_new =why_
 				br $s
@@ -531,7 +562,7 @@ func eval:i32 n:i32
 				br $s
 			case 8
 				num =c
-				t i32.load offset=(T_RP) i32.load16_u width c * =w
+				t.rp i32.load16_u width c * =w
 				w ! if 0 ev_num 1 =w end
 				w ev_args
 				k c list_new =why_
@@ -573,12 +604,12 @@ func text_len:i32 s:i32
 	while s n + i32.load8_u do n 1 + =n end
 	n
 end
-func import_err:i32 why:i32 p:i32
+func import_err:i32 why:i32 p:*imported
 	errtext =errend
 	why why text_len err_add
-	p i32.load p i32.load offset=4 err_add
+	p.mod p.modlen err_add
 	why w_none == if d_dot 1 err_add else d_colons 2 err_add end
-	p i32.load offset=8 p i32.load offset=12 err_add
+	p.name p.len err_add
 	why w_import == if d_tick 1 err_add end
 	errtext
 end
@@ -588,35 +619,35 @@ data d_tick "`"
 
 # The number of what instance n exports with that name & of that kind, & whether there is one
 func find_export:i32:i32 n:i32 name:i32 len:i32 kind:i32
-	n inst i32.load offset=(N_INFO) let info
-	info O_EXPORTS list_ let p
-	p info O_EXPORTS many_ 4 << + let e
+	n inst .info let info
+	info (out.exports) list_ as *exported let p
+	p info (out.exports) many_ 4 << + let e
 	while p e <u do
-		p i32.load offset=4 len == if:i32 p i32.load name len cache_same else 0 end
+		p.len len == if:i32 p.name name len cache_same else 0 end
 		if
-			p i32.load offset=8 kind != if 0 0 return end
-			n kind export_lists + i32.load8_u p i32.load offset=12 numbered
+			p.kind kind != if 0 0 return end
+			n kind export_lists + i32.load8_u p.index numbered
 			1 return
 		end
-		p 16 + =p
+		p (exported) + as *exported =p
 	end
 	0 0
 end
-data export_lists "\x20\x28\x30\x60\x40"	# I_FUNCS I_TABLES I_MEMS N_GLOBALS I_TAGS
+data export_lists (instance.funcs) (instance.tables) (instance.mems) (instance.globals) (instance.tags)
 func new_func:i32 ty:i32 n:i32 at_:i32
-	V_FUNCS 12 add_to let a
+	(prog.vfuncs) 12 add_to let a
 	a ty i32.store
 	a n i32.store offset=4
 	a at_ i32.store offset=8
-	V_FUNCS many_in 1 -
+	(prog.vfuncs) many_in 1 -
 end
 func new_host:i32 ty:i32 kind:i32 x:i32 y:i32 z:i32
-	V_HOSTS 16 add_to let a
+	(prog.vhosts) 16 add_to let a
 	a kind i32.store
 	a x i32.store offset=4
 	a y i32.store offset=8
 	a z i32.store offset=12
-	ty -1 V_HOSTS many_in 1 - NOSYS + new_func
+	ty -1 (prog.vhosts) many_in 1 - NOSYS + new_func
 end
 # How the n types at a fit where those at b are wanted: 0 they do, 1 refs have to be checked, 2 they can't
 func passes:i32 a:i32 n:i32 b:i32 m:i32
@@ -639,80 +670,80 @@ func passes:i32 a:i32 n:i32 b:i32 m:i32
 end
 # func f as one of type ty: another number for it, with a check of the refs that go through if they need one
 func as_type:i32 f:i32 ty:i32
-	V_FUNCS f 12 at_in let p
+	(prog.vfuncs) f 12 at_in let p
 	p i32.load let have
 	have ty isheap if f return end
 	have coretype let a
 	ty coretype let b
-	b i32.load offset=(T_PP) b i32.load a i32.load offset=(T_PP) a i32.load passes
-	a i32.load offset=(T_RP) a i32.load offset=(T_NR) b i32.load offset=(T_RP) b i32.load offset=(T_NR) passes | let r
+	b.pp b.np a.pp a.np passes
+	a.rp a.nr b.rp b.nr passes | let r
 	r 2 & if ty HK_OTHER 0 0 0 new_host return end
 	r if ty HK_CAST f have ty new_host return end
 	ty p i32.load offset=4 p i32.load offset=8 new_func
 end
-# whether what's there, now & at most, is in the limits at p, as O_MEMS has them. flags are its own
-func limited:i32 p:i32 now:i32 flags:i32 most_:i32
-	now p i32.load <u if 0 return end
-	p i32.load offset=4 let want_
+# whether what's there, now & at most, is in limits p. flags are its own
+func limited:i32 p:*lims now:i32 flags:i32 most_:i32
+	now p.min <u if 0 return end
+	p.flags let want_
 	want_ flags ^ SHAREDMEM ADDR64 | & if 0 return end
 	want_ 1 & ! if 1 return end
-	flags 1 & if:i32 most_ p i32.load offset=8 <=u else 0 end
+	flags 1 & if:i32 most_ p.max <=u else 0 end
 end
 # Finds import p of instance n. Gives what number it is, & 0 or why not
-func find_import:i32:i32 n:i32 p:i32 rt:i32 from:i32 mbase:i32 tbase:i32
-	n inst i32.load offset=(N_INFO) let info
-	n inst i32.load offset=(I_TYPES) GUEST - let map
-	p i32.load offset=16 let kind
+func find_import:i32:i32 n:i32 p:*imported rt:i32 from:i32 mbase:i32 tbase:i32
+	n inst .info let info
+	n inst i32.load offset=(instance.types) GUEST - let map
+	p.kind let kind
 	# its type or limits
-	info kind 4 == if:i32 O_TAGS else kind 3 << O_FUNCS + end list_ p i32.load offset=20 link_sizes kind + i32.load8_u * + let d
-	p i32.load p i32.load offset=4 system let x
+	info kind 4 == if:i32 (out.tags) else kind 3 << (out.funcs) + end list_ p.index link_sizes kind + i32.load8_u * + as *lims let d
+	p.mod p.modlen system let x
 	x
 	if
 		kind if 0 w_none p import_err return end
-		map d i32.load 2 << + i32.load let t
-		x p i32.load offset=8 p i32.load offset=12 sys_find =x
-		x -1 == if t HK_MISSING p i32.load offset=8 p i32.load offset=12 0 new_host 0 return end
+		map d.min 2 << + i32.load let t
+		x p.name p.len sys_find =x
+		x -1 == if t HK_MISSING p.name p.len 0 new_host 0 return end
 		x t sys_fits if:i32 t -1 x new_func else t HK_OTHER 0 0 0 new_host end
 		0 return
 	end
-	p i32.load offset=8 p i32.load offset=12 d_mbase 13 same_text =x
-	x p i32.load offset=8 p i32.load offset=12 d_tbase 12 same_text |
+	p.name p.len d_mbase 13 same_text =x
+	x p.name p.len d_tbase 12 same_text |
 	if
-		kind 3 != d i32.load I32 != | d i32.load offset=4 | if 0 w_import p import_err return end
-		V_GSLOTS many_in let g
-		V_GSLOTS 8 add_to x if:i32 mbase else tbase end i32.store
-		V_GLOBALS 12 add_to let t
+		kind 3 != d.min I32 != | d.flags | if 0 w_import p import_err return end
+		(prog.vgslots) many_in let g
+		(prog.vgslots) 8 add_to x if:i32 mbase else tbase end i32.store
+		(prog.vglobals) 12 add_to let t
 		t g i32.store
 		t I32 i32.store offset=4
-		V_GLOBALS many_in 1 -
+		(prog.vglobals) many_in 1 -
 		0 return
 	end
-	p i32.load p i32.load offset=4 d_rt 2 same_text rt -1 != & if rt =from end
-	from -1 == if:i32:i32 0 0 else from p i32.load offset=8 p i32.load offset=12 kind find_export end
+	p.mod p.modlen d_rt 2 same_text rt -1 != & if rt =from end
+	from -1 == if:i32:i32 0 0 else from p.name p.len kind find_export end
 	! if 0 w_none p import_err return end
 	let f
 	block $bad
 		switch $s kind
 		case 0
-			f map d i32.load 2 << + i32.load as_type =f
+			f map d.min 2 << + i32.load as_type =f
 			br $s
 		case 1
-			V_TABX f 16 at_in =x
-			x i32.load d i32.load map mapped != br_if $bad
-			d 4 + V_TABLES f 16 at_in i32.load offset=8 x i32.load offset=4 x i32.load offset=8 limited ! br_if $bad
+			(prog.vtabx) f 16 at_in =x
+			x i32.load d.min map mapped != br_if $bad
+			d (tabdef.min) + as *lims (prog.vtables) f 16 at_in i32.load offset=8 x i32.load offset=4 x i32.load offset=8 limited ! br_if $bad
 			br $s
 		case 2
-			V_MEMX f 16 at_in =x
-			d f mem_at i32.load offset=8 16 >>u x i32.load x i32.load offset=4 limited ! br_if $bad
+			f mem_x let m
+			d f mem_at .len 16 >>u m.flags m.max limited ! br_if $bad
 			br $s
 		case 3
-			V_GLOBALS f 12 at_in =x
-			d i32.load map mapped let t
-			x i32.load offset=8 d i32.load offset=4 != br_if $bad
+			(prog.vglobals) f 12 at_in =x
+			d.min map mapped let t
+			x i32.load offset=8 d.flags != br_if $bad
 			x i32.load offset=8 if:i32 x i32.load offset=4 t == else x i32.load offset=4 t isa end ! br_if $bad
 			br $s
 		default
-			V_TAGS f 8 at_in i32.load map d i32.load 2 << + i32.load != br_if $bad
+			(prog.vtags) f 8 at_in i32.load map d.min 2 << + i32.load != br_if $bad
 		end
 		f 0 return
 	end
@@ -728,118 +759,118 @@ end
 
 global made:i32	# the number of the instance make_inst made
 # Makes an instance of module m. rt & from are those whose exports it can import, or -1. Gives 0, 1 when it exited, or why it can't
-func make_inst:i32 m:i32 rt:i32 from:i32 mbase:i32 tbase:i32
+func make_inst:i32 m:*mod rt:i32 from:i32 mbase:i32 tbase:i32
 	local i:i32
-	m i32.load offset=(M_INFO) let info
-	info O_TYPES many_ let nt
-	info O_FUNCS many_ let nf
-	info O_TABLES many_ let ntab
-	info O_MEMS many_ let nm
-	info O_GLOBALS many_ let ng
-	info O_TAGS many_ let ntag
-	info O_ELEMS many_ let ne
-	info O_DATAS many_ let nd
-	V_INSTS many_in let me_
+	m.info let info
+	info (out.types) many_ let nt
+	info (out.funcs) many_ let nf
+	info (out.tables) many_ let ntab
+	info (out.mems) many_ let nm
+	info (out.globals) many_ let ng
+	info (out.tags) many_ let ntag
+	info (out.elems) many_ let ne
+	info (out.datas) many_ let nd
+	(prog.vinsts) many_in let me_
 	nt nf + ntab + nm + ng 2 * + ntag + 2 << ne 3 << + nd + 16 + get_room let b
-	V_INSTS NSZ add_to let a
+	(prog.vinsts) (instance) add_to as *instance let a
 	m mod_use
-	a me_ i32.store
-	a m i32.store offset=(N_M)
-	a info i32.store offset=(N_INFO)
-	a b i32.store offset=(N_BLOCK)
-	a V_GSLOTS many_in i32.store offset=(N_GBASE)
+	a me_ =.num
+	a m =.module
+	a info =.info
+	a b =.block
+	a (prog.vgslots) many_in =.gbase
 	b let p
-	a p i32.store offset=(N_ELEMS) p ne 3 << + =p
-	a p phys i64.store offset=(I_TYPES) p nt 2 << + =p
-	a p phys i64.store offset=(I_FUNCS) p nf 2 << + =p
-	a p phys i64.store offset=(I_TABLES) p ntab 2 << + =p
-	a p phys i64.store offset=(I_MEMS) p nm 2 << + =p
-	a p phys i64.store offset=(I_GSLOT) p ng 2 << + =p
-	a p phys i64.store offset=(N_GLOBALS) p ng 2 << + =p
-	a p phys i64.store offset=(I_TAGS) p ntag 2 << + =p
-	a p i32.store offset=(N_GONE)
-	info a i32.load offset=(I_TYPES) GUEST - add_types
+	a p =.elems p ne 3 << + =p
+	a p phys =.types p nt 2 << + =p
+	a p phys =.funcs p nf 2 << + =p
+	a p phys =.tables p ntab 2 << + =p
+	a p phys =.mems p nm 2 << + =p
+	a p phys =.gslot p ng 2 << + =p
+	a p phys =.globals p ng 2 << + =p
+	a p phys =.tags p ntag 2 << + =p
+	a p =.gone
+	info a i32.load offset=(instance.types) GUEST - add_types
 
-	info O_IMPORTS list_ =p
-	info O_IMPORTS many_ let imps
+	info (out.imports) list_ as *imported let im
+	info (out.imports) many_ let imps
 	while i imps <u do
-		me_ p rt from mbase tbase find_import let why let f
+		me_ im rt from mbase tbase find_import let why let f
 		why
 		if
 			# nothing has seen it yet, but the lists may have grown
 			m mod_drop
 			b heap_drop
-			pr me_ i32.store offset=(V_INSTS 4 +)
+			pr me_ i32.store offset=(prog.vinsts 4 +)
 			moved
 			why return
 		end
-		p i32.load offset=16 let k
-		a export_lists k + i32.load8_u + i32.load GUEST - p i32.load offset=20 2 << + f i32.store
-		k 3 == if a i32.load offset=(I_GSLOT) GUEST - p i32.load offset=20 2 << + V_GLOBALS f 12 at_in i32.load i32.store end
-		p 24 + =p
+		im.kind let k
+		a export_lists k + i32.load8_u + i32.load GUEST - im.index 2 << + f i32.store
+		k 3 == if a i32.load offset=(instance.gslot) GUEST - im.index 2 << + (prog.vglobals) f 12 at_in i32.load i32.store end
+		im (imported) + as *imported =im
 		i 1 + =i
 	end
-	a V_GSLOTS many_in i32.store offset=(N_GBASE)
-	a i32.load offset=(I_TYPES) GUEST - =b
-	info O_NIMP many_ =i
+	a (prog.vgslots) many_in =.gbase
+	a i32.load offset=(instance.types) GUEST - =b
+	info (out.nimp) many_ =i
 	while i nf <u do
-		info O_FUNCS list_ i 4 << + =p
-		a i32.load offset=(I_FUNCS) GUEST - i 2 << + b p i32.load 2 << + i32.load me_ p i32.load offset=4 new_func i32.store
+		info (out.funcs) list_ i 4 << + as *fundef let d
+		a i32.load offset=(instance.funcs) GUEST - i 2 << + b d.type 2 << + i32.load me_ d.start new_func i32.store
 		i 1 + =i
 	end
-	info i32.load offset=(O_NIMP 4 +) =i
+	info i32.load offset=(out.nimp 4 +) =i
 	while i ntab <u do
-		info O_TABLES list_ i 4 << + =p
-		V_TABLES many_in let n
-		V_TABLES 16 add_to drop
-		V_TABX 16 add_to let x
-		x p i32.load b mapped i32.store
-		x p i32.load offset=8 i32.store offset=4
-		x p i32.load offset=12 i32.store offset=8
-		n p i32.load offset=4 table_to ! if w_room die end
-		a i32.load offset=(I_TABLES) GUEST - i 2 << + n i32.store
+		info (out.tables) list_ i 4 << + as *tabdef let d
+		(prog.vtables) many_in let n
+		(prog.vtables) 16 add_to drop
+		(prog.vtabx) 16 add_to let x
+		x d.type b mapped i32.store
+		x d.flags i32.store offset=4
+		x d.max i32.store offset=8
+		n d.min table_to ! if w_room die end
+		a i32.load offset=(instance.tables) GUEST - i 2 << + n i32.store
 		i 1 + =i
 	end
-	info i32.load offset=(O_NIMP 8 +) =i
+	info i32.load offset=(out.nimp 8 +) =i
 	while i nm <u do
-		info O_MEMS list_ i 12 * + =p
-		V_MEMS many_in let n
-		V_MEMX 16 add_to let x
-		x p i32.load offset=4 i32.store
-		x p i32.load offset=8 i32.store offset=4
-		p i32.load offset=4 SHAREDMEM &
+		info (out.mems) list_ i (lims) * + as *lims let d
+		(prog.vmems) many_in let n
+		(prog.vmemx) (memx) add_to as *memx let x
+		x d.flags =.flags
+		x d.max =.max
+		d.flags SHAREDMEM &
 		if
-			MRSZ get_room let k
-			k 1 i32.store offset=(MR_USERS)
-			k SHAREDMEM i32.store offset=(MR_X)
-			x k i32.store offset=12
+			(shmem) get_room as *shmem let k
+			k 1 =.users
+			k SHAREDMEM i32.store offset=(shmem.x memx.flags +)
+			x k =.shared
 		end
-		V_MEMS 16 add_to drop
-		n p i32.load mem_to ! if w_room die end
-		a i32.load offset=(I_MEMS) GUEST - i 2 << + n i32.store
+		(prog.vmems) (extent) add_to drop
+		n d.min mem_to ! if w_room die end
+		a i32.load offset=(instance.mems) GUEST - i 2 << + n i32.store
 		i 1 + =i
 	end
-	info i32.load offset=(O_NIMP 12 +) =i
+	info i32.load offset=(out.nimp 12 +) =i
 	while i ng <u do
-		info O_GLOBALS list_ i 12 * + =p
-		V_GSLOTS many_in let n
-		V_GSLOTS 8 add_to drop
-		p i32.load V128 == if V_GSLOTS 8 add_to drop end
-		a i32.load offset=(I_GSLOT) GUEST - i 2 << + n i32.store
-		a i32.load offset=(N_GLOBALS) GUEST - i 2 << + V_GLOBALS many_in i32.store
-		V_GLOBALS 12 add_to let x
+		info (out.globals) list_ i (globdef) * + as *globdef let d
+		(prog.vgslots) many_in let n
+		(prog.vgslots) 8 add_to drop
+		d.type V128 == if (prog.vgslots) 8 add_to drop end
+		a i32.load offset=(instance.gslot) GUEST - i 2 << + n i32.store
+		a i32.load offset=(instance.globals) GUEST - i 2 << + (prog.vglobals) many_in i32.store
+		(prog.vglobals) 12 add_to let x
 		x n i32.store
-		x p i32.load b mapped i32.store offset=4
-		x p i32.load offset=4 i32.store offset=8
+		x d.type b mapped i32.store offset=4
+		x d.mut i32.store offset=8
 		i 1 + =i
 	end
 	info tags_in =i
 	while i ntag <u do
-		b info O_TAGS list_ i 2 << + i32.load 2 << + i32.load let n
-		n coretype =p
-		p i32.load offset=(T_PP) p i32.load add_hidden let k
-		a i32.load offset=(I_TAGS) GUEST - i 2 << + V_TAGS many_in i32.store
-		V_TAGS 8 add_to let x
+		b info (out.tags) list_ i 2 << + i32.load 2 << + i32.load let n
+		n coretype let t
+		t.pp t.np add_hidden let k
+		a i32.load offset=(instance.tags) GUEST - i 2 << + (prog.vtags) many_in i32.store
+		(prog.vtags) 8 add_to let x
 		x n i32.store
 		x k i32.store offset=4
 		i 1 + =i
@@ -855,17 +886,17 @@ func make_inst:i32 m:i32 rt:i32 from:i32 mbase:i32 tbase:i32
 end
 # the number of instance n's start func, or -1
 func start_of:i32 n:i32
-	n inst i32.load offset=(N_INFO) let info
-	info i32.load offset=(O_START) if:i32 n I_FUNCS info i32.load offset=(O_START 4 +) numbered else -1 end
+	n inst .info let info
+	info i32.load offset=(out.start) if:i32 n (instance.funcs) info i32.load offset=(out.start 4 +) numbered else -1 end
 end
 # how many of its tags are imported
 func tags_in:i32 info:i32
 	local k:i32
-	info O_IMPORTS list_ let p
-	info O_IMPORTS many_ let n
+	info (out.imports) list_ as *imported let p
+	info (out.imports) many_ let n
 	while n do
-		k p i32.load offset=16 4 == + =k
-		p 24 + =p
+		k p.kind 4 == + =k
+		p (imported) + as *imported =p
 		n 1 - =n
 	end
 	k
@@ -874,46 +905,46 @@ end
 # Sets the globals, tables & memories of new instance n
 func start_values:i32 n:i32
 	n inst let a
-	a i32.load offset=(N_INFO) let info
-	info i32.load offset=(O_NIMP 12 +) let i
-	while i info O_GLOBALS many_ <u do
-		info O_GLOBALS list_ i 12 * + let p
-		n p i32.load offset=8 evalat let e
+	a.info let info
+	info i32.load offset=(out.nimp 12 +) let i
+	while i info (out.globals) many_ <u do
+		info (out.globals) list_ i (globdef) * + as *globdef let p
+		n p.init evalat let e
 		e if e return end
-		V_GSLOTS n I_GSLOT i numbered 8 at_in let k
+		(prog.vgslots) n (instance.gslot) i numbered 8 at_in let k
 		k ev_val i64.store
-		p i32.load V128 == if k ev_hi i64.store offset=8 end
+		p.type V128 == if k ev_hi i64.store offset=8 end
 		i 1 + =i
 	end
 	0 =i
-	while i info O_TINITS many_ <u do
-		info O_TINITS list_ i 3 << + let p
-		n p i32.load offset=4 evalat let e
+	while i info (out.tinits) many_ <u do
+		info (out.tinits) list_ i 3 << + as *tabinit let p
+		n p.init evalat let e
 		e if e return end
-		n I_TABLES p i32.load numbered let k
-		k 0 V_TABLES k 16 at_in i32.load offset=8 ev_val i32.wrap_i64 table_fill
+		n (instance.tables) p.table numbered let k
+		k 0 (prog.vtables) k 16 at_in i32.load offset=8 ev_val i32.wrap_i64 table_fill
 		i 1 + =i
 	end
 	0 =i
-	while i info O_ELEMS many_ <u do
-		info O_ELEMS list_ i 28 * + let p
-		p i32.load 2 !=
+	while i info (out.elems) many_ <u do
+		info (out.elems) list_ i (elemdef) * + as *elemdef let p
+		p.mode 2 !=
 		if
-			a i32.load offset=(N_ELEMS) i 3 << + let e
-			p i32.load offset=12 let c
+			a.elems i 3 << + let e
+			p.count let c
 			c 2 << get_room let v
 			e v i32.store
 			e c i32.store offset=4
-			p i32.load offset=20 let at_
+			p.at let at_
 			-1 =pe
 			0 let k
 			while k c <u do
 				at_ =pc
-				p i32.load offset=16
+				p.inits
 				if
 					n eval =e
 					e if e return end
-				else n I_FUNCS num numbered 1 + i64.extend_i32_u =ev_val end
+				else n (instance.funcs) num numbered 1 + i64.extend_i32_u =ev_val end
 				pc =at_
 				v k 2 << + ev_val i32.wrap_i64 i32.store
 				k 1 + =k
@@ -922,28 +953,28 @@ func start_values:i32 n:i32
 		i 1 + =i
 	end
 	0 =i
-	while i info O_ELEMS many_ <u do
-		info O_ELEMS list_ i 28 * + let p
-		p i32.load !
+	while i info (out.elems) many_ <u do
+		info (out.elems) list_ i (elemdef) * + as *elemdef let p
+		p.mode !
 		if
-			n p i32.load offset=8 evalat let e
+			n p.offset evalat let e
 			e if e return end
-			info O_TABLES list_ p i32.load offset=4 4 << + i32.load offset=8 ev_far if t_table return end
-			n i p i32.load offset=4 ev_val i32.wrap_i64 0 p i32.load offset=12 elem_in ! if t_table return end
+			info (out.tables) list_ p.table 4 << + as *tabdef .flags ev_far if t_table return end
+			n i p.table ev_val i32.wrap_i64 0 p.count elem_in ! if t_table return end
 			n i elem_drop
 		end
 		i 1 + =i
 	end
 	0 =i
-	while i info O_DATAS many_ <u do
-		info O_DATAS list_ i 4 << + let p
-		p i32.load 1 & !
+	while i info (out.datas) many_ <u do
+		info (out.datas) list_ i 4 << + as *datadef let p
+		p.mode 1 & !
 		if
-			n p i32.load offset=4 evalat let e
+			n p.offset evalat let e
 			e if e return end
-			info O_MEMS list_ p i32.load 1 >>u 12 * + i32.load offset=4 ev_far if t_memory return end
-			n i p i32.load 1 >>u ev_val i32.wrap_i64 0 p i32.load offset=12 data_in ! if t_memory return end
-			a i32.load offset=(N_GONE) i + 1 i32.store8
+			info (out.mems) list_ p.mode 1 >>u (lims) * + as *lims .flags ev_far if t_memory return end
+			n i p.mode 1 >>u ev_val i32.wrap_i64 0 p.len data_in ! if t_memory return end
+			a.gone i + 1 i32.store8
 		end
 		i 1 + =i
 	end
@@ -951,18 +982,18 @@ func start_values:i32 n:i32
 end
 
 # whether n bytes at to are all in the memory that m, from mem_at, is of
-func mem_has:i32 m:i32 to:i32 n:i32
-	m i32.load offset=8 let len
+func mem_has:i32 m:*extent to:i32 n:i32
+	m.len let len
 	n len <=u if:i32 to len n - <=u else 0 end if 1 return end
-	m i64.load to n maps_has
+	m.at to n maps_has
 end
 # n bytes of data segment i, from from on, to to in memory k. 0 when they aren't all there
 func data_in:i32 at_:i32 i:i32 k:i32 to:i32 from:i32 n:i32
-	at_ I_MEMS k numbered mem_at let m
+	at_ (instance.mems) k numbered mem_at let m
 	m to n mem_has ! if 0 return end
 	at_ i from n data_at =from
 	from ! if 0 return end
-	m i64.load to at_far let there
+	m.at to at_far let there
 	there n (NOWRITE NOUSE |) maps_ok ! if 0 return end
 	there from phys n far_copy
 	1
@@ -970,28 +1001,28 @@ end
 # where n bytes of data segment i are, or 0
 func data_at:i32 at_:i32 i:i32 from:i32 n:i32
 	local len:i32
-	at_ inst i32.load offset=(N_INFO) O_DATAS list_ i 4 << + let d
-	at_ inst i32.load offset=(N_GONE) i + i32.load8_u ! if d i32.load offset=12 =len end
+	at_ inst .info (out.datas) list_ i 4 << + as *datadef let d
+	at_ inst .gone i + i32.load8_u ! if d.len =len end
 	n len >u if 0 return end
 	from len n - >u if 0 return end
-	d i32.load offset=8 from +
+	d.at from +
 end
 # where n items of elem segment i are, or 0
 func elem_at:i32 at_:i32 i:i32 from:i32 n:i32
-	at_ inst i32.load offset=(N_ELEMS) i 3 << + let e
+	at_ inst .elems i 3 << + let e
 	n e i32.load offset=4 >u if 0 return end
 	from e i32.load offset=4 n - >u if 0 return end
 	n ! if 1 return end
 	e i32.load from 2 << +
 end
 func elem_drop at_:i32 i:i32
-	at_ inst i32.load offset=(N_ELEMS) i 3 << + let e
+	at_ inst .elems i 3 << + let e
 	e i32.load heap_drop
 	e 0 i64.store
 end
 # the same for an elem segment & table k
 func elem_in:i32 at_:i32 i:i32 k:i32 to:i32 from:i32 n:i32
-	V_TABLES at_ I_TABLES k numbered 16 at_in let t
+	(prog.vtables) at_ (instance.tables) k numbered 16 at_in let t
 	n t i32.load offset=8 >u if 0 return end
 	to t i32.load offset=8 n - >u if 0 return end
 	at_ i from n elem_at =from
@@ -1006,32 +1037,32 @@ func gc_roots
 	see_types
 	prog_top let n
 	evp n >u if evp =n end
-	n pr i32.load offset=(PR_NSLOTS) >u if pr i32.load offset=(PR_NSLOTS) =n end
-	pr i32.load offset=(PR_STACK) let a
+	n pr.nslots >u if pr.nslots =n end
+	pr.slots let a
 	while n do
 		a gc_maybe
 		a 8 + =a
 		n 1 - =n
 	end
-	while i V_GLOBALS many_in <u do
-		V_GLOBALS i 12 at_in =a
-		a i32.load offset=4 istraced if V_GSLOTS a i32.load 8 at_in i32.load gc_mark end
+	while i (prog.vglobals) many_in <u do
+		(prog.vglobals) i 12 at_in =a
+		a i32.load offset=4 istraced if (prog.vgslots) a i32.load 8 at_in i32.load gc_mark end
 		i 1 + =i
 	end
 	0 =i
-	while i V_TABLES many_in <u do
-		V_TABX i 16 at_in i32.load istraced
-		if V_TABLES i 16 at_in =a a i32.load GUEST - a i32.load offset=8 gc_list end
+	while i (prog.vtables) many_in <u do
+		(prog.vtabx) i 16 at_in i32.load istraced
+		if (prog.vtables) i 16 at_in =a a i32.load GUEST - a i32.load offset=8 gc_list end
 		i 1 + =i
 	end
 	0 =i
-	while i V_INSTS many_in <u do
-		i inst i32.load offset=(N_INFO) let info
+	while i (prog.vinsts) many_in <u do
+		i inst .info let info
 		0 let k
-		while k info O_ELEMS many_ <u do
-			i inst i32.load offset=(N_ELEMS) k 3 << + =a
-			info O_ELEMS list_ k 28 * + i32.load offset=24 let e
-			e i inst i32.load offset=(I_TYPES) GUEST - mapped istraced if a i32.load a i32.load offset=4 gc_list end
+		while k info (out.elems) many_ <u do
+			i inst .elems k 3 << + =a
+			info (out.elems) list_ k (elemdef) * + as *elemdef .type let e
+			e i inst i32.load offset=(instance.types) GUEST - mapped istraced if a i32.load a i32.load offset=4 gc_list end
 			k 1 + =k
 		end
 		i 1 + =i

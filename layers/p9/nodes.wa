@@ -4,228 +4,228 @@ global nd_qid:i32	# the last one given
 func now_s:i32
 	os_now 1000000000 /u i32.wrap_i64
 end
-func nd_new:i32 p:i32 n:i32 mode:i32
-	N_SZ heap_new let i
+func nd_new:*node p:i32 n:i32 mode:i32
+	(node) heap_new as *node let i
 	p n text_new let s
-	i 0 != s 0 != & ! if i heap_drop s heap_drop e_mem fail return end
+	i 0 != s 0 != & ! if i heap_drop s heap_drop e_mem fail as *node return end
 	nd_qid 1 + =nd_qid
-	i nd_qid st N_QID
-	i s st N_NAME
-	i mode st N_MODE
-	i now_s st N_ATIME
-	i now_s st N_MTIME
+	i nd_qid =.qid
+	i s =.name
+	i mode =.mode
+	i now_s =.atime
+	i now_s =.mtime
 	i
 end
-func nd_add d:i32 i:i32
-	d ld N_LAST if d ld N_LAST i st N_NEXT else d i st N_KIDS end
-	d i st N_LAST
-	i d st N_UP
+func nd_add d:*node i:*node
+	d.last if d.last i =.next else d i =.kids end
+	d i =.last
+	i d =.up
 end
 # takes i out of its dir
-func nd_cut i:i32
-	local prev:i32
-	i ld N_UP let d
-	d ld N_KIDS let k
-	while k i != do k =prev k ld N_NEXT =k end
-	prev if prev i ld N_NEXT st N_NEXT else d i ld N_NEXT st N_KIDS end
-	d ld N_LAST i == if d prev st N_LAST end
-	i 0 st N_NEXT
-	i 0 st N_UP
-	i 1 st N_GONE
+func nd_cut i:*node
+	local prev:*node
+	i.up let d
+	d.kids let k
+	while k i != do k =prev k.next =k end
+	prev if prev i.next =.next else d i.next =.kids end
+	d.last i == if d prev =.last end
+	i 0 =.next
+	i 0 =.up
+	i 1 =.gone
 end
-func nd_find:i32 d:i32 p:i32 n:i32
-	d ld N_KIDS let i
-	while i if:i32 i ld N_NAME i ld N_NAME text_n p n text_same ! else 0 end do i ld N_NEXT =i end
+func nd_find:*node d:*node p:i32 n:i32
+	d.kids let i
+	while i if:i32 i.name i.name text_n p n text_same ! else 0 end do i.next =i end
 	i
 end
 # frees i if nothing has it
-func nd_free i:i32
-	i ld N_GONE ! i ld N_REFS 0 != | if return end
-	while i ld N_KIDS do
-		i ld N_KIDS let k
+func nd_free i:*node
+	i.gone ! i.refs 0 != | if return end
+	while i.kids do
+		i.kids let k
 		k nd_cut
 		k nd_free
 	end
-	i ld N_CAP if i ld N_BUF heap_drop end
-	i ld N_NAME heap_drop
-	i ld N_CHAN ch_drop
+	i.cap if i.buf heap_drop end
+	i.name heap_drop
+	i.chan ch_drop
 	i heap_drop
 end
-func nd_hold i:i32
-	i i ld N_REFS 1 + st N_REFS
+func nd_hold i:*node
+	i i.refs 1 + =.refs
 end
-func nd_drop i:i32
+func nd_drop i:*node
 	i ! if return end
-	i i ld N_REFS 1 - st N_REFS
+	i i.refs 1 - =.refs
 	i nd_free
 end
-func nd_changed i:i32
-	i i ld N_VERS 1 + st N_VERS
-	i now_s st N_MTIME
+func nd_changed i:*node
+	i i.vers 1 + =.vers
+	i now_s =.mtime
 end
-func nd_remove i:i32
-	i ld N_UP nd_changed
+func nd_remove i:*node
+	i.up nd_changed
 	i nd_cut
 	# what's in #s is let go of now, though some have the file open
-	i ld N_CHAN let c
-	i 0 st N_CHAN
+	i.chan let c
+	i 0 =.chan
 	i nd_free
 	c ch_drop
 end
 # has i be n bytes long. What's new is 0
-func nd_size:i32 i:i32 n:i32
-	i ld N_SIZE let had
+func nd_size:i32 i:*node n:i32
+	i.size let had
 	n 0x3fffffff >u if e_big fail return end
-	n i ld N_CAP >u
+	n i.cap >u
 	if
-		n i ld N_CAP 2 * n i ld N_CAP 2 * >u select let cap
+		n i.cap 2 * n i.cap 2 * >u select let cap
 		cap heap_new let b
 		b ! if n =cap cap heap_new =b end
 		b ! if e_mem fail return end
-		b i ld N_BUF had n had n <u select memory.copy
-		i ld N_CAP if i ld N_BUF heap_drop end
-		i b st N_BUF
-		i cap st N_CAP
-	else i ld N_CAP n had <u & then i ld N_BUF n + 0 had n - memory.fill end
-	i n st N_SIZE
-	n ! i ld N_CAP 0 != &
+		b i.buf had n had n <u select memory.copy
+		i.cap if i.buf heap_drop end
+		i b =.buf
+		i cap =.cap
+	else i.cap n had <u & then i.buf n + 0 had n - memory.fill end
+	i n =.size
+	n ! i.cap 0 != &
 	if
-		i ld N_BUF heap_drop
-		i 0 st N_BUF
-		i 0 st N_CAP
+		i.buf heap_drop
+		i 0 =.buf
+		i 0 =.cap
 	end
 	i nd_changed
 	1
 end
 
-func ch_node:i32 c:i32 i:i32
-	c i st C_AUX
+func ch_node:i32 c:*chan i:*node
+	c i =.aux
 	i nd_hold
-	c i ld N_QID st C_QID
-	c i ld N_VERS st C_VERS
-	c i ld N_MODE 24 >>u st C_TYPE
+	c i.qid =.qid
+	c i.vers =.vers
+	c i.mode 24 >>u =.type
 	1
 end
-func env_attach:i32 c:i32
-	c me ld P_ENV ch_node
+func env_attach:i32 c:*chan
+	c me.env ch_node
 end
-func mem_hold c:i32
-	c ld C_AUX if c ld C_AUX nd_hold end
+func mem_hold c:*chan
+	c.aux if c.aux as *node nd_hold end
 end
-func mem_walk:i32 c:i32 p:i32 n:i32
-	c ld C_AUX let d
-	d ld N_MODE OEXEC may_open ! if 0 return end
+func mem_walk:i32 c:*chan p:i32 n:i32
+	c.aux as *node let d
+	d.mode OEXEC may_open ! if 0 return end
 	d p n nd_find let i
 	i ! if e_noent fail return end
 	c i ch_node drop
 	d nd_drop
 	1
 end
-func nd_say i:i32
-	i ld N_QID i ld N_MODE i ld N_NAME i ld N_NAME text_n de_set
-	i ld N_VERS =de_vers
-	i ld N_ATIME =de_atime
-	i ld N_MTIME =de_mtime
-	i i64.load32_u offset=(N_SIZE) =de_len
-	i ld N_QID 1 + =de_next
+func nd_say i:*node
+	i.qid i.mode i.name i.name text_n de_set
+	i.vers =de_vers
+	i.atime =de_atime
+	i.mtime =de_mtime
+	i i64.load32_u offset=(node.size) =de_len
+	i.qid 1 + =de_next
 end
-func mem_stat:i32 c:i32
-	c ld C_AUX nd_say
+func mem_stat:i32 c:*chan
+	c.aux as *node nd_say
 	1
 end
 # their places are their qids, so none is left out when one is removed
-func mem_ent:i32 c:i32 k:i32
-	c ld C_AUX ld N_KIDS let i
-	while i if:i32 i ld N_QID k <u else 0 end do i ld N_NEXT =i end
+func mem_ent:i32 c:*chan k:i32
+	c.aux as *node .kids let i
+	while i if:i32 i.qid k <u else 0 end do i.next =i end
 	i if i nd_say 1 return end
 	0
 end
-func mem_open:i32 c:i32 how:i32
-	c ld C_AUX let i
-	i ld N_MODE let mode
+func mem_open:*chan c:*chan how:i32
+	c.aux as *node let i
+	i.mode let mode
 	block $no
 		mode DM_DIR & 0 != how OREAD OCEXEC | -1 ^ & 0 != & if e_isdir fail drop br $no end
 		mode how may_open ! br_if $no
 		how ORCLOSE &
 		if
-			i ld N_UP ! if e_perm fail drop br $no end
-			i ld N_UP ld N_MODE OWRITE may_open ! br_if $no
+			i.up ! if e_perm fail drop br $no end
+			i.up.mode OWRITE may_open ! br_if $no
 		end
-		mode QT_EXCL 24 << & 0 != i ld N_OPENS 0 != & if e_locked fail drop br $no end
+		mode QT_EXCL 24 << & 0 != i.opens 0 != & if e_locked fail drop br $no end
 		how OTRUNC & 0 != mode QT_APPEND 24 << & ! & if i 0 nd_size ! br_if $no end
-		i i ld N_OPENS 1 + st N_OPENS
-		c i ld N_VERS st C_VERS
+		i i.opens 1 + =.opens
+		c i.vers =.vers
 		c how ch_opened
 		c return
 	end
 	c ch_drop
 	0
 end
-func mem_create:i32 c:i32 p:i32 n:i32 how:i32 perm:i32
-	c ld C_AUX let d
-	d ld N_MODE OWRITE may_open ! if 0 return end
+func mem_create:i32 c:*chan p:i32 n:i32 how:i32 perm:i32
+	c.aux as *node let d
+	d.mode OWRITE may_open ! if 0 return end
 	perm DM_DIR & if e_perm fail return end
 	# what's asked for otherwise means nothing here
-	perm 0x1b6 -1 ^ d ld N_MODE | & (QT_APPEND 24 << QT_EXCL 24 << | 0x1ff |) & =perm
+	perm 0x1b6 -1 ^ d.mode | & (QT_APPEND 24 << QT_EXCL 24 << | 0x1ff |) & =perm
 	p n perm nd_new let i
 	i ! if 0 return end
 	d i nd_add
 	d nd_changed
 	c i ch_node drop
 	d nd_drop
-	i 1 st N_OPENS
+	i 1 =.opens
 	c how ch_opened
 	1
 end
-func mem_read:i32 c:i32 n:i32 pos:i64
-	c ld C_AUX let i
-	i now_s st N_ATIME
-	pos i i64.load32_u offset=(N_SIZE) >=u if 0 return end
+func mem_read:i32 c:*chan n:i32 pos:i64
+	c.aux as *node let i
+	i now_s =.atime
+	pos i i64.load32_u offset=(node.size) >=u if 0 return end
 	pos i32.wrap_i64 let at_
-	i ld N_SIZE at_ - let left
+	i.size at_ - let left
 	n left n left <u select =n
-	dst i ld N_BUF at_ + n memory.copy
+	dst i.buf at_ + n memory.copy
 	n =io_n
 	0
 end
-func mem_write:i32 c:i32 n:i32 pos:i64
-	c ld C_AUX let i
-	i ld N_MODE QT_APPEND 24 << & if i i64.load32_u offset=(N_SIZE) =pos end
+func mem_write:i32 c:*chan n:i32 pos:i64
+	c.aux as *node let i
+	i.mode QT_APPEND 24 << & if i i64.load32_u offset=(node.size) =pos end
 	n ! if 0 return end
 	pos i64.const 0x3fffffff >u if e_big bad return end
 	pos i32.wrap_i64 let at_
 	at_ n + let end_
 	n 0x3fffffff >u if e_big bad return end
 	# also if it only gets a buffer of its own
-	i ld N_SIZE let most
+	i.size let most
 	end_ most >u if end_ =most end
 	i most nd_size ! if BAD return end
-	i ld N_BUF at_ + src n memory.copy
+	i.buf at_ + src n memory.copy
 	n =io_n
 	0
 end
-func mem_remove:i32 c:i32
-	c ld C_AUX let i
-	i ld N_UP ! if e_perm fail return end
-	i ld N_UP ld N_MODE OWRITE may_open ! if 0 return end
-	i ld N_KIDS if e_full fail return end
+func mem_remove:i32 c:*chan
+	c.aux as *node let i
+	i.up ! if e_perm fail return end
+	i.up.mode OWRITE may_open ! if 0 return end
+	i.kids if e_full fail return end
 	i nd_remove
 	1
 end
 # All of it or nothing
-func mem_wstat:i32 c:i32
+func mem_wstat:i32 c:*chan
 	local name:i32
-	c ld C_AUX let i
-	i ld N_MODE let mode
-	i ld N_UP let d
+	c.aux as *node let i
+	i.mode let mode
+	i.up let d
 	# it's all glenda's, & stays so
 	ws_other if e_perm fail return end
 	ws_nn
 	if
-		i ld N_NAME i ld N_NAME text_n ws_name ws_nn text_same !
+		i.name i.name text_n ws_name ws_nn text_same !
 		if
 			d ! if e_perm fail return end
-			d ld N_MODE OWRITE may_open ! if 0 return end
+			d.mode OWRITE may_open ! if 0 return end
 			ws_name ws_nn name_ok ! if 0 return end
 			d ws_name ws_nn nd_find if e_exists fail return end
 			ws_name ws_nn text_new =name
@@ -243,22 +243,22 @@ func mem_wstat:i32 c:i32
 				i ws_len i32.wrap_i64 nd_size ! br_if $no
 			end
 		end
-		name if i ld N_NAME heap_drop i name st N_NAME d nd_changed end
-		ws_mode -1 != if i ws_mode (DM_DIR QT_APPEND 24 << | QT_EXCL 24 << | 0x1ff |) & st N_MODE end
-		ws_mtime -1 != if i ws_mtime st N_MTIME end
+		name if i.name heap_drop i name =.name d nd_changed end
+		ws_mode -1 != if i ws_mode (DM_DIR QT_APPEND 24 << | QT_EXCL 24 << | 0x1ff |) & =.mode end
+		ws_mtime -1 != if i ws_mtime =.mtime end
 		1 return
 	end
 	name heap_drop
 	0
 end
-func mem_close c:i32
-	c ld C_AUX let i
+func mem_close c:*chan
+	c.aux as *node let i
 	# an attach that failed has none
 	i ! if return end
-	c ld C_MODE -1 !=
+	c.mode -1 !=
 	if
-		i i ld N_OPENS 1 - st N_OPENS
-		c ld C_FLAG FL_REMOVE & 0 != i ld N_UP 0 != & i ld N_KIDS ! & if i nd_remove end
+		i i.opens 1 - =.opens
+		c.flag FL_REMOVE & 0 != i.up 0 != & i.kids ! & if i nd_remove end
 	end
 	i nd_drop
 end

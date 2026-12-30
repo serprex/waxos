@@ -6,33 +6,33 @@
 # anything but slots, they have no frame of their own: just the slots from their operands on.
 
 # wasm's ops for i64
-const ADD64 0x7c
-const SUB64 0x7d
-const MUL64 0x7e
-const AND64 0x83
-const OR64 0x84
-const XOR64 0x85
-const SHL64 0x86
-const SHRS64 0x87
-const SHRU64 0x88
-const EQ64 0x51
-const LTS64 0x53
-const GTS64 0x55
-const WRAP 0xa7	# to i32
-const EXTEND 0xad	# from u32
-const SELECT 0x1b
+const ADD64=0x7c
+const SUB64=0x7d
+const MUL64=0x7e
+const AND64=0x83
+const OR64=0x84
+const XOR64=0x85
+const SHL64=0x86
+const SHRS64=0x87
+const SHRU64=0x88
+const EQ64=0x51
+const LTS64=0x53
+const GTS64=0x55
+const WRAP=0xa7	# to i32
+const EXTEND=0xad	# from u32
+const SELECT=0x1b
 
 # What a subroutine has: 3 operands of 2 slots, one for the backend & one that's free. Then what it works with
-const SUBSLOTS 8
-const SUBMOST 32
+const SUBSLOTS=8
+const SUBMOST=32
 reserve subs (0x114 4 *)	# calls to each, a list
 reserve vtypes 8	# the types an op takes, 2 bytes each
 global vn:i32	# how many
-global vx:i32	# & where they are
-global vy:i32
-global vz:i32
+global vx:*val	# & where they are
+global vy:*val
+global vz:*val
 # not on wasm's stack, & above it, so grab takes registers from others first
-const FAKES 0x11f000
+const FAKES=0x11f000
 
 # Wasm's ops
 
@@ -51,30 +51,30 @@ func with v:i64 c:i32
 	c emit
 end
 # the value at e again, on top
-func again e:i32
+func again e:*val
 	flags
-	e i32.load offset=(E_SRC) REG == if e home end
-	e i32.load offset=(E_SRC) SLOT ==
-	if e i32.load16_u LOC e slot i64.extend_i32_u push
-	else e i32.load16_u e i32.load offset=(E_SRC) e i64.load offset=(E_VAL) push end
+	e.src REG == if e home end
+	e.src SLOT ==
+	if e.type LOC e slot i64.extend_i32_u push
+	else e.type e.src e.bits push end
 end
 # the one n under the top
 func pick n:i32
 	flags
-	sp n 1 + 4 << - again
+	sp n 1 + 4 << - as *val again
 end
 # makes `to` half h of the v128 at e
-func halfas e:i32 h:i32 to:i32
+func halfas e:*val h:i32 to:*val
 	to I64 i32.store
-	to CON i32.store offset=(E_SRC)
-	e i32.load offset=(E_SRC) CON == if to e reg h 3 << + text8 i64.store offset=(E_VAL) return end
-	to LOC i32.store offset=(E_SRC)
-	to e i32.load offset=(E_SRC) LOC == if:i32 e reg else e slot end h + i64.extend_i32_u i64.store offset=(E_VAL)
+	to CON =.src
+	e.src CON == if to e reg h 3 << + text8 =.bits return end
+	to LOC =.src
+	to e.src LOC == if:i32 e reg else e slot end h + i64.extend_i32_u =.bits
 end
-func half e:i32 h:i32
+func half e:*val h:i32
 	flags
-	e h FAKES halfas
-	I64 FAKES i32.load offset=(E_SRC) FAKES i64.load offset=(E_VAL) push
+	e h FAKES as *val halfas
+	I64 FAKES as *val .src FAKES as *val .bits push
 end
 
 # Lanes. w is how many bits one has
@@ -91,7 +91,7 @@ func every:i64 v:i64 w:i32
 	v
 end
 # lane i of e as an i64
-func pull e:i32 w:i32 i:i32 signed:i32
+func pull e:*val w:i32 i:i32 signed:i32
 	i w * let at_
 	e at_ 6 >>u half
 	w 64 == if return end
@@ -107,7 +107,7 @@ func pull e:i32 w:i32 i:i32 signed:i32
 	end
 end
 # the same as an f32 or f64
-func pullf e:i32 w:i32 i:i32
+func pullf e:*val w:i32 i:i32
 	e w i 0 pull
 	w 64 == if 0xbf emit else WRAP emit 0xbe emit end
 end
@@ -532,7 +532,7 @@ func splat w:i32
 	0 pick
 end
 # puts the i64 at v in lane i of e
-func insert e:i32 v:i32 w:i32 i:i32
+func insert e:*val v:*val w:i32 i:i32
 	local h:i32
 	i w * 63 & let at_
 	while h 2 <u do
@@ -571,7 +571,7 @@ func shuffle p:i32
 				j 1 + =j
 			end
 			b 16 &
-			if:i32 vy else vx end
+			if:*val vy else vx end
 			b 3 >>u 1 & half
 			b 7 & i - let c
 			c 0 >s if c 3 << i64.extend_i32_u SHRU64 with end
@@ -593,9 +593,9 @@ func operands:i32 n:i32 a:i32 b:i32 c:i32
 	vtypes c i32.store16 offset=4
 	n =vn
 	n vtypes tops
-	sp n 4 << - =vx
-	vx 16 + =vy
-	vx 32 + =vz
+	sp n 4 << - as *val =vx
+	vx (val) + as *val =vy
+	vx 32 + as *val =vz
 	dead !
 end
 func dropped
@@ -606,8 +606,8 @@ func pushv
 end
 # the top value isn't one that's read from a slot from s on, as that's about to change
 func safe s:i32
-	sp 16 - let e
-	e i32.load offset=(E_SRC) LOC == e i32.load offset=(E_VAL) s >=u & if 0 OR64 with end
+	topval let e
+	e.src LOC == e i32.load offset=(val.bits) s >=u & if 0 OR64 with end
 end
 # the top two are the result. Under them are n more i64s they're made with
 func done n:i32
@@ -629,9 +629,8 @@ func done n:i32
 end
 # the top one is, & it's in a register
 func done1 t:i32
-	local r:i32
 	flags
-	t pop :=r reg =r
+	t pop reg let r
 	used 1 r << -1 ^ & =used
 	dropped
 	t r pushr
@@ -680,7 +679,7 @@ func vecop k:i32 how:i32 t:i32 n:i32
 		2 V128 t 0 operands ! if dropped pushv return end
 		vy again
 		t 1 scalar
-		vx sp 16 - k lanesize n insert
+		vx topval k lanesize n insert
 		1 done
 		return
 	case 't'
@@ -764,7 +763,7 @@ func vecaccess k:i32 how:i32 log:i32 off:i64 n:i32
 		return
 	end
 	log off fetch
-	vy sp 16 - 8 log << n insert
+	vy topval 8 log << n insert
 	1 done
 end
 # writes the top value at the address in vx, + off
@@ -775,25 +774,25 @@ func store_ off:i64 log:i32
 	v free
 end
 
-func vput e:i32 s:i32
-	e 0 (FAKES 16 +) halfas
-	(FAKES 16 +) s m_put
-	e 1 (FAKES 16 +) halfas
-	(FAKES 16 +) s 1 + m_put
+func vput e:*val s:i32
+	e 0 (FAKES 16 +) as *val halfas
+	(FAKES 16 +) as *val s m_put
+	e 1 (FAKES 16 +) as *val halfas
+	(FAKES 16 +) as *val s 1 + m_put
 end
 # never, as they aren't in registers
 func vstore r:i32 s:i32
 	unreachable
 end
 # the compare ? x : y. Both have been popped, & x was where the result goes
-func vecselect x:i32 y:i32
+func vecselect x:*val y:*val
 	local h:i32
 	grab let r
 	sp slotat let s
 	while h 2 <u do
-		x h (FAKES 16 +) halfas
-		y h (FAKES 32 +) halfas
-		r (FAKES 16 +) (FAKES 32 +) m_select
+		x h (FAKES 16 +) as *val halfas
+		y h (FAKES 32 +) as *val halfas
+		r (FAKES 16 +) as *val (FAKES 32 +) as *val m_select
 		r s h + m_store
 		h 1 + =h
 	end
@@ -810,22 +809,22 @@ func vecget i:i32
 	0 =gpart
 	pushv
 end
-func vecset e:i32 i:i32
-	e 0 (FAKES 16 +) halfas
-	(FAKES 16 +) i m_setglobal
+func vecset e:*val i:i32
+	e 0 (FAKES 16 +) as *val halfas
+	(FAKES 16 +) as *val i m_setglobal
 	8 =gpart
-	e 1 (FAKES 16 +) halfas
-	(FAKES 16 +) i m_setglobal
+	e 1 (FAKES 16 +) as *val halfas
+	(FAKES 16 +) as *val i m_setglobal
 	0 =gpart
 end
 
 func vecstart
 	subs 0 (0x114 4 *) memory.fill
 end
-func operand:i32 i:i32
-	FAKES 48 + i 4 << + let e
+func operand:*val i:i32
+	FAKES 48 + i 4 << + as *val let e
 	e V128 i 17 << | i32.store
-	e SLOT i32.store offset=(E_SRC)
+	e SLOT =.src
 	e
 end
 # after the last func: the subroutines that are called
@@ -839,8 +838,8 @@ func vecend
 			l o m_subpatch
 			SUBSLOTS =nlocs
 			SUBSLOTS =most
-			STK =sp
-			CTLEND =ct
+			STK as *val =sp
+			CTLEND as *ctl =ct
 			0 =dead
 			0 =used
 			0 =lazy

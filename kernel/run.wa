@@ -1,12 +1,12 @@
 # Runs a program, & does what compiled code leaves for. host.wa has when each of them runs
 
-const SLOTS0 4096	# the stack's size at first, & at most
-const SLOTSMAX 0x200000
-const FRAMES0 512
-const FRAMESMAX 0x40000
-const FRSZ 12	# a frame: place, frame, instance. Places under TOPBIT are ours: 0 is the end, STARTED is below, & others are a number in V_HOSTS, + 1
-const STARTED (TOPBIT 1 -)	# instantiate waits for the start func. Its result goes in the first slot, where the instance's number is till then
-const HELP_ 8	# HELP in jit/x86/gc.wa & jit/risc.wa
+const SLOTS0=4096	# the stack's size at first, & at most
+const SLOTSMAX=0x200000
+const FRAMES0=512
+const FRAMESMAX=0x40000
+const FRSZ=12	# a frame: place, frame, instance. Places under TOPBIT are ours: 0 is the end, STARTED is below, & others are a number in prog.vhosts, + 1
+const STARTED=(TOPBIT 1 -)	# instantiate waits for the start func. Its result goes in the first slot, where the instance's number is till then
+const HELP_=8	# HELP in jit/x86/gc.wa & jit/risc.wa
 
 data n_start "_start"
 data w_colon ": \0"
@@ -56,24 +56,24 @@ end
 # The stack
 
 func slot_at:i32 slot:i32
-	pr i32.load offset=(PR_STACK) slot 3 << +
+	pr.slots slot 3 << +
 end
 # Has room for n slots, & n frames
 func stack_to:i32 n:i32
 	n 3 << heap_new let a
 	a ! if 0 return end
-	a pr i32.load offset=(PR_STACK) pr i32.load offset=(PR_NSLOTS) 3 << memory.copy
-	pr i32.load offset=(PR_STACK) heap_drop
-	pr a i32.store offset=(PR_STACK)
-	pr n i32.store offset=(PR_NSLOTS)
-	pr a phys i64.store offset=(X_STACK)
-	pr a n 3 << + phys i64.store offset=(X_END)
+	a pr.slots pr.nslots 3 << memory.copy
+	pr.slots heap_drop
+	pr a =.slots
+	pr n =.nslots
+	pr a phys =.stack
+	pr a n 3 << + phys =.end
 	1
 end
 func stack_room:i32 n:i32
-	pr i32.load offset=(PR_NSLOTS) let have
+	pr.nslots let have
 	n have <=u if 1 return end
-	pr i32.load offset=(PR_SLOTMOST) let most
+	pr.slotmost let most
 	most SLOTSMAX >u if SLOTSMAX =most end
 	n most >u if 0 return end
 	have 2 * =have
@@ -85,51 +85,51 @@ func frames_to:i32 n:i32
 	local have:i32
 	n FRSZ * heap_new let a
 	a ! if 0 return end
-	pr i32.load offset=(PR_FRAMES)
+	pr.frames
 	if
-		pr i32.load offset=(X_FTOP) GUEST - pr i32.load offset=(PR_FRAMES) - =have
-		a pr i32.load offset=(PR_FRAMES) have memory.copy
-		pr i32.load offset=(PR_FRAMES) heap_drop
+		pr i32.load offset=(ctx.ftop) GUEST - pr.frames - =have
+		a pr.frames have memory.copy
+		pr.frames heap_drop
 	end
-	pr a i32.store offset=(PR_FRAMES)
-	pr n i32.store offset=(PR_NFRAMES)
-	pr a have + phys i64.store offset=(X_FTOP)
-	pr a n 1 - FRSZ * + phys i64.store offset=(X_FEND)
+	pr a =.frames
+	pr n =.nframes
+	pr a have + phys =.ftop
+	pr a n 1 - FRSZ * + phys =.fend
 	1
 end
 # has room for one more frame than compiled code needs
 func frames_room:i32
-	pr i32.load offset=(X_FTOP) FRSZ + pr i32.load offset=(X_FEND) <u if 1 return end
-	pr i32.load offset=(PR_NFRAMES) 2 * let n
+	pr i32.load offset=(ctx.ftop) FRSZ + pr i32.load offset=(ctx.fend) <u if 1 return end
+	pr.nframes 2 * let n
 	n FRAMESMAX >u if 0 return end
 	n frames_to
 end
 # the frame that's running goes in the list, or the last one there runs again
 func push_frame
-	pr i32.load offset=(X_FTOP) GUEST - let f
-	f pr X_PLACE + FRSZ memory.copy
-	pr f FRSZ + phys i64.store offset=(X_FTOP)
+	pr i32.load offset=(ctx.ftop) GUEST - let f
+	f pr (ctx.place) + FRSZ memory.copy
+	pr f FRSZ + phys =.ftop
 end
 func pop_frame
-	pr i32.load offset=(X_FTOP) (GUEST FRSZ +) - let f
-	pr X_PLACE + f FRSZ memory.copy
-	pr f phys i64.store offset=(X_FTOP)
+	pr i32.load offset=(ctx.ftop) (GUEST FRSZ +) - let f
+	pr (ctx.place) + f FRSZ memory.copy
+	pr f phys =.ftop
 end
 func set_place place_:i32 frame:i32 n:i32
-	pr place_ i32.store offset=(X_PLACE)
-	pr frame i32.store offset=(X_FRAME)
-	pr n i32.store offset=(X_INST)
+	pr place_ =.place
+	pr frame =.frame
+	pr n =.inst
 end
 # the scope of the place that's running: func, its frame's slots, the scope around it or -1, its catches
-func scope_:i32
-	pr i32.load offset=(X_INST) inst i32.load offset=(N_INFO) O_SCOPES list_
-	pr i32.load offset=(X_PLACE) (TOPBIT 1 -) & (CODEAT 4 -) + i32.load 4 << +
+func scope_:*scopedef
+	pr.inst inst .info (out.scopes) list_
+	pr.place (TOPBIT 1 -) & (CODEAT 4 -) + i32.load 4 << + as *scopedef
 end
 # the first slot nothing uses
 func prog_top:i32
-	pr i32.load offset=(X_PLACE) ! if 0 return end
+	pr.place ! if 0 return end
 	# A call of ours has fewer args than that. When a func has just returned to one, the place is ours already, but the frame & instance are the func's
-	pr i32.load offset=(X_FRAME) pr i32.load offset=(X_PLACE) TOPBIT <u if:i32 64 else scope_ i32.load offset=4 end +
+	pr.frame pr.place TOPBIT <u if:i32 64 else scope_ .slots end +
 end
 # the func it's in has no room for its frame or a caller's
 func grow:i32
@@ -185,26 +185,26 @@ func give r:i32
 	argsat r i64.extend_i32_u i64.store
 end
 # the fields of r from field i on are from slots at s
-func put_fields r:i32 t:i32 i:i32 s:i32
+func put_fields r:i32 t:*typedef i:i32 s:i32
 	r gcat =r
-	while i t i32.load <u do
-		t i32.load offset=(T_RP) i 3 << + let f
-		f i32.load16_u sizelog let log
-		r f i32.load offset=(F_AT) + log s put_field
+	while i t.np <u do
+		t.rp i 3 << + as *field let f
+		f.type sizelog let log
+		r f.at + log s put_field
 		s 8 log 4 == << + =s
 		i 1 + =i
 	end
 end
 func new_struct ty:i32 zero:i32
 	ty coretype let t
-	t i32.load offset=(T_NR) let n
+	t.nr let n
 	n ty 0 gc_new let r
 	zero if r gcat 8 + 0 n 8 - memory.fill else r t 0 argsat put_fields end
 	r give
 end
 # log2 of an array's element size
 func itemlog:i32 ty:i32
-	ty coretype i32.load offset=(T_RP) i32.load16_u sizelog
+	ty coretype .rp i32.load16_u sizelog
 end
 # a new array of n, not cleared
 func new_array:i32 ty:i32 n:i32
@@ -256,7 +256,7 @@ end
 # array.new_data & init_data, or new_elem & init_elem: segment y, whose items are 1 << log bytes
 func from_segment:i32 ty:i32 y:i32 init_:i32 elem_s:i32
 	local n:i32 at_:i32 from:i32
-	pr i32.load offset=(X_INST) let me_
+	pr.inst let me_
 	ty itemlog let log
 	init_ if arg 2 =at_ arg 3 =n else arg 0 =at_ arg 1 =n end
 	init_ if arg 0 arg 1 n log items_at ! if why_ return end end
@@ -276,62 +276,62 @@ end
 # What help is for. Gives 0, WAITS, or why it ends
 func helped:i32
 	local ty:i32 why:i32 log:i32
-	pr i32.load offset=(X_A0) let op_
-	pr i32.load offset=(X_A1) let x
-	pr i32.load offset=(X_A1 4 +) let y
-	pr i32.load offset=(X_INST) let me_
-	pr i32.load offset=(X_FRAME) pr i32.load offset=(X_A0 4 +) + slot_at =argsat
+	pr i32.load offset=(ctx.a0) let op_
+	pr i32.load offset=(ctx.a1) let x
+	pr i32.load offset=(ctx.a1 4 +) let y
+	pr.inst let me_
+	pr.frame pr i32.load offset=(ctx.a0 4 +) + slot_at =argsat
 	op_ 0xffff & let w
 	when PROFILE
 	PROFILING i32.load if w prof_count end
 	when 1
 	w ARRNEW >=u w NEWSTRUCT <=u &
 	if
-		me_ I_TYPES x numbered =ty
+		me_ (instance.types) x numbered =ty
 		w NEWSTRUCT != if ty itemlog =log end
 	end
 	switch $s w
 	case MEMINIT me_ x y arg 0 arg 1 arg 2 data_in ! if t_memory =why end br $s
-	case MEMCOPY me_ I_MEMS x numbered me_ I_MEMS y numbered mem_copy =why br $s
-	case DATADROP me_ inst i32.load offset=(N_GONE) x + 1 i32.store8 br $s
+	case MEMCOPY me_ (instance.mems) x numbered me_ (instance.mems) y numbered mem_copy =why br $s
+	case DATADROP me_ inst .gone x + 1 i32.store8 br $s
 	case TABINIT me_ x y arg 0 arg 1 arg 2 elem_in ! if t_table =why end br $s
 	case ELEMDROP me_ x elem_drop br $s
-	case TABCOPY me_ I_TABLES x numbered me_ I_TABLES y numbered table_copy =why br $s
+	case TABCOPY me_ (instance.tables) x numbered me_ (instance.tables) y numbered table_copy =why br $s
 	case TABFILL
-		me_ I_TABLES x numbered =x
+		me_ (instance.tables) x numbered =x
 		x arg 0 arg 2 table_has ! if t_table =why br $s end
 		x arg 0 arg 2 arg 1 table_fill
 		br $s
 	case TABGROW
-		me_ I_TABLES x numbered =x
-		V_TABLES x 16 at_in i32.load offset=8 let r
+		me_ (instance.tables) x numbered =x
+		(prog.vtables) x 16 at_in i32.load offset=8 let r
 		arg 1 MAXTABLE r - >u if:i32 0 else x r arg 1 + table_to end let to
 		to if x r arg 1 arg 0 table_fill moved r give else -1 give end
 		br $s
 	case NOTIFY
-		me_ I_MEMS y numbered =y
+		me_ (instance.mems) y numbered =y
 		y x 3 word_at =why
 		why if br $s end
 		y elsewhere
 		if
 			# with no other thread nobody waits there
 			y mem_rec let r
-			r if:i32 r i32.load offset=(MR_USERS) 1 != else 0 end if e_todo =why else 0 give end
+			r if:i32 r.users 1 != else 0 end if e_todo =why else 0 give end
 			br $s
 		end
 		# a memory that is not shared can have shared pages, see maps.wa, so os is always asked
-		pr i32.load offset=(X_FRAME) pr i32.load offset=(X_A0 4 +) + sys_notify =why
-		why WAITS == if pr AF_NOTIFY i32.store offset=(PR_AFTER) end
+		pr.frame pr i32.load offset=(ctx.a0 4 +) + sys_notify =why
+		why WAITS == if pr AF_NOTIFY =.after end
 		br $s
 	case MWAIT
-		me_ I_MEMS y 1 >>u numbered let r
+		me_ (instance.mems) y 1 >>u numbered let r
 		y 1 & =y
 		r mem_rec ! if t_unshared =why br $s end
 		r x y 2 << 3 + word_at =why
 		why if br $s end
 		r elsewhere
 		if
-			r mem_at i64.load argsat i64.load + let at_
+			r mem_at .at argsat i64.load + let at_
 			y if:i32 at_ far_load8 argsat i64.load offset=8 == else at_ far_load arg 1 == end if e_todo =why else 1 give end
 			br $s
 		end
@@ -343,7 +343,7 @@ func helped:i32
 			at_ 0 <s if 0 =at_ end
 		end
 		argsat at_ i64.store offset=16
-		pr i32.load offset=(X_FRAME) pr i32.load offset=(X_A0 4 +) + y sys_mwait =why
+		pr.frame pr i32.load offset=(ctx.a0 4 +) + y sys_mwait =why
 		br $s
 	case ARRNEW ty argsat log 4 == 1 + 3 << + i32.load fill_new =why br $s
 	case ARRZERO ty arg 0 zero_new =why br $s
@@ -365,10 +365,10 @@ func helped:i32
 		br $s
 	case NEWSTRUCT ty op_ 16 >>u new_struct br $s
 	case THROW
-		me_ I_TAGS x numbered =x
-		V_TAGS x 8 at_in i32.load offset=4 =ty
+		me_ (instance.tags) x numbered =x
+		(prog.vtags) x 8 at_in i32.load offset=4 =ty
 		ty coretype let to
-		to i32.load offset=(T_NR) ty 0 gc_new let r
+		to.nr ty 0 gc_new let r
 		r gcat x i32.store offset=8
 		r to 1 argsat put_fields
 		r unwind return
@@ -396,28 +396,28 @@ func elsewhere:i32 m:i32
 end
 # copies arg 2 bytes from arg 1 in memory j to arg 0 in memory k. They can be the same one, as it can be imported twice. Gives 0, or why it's a trap
 func mem_copy:i32 k:i32 j:i32
-	k mem_at =k
-	j mem_at =j
-	k arg 0 arg 2 mem_has j arg 1 arg 2 mem_has & ! if t_memory return end
-	k i64.load arg 0 at_far let to
-	j i64.load arg 1 at_far let from
+	k mem_at let there
+	j mem_at let here
+	there arg 0 arg 2 mem_has here arg 1 arg 2 mem_has & ! if t_memory return end
+	there.at arg 0 at_far let to
+	here.at arg 1 at_far let from
 	to arg 2 (NOWRITE NOUSE |) maps_ok from arg 2 NOUSE maps_ok & ! if t_memory return end
 	to from arg 2 far_copy
 	0
 end
 # the program goes on after what it wanted help for
 func helped_go
-	pr pr i32.load offset=(X_A2) i32.store offset=(X_PLACE)
+	pr pr i32.load offset=(ctx.a2) =.place
 end
 func table_has:i32 k:i32 i:i32 n:i32
-	V_TABLES k 16 at_in i32.load offset=8 =k
+	(prog.vtables) k 16 at_in i32.load offset=8 =k
 	n k <=u if:i32 i k n - <=u else 0 end
 end
 func table_copy:i32 k:i32 j:i32
 	k arg 0 arg 2 table_has ! if t_table return end
 	j arg 1 arg 2 table_has ! if t_table return end
-	V_TABLES k 16 at_in i32.load GUEST - arg 0 2 << +
-	V_TABLES j 16 at_in i32.load GUEST - arg 1 2 << + arg 2 2 << memory.copy
+	(prog.vtables) k 16 at_in i32.load GUEST - arg 0 2 << +
+	(prog.vtables) j 16 at_in i32.load GUEST - arg 1 2 << + arg 2 2 << memory.copy
 	0
 end
 # goes to what catches exception r
@@ -425,47 +425,48 @@ func unwind:i32 r:i32
 	local n:i32
 	r gcat i32.load offset=8 let tag
 	loop $frame
-		pr i32.load offset=(X_PLACE) ! pr i32.load offset=(X_PLACE) STARTED == | if w_thrown return end
-		pr i32.load offset=(X_INST) -1 !=
+		pr.place ! pr.place STARTED == | if w_thrown return end
+		pr.inst -1 !=
 		if
 			scope_ let s
 			while
-				s i32.load offset=12 let c
-				c
+				s.catches as *handler let at_
+				at_
 				if
-					c pr i32.load offset=(X_INST) inst i32.load offset=(N_M) i32.load offset=(M_AT) + CODEAT + =c
-					c i32.load =n
-					c 4 + =c
+					at_ pr.inst inst .module .at + CODEAT + as *handler =at_
+					at_.tag =n
+					at_ 4 + as *handler =at_
 				else 0 =n end
 				while n do
-					c i32.load let t
-					t -1 == if:i32 1 else pr i32.load offset=(X_INST) I_TAGS t numbered tag == end
+					at_ let c
+					c.tag let t
+					t -1 == if:i32 1 else pr.inst (instance.tags) t numbered tag == end
 					if
-						pr i32.load offset=(X_FRAME) c i32.load offset=4 + slot_at let to
+						pr.frame c.slot + slot_at let to
 						t -1 !=
 						if
 							r gcat let a
-							a i32.load coretype =t
+							a i32.load coretype let ty
 							1 let i
-							while i t i32.load <u do
-								t i32.load offset=(T_RP) i 3 << + let f
-								f i32.load16_u sizelog let log
-								a f i32.load offset=(F_AT) + log to get_field
+							while i ty.np <u do
+								ty.rp i 3 << + as *field let f
+								f.type sizelog let log
+								a f.at + log to get_field
 								to 8 log 4 == << + =to
 								i 1 + =i
 							end
 						end
-						c i32.load offset=8 if to r i64.extend_i32_u i64.store end
-						pr c i32.load offset=12 i32.store offset=(X_PLACE)
+						c.exn if to r i64.extend_i32_u i64.store end
+						pr c.place =.place
 						0 return
 					end
-					c 16 + =c
+					at_ (handler) + as *handler =at_
 					n 1 - =n
 				end
-				s i32.load offset=8 =n
+				s.outer =n
 				n -1 !=
 			do
-				pr i32.load offset=(X_INST) inst i32.load offset=(N_INFO) O_SCOPES list_ n 4 << + =s
+				pr.inst inst .info (out.scopes) list_ n 4 << + as *scopedef =s
 			end
 		end
 		pop_frame
@@ -483,7 +484,7 @@ func ref_is:i32 r:i32 t:i32
 	t heapof =h
 	h ABS <u
 	if
-		h topof H_FUNC == if V_FUNCS r 1 - 12 at_in i32.load h isheap return end
+		h topof H_FUNC == if (prog.vfuncs) r 1 - 12 at_in i32.load h isheap return end
 		r 1 & if 0 return end
 		r gcat i32.load h isheap return
 	end
@@ -493,7 +494,7 @@ func ref_is:i32 r:i32 t:i32
 	r gcat i32.load let k
 	k HOSTTYPE == if 0 return end
 	h H_EQ == if 1 return end
-	k coretype i32.load offset=(T_KIND) h H_STRUCT == if:i32 STRUCT else ARRAY end == oneof h { H_STRUCT H_ARRAY } &
+	k coretype .kind h H_STRUCT == if:i32 STRUCT else ARRAY end == oneof h { H_STRUCT H_ARRAY } &
 end
 # whether the n values from slot on, of the types at a, can go where those at b are wanted
 func refs_fit:i32 a:i32 b:i32 n:i32 slot:i32
@@ -510,7 +511,7 @@ func refs_fit:i32 a:i32 b:i32 n:i32 slot:i32
 end
 # Goes to func f, with its args from slot on. Gives 0 when that's what runs now, or when it was a call of ours that's done, & else what do_sys does
 func go_func:i32 f:i32 slot:i32
-	V_FUNCS f 12 at_in let p
+	(prog.vfuncs) f 12 at_in let p
 	p i32.load offset=4 -1 !=
 	if
 		push_frame
@@ -523,16 +524,16 @@ func go_host:i32 k:i32 slot:i32
 	local h:i32
 	loop $again
 		k NOSYS <u if k slot do_sys return end
-		V_HOSTS k NOSYS - 16 at_in =h
+		(prog.vhosts) k NOSYS - 16 at_in =h
 		h i32.load HK_MISSING == if h =missing w_nosys return end
 		h i32.load HK_OTHER == if w_other return end
 		h i32.load offset=8 coretype let b
 		h i32.load offset=12 coretype let a
-		a i32.load offset=(T_PP) b i32.load offset=(T_PP) a i32.load slot refs_fit ! if t_cast return end
+		a.pp b.pp a.np slot refs_fit ! if t_cast return end
 		frames_room ! if t_stack return end
 		push_frame
 		k NOSYS - 1 + slot -1 set_place
-		V_FUNCS h i32.load offset=4 12 at_in =h
+		(prog.vfuncs) h i32.load offset=4 12 at_in =h
 		h i32.load offset=8 =k
 		# what's cast can be a cast too. There can be many, so go_func isn't called for each
 		h i32.load offset=4 -1 == br_if $again
@@ -543,10 +544,10 @@ func go_host:i32 k:i32 slot:i32
 end
 # a func called through one of HK_CAST is back. Gives 0, or why it ends
 func cast_back:i32
-	V_HOSTS pr i32.load offset=(X_PLACE) 1 - 16 at_in let h
+	(prog.vhosts) pr.place 1 - 16 at_in let h
 	h i32.load offset=8 coretype let a
 	h i32.load offset=12 coretype let b
-	a i32.load offset=(T_RP) b i32.load offset=(T_RP) a i32.load offset=(T_NR) pr i32.load offset=(X_FRAME) refs_fit ! if t_cast return end
+	a.rp b.rp a.nr pr.frame refs_fit ! if t_cast return end
 	pop_frame
 	0
 end
@@ -554,13 +555,13 @@ end
 # What was left to do when the program had to wait. Gives what do_sys does
 func go_after:i32
 	local r:i32
-	pr i32.load offset=(PR_AFTER) let k
-	pr i32.load offset=(PR_SLOT) let slot
-	pr AF_NONE i32.store offset=(PR_AFTER)
+	pr.after let k
+	pr.slot let slot
+	pr AF_NONE =.after
 	k AF_TURN ==
 	if
-		pr ticked i64.load i64.store offset=(X_SEEN)
-		pr i32.load offset=(PR_GONE) return
+		pr ticked i64.load =.seen
+		pr.gone return
 	end
 	k AF_MODULE == if 0 slot module_done return end
 	k slot sys_said sys_after =r
@@ -574,13 +575,13 @@ func first_func:i32 f:i32 slot:i32
 	0 slot -1 set_place
 	f slot go_func
 end
-const STARTSMAX 1000	# how many start funcs can wait for each other. More would be slow, as `moved` goes over all instances each time one is made
+const STARTSMAX=1000	# how many start funcs can wait for each other. More would be slow, as `moved` goes over all instances each time one is made
 # Has f, the start func of new instance n, run before instantiate gives its result in slot. As go_func
 func start_func:i32 f:i32 n:i32 slot:i32
 	prog_top let top
-	pr i32.load offset=(PR_STARTS) STARTSMAX <u if:i32 top 64 + stack_room else 0 end if:i32 frames_room else 0 end !
+	pr.starts STARTSMAX <u if:i32 top 64 + stack_room else 0 end if:i32 frames_room else 0 end !
 	if slot OB_ERR t_stack obj_give 0 return end
-	pr pr i32.load offset=(PR_STARTS) 1 + i32.store offset=(PR_STARTS)
+	pr pr.starts 1 + =.starts
 	slot slot_at n i64.extend_i32_u i64.store
 	push_frame
 	STARTED slot -1 set_place
@@ -588,15 +589,15 @@ func start_func:i32 f:i32 n:i32 slot:i32
 end
 # the start func is done, & instantiate gives v
 func start_done kind:i32 v:i32
-	pr i32.load offset=(X_FRAME) kind v obj_give
-	pr pr i32.load offset=(PR_STARTS) 1 - i32.store offset=(PR_STARTS)
+	pr.frame kind v obj_give
+	pr pr.starts 1 - =.starts
 	pop_frame
 end
 # The program ends because of why. When that's in a start func only instantiate fails. Gives whether it was, & then the program goes on
 func start_failed:i32 why:i32
 	why 1 == if 0 return end
-	while pr i32.load offset=(X_PLACE) do
-		pr i32.load offset=(X_PLACE) STARTED ==
+	while pr.place do
+		pr.place STARTED ==
 		if
 			OB_ERR why start_done
 			1 return
@@ -608,18 +609,18 @@ end
 # Moves all that can move, with junk left behind, & collects. For tests: main.wa's command shake has this done when a program asks for something
 func shake
 	# has everything that moved a list called moved?
-	pr i32.load offset=(X_FUNCS) GUEST - V_FUNCS 0 0 at_in != pr i32.load offset=(X_TYPES) GUEST - V_CASTS 0 0 at_in != | if w_stale die end
-	pr i32.load offset=(X_GSLOTS) GUEST - V_GSLOTS 0 0 at_in != pr i32.load offset=(X_INSTS) GUEST - V_INSTS 0 0 at_in != | if w_stale die end
+	pr i32.load offset=(ctx.funcs) GUEST - (prog.vfuncs) 0 0 at_in != pr i32.load offset=(ctx.types) GUEST - (prog.vcasts) 0 0 at_in != | if w_stale die end
+	pr i32.load offset=(ctx.gslots) GUEST - (prog.vgslots) 0 0 at_in != pr i32.load offset=(ctx.insts) GUEST - (prog.vinsts) 0 0 at_in != | if w_stale die end
 	# the second one makes free cells of what the first found dead
 	gc_collect
 	gc_collect
 	gblocks if gblocks gc_grow drop end
-	pr i32.load offset=(PR_NSLOTS) stack_to pr i32.load offset=(PR_NFRAMES) frames_to & drop
-	V_FUNCS let i
-	while i V_HOSTS <=u do
-		# V_FUNCS on, with how large their items are
+	pr.nslots stack_to pr.nframes frames_to & drop
+	(prog.vfuncs) let i
+	while i (prog.vhosts) <=u do
+		# prog.vfuncs on, with how large their items are
 		pr i + let a
-		a i32.load offset=8 vec_sizes i V_FUNCS - 12 /u + i32.load8_u * let n
+		a i32.load offset=8 vec_sizes i (prog.vfuncs) - 12 /u + i32.load8_u * let n
 		n heap_new let b
 		b if b a i32.load n memory.copy a i32.load heap_drop a b i32.store end
 		i 12 + =i
@@ -642,37 +643,37 @@ end
 # the same, but a start func that failed ends it too
 func go_on:i32
 	local why:i32
-	pr i32.load offset=(PR_AFTER)
+	pr.after
 	if
 		go_after let r
 		r if r return end
 	end
 	loop $go
-		pr i32.load offset=(X_PLACE) let n
+		pr.place let n
 		n ! if 0 return end
-		n STARTED == if OB_INST pr i32.load offset=(X_FRAME) slot_at i32.load start_done br $go end
+		n STARTED == if OB_INST pr.frame slot_at i32.load start_done br $go end
 		n TOPBIT <u
 		if
 			cast_back let r
 			r if r return end
 			br $go
 		end
-		pr gbase phys i64.store offset=(X_HEAP)
+		pr gbase phys =.heap
 		core_synced
 		ours !
 		if
 			time_sys
 			# what came before we saw ticked last doesn't interrupt us, so have it leave at the first chance
-			core core_at i32.load if pr -1 i64.store offset=(X_SEEN) end
+			core core_at i32.load if pr -1 =.seen end
 		end
-		pr i32.load offset=(X_INST) inst i32.load offset=(N_M) i32.load offset=(M_AT) CODEAT + phys i32.wrap_i64 let code_
+		pr.inst inst .module .at CODEAT + phys i32.wrap_i64 let code_
 		while
-			code_ pr phys i32.wrap_i64 enter =why
+			code_ pr phys i32.wrap_i64 as *ctx enter =why
 			# the math module moves nothing & is soon done, so its time counts as the program's own
-			why HOST == pr i32.load offset=(X_A0) MATH0 - MATHS <u & shaking ! &
+			why HOST == pr i32.load offset=(ctx.a0) MATH0 - MATHS <u & shaking ! &
 		do
-			pr i32.load offset=(X_A1) slot_at =argsat
-			argsat pr i32.load offset=(X_A0) MATH0 - math i64.store
+			pr i32.load offset=(ctx.a1) slot_at =argsat
+			argsat pr i32.load offset=(ctx.a0) MATH0 - math i64.store
 		end
 		pr os_pr ==
 		if
@@ -693,22 +694,22 @@ func go_on:i32
 			br $go
 		case HOST
 			too_deep if t_stack return end
-			pr i32.load offset=(X_A0) pr i32.load offset=(X_A1) go_host let r
+			pr i32.load offset=(ctx.a0) pr i32.load offset=(ctx.a1) go_host let r
 			r if r return end
 			br $go
 		case TICK
 			too_deep if t_stack return end
 			# os & the compiler go on till they're done
 			ours ! if thread_tick return end
-			pr ticked i64.load i64.store offset=(X_SEEN)
+			pr ticked i64.load =.seen
 			br $go
 		case STACK
 			grow br_if $go
 			t_stack return
 		case MEMORY
-			pr i32.load offset=(X_A0) =n
-			pr i32.load offset=(X_A1) let r
-			pr i32.load offset=(X_FRAME) pr i32.load offset=(X_A2) + slot_at =argsat
+			pr i32.load offset=(ctx.a0) =n
+			pr i32.load offset=(ctx.a1) let r
+			pr.frame pr i32.load offset=(ctx.a2) + slot_at =argsat
 			n r mem_more let slot
 			slot -1 != if moved end
 			slot give
@@ -728,60 +729,60 @@ end
 
 func prog_free
 	local i:i32 a:i32
-	while i V_OBJS many_in <u do i obj_free i 1 + =i end
+	while i (prog.vobjs) many_in <u do i obj_free i 1 + =i end
 	0 =i
-	while i V_TABLES many_in <u do V_TABLES i 16 at_in i32.load :=a if a GUEST - heap_drop end i 1 + =i end
+	while i (prog.vtables) many_in <u do (prog.vtables) i 16 at_in i32.load :=a if a GUEST - heap_drop end i 1 + =i end
 	0 =i
-	while i V_MEMS many_in <u do i mem_drop i 1 + =i end
-	pr i32.load offset=(PR_SEG) let k
+	while i (prog.vmems) many_in <u do i mem_drop i 1 + =i end
+	pr.seg let k
 	k if k 1 >>u seg_unhold end
 	0 =i
-	while i V_INSTS many_in <u do
-		i inst =a
+	while i (prog.vinsts) many_in <u do
+		i inst let one
 		0 =k
-		while k a i32.load offset=(N_INFO) O_ELEMS many_ <u do i k elem_drop k 1 + =k end
-		a i32.load offset=(N_BLOCK) heap_drop
-		a i32.load offset=(N_M) mod_drop
+		while k one.info (out.elems) many_ <u do i k elem_drop k 1 + =k end
+		one.block heap_drop
+		one.module mod_drop
 		i 1 + =i
 	end
 	0 =i
-	while i V_TYPES many_in <u do
-		i coretype =a
+	while i (prog.vtypes) many_in <u do
+		i coretype let t
 		# a hidden one has no list of types
-		a i32.load offset=(T_PP) =k
-		k ! if a i32.load offset=(T_RP) =k end
+		t.pp =k
+		k ! if t.rp =k end
 		k heap_drop
 		i 1 + =i
 	end
 	0 =i
-	while i V_CASTS many_in <u do V_CASTS i 16 at_in i32.load :=a if a GUEST - heap_drop end i 1 + =i end
-	V_FUNCS =i
-	while i V_OBJS <=u do pr i + i32.load heap_drop i 12 + =i end
+	while i (prog.vcasts) many_in <u do (prog.vcasts) i 16 at_in i32.load :=a if a GUEST - heap_drop end i 1 + =i end
+	(prog.vfuncs) =i
+	while i (prog.vobjs) <=u do pr i + i32.load heap_drop i 12 + =i end
 	gc_end
-	pr i32.load offset=(PR_STACK) heap_drop
-	pr i32.load offset=(PR_FRAMES) heap_drop
-	pr i32.load offset=(PR_ARGS) heap_drop
-	pr i32.load offset=(PR_ENV) heap_drop
-	pr i32.load offset=(PR_LIST) heap_drop
-	pr i32.load offset=(PR_MODULE) if pr i32.load offset=(PR_MODULE) mod_drop end
+	pr.slots heap_drop
+	pr.frames heap_drop
+	pr.args heap_drop
+	pr.env heap_drop
+	pr.list heap_drop
+	pr.module if pr.module as *mod mod_drop end
 	0 =typesof
 end
 
 # whether a thread's stack in memory went past its end. Nothing stops it there, as what's below is memory like any other, so this is looked at when code stops
 func too_deep:i32
-	pr i32.load offset=(PR_SPLOW) ! if 0 return end
-	V_GSLOTS pr i32.load offset=(PR_SPAT) 8 at_in i32.load pr i32.load offset=(PR_SPLOW) <u
+	pr.splow ! if 0 return end
+	(prog.vgslots) pr.spat 8 at_in i32.load pr.splow <u
 end
 # Has the program's module compiled if it's not yet, & runs it. A copy goes on where it was, & so does one that waited.
 # Gives 0 when it returned, 1 when it exited, WAITS, or why it ended
 func prog_run:i32
-	pr i32.load offset=(PR_PHASE) !
+	pr.phase !
 	if
 		gc_init
 		prog_load let why
 		why if why return end
 	end
-	pr i32.load offset=(PR_PHASE) PH_START ==
+	pr.phase PH_START ==
 	if
 		go let why
 		why if why return end
@@ -789,31 +790,31 @@ func prog_run:i32
 		why if why return end
 	end
 	go let why
-	why ! pr i32.load offset=(PR_THREAD) & if thread_done return end
+	why ! pr.thread & if thread_done return end
 	why
 end
 # Makes its first instance, & goes to that one's start func if it has one. Gives 0, or why it can't. After WAITS it's called again
 func prog_load:i32
-	pr 126 i32.store offset=(PR_HOW)
+	pr 126 =.how
 	# before all else, as others may wait for it
-	pr i32.load offset=(PR_MODULE) pr i32.load offset=(PR_MINE) mod_ready let m
+	pr.module as *mod pr.mine mod_ready let m
 	m WAITS == if WAITS return end
-	pr m i32.store offset=(PR_MODULE)
-	pr 0 i32.store offset=(PR_MINE)
+	pr m as *mod =.module
+	pr 0 =.mine
 	m ! if load_err return end
 	SLOTS0 stack_to FRAMES0 frames_to & ! if w_room die end
 	0 0 -1 set_place
 	# for the 2 types that have a use of their own
-	V_TYPES TYPESZ add_to drop
-	V_TYPES TYPESZ add_to drop
-	V_CASTS 16 add_to drop
-	V_CASTS 16 add_to 3 i32.store offset=(Y_KIND)
-	pr 1 i32.store offset=(PR_HOW)
-	m -1 -1 0 0 make_inst let why
-	pr 0 i32.store offset=(PR_MODULE)
-	m mod_drop
+	(prog.vtypes) (typedef) add_to drop
+	(prog.vtypes) (typedef) add_to drop
+	(prog.vcasts) 16 add_to drop
+	(prog.vcasts) 16 add_to 3 i32.store offset=(Y_KIND)
+	pr 1 =.how
+	m as *mod -1 -1 0 0 make_inst let why
+	pr 0 =.module
+	m as *mod mod_drop
 	why if why return end
-	pr PH_START i32.store offset=(PR_PHASE)
+	pr PH_START =.phase
 	made start_of let f
 	f -1 == if 0 return end
 	f 0 first_func
@@ -822,52 +823,52 @@ end
 func prog_first:i32
 	0 n_start 6 0 find_export ! if w_nostart return end
 	let f
-	V_FUNCS f 12 at_in i32.load coretype let p
-	p i32.load p i32.load offset=(T_NR) | if w_nostart return end
-	pr PH_MAIN i32.store offset=(PR_PHASE)
+	(prog.vfuncs) f 12 at_in i32.load coretype let p
+	p.np p.nr | if w_nostart return end
+	pr PH_MAIN =.phase
 	f 0 first_func
 end
 # whether the program has other threads that have to end with it, & may still use its memory
 func threads_left:i32
-	V_MEMX many_in ! pr i32.load offset=(PR_GONE) | os_apart | if 0 return end
+	(prog.vmemx) many_in ! pr.gone | os_apart | if 0 return end
 	0 mem_rec let r
-	r if:i32 r i32.load offset=(MR_USERS) 1 != else 0 end
+	r if:i32 r.users 1 != else 0 end
 end
-# Has the program run till it waits or has ended, which PR_ENDED says. prog_new has set up its record
+# Has the program run till it waits or has ended, which prog.ended says. prog_new has set up its record
 func thread_go
 	local killed:i32
-	pr i32.load offset=(PR_PHASE) PH_MAIN <=u
+	pr.phase PH_MAIN <=u
 	if
 		prog_try let why
 		why WAITS == if return end
 		0 =evp
 		# it used a page that it may not
 		why t_memory == if our_mem i64.load has_book 0 != =killed end
-		pr killed i32.store offset=(PR_KILLED)
-		pr PH_SAID i32.store offset=(PR_PHASE)
-		killed if pr SIG_SEGV i32.store offset=(PR_HOW)
+		pr killed =.killed
+		pr PH_SAID =.phase
+		killed if pr SIG_SEGV =.how
 		else why 1 >u
 		then
-			pr i32.load offset=(PR_ARGS) why said
+			pr.args why said
 			said_at said_n ask_say if return end
-		else pr pr i32.load offset=(PR_EXIT) i32.store offset=(PR_HOW) end
+		else pr pr.exit =.how end
 	end
 	# it can hear that it's gone
 	answered drop
 	# its other threads end before others hear that it did, so that they can have its memory
-	pr i32.load offset=(PR_PHASE) PH_SAID ==
+	pr.phase PH_SAID ==
 	if
-		pr PH_ONLY i32.store offset=(PR_PHASE)
+		pr PH_ONLY =.phase
 		threads_left if MS_ONLY ask if return end end
 	end
-	pr i32.load offset=(PR_PHASE) PH_ONLY ==
+	pr.phase PH_ONLY ==
 	if
 		threads_left if pr 0 ready_add return end
 		prog_free
-		pr pr i32.load offset=(PR_HOW) i32.store offset=(PR_MSG MS_OP +)
-		pr pr i32.load offset=(PR_KILLED) i32.store offset=(PR_MSG MS_N +)
-		pr PH_EXIT i32.store offset=(PR_PHASE)
+		pr pr.how i32.store offset=(prog.msg msg.op +)
+		pr pr.killed i32.store offset=(prog.msg msg.n +)
+		pr PH_EXIT =.phase
 		MS_EXIT ask if return end
 	end
-	pr 1 i32.store offset=(PR_ENDED)
+	pr 1 =.ended
 end

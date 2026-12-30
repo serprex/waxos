@@ -128,7 +128,7 @@ local OPERANDS = {
 	F64 = "number", M = "[offset=N] [align=N] [mem=M]", ML = "[offset=N] [align=N] [mem=M] lane", MA = "[offset=N] [mem=M]", LN = "lane", SHUF = "lane x16",
 	V128 = "shape numbers..", H = "heaptype", R = "&type or ?type", BC = "$label reftype reftype",
 	ME = "[mem=M]", MM = "[mem=TO,FROM]", DA = "data", DM = "data [mem=M]", TB = "table", TBB = "table table", TBT = "table type",
-	TBE = "table elem", E = "elem", TE = "type elem",
+	TBE = "table elem", E = "elem", TE = "type elem", AS = "*layout",
 }
 local WORDS = {
 	["while"] = "while [$label] cond do .. end\nRuns the body while cond is true",
@@ -143,12 +143,13 @@ local WORDS = {
 	["oneof"] = "oneof v { A B .. }\n1 if v, one token, is one of the constants, else 0",
 	["macro"] = "macro NAME params.. { body }\n@param is the arg, @@ a number new to each expansion",
 	["include"] = 'include "file"\nFrom this file\'s directory, once',
-	["const"] = "const NAME value",
-	["const?"] = "const? NAME value\nA const, unless there is one",
+	["const"] = "const NAME=value NAME= ..\nWith no value it's 1 more than the one before, or 0",
+	["const?"] = "const? NAME=value\nA const, unless there is one",
 	["when"] = "when N\nLeaves out what comes after it when N is 0, up to the next one",
-	["enum"] = "enum [first] { A B .. }\nConsts counting up from first, or 0",
 	["header"] = "header NAME { funcs.. }\nMakes data NAME_types & NAME_imports, & consts NAME_count & NAME_func",
 	["type"] = "type NAME func:results.. [open] [sub=SUPER] params\ntype NAME struct [open] [sub=SUPER] { [mut] name:type .. }\ntype NAME array [open] [sub=SUPER] [mut] type",
+	["layout"] = "layout NAME[:LAYOUT] { name:type, name:void or bytes to skip .. }\nA record in memory. *NAME is the type of its address, NAME in ( ) its size, & NAME.field where a field is",
+	["as"] = "as *LAYOUT\nTakes the i32 on the stack as the address of one",
 	["rec"] = "rec { types.. }\nA group of types of their own",
 	["func"] = "func NAME:results.. params code.. end\nfunc NAME:FUNCTYPE names.. code.. end",
 	["import"] = 'import func NAME:results.. "mod" "field" params\nimport global NAME:type "mod" "field" [fixed]\nimport memory NAME[:i64] "mod" "field" min [max] [shared]\nimport table NAME:[i64:]type "mod" "field" min [max]\nimport tag NAME "mod" "field" params',
@@ -156,7 +157,7 @@ local WORDS = {
 	["string"] = 'string NAME TYPE "text"\nA global holding one array of the text\'s bytes',
 	["data"] = "data NAME [mem=M] [at=offset] items..\ndata NAME passive items..\nItems are strings or bytes. at= alone takes code up to its end",
 	["ops"] = "ops NAME [at=offset] \"=6a- :ii:i i32.add ..\"\nData that's also a table of ops: opcodes from 6a on, the kind of what follows them, & the types they take & give",
-	["reserve"] = "reserve NAME bytes\nRoom in dataspan with no data in it",
+	["reserve"] = "reserve NAME bytes or LAYOUT\nRoom in dataspan with no data in it. With a layout NAME.field works",
 	["dataspan"] = "dataspan from to\nWhere data & reserves without at= go",
 	["tag"] = "tag NAME params\nAn exception tag",
 	["memory"] = "memory NAME[:i64] min [max] [shared]",
@@ -173,7 +174,7 @@ local KINDS = {
 	["-"] = "", B = "BT", l = "", G = "TG", L = "L", b = "BRT", F = "F", T = "T", Y = "TRY", V = "VT", X = "X", g = "G", M = "M", Z = "ME", z = "MM", a = "MA", ["."] = "",
 	["0"] = "M", ["1"] = "M", ["2"] = "M", ["3"] = "M", ["4"] = "M", x = "TB", y = "TBB", k = "TBT", u = "TBE", v = "E", R = "TE", [","] = "DA", [";"] = "DM",
 	I = "I32", J = "I64", Q = "F32", D = "F64", W = "V128", H = "H", P = "TF", A = "TT", N = "TN", d = "TD", C = "R", q = "BC", j = "LN", m = "ML",
-	U = "SHUF", i = "TI", n = "DL", S = "TS", ["+"] = "",
+	U = "SHUF", i = "TI", n = "DL", S = "TS", ["+"] = "", ["*"] = "AS",
 }
 local function loadops(root)
 	local here = dirof(arg[0])
@@ -197,19 +198,19 @@ end
 
 -- Reading a file. A symbol has kind, name, path, l & c (from 1), detail, doc, & maybe:
 --   ty            type of a local, global or field
---   fields, sup   of a struct
+--   fields, sup   of a struct, & fields of a layout
 --   from, to      lines a local, label or macro param is known in, or a func's own lines
 
 local FILES = {}      -- path -> { lines, toks, byline, syms, scoped, order, declat, includes }
 local SCOPE = {}      -- cache of scope()
 
 local DECL = {}
-for w in ("macro type func import global string const enum data reserve tag include memory export header dataspan start object ops rec table elem custom const? when"):gmatch("%S+") do DECL[w] = true end
+for w in ("macro type layout func import global string const data reserve tag include memory export header dataspan start object ops rec table elem custom const? when"):gmatch("%S+") do DECL[w] = true end
 local OPENER = {}
 for w in ("block loop if try_table while for switch then"):gmatch("[%a_]+") do OPENER[w] = true end
 local SHORT = {}
 for w in ("i32 i64 f32 f64 v128 exnref arrayref structref i31ref eqref anyref externref funcref nullref nullexternref nullfuncref nullexnref"):gmatch("%w+") do SHORT[w] = true end
-local function isvt(t) return t and (SHORT[t] or t:find("^[&?][%a_][%w_.]*$")) end
+local function isvt(t) return t and (SHORT[t] or t:find("^[&?*][%a_][%w_.]*$")) end
 
 -- the name in name:type.., & the type
 local function base(s) return s:match("^([%a_][%w_.]*):") or s end
@@ -217,7 +218,8 @@ local function typeof(s) return s:match("^[%a_][%w_.]*:(.+)$") end
 -- block:i32 & the like, which look like params
 local function opens(s) return s:find(":", 2, true) and (OPENER[base(s)] or OPS[base(s)] == "BT") end
 
--- Same tokens as wa's scan, but the words in a ( ) are each a token. Returns where a comment starts, if there's one
+-- Same tokens as wa's scan, but the words in a ( ) are each a token, & a const's NAME= is one, apart from its value.
+-- Returns where a comment starts, if there's one
 local function scan(s, l, toks)
 	local i, depth = 1, 0
 	while true do
@@ -226,7 +228,12 @@ local function scan(s, l, toks)
 		local c = s:sub(i, i)
 		if c == "#" then return i end
 		local e
-		if c == '"' or c == "'" then
+		local last = toks[#toks]
+		-- right after a const's NAME= is its value
+		local value = toks.consts and depth == 0 and last.l == l and last.c + #last.t == i and last.t:find("^[%a_][%w_]*=$")
+		local name = toks.consts and depth == 0 and not value and s:match("^[%a_][%w_]*=", i)
+		if name then e = i + #name - 1
+		elseif c == '"' or c == "'" then
 			e = i + 1
 			while e <= #s and s:sub(e, e) ~= c do
 				e = e + (s:sub(e, e) == "\\" and 2 or 1)
@@ -244,6 +251,10 @@ local function scan(s, l, toks)
 			end
 		end
 		toks[#toks + 1] = { t = s:sub(i, e), l = l, c = i }
+		-- whether the next word can be a const's NAME=
+		local w = toks[#toks].t
+		if w == "const" or w == "const?" then toks.consts = true
+		elseif not name and not value and depth == 0 and w ~= ")" then toks.consts = false end
 		i = e + 1
 	end
 end
@@ -299,6 +310,20 @@ local function parse(path, text)
 			end
 		end
 		return #toks
+	end
+	-- gives s the fields between the { at i & the } at e
+	local function addfields(s, i, e)
+		s.fields = {}
+		for k = i + 1, e - 1 do
+			local name, ty = t(k):match("^([%a_][%w_]*):(.+)$")
+			if name then
+				local fd = { kind = "field", name = name, path = path, l = toks[k].l, c = toks[k].c, ty = ty, doc = "",
+					detail = s.name .. " { " .. (t(k - 1) == "mut" and "mut " or "") .. t(k) .. " }" }
+				if notes[fd.l] then fd.doc = notes[fd.l].text end
+				s.fields[#s.fields + 1] = fd
+				f.declat[fd.l .. ":" .. fd.c] = fd
+			end
+		end
 	end
 	-- index of a signature's last token, when it starts at i
 	local function sigend(i)
@@ -386,6 +411,13 @@ local function parse(path, text)
 		elseif w == "rec" then
 			recend = close(n)
 			i = n + 1
+		elseif w == "layout" then
+			local s, e = add("layout", n, base(t(n)), "", doc), close(n + 1)
+			local sup = typeof(t(n))
+			s.sup = sup and "*" .. sup
+			addfields(s, n + 1, e)
+			s.detail = join(i, e)
+			i = e + 1
 		elseif w == "type" then
 			local s = add("type", n, t(n), "", doc)
 			local e
@@ -401,18 +433,8 @@ local function parse(path, text)
 					e = e + 1
 				end
 				if t(n + 1) == "struct" then
-					s.fields = {}
 					local last = close(e)
-					for k = e + 1, last - 1 do
-						local name, ty = t(k):match("^([%a_][%w_]*):(.+)$")
-						if name then
-							local fd = { kind = "field", name = name, path = path, l = toks[k].l, c = toks[k].c, ty = ty, doc = "",
-								detail = t(n) .. " { " .. (t(k - 1) == "mut" and "mut " or "") .. t(k) .. " }" }
-							if notes[fd.l] then fd.doc = notes[fd.l].text end
-							s.fields[#s.fields + 1] = fd
-							f.declat[fd.l .. ":" .. fd.c] = fd
-						end
-					end
+					addfields(s, e, last)
 					e = last
 				elseif t(e) == "mut" then e = e + 1 end
 			end
@@ -431,18 +453,35 @@ local function parse(path, text)
 			add("global", n, t(n), join(i, n + 2), doc, { ty = "&" .. t(n + 1) })
 			i = n + 3
 		elseif w == "const" or w == "const?" then
-			local e = t(n + 1) == "(" and lineend(i) or n + 1
-			add("const", n, t(n), join(i, e), doc)
-			i = e + 1
-		elseif w == "enum" then
-			local open, base = n, ""
-			if t(n) ~= "{" then base = t(n); open = n + 1 end
-			local e, v = close(open), base == "" and 0 or math.tointeger(tonumber(base))
-			for k = open + 1, e - 1 do
-				local x = k - open - 1
-				add("const", k, t(k), "enum " .. t(k) .. " = " .. (v and tostring(v + x) or base .. "+" .. x), doc)
+			if not t(n):find("=$") then
+				-- as w0 has it
+				local e = t(n + 1) == "(" and lineend(i) or n + 1
+				add("const", n, t(n), join(i, e), doc)
+				i = e + 1
+			else
+				local from, more = "0", 0 -- the last value given, & how far past it this one is
+				while t(n):find("^[%a_][%w_]*=$") do
+					local k, e = n, n
+					local v = toks[n + 1]
+					if v and v.l == toks[n].l and v.c == toks[n].c + #t(n) then
+						e = n + 1
+						local depth = 0
+						while true do
+							if t(e):find("%($") then depth = depth + 1 elseif t(e) == ")" then depth = depth - 1 end
+							if depth == 0 or e >= #toks then break end
+							e = e + 1
+						end
+						from, more = join(n + 1, e), 0
+					end
+					local num = math.tointeger(tonumber(from))
+					local value = more == 0 and from or num and tostring(num + more) or from .. "+" .. more
+					local own = toks[k].l ~= toks[i].l and docat(toks[k].l) or ""
+					add("const", k, t(k):sub(1, -2), w .. " " .. t(k) .. value, own ~= "" and own or doc)
+					more = more + 1
+					n = e + 1
+				end
+				i = n
 			end
-			i = e + 1
 		elseif w == "header" then
 			local e = close(n + 1)
 			local all = join(i, e)
@@ -454,7 +493,8 @@ local function parse(path, text)
 			for k = n + 2, e - 1 do f.declat[toks[k].l .. ":" .. toks[k].c] = nil end
 			i = e + 1
 		elseif w == "data" or w == "ops" or w == "reserve" then
-			add("data", n, t(n), join(i, lineend(i)), doc)
+			local s = add("data", n, t(n), join(i, lineend(i)), doc)
+			if w == "reserve" and t(n + 1):find("^[%a_]") then s.ty = "*" .. t(n + 1) end
 			i = n + 1
 		elseif w == "memory" or w == "table" or w == "elem" then
 			add(w, n, base(t(n)), join(i, lineend(i)), doc)
@@ -542,9 +582,10 @@ local function scoped(f, name, l, kind)
 	return best
 end
 
+-- the fields of struct tname, or of a layout for *tname. It can start with & or ? too
 local function fieldsof(path, tname, out, depth)
 	out, depth = out or {}, depth or 0
-	local ty = find(path, tname, { type = true })[1]
+	local ty = find(path, tname:gsub("^[&?*]", ""), { [tname:find("^%*") and "layout" or "type"] = true })[1]
 	if not ty or depth > 50 then return out end
 	if ty.sup then fieldsof(path, ty.sup, out, depth + 1) end
 	for _, fd in ipairs(ty.fields or {}) do out[#out + 1] = fd end
@@ -557,13 +598,13 @@ local function field(path, tname, name)
 end
 
 local VAR = { global = true }
-local ANY = { { macro = true, const = true }, { global = true }, { func = true }, { data = true }, { tag = true, memory = true, table = true, elem = true }, { type = true } }
+local ANY = { { macro = true, const = true }, { global = true }, { func = true }, { data = true }, { tag = true, memory = true, table = true, elem = true }, { type = true, layout = true } }
 -- what an op's operand names, by its kind & which operand it is
 local WANT = {
 	T = { "type" }, TF = { "type", "field" }, TT = { "type", "type" }, TN = { "type" }, TD = { "type", "data" }, TS = { "type" },
 	TI = { "type" }, F = { "func" }, TG = { "tag" }, X = { "local" }, G = { "global" }, DL = { "data" }, H = { "type" },
 	DA = { "data" }, DM = { "data" }, TB = { "table" }, TBB = { "table", "table" }, TBT = { "table", "type" }, TBE = { "table", "elem" },
-	E = { "elem" }, TE = { "type", "elem" },
+	E = { "elem" }, TE = { "type", "elem" }, AS = { "layout" },
 }
 -- what the token at i should name, if the ones before say. For a field, also the type it's in
 local function wanted(f, i)
@@ -577,20 +618,21 @@ end
 
 local MAKES = { ["ref.cast"] = true, ["struct.new"] = true, ["struct.new_default"] = true, ["array.new"] = true, ["array.new_default"] = true }
 local chaintype
--- The type of the ref a let at token i gets, when the op before it says
+-- The type of the ref or *layout a let at token i gets, when the op before it says
 local function lettype(f, i)
 	i = i - 1
 	if f.toks[i] and f.toks[i].t == "ref.as_non_null" then i = i - 1 end
 	local a, b = f.toks[i], f.toks[i - 1]
 	if not a or not b then return end
 	if MAKES[b.t] then return "&" .. a.t:gsub("^[&?]", "") end
+	if b.t == "as" then return a.t end
 	if OPS[a.t] or not a.t:find("^[%a_][%w_.]*$") then return end
 	local names = {}
 	for n in a.t:gmatch("[^.]+") do names[#names + 1] = n end
 	local ty = chaintype(f, names, a.l)
-	if ty then return "&" .. ty end
+	if ty then return ty end
 	local fn = find(f.path, a.t, { func = true })[1]
-	return fn and fn.detail:match("^func [%w_]+:([&?][%w_]+)")
+	return fn and fn.detail:match("^func [%w_]+:([&?*][%w_]+)")
 end
 
 local function variable(f, name, l)
@@ -600,17 +642,17 @@ local function variable(f, name, l)
 		s.let = nil
 		s.ty = lettype(f, i)
 	end
-	return s or find(f.path, name, VAR)[1]
+	return s or find(f.path, name, VAR)[1] or find(f.path, name, { data = true })[1]
 end
 
 -- The type a.b has, for a chain of names
 function chaintype(f, names, l)
 	local s = variable(f, names[1], l)
 	for k = 2, #names do
-		local ty = s and s.ty and s.ty:match("^[&?](.+)")
+		local ty = s and s.ty and s.ty:match("^[&?*].+")
 		s = ty and field(f.path, ty, names[k])
 	end
-	return s and s.ty and s.ty:match("^[&?](.+)"), s
+	return s and s.ty and s.ty:match("^[&?*].+"), s
 end
 
 -- The symbols the token under byte column c of line l names, & the token
@@ -671,6 +713,7 @@ local function resolve(f, l, c)
 	pre = pre or s:match("^:=") or s:match("^=")
 	if pre then s, off = s:sub(#pre + 1), off - #pre end
 	if s:find("^[&?]") then s, off, want = s:sub(2), off - 1, "type" end
+	if s:find("^%*[%a_]") then s, off, want = s:sub(2), off - 1, "layout" end
 	if want == "field" then return { field(path, inside, s) }, tok end
 	if want == "local" then return { scoped(f, s, l, "local") }, tok end
 	if want then return find(path, s, { [want] = true }), tok end
@@ -763,7 +806,7 @@ REQ["textDocument/definition"] = function(params)
 	return #out > 0 and out or NULL
 end
 
-local DOCKIND = { macro = 12, func = 12, type = 23, global = 13, const = 14, data = 19, tag = 24, memory = 19, table = 18, elem = 18 }
+local DOCKIND = { macro = 12, func = 12, type = 23, layout = 23, global = 13, const = 14, data = 19, tag = 24, memory = 19, table = 18, elem = 18 }
 REQ["textDocument/documentSymbol"] = function(params)
 	local f = docof(params)
 	local out = list()
@@ -777,7 +820,7 @@ REQ["textDocument/documentSymbol"] = function(params)
 	return out
 end
 
-local COMPKIND = { macro = 15, func = 3, type = 22, global = 6, ["local"] = 6, param = 6, const = 21, data = 18, tag = 23, memory = 9, table = 9, elem = 9, field = 5, label = 18, op = 14 }
+local COMPKIND = { macro = 15, func = 3, type = 22, layout = 22, global = 6, ["local"] = 6, param = 6, const = 21, data = 18, tag = 23, memory = 9, table = 9, elem = 9, field = 5, label = 18, op = 14 }
 REQ["textDocument/completion"] = function(params)
 	local f, l, c = docof(params)
 	local items, seen = list(), {}
@@ -834,6 +877,7 @@ REQ["textDocument/completion"] = function(params)
 	if word:find("^[%a_][%w_]*:") then want, word = "type", word:match("([^:]*)$") end
 	if word:find("^sub=") then want, word = "type", word:match("=(.*)") end
 	if word:find("^[&?]") then want, word = "type", word:sub(2) end
+	if word:find("^%*[%a_]") then want, word = "layout", word:sub(2) end
 	local sets = word:match("^:?=")
 	if sets then
 		word = word:sub(#sets + 1)

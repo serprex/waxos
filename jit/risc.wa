@@ -6,41 +6,12 @@
 # An op gets its values as they are on the stack in jit.wa: in a register, a slot or as a constant. r is the register for its result.
 # It may be the first value's own, but never another's.
 
-# The context's fields, & an instance's
-const X_CODE 0
-const X_STACK 8
-const X_END 16
-const X_FEND 24
-const X_FTOP 32
-const X_FUNCS 48
-const X_GSLOTS 56
-const X_INSTS 64
-const X_TICKS 72
-const X_SEEN 80
-const X_TABLES 88
-const X_MEMS 96
-const X_PLACE 104
-const X_FRAME 108
-const X_INST 112
-const X_A0 120
-const X_A1 128
-const X_A2 136
-const I_MEM 8
-const I_LEN 16
-const I_TYPES 24
-const I_FUNCS 32
-const I_TABLES 40
-const I_MEMS 48
-const I_SHARED 112
-const I_GSLOT 56
-const I_GLOBALS 72
-
 # Conditions, as p_k has them
-enum { EQ NE LT_S LT_U GT_S GT_U LE_S LE_U GE_S GE_U }
+const EQ= NE= LT_S= LT_U= GT_S= GT_U= LE_S= LE_U= GE_S= GE_U=
 
 # Reasons to leave, after those of jit.wa
-const CALL 7
-const HELP 8
+const CALL=7
+const HELP=8
 
 global memloop:i32 fixed = 1 end	# a loop starts with memory's address in MB
 
@@ -111,18 +82,18 @@ func outof why:i32
 	T1 entry place mov32
 	s_out 0 stub
 end
-# has the runtime do op k, see gc.wa. The place it leaves at is where to do it again, & X_A2 has the one to go on at
+# has the runtime do op k, see gc.wa. The place it leaves at is where to do it again, & ctx.a2 has the one to go on at
 func m_help k:i32 a:i32 x:i32 y:i32
 	0 o GO + 4 + m_go
 	me dd
 	o let from
 	1 T0 k i64.extend_i32_u a i64.extend_i32_u 32 << | movi
-	1 T0 CTX X_A0 st
+	1 T0 CTX (ctx.a0) st
 	1 T0 x i64.extend_i32_u y i64.extend_i32_u 32 << | movi
-	1 T0 CTX X_A1 st
+	1 T0 CTX (ctx.a1) st
 	# 3 mov32, a store, the jump & the scope are before it
 	T0 o (GO 32 +) + place mov32
-	0 T0 CTX X_A2 st
+	0 T0 CTX (ctx.a2) st
 	T0 HELP mov32
 	T1 from place mov32
 	s_out 0 stub
@@ -132,9 +103,9 @@ end
 # compares the tick counter with what we saw last. Gives where it does, for a loop to jump to
 func m_tick:i32
 	o let a
-	1 T0 CTX X_TICKS ld
+	1 T0 CTX (ctx.ticks) ld
 	1 T0 T0 0 ld
-	1 T1 CTX X_SEEN ld
+	1 T1 CTX (ctx.seen) ld
 	NE T0 T1 ticks 0 branch
 	a
 end
@@ -161,18 +132,18 @@ global s_fill:i32
 
 # d = the frame at n, as slots from the stack's start
 func inslots d:i32 n:i32
-	1 T4 CTX X_STACK ld
+	1 T4 CTX (ctx.stack) ld
 	d n T4 sub
 	d d 3 shri
 end
 # FP = the frame at slot r
 func setframe r:i32
-	1 T4 CTX X_STACK ld
+	1 T4 CTX (ctx.stack) ld
 	FP T4 r 3 index
 end
 # INST = the record of instance r
 func setinst r:i32
-	1 T4 CTX X_INSTS ld
+	1 T4 CTX (ctx.insts) ld
 	INST T4 r 7 index
 end
 # jumps when the place in T0 has no top bit, so it isn't compiled
@@ -184,7 +155,7 @@ end
 func goplace
 	T0 ZERO T0 33 index
 	T0 T0 33 shri
-	1 T4 CTX X_CODE ld
+	1 T4 CTX (ctx.code) ld
 	T4 T4 T0 0 index
 	T4 jumpr
 end
@@ -192,45 +163,45 @@ end
 func enter_
 	save
 	1 CTX T0 mov
-	T0 CTX X_FRAME ldu
+	T0 CTX (ctx.frame) ldu
 	T0 setframe
-	T0 CTX X_INST ldu
+	T0 CTX (ctx.inst) ldu
 	T0 setinst
-	T0 CTX X_PLACE ldu
+	T0 CTX (ctx.place) ldu
 	goplace
 end
 # back to who called enter, with the reason in T0 & the place in T1
 func out_
 	o =s_out
-	0 T1 CTX X_PLACE st
+	0 T1 CTX (ctx.place) st
 	T2 FP inslots
-	0 T2 CTX X_FRAME st
+	0 T2 CTX (ctx.frame) st
 	0 T2 INST 0 ld
-	0 T2 CTX X_INST st
+	0 T2 CTX (ctx.inst) st
 	restore
 	ret
 end
 # a new frame in the list, with the place in T1. Keeps T0, T3 & T5
 func push_
 	o =s_push
-	1 T2 CTX X_FTOP ld
+	1 T2 CTX (ctx.ftop) ld
 	0 T1 T2 0 st
 	T4 FP inslots
 	0 T4 T2 4 st
 	0 T4 INST 0 ld
 	0 T4 T2 8 st
 	T2 T2 12 adds
-	1 T2 CTX X_FTOP st
+	1 T2 CTX (ctx.ftop) st
 	ret
 end
 # takes the last frame off & goes on there, or leaves when it's not compiled
 func ret_
 	o =s_ret
-	1 T3 CTX X_FTOP ld
+	1 T3 CTX (ctx.ftop) ld
 	T3 T3 -12 adds
 	T0 T3 0 ldu
 	unready let no
-	1 T3 CTX X_FTOP st
+	1 T3 CTX (ctx.ftop) st
 	T1 T3 4 ldu
 	T1 setframe
 	T1 T3 8 ldu
@@ -243,7 +214,7 @@ func ret_
 end
 # d = the record of func r of Core, which is 3 u32: type, instance, place
 func infuncs d:i32 r:i32
-	1 d CTX X_FUNCS ld
+	1 d CTX (ctx.funcs) ld
 	d d r 3 index
 	d d r 2 index
 end
@@ -270,9 +241,9 @@ func callf_
 	host land
 	o =s_host
 	T0 T5 8 ldu
-	1 T0 CTX X_A0 st
+	1 T0 CTX (ctx.a0) st
 	T3 T3 inslots
-	1 T3 CTX X_A1 st
+	1 T3 CTX (ctx.a1) st
 	T0 HOST mov32
 	s_out 0 stub
 	no land
@@ -358,7 +329,7 @@ func m_open
 	stacks 0 i32.store
 	TRAPS 0 (NTRAPS 4 *) memory.fill
 end
-const MOSTZEROS 32	# with more it's a loop
+const MOSTZEROS=32	# with more it's a loop
 # a func's start, with np params. Gives its place
 func m_enter:i32 np:i32
 	local n:i32
@@ -369,10 +340,10 @@ func m_enter:i32 np:i32
 	o =size
 	T0 0 mov32
 	T0 FP T0 3 index
-	1 T1 CTX X_END ld
+	1 T1 CTX (ctx.end) ld
 	GT_U T0 T1 stacks 0 branch
-	1 T0 CTX X_FTOP ld
-	1 T1 CTX X_FEND ld
+	1 T0 CTX (ctx.ftop) ld
+	1 T1 CTX (ctx.fend) ld
 	GE_U T0 T1 stacks 0 branch
 	np let s
 	while s nlocs <u do
@@ -412,7 +383,7 @@ func m_leave
 		o 64 + needs
 		n o 0 jumpat
 		TICK away
-		loopmem if 1 MB INST I_MEM ld end
+		loopmem if 1 MB INST (jinst.mem) ld end
 		0 n GO + m_go
 		k =n
 	end
@@ -427,34 +398,34 @@ end
 # Values
 
 # r = e
-func load r:i32 e:i32
-	e i32.load16_u wide let w
-	e i32.load offset=(E_SRC) let s
-	s CON == if w r e i64.load offset=(E_VAL) movi return end
+func load r:i32 e:*val
+	e.type wide let w
+	e.src let s
+	s CON == if w r e.bits movi return end
 	e regof let m
 	m -1 != if m r != if w r m mov end return end
 	w r FP s LOC == if:i32 e reg else e slot end 3 << ld
 end
-func m_load r:i32 e:i32
+func m_load r:i32 e:*val
 	r e load
 end
 # the register e is in, or r with e put there. It's not to be changed
-func inreg:i32 e:i32 r:i32
+func inreg:i32 e:*val r:i32
 	e regof let m
 	m -1 != if m return end
 	r e load
 	r
 end
 # the same, but a constant 0 is in ZERO
-func orzero:i32 e:i32 r:i32
-	e i32.load offset=(E_SRC) CON == if e con ! if ZERO return end end
+func orzero:i32 e:*val r:i32
+	e.src CON == if e con ! if ZERO return end end
 	e r inreg
 end
 func m_store r:i32 s:i32
 	1 r FP s 3 << st
 end
 # puts e in slot s
-func m_put e:i32 s:i32
+func m_put e:*val s:i32
 	e T0 orzero s m_store
 end
 # where to go to return
@@ -466,20 +437,20 @@ end
 
 # The other ops, m_num. The first value is in T0 or float register 0, the second in T1 or 1, & the result in T0 or 0
 
-func input e:i32 n:i32
-	e i32.load16_u let s
+func input e:*val n:i32
+	e.type let s
 	s F32 == s F64 == | ! if T0 n + e load return end
 	s wide let w
-	e i32.load offset=(E_SRC) =s
+	e.src =s
 	s CON != e regof -1 == &
 	if w n FP s LOC == if:i32 e reg else e slot end 3 << ldf
 	else w n e T0 orzero tofloat end
 end
 # op k, r = x k y. y is 0 when there's one value
-func m_num k:i32 r:i32 x:i32 y:i32
+func m_num k:i32 r:i32 x:*val y:*val
 	x 0 input
 	y if y 1 input end
-	x i32.load16_u let t
+	x.type let t
 	# whether it's one of i64's, or f64's. For int to float it's what it gives
 	k t I64 == t F64 == k 0xb7 >=u k 0xba <=u & | op_
 	k 0x8b >=u k 0xa6 <=u & k 0xb2 >=u k 0xbb <=u & |
@@ -491,30 +462,30 @@ end
 
 # r = where its address & length are, when farmem. T3 changes too
 func memrec r:i32
-	memi ! if 1 r INST I_SHARED ld return end
-	1 r INST I_MEMS ld
+	memi ! if 1 r INST (jinst.shared) ld return end
+	1 r INST (jinst.mems) ld
 	r r memi 2 << ldu
-	1 T3 CTX X_MEMS ld
+	1 T3 CTX (ctx.mems) ld
 	r T3 r 4 index
 	sharedmem if 1 r r 0 ld end
 end
 func needmem
 	memok memi 1 + == if return end
-	farmem if MB memrec 1 MB MB 0 ld else 1 MB INST I_MEM ld end
+	farmem if MB memrec 1 MB MB 0 ld else 1 MB INST (jinst.mem) ld end
 	memthere
 end
 # r = memory's length
 func length r:i32
-	farmem if r memrec 1 r r 8 ld else 1 r INST I_LEN ld end
+	farmem if r memrec 1 r r 8 ld else 1 r INST (jinst.len) ld end
 end
 global disp:i32
 # traps when e, an i64, has more than its low 32 bits
-func m_high e:i32 k:i32
+func m_high e:*val k:i32
 	T0 e T0 inreg 32 shri
 	NE T0 ZERO k traps
 end
 # T0 + disp = the address of the n bytes at e + off
-func address e:i32 off:i64 n:i32
+func address e:*val off:i64 n:i32
 	needmem
 	checks
 	if
@@ -532,11 +503,11 @@ func address e:i32 off:i64 n:i32
 	T0 T0 MB 0 index
 end
 # r = the bytes at e + off, as op c loads them
-func m_read c:i32 r:i32 e:i32 off:i64 n:i32
+func m_read c:i32 r:i32 e:*val off:i64 n:i32
 	e off n address
 	c r T0 disp access_
 end
-func m_write c:i32 e:i32 v:i32 off:i64 n:i32
+func m_write c:i32 e:*val v:*val off:i64 n:i32
 	e off n address
 	c v T2 orzero T0 disp access_
 end
@@ -564,14 +535,14 @@ func three s:i32
 	T0 T0 MB 0 index
 end
 # grows memory by e pages. What it had goes in slot s
-func m_grow e:i32 s:i32
+func m_grow e:*val s:i32
 	T0 e T0 inreg 0 zadd
-	1 T0 CTX X_A1 st
-	1 T0 INST I_MEMS ld
+	1 T0 CTX (ctx.a1) st
+	1 T0 INST (jinst.mems) ld
 	T0 T0 memi 2 << ldu
-	1 T0 CTX X_A0 st
+	1 T0 CTX (ctx.a0) st
 	T0 s mov32
-	1 T0 CTX X_A2 st
+	1 T0 CTX (ctx.a2) st
 	MEMORY away
 end
 func m_size r:i32
@@ -580,7 +551,7 @@ func m_size r:i32
 end
 
 # T0 = the address of the n bytes at e + off, for an atomic
-func aligned e:i32 off:i64 n:i32
+func aligned e:*val off:i64 n:i32
 	e off n address
 	disp if T0 T0 disp adds end
 	n 1 >u
@@ -642,15 +613,15 @@ func m_callother a:i32 i:i32
 end
 # r = the number in Core of func i
 func getfunc r:i32 i:i32
-	1 T1 INST I_FUNCS ld
+	1 T1 INST (jinst.funcs) ld
 	r T1 i 2 << ldu
 end
-func m_callind a:i32 e:i32 k:i32 n:i32
+func m_callind a:i32 e:*val k:i32 n:i32
 	e k n pickind
 	a callf
 end
 # T0 = the func at e in table k, if it's of type n
-func pickind e:i32 k:i32 n:i32
+func pickind e:*val k:i32 n:i32
 	e k T_UNDEFINED atitem
 	T0 T1 0 ldu
 	EQ T0 ZERO T_UNINIT traps
@@ -664,25 +635,25 @@ end
 
 # T1 = the record of table k, T2 = its length
 func intable k:i32
-	1 T1 INST I_TABLES ld
+	1 T1 INST (jinst.tables) ld
 	T1 T1 k 2 << ldu
-	1 T2 CTX X_TABLES ld
+	1 T2 CTX (ctx.tables) ld
 	T1 T2 T1 4 index
 	1 T2 T1 8 ld
 end
 # T1 = the address of item e in table k. Else it's trap t
-func atitem e:i32 k:i32 t:i32
+func atitem e:*val k:i32 t:i32
 	k intable
 	T0 e T0 inreg 0 zadd
 	GE_U T0 T2 t traps
 	1 T1 T1 0 ld
 	T1 T1 T0 2 index
 end
-func m_tabget r:i32 e:i32 k:i32
+func m_tabget r:i32 e:*val k:i32
 	e k T_TABLE atitem
 	r T1 0 ldu
 end
-func m_tabset e:i32 v:i32 k:i32
+func m_tabset e:*val v:*val k:i32
 	e k T_TABLE atitem
 	0 v T3 orzero T1 0 st
 end
@@ -697,22 +668,22 @@ func m_func r:i32 i:i32
 end
 # global i's address is in T1, but for what this gives
 func global_:i32 i:i32
-	i O_NIMP 12 + count <u i vglob >u |
+	i (out.nimp) 12 + count <u i vglob >u |
 	if
-		1 T1 INST I_GSLOT ld
+		1 T1 INST (jinst.gslot) ld
 		T1 T1 i 2 << ldu
-		1 T2 CTX X_GSLOTS ld
+		1 T2 CTX (ctx.gslots) ld
 		T1 T2 T1 3 index
 		gpart return
 	end
-	1 T1 INST I_GLOBALS ld
-	i O_NIMP 12 + count - 3 << gpart +
+	1 T1 INST (jinst.gvals) ld
+	i (out.nimp) 12 + count - 3 << gpart +
 end
 func m_getglobal r:i32 i:i32
 	i global_ let d
-	O_GLOBALS i 12 item i32.load wide r T1 d ld
+	(out.globals) i (globdef) item as *globdef .type wide r T1 d ld
 end
-func m_setglobal e:i32 i:i32
+func m_setglobal e:*val i:i32
 	i global_ let d
 	1 e T0 orzero T1 d st
 end

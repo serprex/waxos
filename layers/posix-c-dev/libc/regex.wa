@@ -7,18 +7,21 @@ include "../../base/ere.wa"
 import func more:i32 "env" "__re_more" n:i32
 import func free "env" "free" p:i32
 
-# Memory is in blocks from more: 0 the one before, 4 its end, then from 16 what alloc gave. heap can be set back to
+# Memory is in blocks from more, each with this at the start, then what alloc gave. heap can be set back to
 # any place alloc was at, so blocks newer than the one it's in aren't in use then.
 # A regex keeps its blocks. The newest is where rexec starts
+layout blk { prev:*blk stop:i32 8 }
 global heap:i32
-global block_:i32
+global block_:*blk
+# What regex.c keeps of a regex
+layout compiled { groups:i32 re:*regex blocks:*blk }
 
 func alloc:i32 n:i32
 	n 7 + -8 & =n
 	while $l
 		block_ ! if n 4096 grow end
-		block_ i32.load offset=4 let b
-		heap block_ 16 + <u heap b >u | if pop br $l end
+		block_.stop let b
+		heap block_ (blk) + <u heap b >u | if pop br $l end
 		n b heap - >u
 	do
 		# each is twice as large as the last
@@ -31,16 +34,16 @@ func alloc:i32 n:i32
 end
 func pop
 	block_ let b
-	b i32.load =block_
+	b.prev =block_
 	b free
 end
 func grow n:i32 size:i32
-	n 16 + size re_max =size
-	size more let b
-	b block_ i32.store
-	b b size + i32.store offset=4
+	n (blk) + size re_max =size
+	size more as *blk let b
+	b block_ =.prev
+	b b size + =.stop
 	b =block_
-	b 16 + =heap
+	b (blk) + =heap
 end
 
 # what's wrong, as a REG_ number
@@ -59,25 +62,25 @@ func code:i32
 end
 
 # Compiles p. Puts its groups, the regex & its blocks at res. Gives 0, or what's wrong
-func comp:i32 res:i32 p:i32 flags:i32 ext:i32
+func comp:i32 res:*compiled p:i32 flags:i32 ext:i32
 	0 =block_
-	ext if:i32 p flags ere else p flags bre end let r
+	ext if:*regex p flags ere else p flags bre end let r
 	r ! if drop_ code return end
-	res r regroups i32.store
-	res r i32.store offset=4
+	res r regroups =.groups
+	res r =.re
 	0 4096 grow
-	res block_ i32.store offset=8
+	res block_ =.blocks
 	0
 end
 # frees what comp has so far, when there's no more memory
 func drop_ while block_ do pop end end
-func freeblocks b:i32 b =block_ drop_ end
+func freeblocks b:*blk b =block_ drop_ end
 
-func run:i32 res:i32 s:i32 flags:i32
-	res i32.load offset=8 =block_
-	block_ 16 + =heap
-	res i32.load offset=4 s s strlen 0 flags rexec
-	while block_ res i32.load offset=8 != do pop end
+func run:i32 res:*compiled s:i32 flags:i32
+	res.blocks =block_
+	block_ (blk) + =heap
+	res.re s s strlen 0 flags rexec
+	while block_ res.blocks != do pop end
 end
 
 export comp "__re_comp"

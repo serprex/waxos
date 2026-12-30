@@ -1,10 +1,10 @@
 # Programs' memories as blocks of the heap, for wasm, which has no page tables, see ranges.wa. They have the same funcs:
-#   far_copy to from n      copies n bytes. These are the CPU's addresses, as phys gives them & as the first word of an item of V_MEMS is
+#   far_copy to from n      copies n bytes. These are the CPU's addresses, as phys gives them & as the first word of an item of prog.vmems is
 #   far_zero to n           makes n bytes 0
 #   far_load:i32 a          the word at a, a multiple of 4, all at once
 #   far_load8:i64 a         the same for 8 bytes
 #   MAXPAGES                the most a memory can have
-#   room_to:i32 m x len     has memory m, an item of V_MEMS, & x, its item of V_MEMX, get longer, so that it has len bytes. What's new is 0.
+#   room_to:i32 m x len     has memory m, an item of prog.vmems, & x, its item of prog.vmemx, get longer, so that it has len bytes. What's new is 0.
 #                           Gives 0 when there's no room. The length in m is still the old one
 #   room_copy:i32 m x       m has the same address as another. Gives it one of its own with the same bytes, or gives 0
 #   room_drop a             frees the memory at a
@@ -32,10 +32,10 @@ func far_load8:i64 a:i64
 	a maps_seen let p
 	p if:i64 p i64.load else 0 end
 end
-const MAXPAGES 0x4000	# what's after it is for mmap, see wasm/maps.wa
-# the third word of x is how much there's room for
-func room_to:i32 m:i32 x:i32 len:i32
-	x i32.load offset=8 let cap
+const MAXPAGES=0x4000	# what's after it is for mmap, see wasm/maps.wa
+# x.room is how much there's room for
+func room_to:i32 m:*extent x:*memx len:i32
+	x.room let cap
 	len cap <=u m i32.load 0 != & if 1 return end
 	# half more, so growing a little is quick
 	cap if:i32 len 1 >>u else 0 end len + =cap
@@ -44,23 +44,23 @@ func room_to:i32 m:i32 x:i32 len:i32
 	a ! if 0 return end
 	m i32.load
 	if
-		a m i32.load GUEST - m i32.load offset=8 memory.copy
-		m i64.load a phys maps_moved
+		a m i32.load GUEST - m.len memory.copy
+		m.at a phys maps_moved
 		m i32.load GUEST - heap_drop
 	end
-	m a phys i64.store
-	x cap i32.store offset=8
+	m a phys =.at
+	x cap =.room
 	1
 end
-func room_copy:i32 m:i32 x:i32
-	m i32.load offset=8 let len
+func room_copy:i32 m:*extent x:*memx
+	m.len let len
 	# not the room it has to grow
 	len heap_get let a
 	a ! if 0 return end
 	a m i32.load GUEST - len memory.copy
-	a phys m i64.load maps_fork ! if a phys room_drop 0 return end
-	m a phys i64.store
-	x len i32.store offset=8
+	a phys m.at maps_fork ! if a phys room_drop 0 return end
+	m a phys =.at
+	x len =.room
 	1
 end
 func room_drop a:i64

@@ -92,7 +92,7 @@ end
 global comp_m:i32
 global comp:i32
 global comp_large:i32
-const COMPLARGE 0x200000
+const COMPLARGE=0x200000
 global piece_of:i32	# whose memory s_piece's addresses are in
 global into:i32	# where what's kept goes, & how much room there is
 global into_n:i32
@@ -182,8 +182,8 @@ func s_random p:i32 n:i32
 end
 # ---- waiting, for all of it at once
 
-const SUBSZ 48
-const EVSZ 32
+const SUBSZ=48
+const EVSZ=32
 global sub_at:i32
 global sub_n:i32
 # one more thing to wait for: fd id to be read with type 1 & written with 2, or clock id with 0
@@ -236,7 +236,7 @@ end
 
 # A byte for each fd that's a socket: 1 & 2 while k1 waits for it to be read or written, & 4 when NT_NEXT has to give it.
 # k1 always asks before it waits, so what couldn't be done then is what it waits for. It's told once, as an fd that can be read stays so
-const FDS 0x10000	# more than any fd can be
+const FDS=0x10000	# more than any fd can be
 global armed:i32
 global armed_end:i32
 global fired_n:i32
@@ -353,9 +353,9 @@ import func w_sockname:i32 "waxos" "sockname" fd:i32 its:i32 res:i32 addr:i32
 import func w_sockget:i32 "waxos" "sockget" fd:i32 opt:i32 res:i32
 import func w_sockset:i32 "waxos" "sockset" fd:i32 opt:i32 v:i32 w:i32
 import func w_names:i32 "waxos" "nameservers" p:i32 n:i32 res:i32
-const SOCK_NB 0x800
-const MSG_NOSIGNAL 0x4000
-const OPT_ERROR 0x10004
+const SOCK_NB=0x800
+const MSG_NOSIGNAL=0x4000
+const OPT_ERROR=0x10004
 reserve name_ 136	# how long an address is, & the address
 reserve got_ 16
 func neg:i32 e:i32
@@ -493,13 +493,14 @@ import func fd_pwrite:i32 "wasi_snapshot_preview1" "fd_pwrite" fd:i32 iov:i32 n:
 
 # waxos has no fd that only names a file. So a dir's slot has it open, & a file's has it open to be read if that may be, so that it's still
 # the same one with another name, & also the slot of its dir & its name, for what can't be read, symlinks & fifos
-const SL_REFS 0	# 0 when it's free
-const SL_FD 4	# + 1
-const SL_UP 8	# its dir's slot + 1. For a free one the next that is
-const SL_N 12
-const SL_NAME 16
-const NAMEMOST 256
-const SL_SZ (SL_NAME NAMEMOST +)
+const NAMEMOST=256
+layout fdslot {
+	refs:i32	# 0 when it's free
+	fd:i32	# + 1
+	up:i32	# its dir's slot + 1. For a free one the next that is
+	n:i32	# how long its name is, which comes next
+}
+const SLOTSZ=(fdslot NAMEMOST +)
 global slots:i32
 global slots_n:i32
 global slot_free:i32	# + 1
@@ -508,22 +509,22 @@ global text2:i32
 global path_:i32
 global path_n:i32
 reserve st_ 80
-const MOVEMOST 0x100000	# bytes read or written at once
+const MOVEMOST=0x100000	# bytes read or written at once
 
-func slot:i32 h:i32
-	slots h SL_SZ * +
+func slot:*fdslot h:i32
+	slots h SLOTSZ * + as *fdslot
 end
 func slot_fd:i32 h:i32
-	h slot ld SL_FD 1 -
+	h slot .fd 1 -
 end
 # there are no free ones, so this makes more. Those there are keep their numbers
 func slots_grow
 	slots_n 2 * 256 + let n
-	n SL_SZ * alloc let a
-	a slots slots_n SL_SZ * memory.copy
+	n SLOTSZ * alloc let a
+	a slots slots_n SLOTSZ * memory.copy
 	a =slots
 	while slots_n n != do
-		slots_n slot slot_free st SL_UP
+		slots_n slot slot_free =.up
 		inc slots_n
 		slots_n =slot_free
 	end
@@ -533,26 +534,26 @@ func slot_new:i32 fd:i32 up:i32 n:i32
 	slot_free ! if slots_grow end
 	slot_free 1 - let h
 	h slot let a
-	a ld SL_UP =slot_free
-	a 1 st SL_REFS
-	a fd 1 + st SL_FD
-	a up st SL_UP
-	a n st SL_N
-	a SL_NAME + text1 n memory.copy
+	a.up =slot_free
+	a 1 =.refs
+	a fd 1 + =.fd
+	a up =.up
+	a n =.n
+	a (fdslot) + text1 n memory.copy
 	up if up 1 - slot_hold end
 	h
 end
 func slot_hold h:i32
-	h slot =h
-	h h ld SL_REFS 1 + st SL_REFS
+	h slot let a
+	a a.refs 1 + =.refs
 end
 func slot_drop h:i32
 	h slot let a
-	a a ld SL_REFS 1 - st SL_REFS
-	a ld SL_REFS if return end
-	a ld SL_FD if h slot_fd fd_close drop end
-	a ld SL_UP let up
-	a slot_free st SL_UP
+	a a.refs 1 - =.refs
+	a.refs if return end
+	a.fd if h slot_fd fd_close drop end
+	a.up let up
+	a slot_free =.up
 	h 1 + =slot_free
 	up if up 1 - slot_drop end
 end
@@ -583,8 +584,8 @@ end
 # the same for a slot. Its name is only used when it has nothing open
 func path_slot h:i32
 	h slot let a
-	a ld SL_FD if h slot_fd 0 0 path_of return end
-	a ld SL_UP 1 - slot_fd a SL_NAME + a ld SL_N path_of
+	a.fd if h slot_fd 0 0 path_of return end
+	a.up 1 - slot_fd a (fdslot) + a.n path_of
 end
 
 # file text1, n bytes, in dir h
@@ -606,7 +607,7 @@ func real_look:i32 h:i32 n:i32
 end
 func real_stat:i32 h:i32 p:i32
 	local e:i32
-	h slot ld SL_FD if h slot_fd st_ w_fstat =e
+	h slot .fd if h slot_fd st_ w_fstat =e
 	else
 		h path_slot
 		path_ path_n 0 st_ w_stat =e
@@ -618,16 +619,16 @@ end
 # its whole path, with room for n
 func real_path:i32 h:i32 p:i32 n:i32
 	h slot let s
-	s ld SL_UP if s ld SL_UP 1 - =h end
+	s.up if s.up 1 - =h end
 	(PATHMAX NAMEMOST 1 + +) room let a
 	h slot_fd a PATHMAX got_ w_fdpath let e
 	e if e neg return end
 	got_ i32.load let k
-	s ld SL_UP
+	s.up
 	if
 		k 1 != if a k + '/' i32.store8 inc k end
-		a k + s SL_NAME + s ld SL_N memory.copy
-		k s ld SL_N + =k
+		a k + s (fdslot) + s.n memory.copy
+		k s.n + =k
 	end
 	k n >u if ERANGE neg return end
 	k1 p a k mem_write drop
@@ -654,9 +655,9 @@ end
 func real_open:i32 h:i32 q:i32
 	h slot let s
 	# reads say where, so they can share one
-	q 1 == s ld SL_FD 0 != & if h slot_hold h return end
-	s ld SL_UP ! if EISDIR neg return end
-	s ld SL_UP 1 - slot_fd s SL_NAME + s ld SL_N q 4 & 1 << q 1 & 1 << q 2 & 5 << | 4 0 got_ w_open let e
+	q 1 == s.fd 0 != & if h slot_hold h return end
+	s.up ! if EISDIR neg return end
+	s.up 1 - slot_fd s (fdslot) + s.n q 4 & 1 << q 1 & 1 << q 2 & 5 << | 4 0 got_ w_open let e
 	e if e neg return end
 	# a write that doesn't say where is at the end
 	q 2 & if got_ i32.load 1 fd_fdstat_set_flags drop end
@@ -725,10 +726,10 @@ func s_real:i32 op:i32 h:i32 p:i32 n:i32 q:i32 r:i32 s:i32 at_:i64
 		0 return
 	case RL_STAT h p real_stat return
 	case RL_READLINK
-		h slot =s
+		h slot let f
 		n room let a
-		s ld SL_UP ! if EINVAL neg return end
-		s ld SL_UP 1 - slot_fd s SL_NAME + s ld SL_N a n got_ path_readlink let e
+		f.up ! if EINVAL neg return end
+		f.up 1 - slot_fd f (fdslot) + f.n a n got_ path_readlink let e
 		e if e neg return end
 		k1 p a got_ i32.load mem_write drop
 		got_ i32.load return
@@ -746,24 +747,24 @@ func s_real:i32 op:i32 h:i32 p:i32 n:i32 q:i32 r:i32 s:i32 at_:i64
 		h text1 n path_unlink_file neg return
 	case RL_MOVE h slot_fd text1 n q slot_fd text2 s path_rename neg return
 	case RL_LINK
-		q slot =s
-		s ld SL_UP ! if EPERM neg return end
-		s ld SL_UP 1 - slot_fd 0 s SL_NAME + s ld SL_N h slot_fd text1 n path_link neg return
+		q slot let f
+		f.up ! if EPERM neg return end
+		f.up 1 - slot_fd 0 f (fdslot) + f.n h slot_fd text1 n path_link neg return
 	case RL_MODE
-		h slot ld SL_FD if h slot_fd q w_fdchmod neg return end
+		h slot .fd if h slot_fd q w_fdchmod neg return end
 		h path_slot
 		path_ path_n q w_chmod neg return
 	case RL_OWNER
-		h slot ld SL_FD if h slot_fd q r w_fdchown neg return end
+		h slot .fd if h slot_fd q r w_fdchown neg return end
 		h path_slot
 		path_ path_n q r 0 w_chown neg return
 	case RL_TIMES
 		k1 p st_ 16 mem_read drop
-		h slot =s
-		s ld SL_FD if h slot_fd st_ i64.load st_ i64.load offset=8 q fd_filestat_set_times neg return end
-		s ld SL_UP 1 - slot_fd 0 s SL_NAME + s ld SL_N st_ i64.load st_ i64.load offset=8 q path_filestat_set_times neg return
+		h slot let f
+		f.fd if h slot_fd st_ i64.load st_ i64.load offset=8 q fd_filestat_set_times neg return end
+		f.up 1 - slot_fd 0 f (fdslot) + f.n st_ i64.load st_ i64.load offset=8 q path_filestat_set_times neg return
 	case RL_FREE
-		h slot ld SL_UP if h slot ld SL_UP 1 - =h end
+		h slot .up if h slot .up 1 - =h end
 		h path_slot
 		path_ path_n st_ w_statvfs let e
 		e if e neg return end
@@ -804,7 +805,7 @@ global scr_mouse:i32
 global scr_busy:i32	# it can't take another picture yet
 global scr_shown:i32	# now it can, which k1 doesn't know yet
 # events that k1 didn't take yet
-const EVS 0x1000
+const EVS=0x1000
 global evs:i32
 global evs_at:i32
 global evs_n:i32

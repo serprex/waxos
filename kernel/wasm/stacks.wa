@@ -5,7 +5,7 @@ tag prog_stopped
 func stop
 	throw stopped
 end
-func mod_try:i32 m:i32
+func mod_try:i32 m:*mod
 	block $bad
 		try_table catch stopped $bad
 			m mod_compile
@@ -50,35 +50,35 @@ func codes_to:i32 n:i32
 	ref.null func n table.grow codes -1 !=
 end
 # module m's aren't used any more, so the engine can free their code
-func codes_drop m:i32
+func codes_drop m:*mod
 	table.size codes let most
-	m i32.load offset=(M_AT) 4 >>u let i
-	m i32.load offset=(M_LEN) 4 >>u let n
+	m.at 4 >>u let i
+	m.len 4 >>u let n
 	i most >=u if return end
 	most i - n most i - n <u select =n
 	i ref.null func n table.fill codes
 end
 
 type code func:i32 ctx:i32 frame:i32 instance:i32 segment:i32 depth:i32
-const MOSTCOUNT (1 18 <<)	# at a ns each that's 0.3 ms, & to leave & go on takes about 0.001
+const MOSTCOUNT=(1 18 <<)	# at a ns each that's 0.3 ms, & to leave & go on takes about 0.001
 global counts:i32 = MOSTCOUNT end	# how far compiled code counts till it asks for the time
 # at_ is where the module is, but the place has all it takes
-func enter:i32 at_:i32 x:i32
+func enter:i32 at_:i32 x:*ctx
 	local why:i32
 	loop $again
 		cpu_ticks let t
-		ticked x i64.load offset=(X_SEEN) ticked i64.load == if:i32 counts else 1 end i32.store offset=(COUNTDOWN)
-		x i32.load offset=(X_PLACE) 0x7fffffff & CODEAT + let rec
+		ticked x.seen ticked i64.load == if:i32 counts else 1 end i32.store offset=(COUNTDOWN)
+		x.place 0x7fffffff & CODEAT + let rec
 		x
-		x i32.load offset=(X_STACK) x i32.load offset=(X_FRAME) 3 << +
-		x i32.load offset=(X_INSTS) x i32.load offset=(X_INST) 7 << +
+		x i32.load offset=(ctx.stack) x.frame 3 << +
+		x i32.load offset=(ctx.insts) x.inst 7 << +
 		rec i32.load offset=4
 		0
 		rec i32.load call_indirect codes code =why
 		why TICK !=  if why return end
 		cpu_ticks t - =t
 		# the time is up
-		x i64.load offset=(X_SEEN) ticked i64.load != if why return end
+		x.seen ticked i64.load != if why return end
 		# some 1 ms at a time, whatever is in its loops
 		t 1000000 >u counts 256 >u & if counts 1 >>u =counts end
 		t 500000 <u counts MOSTCOUNT <u & if counts 1 << =counts end

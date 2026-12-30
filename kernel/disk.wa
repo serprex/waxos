@@ -1,13 +1,13 @@
 # QEMU's disk, virtio's, for layers/os/vol.wa: DK_ in layers/os/layout.wa says what each op does. After virtio.wa. Only core 0 does this, & it waits for the
 # disk, which writes to & reads from os's own memory. The other cores go on meanwhile
 
-const VIO_DISK 2
-const VF_FLUSH 0x200	# it can be told to have what was written last
-const DISKNS 60000000000	# how long one thing may take
+const VIO_DISK=2
+const VF_FLUSH=0x200	# it can be told to have what was written last
+const DISKNS=60000000000	# how long one thing may take
 
-reserve disk_dev (V_SZ)
+reserve disk_dev viodev
 global disk_looked:i32
-global disk_q:i32	# 0 when there's none
+global disk_q:*vioq	# 0 when there's none
 
 func disk_init
 	1 =disk_looked
@@ -19,11 +19,11 @@ func disk_init
 end
 # part i of what it's asked: n bytes at p, which it writes if in is 1. next_ is the part after it, or 0
 func disk_part i:i32 p:i32 n:i32 in:i32 next_:i32
-	disk_q i 4 << + =i
-	i p vio_at i64.store
-	i n i32.store offset=8
-	i in 1 << next_ 0 != | i32.store16 offset=12
-	i next_ i32.store16 offset=14
+	disk_q i 4 << + as *viobuf let b
+	b p vio_at =.at
+	b n =.len
+	b in 1 << next_ 0 != | =.flags
+	b next_ =.next
 end
 func disk_ask:i32 kind:i32 p:i32 n:i32 at_:i64
 	disk_q 0 q_buf let head
@@ -49,7 +49,7 @@ func host_disk:i32 op:i32 p:i32 n:i32 at_:i64
 	disk_q ! if -43 return end
 	switch op
 	case DK_SIZE
-		disk_dev i32.load offset=(V_CONFIG) =n
+		disk_dev.config =n
 		p n i64.load32_u n i64.load32_u offset=4 32 << | 9 << i64.store
 		0 return
 	case DK_READ 0 p n at_ disk_ask return

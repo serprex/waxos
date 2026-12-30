@@ -1,23 +1,32 @@
 # Screens & their keys. The host has one, & a program can make headless ones for those it starts, see op_headless. One open file has a screen at a
 # time, & while that's open its pictures are shown in place of the terminal. The host has the pixels of its own: here it's only known who has it, &
-# which keys wait. AV_ in layout.wa has what's known of each, SC_ what the host does, & DV_ what it tells
+# which keys wait. avdev in layout.wa has what's known of each, SC_ what the host does, & DV_ what it tells
 
-const SCRMOST 0x4000	# of its width & height
-const SCRPIXELS 0x800000	# 32 MiB of them
+const SCRMOST=0x4000	# of its width & height
+const SCRPIXELS=0x800000	# 32 MiB of them
 
-const AV_SZ (AV_MIX MX_SZ +)
-reserve av (AV_MIX)	# the host's
+# a headless one
+layout headdev:avdev {
+	refs:i32	# the processes & open files that have it
+	frame:i32	# the last picture, or 0, & its size
+	framew:i32
+	frameh:i32
+	out:*fifo	# a pipe with what was played
+	4
+	mix:i32 (mixing 4 -)	# it mixes its sounds itself
+}
+reserve av avdev	# the host's
 
 # whether one that isn't stopped has open file f
 func of_live:i32 f:i32
-	pc_first i32.load let p
+	pc_first i32.load as *proc let p
 	while p do
-		p ld PC_DEAD p ld PC_STOPPED | !
+		p.dead p.stopped | !
 		if
 			0 let k
-			for k p ld PC_NFDS do p ld PC_FDS k 2 << + i32.load -2 & f == if 1 return end end
+			for k p.nfds do p.fds k 2 << + i32.load -2 & f == if 1 return end end
 		end
-		p ld PC_NEXT =p
+		p.next =p
 	end
 	0
 end
@@ -26,35 +35,35 @@ func of_seen
 	av let v
 	while v do
 		v snd_seen
-		v ld AV_OF
+		v.of
 		if
-			v ld AV_OF of_live let on
-			on v ld AV_ON !=
+			v.of of_live let on
+			on v.on !=
 			if
-				v on st AV_ON
+				v on =.on
 				v SC_SHOW 0 on 0 0 0 0 av_screen drop
 				on if v SE_DRAW 0 0 scr_event else v scr_ups end
 			end
 		end
-		v ld AV_NEXT =v
+		v.next =v
 	end
 end
 # the last who had it is gone
-func scr_close v:i32
+func scr_close v:*avdev
 	v SC_CLOSE 0 0 0 0 0 0 av_screen drop
-	v 0 st AV_OF
+	v 0 =.of
 end
 
 # me's screen & sound
-func av_mine:i32
-	os_me ld PC_AV if:i32 os_me ld PC_AV else av end
+func av_mine:*avdev
+	os_me.av if:*avdev os_me.av else av end
 end
 # an open file of kind t for v, or 0
-func av_file:i32 v:i32 t:i32 how:i32
+func av_file:*ofile v:*avdev t:i32 how:i32
 	t of_new let f
 	f ! if 0 return end
-	f how st OF_NB
-	f v st OF_AV
+	f how =.nb
+	f v =.av
 	v av_hold
 	f
 end
@@ -62,21 +71,21 @@ end
 # how: 4 not to wait, as in WASI's fdflags
 func op_screen:i32 w:i32 h:i32 how:i32 res:i32
 	av_mine let v
-	v ld AV_HEAD ! box 0 != & if box ld BX_MAY MAY_SCREEN & ! if EACCES return end end
+	v.head ! box 0 != & if box.may MAY_SCREEN & ! if EACCES return end end
 	w 1 - SCRMOST >=u h 1 - SCRMOST >=u | how -5 & | if EINVAL return end
 	w h * SCRPIXELS >u if EINVAL return end
-	v ld AV_OF if EBUSY return end
+	v.of if EBUSY return end
 	v OF_SCREEN how av_file let f
 	f ! if os_err return end
 	v SC_OPEN 0 w h 0 0 0 av_screen let e
 	e 0 <s if f heap_drop v av_drop e real_e return end
-	f 1 st OF_R
-	f 1 st OF_W
-	v AV_OF + 0 (AV_SOUNDS AV_OF -) memory.fill
-	v f st AV_OF
-	v w st AV_W
-	v h st AV_H
-	v 1 st AV_ON
+	f 1 =.r
+	f 1 =.w
+	v (avdev.of) + 0 (avdev.sounds avdev.of -) memory.fill
+	v f =.of
+	v w =.w
+	v h =.h
+	v 1 =.on
 	v K_HEAD + pc_wake
 	os_me f fd_add =e
 	e -1 == if os_err return end
@@ -84,62 +93,62 @@ func op_screen:i32 w:i32 h:i32 how:i32 res:i32
 	0
 end
 # fd n as a screen, or 0
-func scr_get:i32 n:i32
-	os_me n fd_get =n
-	n ! if 0 return end
-	n ld OF_T OF_SCREEN != if EINVAL fs_fail return end
-	n
+func scr_get:*ofile n:i32
+	os_me n fd_get let f
+	f ! if 0 return end
+	f.t OF_SCREEN != if EINVAL fs_fail as *ofile return end
+	f
 end
 # shows w by h pixels, of the n bytes me gives. There are stride bytes from one row to the next
-func op_scrput:i32 f:i32 n:i32 x:i32 y:i32 w:i32 h:i32 stride:i32
+func op_scrput:i32 f:*ofile n:i32 x:i32 y:i32 w:i32 h:i32 stride:i32
 	f ! if os_err return end
-	f ld OF_AV let v
-	w v ld AV_W >u h v ld AV_H >u | if EINVAL return end
-	x v ld AV_W w - >u y v ld AV_H h - >u | if EINVAL return end
+	f.av let v
+	w v.w >u h v.h >u | if EINVAL return end
+	x v.w w - >u y v.h h - >u | if EINVAL return end
 	w ! h ! | if 0 return end
 	h 1 >u stride w 2 << <u & if EINVAL return end
 	stride i64.extend_i32_u h 1 - i64.extend_i32_u * w 2 << i64.extend_i32_u + n i64.extend_i32_u >u if EINVAL return end
-	v ld AV_BUSY
+	v.busy
 	if
-		f ld OF_NB if EAGAIN return end
+		f.nb if EAGAIN return end
 		v K_SCREEN + pc_key
 		0 pc_wait return
 	end
-	v SC_PUT os_th ld PT_HOST x y w h stride av_screen let e
-	v e 0 >s st AV_BUSY
+	v SC_PUT os_th.host x y w h stride av_screen let e
+	v e 0 >s =.busy
 	e real_e
 end
 # its size, then what the host says, see SC_INFO
-func op_scrinfo:i32 f:i32 p:i32
+func op_scrinfo:i32 f:*ofile p:i32
 	f ! if os_err return end
-	f ld OF_AV let v
+	f.av let v
 	p 0 32 memory.fill
-	v SC_INFO 0 p 8 + 0 0 0 0 av_screen real_e =f
-	p v ld AV_W i32.store
-	p v ld AV_H i32.store offset=4
+	v SC_INFO 0 p 8 + 0 0 0 0 av_screen real_e as *ofile =f
+	p v.w i32.store
+	p v.h i32.store offset=4
 	f
 end
 # how: 0 it's seen, 1 so but with no arrow, 2 it's held & only says how far it went. SE_MOUSE says when that's so
-func op_scrmouse:i32 f:i32 how:i32
+func op_scrmouse:i32 f:*ofile how:i32
 	f ! if os_err return end
 	how 2 >u if EINVAL return end
-	f ld OF_AV SC_MOUSE 0 how 0 0 0 0 av_screen real_e
+	f.av SC_MOUSE 0 how 0 0 0 0 av_screen real_e
 end
 # as many whole events as there's room for
-func scr_read:i32 f:i32 n:i32 res:i32
+func scr_read:i32 f:*ofile n:i32 res:i32
 	local at_:i32
 	n 16 <u if EINVAL return end
-	f ld OF_AV let v
-	v ld AV_N !
+	f.av let v
+	v.n !
 	if
-		f ld OF_NB if EAGAIN return end
+		f.nb if EAGAIN return end
 		v K_KEYS + pc_key
 		0 pc_wait return
 	end
-	while v ld AV_N 0 != at_ 16 + n <=u & do
+	while v.n 0 != at_ 16 + n <=u & do
 		at_ v 0 scr_at 16 to_call
-		v v ld AV_AT 1 + EVMOST %u st AV_AT
-		v v ld AV_N 1 - st AV_N
+		v v.at 1 + EVMOST %u =.at
+		v v.n 1 - =.n
 		at_ 16 + =at_
 	end
 	v K_HEAD + pc_wake
@@ -147,29 +156,29 @@ func scr_read:i32 f:i32 n:i32 res:i32
 	0
 end
 # as op_ready
-func scr_ready:i32 f:i32 write_:i32
-	f ld OF_AV let v
+func scr_ready:i32 f:*ofile write_:i32
+	f.av let v
 	write_
 	if
-		v ld AV_BUSY ! if 1 return end
+		v.busy ! if 1 return end
 		v K_SCREEN + pc_key
 		0 return
 	end
-	v ld AV_N 4 << =ready_n
+	v.n 4 << =ready_n
 	ready_n if 1 return end
 	v K_KEYS + pc_key
 	0
 end
 # ends all who have it, whatever they do about signals
-func scr_kill v:i32
-	v ld AV_OF ! if return end
-	pc_first i32.load let p
+func scr_kill v:*avdev
+	v.of ! if return end
+	pc_first i32.load as *proc let p
 	while p do
 		0 let hit
 		0 let k
-		for k p ld PC_NFDS do p ld PC_FDS k 2 << + i32.load -2 & v ld AV_OF == if 1 =hit end end
-		hit p ld PC_DEAD ! & if p SIG_KILL 0 0 0 0 pc_signal end
-		p ld PC_NEXT =p
+		for k p.nfds do p.fds k 2 << + i32.load -2 & v.of == if 1 =hit end end
+		hit p.dead ! & if p SIG_KILL 0 0 0 0 pc_signal end
+		p.next =p
 	end
 end
 
@@ -177,56 +186,59 @@ end
 # events, & what's read is what was played, as WAV has it: 48000 frames a second of 2 channels, 16 bits each. op_shot gives the last picture
 
 # one more or less has v. The host's stays
-func av_hold v:i32
-	v ld AV_HEAD if v v ld AV_REFS 1 + st AV_REFS end
+func av_hold v:*avdev
+	v.head ! if return end
+	v as *headdev let d
+	d d.refs 1 + =.refs
 end
-func av_drop v:i32
-	v ld AV_HEAD ! if return end
-	v v ld AV_REFS 1 - st AV_REFS
-	v ld AV_REFS if return end
+func av_drop v:*avdev
+	v.head ! if return end
+	v as *headdev let d
+	d d.refs 1 - =.refs
+	d.refs if return end
 	av let prev
-	while prev ld AV_NEXT v != do prev ld AV_NEXT =prev end
-	prev v ld AV_NEXT st AV_NEXT
-	v ld AV_FRAME heap_drop
-	v ld AV_OUT if v ld AV_OUT ld PI_BUF heap_drop v ld AV_OUT heap_drop end
+	while prev.next v != do prev.next =prev end
+	prev v.next =.next
+	d.frame heap_drop
+	d.out if d.out.buf heap_drop d.out heap_drop end
 	v heap_drop
 end
 # nobody reads what's played any more
-func head_shut v:i32
-	v ld AV_OUT if v ld AV_OUT 0 st PI_R end
+func head_shut v:*headdev
+	v.out if v.out 0 =.r end
 end
 func op_headless:i32 res:i32
-	AV_SZ heap_new let v
+	(headdev) heap_new as *headdev let v
 	v ! if ENOMEM return end
-	v av ld AV_NEXT st AV_NEXT
-	av v st AV_NEXT
-	v 1 st AV_HEAD
-	v PI_SZ heap_new st AV_OUT
+	v av.next =.next
+	av v =.next
+	v 1 =.head
+	v (fifo) heap_new as *fifo =.out
 	v OF_HEAD 0 av_file let f
-	f ! v ld AV_OUT ! | if f heap_drop v 1 st AV_REFS v av_drop ENOMEM return end
-	v ld AV_OUT 1 st PI_R
-	v ld AV_OUT 1 st PI_W
-	f v ld AV_OUT st OF_PIPE
-	f 1 st OF_REFS
-	f 1 st OF_R
-	f 1 st OF_W
+	f ! v.out ! | if f heap_drop v 1 =.refs v av_drop ENOMEM return end
+	v.out 1 =.r
+	v.out 1 =.w
+	f v.out =.pipe
+	f 1 =.refs
+	f 1 =.r
+	f 1 =.w
 	os_me f fd_add let e
 	f of_drop
 	e -1 == if os_err return end
-	os_me ld PC_AV if os_me ld PC_AV av_drop end
-	os_me v st PC_AV
+	os_me.av if os_me.av av_drop end
+	os_me v =.av
 	v av_hold
 	res e i32.store
 	0
 end
 reserve head_ev 16
 # me's write of events. They wait till a program has the screen, & has room for them
-func head_write:i32 f:i32 n:i32 res:i32
+func head_write:i32 f:*ofile n:i32 res:i32
 	n 15 & if EINVAL return end
-	f ld OF_AV let v
-	os_th ld8 PT_ST i32.wrap_i64 let sum
+	f.av let v
+	os_th.st i32.wrap_i64 let sum
 	while sum n <u do
-		v head_room ! if sum f ld OF_NB v K_HEAD + res write_waits return end
+		v head_room ! if sum f.nb v K_HEAD + res write_waits return end
 		sum head_ev 16 from_call
 		v head_ev i32.load head_ev i32.load offset=4 head_ev i32.load offset=8 scr_event
 		sum 16 + =sum
@@ -234,42 +246,43 @@ func head_write:i32 f:i32 n:i32 res:i32
 	res sum i32.store
 	0
 end
-func head_room:i32 v:i32
-	v ld AV_OF 0 != v 2 scr_room &
+func head_room:i32 v:*avdev
+	v.of 0 != v 2 scr_room &
 end
 # Copies n bytes at most of the last picture, from byte at_ on, to p. Its size goes to res, 0 by 0 before there is one
 func op_shot:i32 fd:i32 p:i32 n:i32 at_:i32 res:i32
-	os_me fd fd_get =fd
-	fd ! if os_err return end
-	fd ld OF_T OF_HEAD != if EINVAL return end
-	fd ld OF_AV let v
-	res v ld AV_FRAMEW i32.store
-	res v ld AV_FRAMEH i32.store offset=4
-	v ld AV_FRAMEW v ld AV_FRAMEH * 2 << let all
+	os_me fd fd_get let f
+	f ! if os_err return end
+	f.t OF_HEAD != if EINVAL return end
+	f.av as *headdev let v
+	res v.framew i32.store
+	res v.frameh i32.store offset=4
+	v.framew v.frameh * 2 << let all
 	at_ all >u if all =at_ end
 	n all at_ - >u if all at_ - =n end
-	p v ld AV_FRAME at_ + n memory.copy
+	p v.frame at_ + n memory.copy
 	n =os_used
 	0
 end
 # host_screen for v
-func av_screen:i32 v:i32 op:i32 h:i32 a:i32 b:i32 c:i32 d:i32 e:i32
+func av_screen:i32 v:*avdev op:i32 h:i32 a:i32 b:i32 c:i32 d:i32 e:i32
 	local i:i32
-	v ld AV_HEAD ! if op h a b c d e host_screen return end
+	v.head ! if op h a b c d e host_screen return end
+	v as *headdev let own
 	switch $s op
 	case SC_OPEN
 		a b * 2 << heap_new let to
 		to ! if (0 ENOMEM -) return end
-		v ld AV_FRAME heap_drop
-		v to st AV_FRAME
-		v a st AV_FRAMEW
-		v b st AV_FRAMEH
+		own.frame heap_drop
+		own to =.frame
+		own a =.framew
+		own b =.frameh
 		br $s
 	case SC_PUT
-		a b v ld AV_FRAMEW * + 2 << v ld AV_FRAME + let to
+		a b own.framew * + 2 << own.frame + let to
 		for i d do
 			i e * to c 2 << from_call
-			to v ld AV_FRAMEW 2 << + =to
+			to own.framew 2 << + =to
 		end
 		br $s
 	# it has keys & a mouse

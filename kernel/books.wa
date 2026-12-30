@@ -1,13 +1,13 @@
 # What maps.wa needs that depends on how an address is looked up, with page tables. wasm/maps.wa has the same funcs without them
 
-func book_of:i32 a:i64
-	books i32.load let b
-	while b if:i32 a b i64.load offset=(BK_BASE) - b i64.load32_u offset=(BK_N) 16 << >=u else 0 end do b i32.load =b end
+func book_of:*book a:i64
+	books i32.load as *book let b
+	while b if:i32 a b.base - b i64.load32_u offset=(book.n) 16 << >=u else 0 end do b.next =b end
 	b
 end
 # the page that a is in
-func page_at:i32 b:i32 a:i64
-	a b i64.load offset=(BK_BASE) - 16 >>u i32.wrap_i64
+func page_at:i32 b:*book a:i64
+	a b.base - 16 >>u i32.wrap_i64
 end
 # which entry is for the page at a, an address of the program's
 func page_num:i32 a:i32
@@ -17,10 +17,10 @@ end
 func map_fits:i32
 	arg 0 arg 1 in_mem if:i32 0 else EINVAL end
 end
-func page_there:i32 e:i32
+func page_there:i32 e:*bookent
 	1
 end
-func page_gone b:i32 i:i32
+func page_gone b:*book i:i32
 end
 # whether n bytes at a are pages past the end of the memory at base, & how many bytes there are of those. Only wasm has any
 func maps_has:i32 base_:i64 a:i32 n:i32
@@ -45,14 +45,14 @@ func maps_copy to:i64 from:i64 n:i32
 end
 # this core has forgotten what was there before
 func maps_synced
-	core core_at ranges_seen i32.atomic.store offset=(C_SYNCED)
+	core core_at ranges_seen i32.atomic.store offset=(corerec.synced)
 end
 # A fork's memory at to gets what the one at from has: len bytes. What's shared stays so. Gives 0 when there's no RAM
 func maps_fork:i32 to:i64 from:i64 len:i32
 	local i:i32
 	from has_book let b
 	b ! if to from len far_copy 1 return end
-	b i32.load offset=(BK_N) let n
+	b.n let n
 	to n book_to ! if 0 return end
 	range_sync
 	1 let ok
@@ -64,13 +64,13 @@ func maps_fork:i32 to:i64 from:i64 len:i32
 		c i entry_at let f
 		i i64.extend_i32_u 16 << let at_
 		# its own page is seen again when that's unmapped
-		e i32.load if to at_ + 0x10000 far_zero else to at_ + b i page_own 0x10000 far_move end
-		e i32.load e i32.load offset=(PE_HOW) |
+		e.seg if to at_ + 0x10000 far_zero else to at_ + b i page_own 0x10000 far_move end
+		e.seg e.how |
 		if
 			c i 0 page_ready ! if 0 =ok else
-				f e (PE_OWN) memory.copy
-				f i32.load =e
-				e if e e i32.load offset=(SG_REFS) 1 + i32.store offset=(SG_REFS) end
+				f e (bookent.own) memory.copy
+				f.seg let s
+				s if s s.refs 1 + =.refs end
 				c i page_put
 			end
 		end

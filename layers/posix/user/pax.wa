@@ -99,11 +99,14 @@ global pat0:i32
 global patdone:i32
 # copy mode's dir & its stat
 global todir:i32
-global todirst:i32
+global todirst:*filestat
 # bytes written, to pad the archive to a block
 global written:i64
-# -s: a buf of SUBSZ byte entries, the regex, the new text & whether it has g, p & S
-const SUBSZ 20
+# -s: a buf of these
+layout namesub {
+	re:i32 with:i32
+	all:i32 print:i32 links:i32	# whether it has g, p & S
+}
 global subs:i32
 global namebuf:i32
 global iflag:i32
@@ -121,7 +124,8 @@ global recs_og:i32
 global recs_g:i32
 global recs_x:i32
 global recs_ox:i32
-# hard links seen: dev ino i64s & the first name, 24 bytes each
+# hard links seen, & the first name of each
+layout hardlink { dev:i64 ino:i64 name:i32 4 }
 global links:i32
 global nlinks:i32
 global caplinks:i32
@@ -147,8 +151,13 @@ global e_rdev:i64
 # the times in ns; the access time is -1 when the archive has none
 global e_mns:i64
 global e_ans:i64
-# the dirs that were made, last first. What an entry has is in later
-global dirs:i32
+# the dirs that were made, last first, & what they get at the end
+layout madedir {
+	prev:*madedir
+	path:i32 mode:i32 uid:i32 gid:i32 uname:i32 gname:i32 4
+	mns:i64 ans:i64
+}
+global dirs:*madedir
 # the archive's reader, how many bytes of it are read, a header & what comes after one
 global arc:i32
 global arcpos:i64
@@ -426,13 +435,15 @@ func deleted:i32 key:i32
 	0
 end
 
+# in the lists of records
+layout paxrec { key:i32 val:i32 }
 # the last value for key in the list, 0 for none
 func findrec:i32 list:i32 key:i32
-	list blen 8 /u let i
+	list blen (paxrec) /u let i
 	while i do
 		dec i
-		list bptr i 8 * + let q
-		q i32.load key streq if q i32.load offset=4 return end
+		list bptr i (paxrec) * + as *paxrec let q
+		q.key key streq if q.val return end
 	end
 	0
 end
@@ -496,36 +507,36 @@ func minor:i64 d:i64 d i64.const 255 i64.and d i64.const 12 i64.shr_u i64.const 
 # reads -s's /old/new/flags
 func addsubst s:i32
 	local d:i32 c:i32
-	SUBSZ alloc let q
+	(namesub) alloc as *namesub let q
 	s i32.load8_u :=d
 	! if m_subst s 2 die end
 	s 1 + d 1 redelim 0 bre :=c
 	! if reerr 0 2 die end
-	q c i32.store
+	q c =.re
 	dlend i32.load8_u d != if m_subst s 2 die end
-	q dlend 1 + d repdelim i32.store offset=4
+	q dlend 1 + d repdelim =.with
 	dlend i32.load8_u d != if m_subst s 2 die end
 	dlend 1 + =dlend
 	while dlend i32.load8_u :=c do
-		c 'g' == if q 1 i32.store offset=8
-		else c 'p' == then q 1 i32.store offset=12
-		else c 'S' == then q 1 i32.store offset=16
-		else c 's' == then q 0 i32.store offset=16
+		c 'g' == if q 1 =.all
+		else c 'p' == then q 1 =.print
+		else c 'S' == then q 1 =.links
+		else c 's' == then q 0 =.links
 		else m_subst s 2 die end
 		dlend 1 + =dlend
 	end
-	subs q SUBSZ bput
+	subs q (namesub) bput
 end
 
 # what -s makes of name, which may be "". With link it's what a symlink holds, for those with S
 func subname:i32 name:i32 link:i32
 	local i:i32
-	for i subs blen SUBSZ /u do block $l
-		subs bptr i SUBSZ * + let q
-		link if q i32.load offset=16 ! br_if $l end
-		q i32.load name name strlen q i32.load offset=4 1 q i32.load offset=8 namebuf subst ! br_if $l
+	for i subs blen (namesub) /u do block $l
+		subs bptr i (namesub) * + as *namesub let q
+		link if q.links ! br_if $l end
+		q.re name name strlen q.with 1 q.all namebuf subst ! br_if $l
 		namebuf btext =i
-		q i32.load offset=12 if flush 2 name puts 2 m_to puts 2 i puts 2 newline end
+		q.print if flush 2 name puts 2 m_to puts 2 i puts 2 newline end
 		i return
 	end end
 	name
@@ -823,7 +834,7 @@ end
 func keepold:i32 p:i32 mtime:i64
 	p 0 stat if 0 return end
 	kflag if 1 return end
-	uflag if ST i64.load offset=48 i64.const 1000000000 i64.div_s mtime i64.ge_s return end
+	uflag if ST.mtime i64.const 1000000000 i64.div_s mtime i64.ge_s return end
 	0
 end
 
@@ -857,29 +868,29 @@ end
 
 # dir p gets its mode, owner & times at the end: making files in it changes its times, & its mode may not allow that
 func later p:i32
-	48 alloc let d
-	d dirs i32.store
-	d p i32.store offset=4
-	d e_mode i32.store offset=8
-	d e_uid i32.store offset=12
-	d e_gid i32.store offset=16
-	d e_uname i32.store offset=20
-	d e_gname i32.store offset=24
-	d e_mns i64.store offset=32
-	d e_ans i64.store offset=40
+	(madedir) alloc as *madedir let d
+	d dirs =.prev
+	d p =.path
+	d e_mode =.mode
+	d e_uid =.uid
+	d e_gid =.gid
+	d e_uname =.uname
+	d e_gname =.gname
+	d e_mns =.mns
+	d e_ans =.ans
 	d =dirs
 end
 func finishdirs
 	while dirs do
-		dirs i32.load offset=8 =e_mode
-		dirs i32.load offset=12 =e_uid
-		dirs i32.load offset=16 =e_gid
-		dirs i32.load offset=20 =e_uname
-		dirs i32.load offset=24 =e_gname
-		dirs i64.load offset=32 =e_mns
-		dirs i64.load offset=40 =e_ans
-		dirs i32.load offset=4 1 0 finish
-		dirs i32.load =dirs
+		dirs.mode =e_mode
+		dirs.uid =e_uid
+		dirs.gid =e_gid
+		dirs.uname =e_uname
+		dirs.gname =e_gname
+		dirs.mns =e_mns
+		dirs.ans =e_ans
+		dirs.path 1 0 finish
+		dirs.prev =dirs
 	end
 end
 
@@ -937,18 +948,18 @@ end
 func seenlink:i32 st:i32 name:i32
 	local i:i32
 	for i nlinks do
-		links i 24 * + let q
-		q st 16 memcmp ! if q i32.load offset=16 return end
+		links i (hardlink) * + as *hardlink let q
+		q st (hardlink.name) memcmp ! if q.name return end
 	end
 	nlinks caplinks == if
 		caplinks 2 * 32 + =caplinks
-		caplinks 24 * alloc let new
-		new links nlinks 24 * memory.copy
+		caplinks (hardlink) * alloc let new
+		new links nlinks (hardlink) * memory.copy
 		new =links
 	end
-	links nlinks 24 * + let q
-	q st 16 memory.copy
-	q name strdup i32.store offset=16
+	links nlinks (hardlink) * + as *hardlink let q
+	q st (hardlink.name) memory.copy
+	q name strdup =.name
 	inc nlinks
 	0
 end
@@ -988,9 +999,9 @@ end
 # all the records in the list but those deleted
 func putrecs b:i32 list:i32
 	local i:i32
-	for i list blen 8 /u do
-		list bptr i 8 * + let q
-		q i32.load deleted ! if b q i32.load q i32.load offset=4 putrec end
+	for i list blen (paxrec) /u do
+		list bptr i (paxrec) * + as *paxrec let q
+		q.key deleted ! if b q.key q.val putrec end
 	end
 end
 
@@ -1193,20 +1204,20 @@ func cpiom p:i32
 end
 
 # fills e_* from file p, its stat at st
-func fromfile p:i32 st:i32
+func fromfile p:i32 st:*filestat
 	p =e_name
 	0 =e_link
-	st i32.load offset=16 4095 & =e_mode
-	st i32.load offset=24 =e_uid
-	st i32.load offset=28 =e_gid
-	st i32.load offset=20 =e_nlink
-	st i32.load offset=8 =e_ino
-	st i32.load =e_dev
-	st i64.load offset=48 =e_mns
+	st.mode 4095 & =e_mode
+	st.uid =e_uid
+	st.gid =e_gid
+	st.nlink =e_nlink
+	st.ino i32.wrap_i64 =e_ino
+	st.dev i32.wrap_i64 =e_dev
+	st.mtime =e_mns
 	e_mns i64.const 1000000000 i64.div_s =e_mtime
-	st i64.load offset=40 =e_ans
-	st i64.load offset=72 =e_rdev
-	st i64.load offset=32 =e_size
+	st.atime =e_ans
+	st.rdev =e_rdev
+	st.size =e_size
 	e_uid 0 idname =e_uname
 	e_gid 1 idname =e_gname
 	st kind let k
@@ -1223,12 +1234,12 @@ end
 func put p:i32 top:i32
 	local e:i32 list:i32 first:i32
 	walk 'L' == walk 'H' == top & | let follow
-	80 alloc let st
+	(filestat) alloc as *filestat let st
 	p follow st statto :=e if
 		follow e 44 == & if p 0 st statto =e end
 		e if p e ffail return end
 	end
-	top if st i64.load =topdev end
+	top if st.dev =topdev end
 	# copy mode leaves out the dir it copies to
 	todir if st todirst samefile if return end end
 	p st fromfile
@@ -1249,7 +1260,7 @@ func put p:i32 top:i32
 		fmt 'c' == if p cpiom else p ustar end
 	end
 	st isdir dflag ! & if
-		xdev top ! & st i64.load topdev i64.ne & if return end
+		xdev top ! & st.dev topdev i64.ne & if return end
 		p dirnames :=list ! if p 8 i32.load ffail return end
 		list 4 + list i32.load sortstrs
 		1 let i
@@ -1412,7 +1423,7 @@ func main
 		# copy into the last operand
 		argc optind - 1 <s if m_use 0 2 die end
 		argc 1 - arg =todir
-		80 alloc =todirst
+		(filestat) alloc as *filestat =todirst
 		todir 1 todirst statto :=e if todir e ffail done end
 		todirst isdir ! if todir 54 ffail done end
 		argc 1 - =argc

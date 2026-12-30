@@ -27,7 +27,7 @@ const nothing = new WebAssembly.Instance(
   ),
 ).exports.f;
 
-// What the runtime & compiled code share, as jit/x86/cpu.wa has it. All addresses are in one memory
+// What the runtime & compiled code share, as jit/jit.wa has it. All addresses are in one memory
 const X = {
   CODE: 0,
   STACK: 8,
@@ -59,8 +59,8 @@ const I = {
   TABLES: 40,
   MEMS: 48,
   GSLOT: 56,
+  SHARED: 64,
   GLOBALS: 72,
-  SHARED: 112,
 };
 const [RETURN, HOST, TICK, STACK, MEMORY, TRAP, HELP] = [1, 2, 3, 4, 5, 6, 8];
 // what help is for, as jit.wa has it

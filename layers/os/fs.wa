@@ -4,26 +4,26 @@
 # ---- paths
 
 # the box of the process that asks, or 0
-global box:i32
+global box:*boxinfo
 # its /
-func fs_top:i32
-	box if box ld (BX_DIRS BD_DIR +) return end
-	fs_root i32.load
+func fs_top:*inode
+	box if box.dirs return end
+	fs_root i32.load as *inode
 end
-# the box's dir that is i, or with at BD_AT the one seen in place of i. 0 if there's none
-func bx_dir:i32 i:i32 at_:i32
-	box BX_DIRS + let e
-	e box ld BX_N BD_SZ * + let end_
+# the box's dir that is i, or with at boxdir.at the one seen in place of i. 0 if there's none
+func bx_dir:*boxdir i:*inode at_:i32
+	box (boxinfo.dirs) + as *boxdir let e
+	e box.n (boxdir) * + let end_
 	while e end_ <u do
 		e at_ + i32.load i == if e return end
-		e BD_SZ + =e
+		e (boxdir) + as *boxdir =e
 	end
 	0
 end
 # the box's dir that i is in, or 0 when it was moved out
-func bx_of:i32 i:i32
+func bx_of:*boxdir i:*inode
 	while i do
-		i BD_DIR bx_dir let e
+		i (boxdir.dir) bx_dir let e
 		e if e return end
 		i in_up let up
 		up i == if 0 return end
@@ -34,28 +34,28 @@ end
 # 1 while a box is made, when nothing is read only
 global box_made:i32
 # whether dir i can't be written to
-func fs_ro:i32 i:i32
-	box if:i32 box ld BX_RO box_made ! & else 0 end ! if 0 return end
-	i bx_of =i
-	i if i ld BD_HOW HOW_READ & return end
+func fs_ro:i32 i:*inode
+	box if:i32 box.ro box_made ! & else 0 end ! if 0 return end
+	i bx_of let e
+	e if e.how HOW_READ & return end
 	1
 end
 # the dir that the last path's file was found in. The file can have other names, in dirs with other rights
-global fs_in:i32
+global fs_in:*inode
 # what the box has at the last path's name, or 0. A file given to it has the rights in that, not those of fs_in
-global fs_given:i32
+global fs_given:*boxdir
 # whether i can't be written to, which the last path led to
-func found_ro:i32 i:i32
-	i ld IN_KIND S_DIR == if i fs_ro return end
-	fs_given if box_made if:i32 0 else fs_given ld BD_HOW HOW_READ & end return end
+func found_ro:i32 i:*inode
+	i.kind S_DIR == if i fs_ro return end
+	fs_given if box_made if:i32 0 else fs_given.how HOW_READ & end return end
 	fs_in fs_ro
 end
 # what's above dir i, as the box sees it. Nothing is above its /
-func fs_up:i32 i:i32
+func fs_up:*inode i:*inode
 	box ! if i in_up return end
 	i fs_top == if i return end
-	i BD_DIR bx_dir let e
-	e if e ld BD_AT =i end
+	i (boxdir.dir) bx_dir let e
+	e if e.at =i end
 	i in_up =i
 	i bx_of if i return end
 	ENOENT fs_fail
@@ -65,63 +65,63 @@ data t_dev "/dev/"
 # A / that's a real dir has a /dev of ours, in place of what's there. This gives it if that's what name n of dir d is, or 0
 reserve fs_dev 4
 # Our /tmp is in place of what that has too. A box whose / is another real dir has that one's
-func dev_over:i32 d:i32 name:i32 n:i32
-	d ld IN_H ! d fs_top != | n 3 != | if 0 return end
-	name n t_tmp 1 + 3 fs_order ! if d fs_root i32.load == if:i32 fs_tmp i32.load else 0 end return end
+func dev_over:*inode d:*inode name:i32 n:i32
+	d.h ! d fs_top != | n 3 != | if 0 return end
+	name n t_tmp 1 + 3 fs_order ! if d fs_root i32.load == if:i32 fs_tmp i32.load else 0 end as *inode return end
 	name n t_dev 1 + 3 fs_order if 0 return end
-	box if box ld BX_DEV return end
-	fs_dev i32.load
+	box if box.dev return end
+	fs_dev i32.load as *inode
 end
 # what name n of dir i is, or 0
-func fs_step:i32 i:i32 s:i32 n:i32
-	local next:i32
+func fs_step:*inode i:*inode s:i32 n:i32
+	local next:*inode
 	0 =fs_given
-	i ld IN_H
+	i.h
 	if
 		i s n dev_over =next
 		next ! if i s n real_find =next end
 		next ! if 0 return end
-	else i ld IN_HAVE then
-		i ld IN_HAVE 2 == if:i32 s n pty_named else s n fd_named end =next
+	else i.have then
+		i.have 2 == if:*inode s n pty_named else s n fd_named end =next
 		next ! if 0 return end
 	else
-		i s n dir_find =next
-		next ! if ENOENT ENAMETOOLONG n NAMEMAX <=u select fs_fail return end
-		next ld DE_IN =next
+		i s n dir_find let e
+		e ! if ENOENT ENAMETOOLONG n NAMEMAX <=u select fs_fail return end
+		e.in =next
 	end
 	box
 	if
-		next BD_AT bx_dir =i
-		i if i ld BD_DIR =next end
-		i =fs_given
+		next (boxdir.at) bx_dir let b
+		b if b.dir =next end
+		b =fs_given
 	end
 	next in_load
 	next
 end
 # whether name n of dir d is where the box sees something it was given, so it has to stay
-func fs_held:i32 d:i32 s:i32 n:i32
+func fs_held:i32 d:*inode s:i32 n:i32
 	box ! if 0 return end
-	d ld IN_H if d s n real_find =d
+	d.h if d s n real_find =d
 	else
-		d s n dir_find =d
-		d if d ld DE_IN =d end
+		d s n dir_find let e
+		e if:*inode e.in else 0 end =d
 	end
-	d if:i32 d BD_AT bx_dir 0 != else 0 end
+	d if:i32 d (boxdir.at) bx_dir 0 != else 0 end
 end
 # Follows a path from dir i. Symlinks on the way are followed, & the last one too with follow or a / after it
-func fs_walk:i32 i:i32 p:i32 n:i32 follow:i32 depth:i32
+func fs_walk:*inode i:*inode p:i32 n:i32 follow:i32 depth:i32
 	n ! if ENOENT fs_fail return end
 	p n + let end_
 	p i32.load8_u '/' == if fs_top =i end
 	i in_load
-	i ld IN_NLINK ! if ENOENT fs_fail return end
+	i.nlink ! if ENOENT fs_fail return end
 	loop $part
 		while p end_ <u if:i32 p i32.load8_u '/' == else 0 end do p 1 + =p end
 		p end_ == if
-			end_ 1 - i32.load8_u '/' == i ld IN_KIND S_DIR != & if ENOTDIR fs_fail return end
+			end_ 1 - i32.load8_u '/' == i.kind S_DIR != & if ENOTDIR fs_fail return end
 			i return
 		end
-		i ld IN_KIND S_DIR != if ENOTDIR fs_fail return end
+		i.kind S_DIR != if ENOTDIR fs_fail return end
 		p let s
 		while p end_ <u if:i32 p i32.load8_u '/' != else 0 end do p 1 + =p end
 		p s - let len
@@ -138,10 +138,10 @@ func fs_walk:i32 i:i32 p:i32 n:i32 follow:i32 depth:i32
 		i s len fs_step let next
 		next ! if 0 return end
 		i =fs_in
-		next ld IN_KIND S_LNK == follow p end_ != | &
+		next.kind S_LNK == follow p end_ != | &
 		if
 			depth 40 >=u if ELOOP fs_fail return end
-			i next ld IN_BUF next ld IN_SIZE 1 depth 1 + fs_walk =next
+			i next.buf next.size 1 depth 1 + fs_walk =next
 			next ! if 0 return end
 		end
 		next =i
@@ -149,7 +149,7 @@ func fs_walk:i32 i:i32 p:i32 n:i32 follow:i32 depth:i32
 	end
 	0
 end
-func fs_look:i32 dir:i32 p:i32 n:i32 follow:i32
+func fs_look:*inode dir:*inode p:i32 n:i32 follow:i32
 	dir ! if 0 return end
 	dir p n follow 0 fs_walk
 end
@@ -157,7 +157,7 @@ end
 # The dir a path's last name is in. The name is at last, & has last_n bytes, 0 for "/"
 global last:i32
 global last_n:i32
-func fs_parent:i32 dir:i32 p:i32 n:i32
+func fs_parent:*inode dir:*inode p:i32 n:i32
 	dir ! if 0 return end
 	n ! if ENOENT fs_fail return end
 	while n if:i32 p n + 1 - i32.load8_u '/' == else 0 end do n 1 - =n end
@@ -168,9 +168,9 @@ func fs_parent:i32 dir:i32 p:i32 n:i32
 	n k - =last_n
 	k if dir p k 1 0 fs_walk =dir dir ! if 0 return end end
 	# nothing can be made in a removed dir
-	dir ld IN_NLINK ! if ENOENT fs_fail return end
+	dir.nlink ! if ENOENT fs_fail return end
 	# nor in /dev/fd
-	dir ld IN_KIND S_DIR == if:i32 dir ld IN_HAVE else 0 end if EPERM fs_fail return end
+	dir.kind S_DIR == if:i32 dir.have else 0 end if EPERM fs_fail return end
 	dir
 end
 # whether last is . or ..
@@ -180,21 +180,21 @@ func last_dots:i32
 	0
 end
 # the dir where a new name goes. It must not be there, but for a real dir that's up to the host
-func fs_slot:i32 dir:i32 p:i32 n:i32
+func fs_slot:*inode dir:*inode p:i32 n:i32
 	dir p n fs_parent =dir
 	dir ! if 0 return end
 	last_n ! last_dots | if EEXIST fs_fail return end
 	dir last last_n dev_over if EEXIST fs_fail return end
 	dir fs_ro if dir last last_n fs_step if:i32 EEXIST else EROFS end fs_fail return end
-	dir ld IN_H if dir return end
+	dir.h if dir return end
 	dir last last_n dir_find if EEXIST fs_fail return end
 	last_n NAMEMAX >u if ENAMETOOLONG fs_fail return end
 	dir
 end
-func fs_make:i32 dir:i32 p:i32 n:i32 kind:i32 mode:i32
+func fs_make:*inode dir:*inode p:i32 n:i32 kind:i32 mode:i32
 	dir p n fs_slot =dir
 	dir ! if 0 return end
-	dir ld IN_H
+	dir.h
 	if
 		RL_MAKE dir real_h last last_n kind mode | 0 0 0 host_real real_e let i
 		i if i fs_fail return end
@@ -202,19 +202,19 @@ func fs_make:i32 dir:i32 p:i32 n:i32 kind:i32 mode:i32
 	end
 	kind mode in_new let i
 	i ! if 0 return end
-	i dir ld IN_TMP 0 != 2 * st IN_TMP
-	kind S_REG == dir ld IN_TMP ! & if i pg_new end
+	i dir.tmp 0 != 2 * =.tmp
+	kind S_REG == dir.tmp ! & if i pg_new end
 	kind S_FIFO ==
 	if
-		i PI_SZ fs_new st IN_BUF
-		i ld IN_BUF ! if i 0 st IN_NLINK i heap_drop ENOSPC fs_fail return end
-		i 1 st IN_CAP
+		i (fifo) fs_new =.buf
+		i.buf ! if i 0 =.nlink i heap_drop ENOSPC fs_fail return end
+		i 1 =.cap
 	end
-	dir last last_n i dir_add ! if i 0 st IN_NLINK i 0 st IN_PARENT i in_free 0 return end
+	dir last last_n i dir_add ! if i 0 =.nlink i 0 =.parent i in_free 0 return end
 	i
 end
 # the rest give an errno
-func fs_remove:i32 dir:i32 p:i32 n:i32 isdir:i32
+func fs_remove:i32 dir:*inode p:i32 n:i32 isdir:i32
 	dir p n fs_parent =dir
 	dir ! if os_err return end
 	last_n ! if EBUSY return end
@@ -222,38 +222,38 @@ func fs_remove:i32 dir:i32 p:i32 n:i32 isdir:i32
 	dir last last_n dev_over if EBUSY return end
 	dir fs_ro if dir last last_n fs_step if:i32 EROFS else os_err end return end
 	dir last last_n fs_held if EBUSY return end
-	dir ld IN_H if RL_REMOVE dir real_h last last_n isdir 0 0 0 host_real real_e return end
+	dir.h if RL_REMOVE dir real_h last last_n isdir 0 0 0 host_real real_e return end
 	dir last last_n dir_find let e
 	e ! if ENOENT return end
-	e ld DE_IN let i
-	i ld IN_H i ld IN_TMP 1 == | if EBUSY return end
-	i ld IN_KIND S_DIR ==
+	e.in let i
+	i.h i.tmp 1 == | if EBUSY return end
+	i.kind S_DIR ==
 	if
 		isdir ! if EISDIR return end
-		i ld IN_SIZE if ENOTEMPTY return end
+		i.size if ENOTEMPTY return end
 	else isdir if ENOTDIR return end end
 	dir last last_n dir_del
 	i in_unlink
 	0
 end
 # a new name for i
-func fs_link:i32 i:i32 dir:i32 p:i32 n:i32
+func fs_link:i32 i:*inode dir:*inode p:i32 n:i32
 	i ! if os_err return end
-	i ld IN_KIND S_DIR == if EPERM return end
+	i.kind S_DIR == if EPERM return end
 	i fd_node == if EXDEV return end
 	# in the other dir it could be written to
 	i found_ro if EXDEV return end
 	dir p n fs_slot =dir
 	dir ! if os_err return end
-	dir ld IN_H 0 != i ld IN_H 0 != != dir ld IN_TMP 0 != i ld IN_TMP 0 != != | if EXDEV return end
-	dir ld IN_H if RL_LINK dir real_h last last_n i real_h 0 0 0 host_real real_e return end
+	dir.h 0 != i.h 0 != != dir.tmp 0 != i.tmp 0 != != | if EXDEV return end
+	dir.h if RL_LINK dir real_h last last_n i real_h 0 0 0 host_real real_e return end
 	dir last last_n i dir_add ! if os_err return end
-	i i ld IN_NLINK 1 + st IN_NLINK
+	i i.nlink 1 + =.nlink
 	i in_changes
 	0
 end
-func fs_rename:i32 d1:i32 p1:i32 n1:i32 d2:i32 p2:i32 n2:i32
-	local i:i32
+func fs_rename:i32 d1:*inode p1:i32 n1:i32 d2:*inode p2:i32 n2:i32
+	local i:*inode
 	d1 p1 n1 fs_parent =d1
 	d1 ! if os_err return end
 	last =p1
@@ -262,11 +262,11 @@ func fs_rename:i32 d1:i32 p1:i32 n1:i32 d2:i32 p2:i32 n2:i32
 	d1 p1 n1 dev_over if EBUSY return end
 	d1 fs_ro if d1 p1 n1 fs_step if:i32 EROFS else os_err end return end
 	d1 p1 n1 fs_held if EBUSY return end
-	d1 ld IN_H !
+	d1.h !
 	if
 		d1 p1 n1 dir_find let e
 		e ! if ENOENT return end
-		e ld DE_IN =i
+		e.in =i
 	end
 	d2 p2 n2 fs_parent =d2
 	d2 ! if os_err return end
@@ -275,37 +275,37 @@ func fs_rename:i32 d1:i32 p1:i32 n1:i32 d2:i32 p2:i32 n2:i32
 	d2 last last_n dev_over if EBUSY return end
 	d2 fs_ro if EROFS return end
 	d2 last last_n fs_held if EBUSY return end
-	d1 ld IN_H d2 ld IN_H |
+	d1.h d2.h |
 	if
-		d1 ld IN_H ! d2 ld IN_H ! | if EXDEV return end
+		d1.h ! d2.h ! | if EXDEV return end
 		RL_MOVE d1 real_h p1 n1 d2 real_h last last_n 0 host_real real_e return
 	end
-	i ld IN_H i ld IN_TMP 1 == | if EBUSY return end
-	d2 ld IN_TMP 0 != i ld IN_TMP 0 != != if EXDEV return end
-	i ld IN_KIND S_DIR ==
+	i.h i.tmp 1 == | if EBUSY return end
+	d2.tmp 0 != i.tmp 0 != != if EXDEV return end
+	i.kind S_DIR ==
 	if
 		# a dir can't go inside itself
 		d2 let up
 		while
 			up i == if EINVAL return end
 			up fs_root i32.load !=
-		do up ld IN_PARENT =up end
+		do up.parent =up end
 	end
 	d2 last last_n dir_find let e
 	e
 	if
-		e ld DE_IN let old
+		e.in let old
 		old i == if 0 return end
-		old ld IN_H old ld IN_TMP 1 == | if EBUSY return end
-		old ld IN_KIND S_DIR ==
+		old.h old.tmp 1 == | if EBUSY return end
+		old.kind S_DIR ==
 		if
-			i ld IN_KIND S_DIR != if EISDIR return end
-			old ld IN_SIZE if ENOTEMPTY return end
-		else i ld IN_KIND S_DIR == if ENOTDIR return end end
-		e i st DE_IN
+			i.kind S_DIR != if EISDIR return end
+			old.size if ENOTEMPTY return end
+		else i.kind S_DIR == if ENOTDIR return end end
+		e i =.in
 		d2 in_touch
 		old in_unlink
-		i ld IN_KIND S_DIR == if i d2 st IN_PARENT end
+		i.kind S_DIR == if i d2 =.parent end
 	else d2 last last_n i dir_add ! if os_err return end end
 	d1 p1 n1 dir_del
 	i in_changes
@@ -324,32 +324,32 @@ func path_push:i32 s:i32 n:i32
 	1
 end
 data t_slash "/"
-func fs_path:i32 i:i32
-	local up:i32
+func fs_path:i32 i:*inode
+	local up:*inode
 	(path_buf PATHMAX +) =path_at
 	0 =path_n
 	i in_load
-	i ld IN_NLINK ! if ENOENT fs_fail return end
+	i.nlink ! if ENOENT fs_fail return end
 	while $up
-		i ld IN_H if i real_path =i i ! if 0 return end end
+		i.h if i real_path =i i ! if 0 return end end
 		i fs_top != box 0 != &
 		if
-			i BD_DIR bx_dir let e
-			e if e ld BD_AT =i br $up end
+			i (boxdir.dir) bx_dir let e
+			e if e.at =i br $up end
 		end
 		i fs_top !=
 	do
 		# it is outside the box
 		i fs_root i32.load == if ENOENT fs_fail return end
 		# one that was removed has no name
-		i ld IN_NLINK ! if ENOENT fs_fail return end
-		i ld IN_PARENT =up
+		i.nlink ! if ENOENT fs_fail return end
+		i.parent =up
 		# of ours only /dev & /tmp are in a real one
-		up ld IN_H if t_dev t_tmp i fs_tmp i32.load != select 1 + 3 path_push ! if 0 return end
+		up.h if t_dev t_tmp i fs_tmp i32.load != select 1 + 3 path_push ! if 0 return end
 		else
-			up ld IN_BUF let e
-			while e ld DE_IN i != do e DE_SZ + =e end
-			e ld DE_NAME 4 + e ld DE_NAME i32.load path_push ! if 0 return end
+			up.buf as *dirent let e
+			while e.in i != do e (dirent) + as *dirent =e end
+			e.name 4 + e.name i32.load path_push ! if 0 return end
 		end
 		t_slash 1 path_push ! if 0 return end
 		up =i
@@ -359,27 +359,27 @@ func fs_path:i32 i:i32
 end
 
 # A program the host hasn't taken yet is to run as it was. So its STARTs get what's there now, & i a copy when it's next changed
-func in_part:i32 i:i32
-	S_REG i ld IN_MODE in_new let j
+func in_part:i32 i:*inode
+	S_REG i.mode in_new let j
 	j ! if 0 return end
-	j 0 st IN_NLINK
-	j i ld IN_BUF st IN_BUF
-	j i ld IN_SIZE st IN_SIZE
-	j i ld IN_HAVE st IN_HAVE
-	j i ld IN_CAP st IN_CAP
-	i 0 st IN_CAP
-	fs_used fs_used i64.load i i64.load32_u offset=(IN_HAVE) + i64.store
-	pc_first i32.load let p
+	j 0 =.nlink
+	j i.buf =.buf
+	j i.size =.size
+	j i.have =.have
+	j i.cap =.cap
+	i 0 =.cap
+	fs_used fs_used i64.load i i64.load32_u offset=(inode.have) + i64.store
+	pc_first i32.load as *proc let p
 	while p do
-		p ld PC_PROG i == p ld PC_STARTS 0 != &
+		p.prog i == p.starts 0 != &
 		if
-			p j st PC_PROG
-			i i ld IN_OPENS 1 - st IN_OPENS
-			i i ld IN_STARTS 1 - st IN_STARTS
+			p j =.prog
+			i i.opens 1 - =.opens
+			i i.starts 1 - =.starts
 			j in_hold
-			j j ld IN_STARTS 1 + st IN_STARTS
+			j j.starts 1 + =.starts
 		end
-		p ld PC_NEXT =p
+		p.next =p
 	end
 	1
 end
@@ -387,28 +387,28 @@ end
 # ---- what stat gives
 
 # WASI's file type. It has none for a fifo
-func in_type:i32 i:i32
-	i ld IN_KIND =i
-	i S_REG == if 4 return end
-	i S_DIR == if 3 return end
-	i S_LNK == if 7 return end
-	i S_SOCK == if 6 return end
-	i S_CHR == 2 *
+func in_type:i32 i:*inode
+	i.kind let k
+	k S_REG == if 4 return end
+	k S_DIR == if 3 return end
+	k S_LNK == if 7 return end
+	k S_SOCK == if 6 return end
+	k S_CHR == 2 *
 end
-func in_bytes:i32 i:i32
-	i ld IN_KIND S_DIR == if 4096 return end
-	i ld IN_KIND S_REG == i ld IN_KIND S_LNK == | if:i32 i ld IN_SIZE else 0 end
+func in_bytes:i32 i:*inode
+	i.kind S_DIR == if 4096 return end
+	i.kind S_REG == i.kind S_LNK == | if:i32 i.size else 0 end
 end
 # a dir has a name in its parent, "." & each subdir's ".."
-func in_links:i32 i:i32
-	i ld IN_NLINK let n
-	i ld IN_KIND S_DIR != n ! | if n return end
+func in_links:i32 i:*inode
+	i.nlink let n
+	i.kind S_DIR != n ! | if n return end
 	2 =n
-	i ld IN_BUF let e
-	e i ld IN_SIZE DE_SZ * + let end_
+	i.buf as *dirent let e
+	e i.size (dirent) * + let end_
 	while e end_ != do
-		n e ld DE_IN ld IN_KIND S_DIR == + =n
-		e DE_SZ + =e
+		n e.in.kind S_DIR == + =n
+		e (dirent) + as *dirent =e
 	end
 	n
 end
@@ -433,19 +433,19 @@ func tar_len:i32 p:i32 n:i32
 	k
 end
 # whether dir d has anything but dirs in it, at any depth
-func fs_filled:i32 d:i32
-	d ld IN_H if d real_filled return end
-	d ld IN_BUF let e
-	e d ld IN_SIZE DE_SZ * + let end_
+func fs_filled:i32 d:*inode
+	d.h if d real_filled return end
+	d.buf as *dirent let e
+	e d.size (dirent) * + let end_
 	while e end_ <u do
-		e ld DE_IN let i
-		i ld IN_KIND S_DIR != if:i32 1 else i fs_filled end if 1 return end
-		e DE_SZ + =e
+		e.in let i
+		i.kind S_DIR != if:i32 1 else i fs_filled end if 1 return end
+		e (dirent) + as *dirent =e
 	end
 	0
 end
 # Makes a path's dirs, & the node at its end if it isn't there
-func fs_put:i32 p:i32 n:i32 kind:i32 mode:i32 mtime:i64
+func fs_put:*inode p:i32 n:i32 kind:i32 mode:i32 mtime:i64
 	p n + let end_
 	fs_top let d
 	loop $part
@@ -466,15 +466,15 @@ func fs_put:i32 p:i32 n:i32 kind:i32 mode:i32 mtime:i64
 				i ! if 0 return end
 			end
 			i =d
-			d ld IN_KIND S_DIR == p end_ == | br_if $part
+			d.kind S_DIR == p end_ == | br_if $part
 			ENOTDIR fs_fail return
 		end
 	end
-	d ld IN_H if d return end
-	d mode 0xfff & st IN_MODE
-	d mtime st8 IN_ATIME
-	d mtime st8 IN_MTIME
-	d mtime st8 IN_CTIME
+	d.h if d return end
+	d mode 0xfff & =.mode
+	d mtime =.atime
+	d mtime =.mtime
+	d mtime =.ctime
 	d
 end
 # Adds a ustar's files. Their data stays in it until they're changed
@@ -502,11 +502,11 @@ func fs_tar:i32 p:i32 n:i32
 		if
 			name len S_REG mode mtime fs_put let i
 			i ! if os_err return end
-			i ld IN_KIND S_REG == i ld IN_CAP ! &
+			i.kind S_REG == i.cap ! &
 			if
 				i size in_have
-				i p st IN_BUF
-				i size st IN_SIZE
+				i p =.buf
+				i size =.size
 			end
 		end
 		c '5' == if name len S_DIR mode mtime fs_put drop end
@@ -515,12 +515,12 @@ func fs_tar:i32 p:i32 n:i32
 		if
 			name len S_LNK 0x1ff mtime fs_put let i
 			i ! if os_err return end
-			i p 355 - st IN_BUF
-			i i ld IN_BUF 100 tar_len st IN_SIZE
+			i p 355 - =.buf
+			i i.buf 100 tar_len =.size
 		end
 		c '1' ==
 		if
-			fs_root i32.load p 355 - p 355 - 100 tar_len 0 fs_look fs_root i32.load name len fs_link drop
+			fs_root i32.load as *inode p 355 - p 355 - 100 tar_len 0 fs_look fs_root i32.load as *inode name len fs_link drop
 		end
 		p size 511 + -512 & + =p
 	end
@@ -534,7 +534,7 @@ data t_fd "fd"
 data t_pts "pts"
 data t_shm "shm"
 # makes a name in /dev, or gives 0 if it's there
-func dev_put:i32 s:i32 n:i32 kind:i32 mode:i32
+func dev_put:*inode s:i32 n:i32 kind:i32 mode:i32
 	path_buf t_dev 5 memory.copy
 	path_buf 5 + s n memory.copy
 	fs_top path_buf n 5 + 0 fs_look if 0 return end
@@ -543,37 +543,37 @@ end
 # makes /dev
 func fs_devs
 	local k:i32
-	fs_top let s
-	s ld IN_H
+	fs_top let d
+	d.h
 	if
 		# this one is only there so that / lists it
-		RL_MAKE s real_h t_dev 1 + 3 (S_DIR 0x1ed |) 0 0 0 host_real drop
+		RL_MAKE d real_h t_dev 1 + 3 (S_DIR 0x1ed |) 0 0 0 host_real drop
 		S_DIR 0x1ed in_new let i
 		i ! if return end
-		i s st IN_PARENT
-		box if box i st BX_DEV
+		i d =.parent
+		box if box i =.dev
 		else
 			fs_dev i i32.store
-			RL_MAKE s real_h t_tmp 1 + 3 (S_DIR 0x3ff |) 0 0 0 host_real drop
+			RL_MAKE d real_h t_tmp 1 + 3 (S_DIR 0x3ff |) 0 0 0 host_real drop
 			S_DIR 0x3ff in_new =i
 			i ! if return end
-			i s st IN_PARENT
-			i 1 st IN_TMP
+			i d =.parent
+			i 1 =.tmp
 			fs_tmp i i32.store
 		end
 	end
-	d_devs =s
+	d_devs let s
 	while s i32.load8_u do
 		s 16 tar_len let n
 		s n S_CHR 0x1b6 dev_put let i
-		i if i d_devnos k 2 * + i32.load16_u st IN_BUF end
+		i if i d_devnos k 2 * + i32.load16_u =.buf end
 		k 1 + =k
 		s n + 1 + =s
 	end
 	t_fd 2 S_DIR 0x16d dev_put let i
-	i if i 1 st IN_HAVE end
+	i if i 1 =.have end
 	t_pts 3 S_DIR 0x16d dev_put =i
-	i if i 2 st IN_HAVE end
+	i if i 2 =.have end
 	# for shm_open
 	t_shm 3 S_DIR 0x3ff dev_put drop
 	d_links =s
@@ -581,7 +581,7 @@ func fs_devs
 	while s i32.load8_u do
 		s 16 tar_len let n
 		s n S_LNK 0x1ff dev_put =i
-		i if i d_fds k 9 * + st IN_BUF i 9 st IN_SIZE end
+		i if i d_fds k 9 * + =.buf i 9 =.size end
 		k 1 + =k
 		s n + 1 + =s
 	end
@@ -589,19 +589,19 @@ end
 
 # ---- dirs whose files don't last
 
-# Such a dir has 1 as IN_TMP, & all in it has 2. They're a file system of their own, in memory
+# Such a dir has 1 as inode.tmp, & all in it has 2. They're a file system of their own, in memory
 data t_tmp "/tmp"
 data t_devshm "/dev/shm"
 reserve fs_tmp 4	# /tmp, when / is a real dir. It's in place of what's there
 # The dir at p, in the volume, is one from now on. What it had is gone
 func tmp_dir p:i32 n:i32
-	fs_root i32.load p n 0 fs_look let i
+	fs_root i32.load as *inode p n 0 fs_look let i
 	i ! if p n S_DIR 0x3ff os_now fs_put =i end
 	i ! if return end
-	i ld IN_KIND S_DIR != if return end
+	i.kind S_DIR != if return end
 	i fs_empty
-	i 0x3ff st IN_MODE
-	i 1 st IN_TMP
+	i 0x3ff =.mode
+	i 1 =.tmp
 end
 func vol_tmps
 	t_tmp 4 tmp_dir

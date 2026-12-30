@@ -1,29 +1,16 @@
 # What layers/os/ wants of whoever runs programs, & core 0, which has os.
 #
 # Each program is a thread, but none has a stack of k1's. When one waits k1 returns from all it did for it, & what's left to do is in its record:
-# see PR_AFTER & PR_PHASE. What it wants of os it asks with a message. Core 0 takes the messages one at a time, so os has no locks: see os.wa.
+# see prog.after & prog.phase. What it wants of os it asks with a message. Core 0 takes the messages one at a time, so os has no locks: see os.wa.
 # The others run programs too: see cores.wa
 # A thread goes on till it asks for something or its time is up, & only ends by itself: one that's to be stopped gets OS_GONE for an answer
 
-# A program's message, which it has only one of
-const MS_NEXT 0
-const MS_FROM 4	# the program
-const MS_KIND 8
-const MS_PID 12
-const MS_OP 16	# or its exit status, or a text
-const MS_N 20	# the text's length, or, with an answer, how many bytes a b got, see os_names
-const MS_USER 24	# CPU time it had since the last one, in cpu_ticks
-const MS_SYS 32
-const MS_STATE 40	# the answer: one of OS_, & the result
-const MS_RES 44
-const MS_ARGS 48
-const MSSZ 128
-const ARGSZ (MSSZ MS_ARGS -)
-enum { MS_CALL MS_EXIT MS_SAY MS_ONLY }
+const ARGSZ=(msg msg.args -)
+const MS_CALL= MS_EXIT= MS_SAY= MS_ONLY=
 
-global runs:i32	# programs that can go on, & the last of them
-global runs_last:i32
-global went:i64	# when the program that runs went on, or that was added to its PR_SLICE
+global runs:*prog	# programs that can go on, & the last of them
+global runs_last:*prog
+global went:i64	# when the program that runs went on, or that was added to its prog.slice
 global asked:i32	# the last program that ran waits for an answer
 global tick_at:i64	# when to call os_tick next, by mono
 global halted:i32	# the first process ended, & how
@@ -47,24 +34,24 @@ func con_out fd:i32 p:i32 n:i32
 end
 
 # What os knows programs by: a number, never an address. Only core 0 looks here
-const PROGMAX 4096	# a power of 2
+const PROGMAX=4096	# a power of 2
 reserve progs (PROGMAX 4 *)	# the program with number n is at n % PROGMAX, if it still has that one
 global progs_last:i32
 # the program with number n, or 0 when it's gone
-func prog_of:i32 n:i32
-	n (PROGMAX 1 -) & 2 << i32.load offset=(progs) let p
-	p if:i32 p i32.load offset=(PR_NUM) n == else 0 end if:i32 p else 0 end
+func prog_of:*prog n:i32
+	n (PROGMAX 1 -) & 2 << i32.load offset=(progs) as *prog let p
+	p if:i32 p.num n == else 0 end if:*prog p else 0 end
 end
 # A memory moved, which only blocks.wa has, with one core. Other threads can be in a call that has its address
 func bases_moved from:i64 to:i64
 	local i:i32
 	for i PROGMAX do
-		i 2 << i32.load offset=(progs) let p
-		p if p i64.load offset=(PR_BASE) from == if p to i64.store offset=(PR_BASE) end end
+		i 2 << i32.load offset=(progs) as *prog let p
+		p if p.base from == if p to =.base end end
 	end
 end
 # gives p a number, or gives 0 when there are too many
-func prog_num:i32 p:i32
+func prog_num:i32 p:*prog
 	local i:i32
 	for i PROGMAX do
 		progs_last 1 + =progs_last
@@ -72,85 +59,85 @@ func prog_num:i32 p:i32
 		at_ i32.load ! progs_last 0 != &
 		if
 			at_ p i32.store
-			p progs_last i32.store offset=(PR_NUM)
+			p progs_last =.num
 			progs_last return
 		end
 	end
 	0
 end
 # os has nothing more to say of p
-func prog_unnum p:i32
-	p i32.load offset=(PR_NUM) let n
+func prog_unnum p:*prog
+	p.num let n
 	n ! if return end
 	n (PROGMAX 1 -) & 2 << progs + 0 i32.store
-	p 0 i32.store offset=(PR_NUM)
+	p 0 =.num
 	p call_end
 end
 
 # Threads
 
-const SLICENS 5000000	# with a tick each 10 ms a turn is 5 to 15
-func slice_left:i32 p:i32
-	p i64.load offset=(PR_SLICE) ns_of (SLICENS) <u
+const SLICENS=5000000	# with a tick each 10 ms a turn is 5 to 15
+func slice_left:i32 p:*prog
+	p.slice ns_of (SLICENS) <u
 end
 func slice_add
 	cpu_ticks let t
-	pr pr i64.load offset=(PR_SLICE) t went - + i64.store offset=(PR_SLICE)
+	pr pr.slice t went - + =.slice
 	t =went
 end
 # p can go on. With first_ before all others, & else its next turn is a new one
-func ready_add p:i32 first_:i32
-	p i32.load offset=(PR_READY) if return end
-	p 1 i32.store offset=(PR_READY)
+func ready_add p:*prog first_:i32
+	p.ready if return end
+	p 1 =.ready
 	first_ !
 	if
-		p 0 i64.store offset=(PR_SLICE)
-		p i32.load offset=(PR_SKIPS) -1 == if p 0 i32.store offset=(PR_SKIPS) end
+		p 0 =.slice
+		p.skips -1 == if p 0 =.skips end
 	end
-	p 0 i32.store offset=(PR_NEXT)
+	p 0 =.next
 	runs ! if p =runs p =runs_last return end
-	first_ if p runs i32.store offset=(PR_NEXT) p =runs return end
-	runs_last p i32.store offset=(PR_NEXT)
+	first_ if p runs =.next p =runs return end
+	runs_last p =.next
 	p =runs_last
 end
 # Whether p is to let others go first. For each step its nice value is above the least of those that can go on, it waits for one more turn.
 # So with 0 & 19 it's 1 turn in 20, & none waits for ever. Once it has its turn it keeps it till its time is up, however often it asks os
-func ready_skip:i32 p:i32
-	p i32.load offset=(PR_SKIPS) -1 == if 0 return end
-	p i32.load offset=(PR_NICE) let n
+func ready_skip:i32 p:*prog
+	p.skips -1 == if 0 return end
+	p.nice let n
 	runs let q
 	while q do
-		q i32.load offset=(PR_NICE) n <s if q i32.load offset=(PR_NICE) =n end
-		q i32.load offset=(PR_NEXT) =q
+		q.nice n <s if q.nice =n end
+		q.next =q
 	end
-	p i32.load offset=(PR_NICE) n - p i32.load offset=(PR_SKIPS) <=s if p -1 i32.store offset=(PR_SKIPS) 0 return end
-	p p i32.load offset=(PR_SKIPS) 1 + i32.store offset=(PR_SKIPS)
+	p.nice n - p.skips <=s if p -1 =.skips 0 return end
+	p p.skips 1 + =.skips
 	1
 end
 # what's to run now, or 0. One that's stopped stays out till it's told to go on, unless others wait for what it compiles
-func ready_take:i32
-	local p:i32
+func ready_take:*prog
+	local p:*prog
 	loop $l
 		runs =p
 		p ! if 0 return end
-		p i32.load offset=(PR_NEXT) =runs
-		p 0 i32.store offset=(PR_READY)
-		p i32.load offset=(PR_STOPPED) p i32.load offset=(PR_GONE) p i32.load offset=(PR_MINE) | ! &
+		p.next =runs
+		p 0 =.ready
+		p.stopped p.gone p.mine | ! &
 		if
-			p 1 i32.store offset=(PR_PARKED)
+			p 1 =.parked
 			br $l
 		end
-		NICED i32.load p i32.load offset=(PR_MINE) ! &
+		NICED i32.load p.mine ! &
 		if p ready_skip if p 0 ready_add br $l end end
 	end
 	p
 end
 # Has p run till it waits or ends
-func thread_run p:i32
+func thread_run p:*prog
 	p =pr
 	SHAKING i32.load =shaking
 	gc_load
-	pr cpu_ticks i64.store offset=(PR_SINCE)
+	pr cpu_ticks =.since
 	cpu_ticks =went
 	0 =asked
 	thread_go
@@ -158,40 +145,40 @@ func thread_run p:i32
 	slice_add
 	gc_save
 	0 =pr
-	p i32.load offset=(PR_ENDED)
+	p.ended
 	if
-		core core_at C_PROGS + 0 p i32.load offset=(PR_WEIGHT) - add_at drop
+		core core_at (corerec.progs) + 0 p.weight - add_at drop
 		p heap_drop
 		# core 0 waits for that at the end
 		NPROGS -1 add_at !
-		if 0 core_at i32.atomic.load offset=(C_STATE) HALTS == if 0 core_at i32.load offset=(C_ID) core_wake end end
+		if 0 core_at i32.atomic.load offset=(corerec.state) HALTS == if 0 core_at .id core_wake end end
 	end
 end
-# its CPU time since PR_SINCE was spent in here, or in its own code
+# its CPU time since prog.since was spent in here, or in its own code
 func time_sys
 	cpu_ticks let t
-	pr pr i64.load offset=(PR_SYS) t pr i64.load offset=(PR_SINCE) - + i64.store offset=(PR_SYS)
-	pr t i64.store offset=(PR_SINCE)
+	pr pr.sys t pr.since - + =.sys
+	pr t =.since
 end
 func time_user
 	cpu_ticks let t
-	pr pr i64.load offset=(PR_USER) t pr i64.load offset=(PR_SINCE) - + i64.store offset=(PR_USER)
-	pr t i64.store offset=(PR_SINCE)
+	pr pr.user t pr.since - + =.user
+	pr t =.since
 end
 # Others get their turn, & the program goes on in its next one. Gives WAITS
 func thread_yield:i32
 	pr 0 ready_add
-	pr AF_TURN i32.store offset=(PR_AFTER)
+	pr AF_TURN =.after
 	WAITS
 end
-const TIMEDNS 100000000	# with a limit on its CPU time, os hears of it this often at least
+const TIMEDNS=100000000	# with a limit on its CPU time, os hears of it this often at least
 # The same when compiled code was interrupted: by the timer, or as there's mail. If its turn has time left it goes first
 func thread_tick:i32
 	slice_add
-	pr AF_TURN i32.store offset=(PR_AFTER)
-	pr i32.load offset=(PR_TIMED)
+	pr AF_TURN =.after
+	pr.timed
 	if
-		pr i64.load offset=(PR_USER) pr i64.load offset=(PR_SYS) + ns_of (TIMEDNS) >=u
+		pr.user pr.sys + ns_of (TIMEDNS) >=u
 		# saying nothing tells it the time
 		if 0 0 ask_say if WAITS return end end
 	end
@@ -203,19 +190,19 @@ end
 
 # The program that runs asks core 0. Gives whether it waits for the answer. If it doesn't, os ended it before. `answered` has either
 func ask:i32 kind:i32
-	pr PR_MSG + let m
-	pr i32.load offset=(PR_GONE) if m OS_GONE i32.store offset=(MS_STATE) 0 return end
-	m kind i32.store offset=(MS_KIND)
-	m pr i32.store offset=(MS_FROM)
-	m pr i32.load offset=(PR_PID) i32.store offset=(MS_PID)
+	pr (prog.msg) + as *msg let m
+	pr.gone if m OS_GONE =.state 0 return end
+	m kind =.kind
+	m pr =.from
+	m pr.pid =.pid
 	time_sys
-	m pr i64.load offset=(PR_USER) i64.store offset=(MS_USER)
-	m pr i64.load offset=(PR_SYS) i64.store offset=(MS_SYS)
-	pr 0 i64.store offset=(PR_USER)
-	pr 0 i64.store offset=(PR_SYS)
-	m OS_WAIT i32.store offset=(MS_STATE)
-	core core_at C_ASLEEP + =kind
-	kind kind i32.load pr i32.load offset=(PR_WEIGHT) + i32.store
+	m pr.user =.user
+	m pr.sys =.sys
+	pr 0 =.user
+	pr 0 =.sys
+	m OS_WAIT =.state
+	core core_at (corerec.asleep) + =kind
+	kind kind i32.load pr.weight + i32.store
 	# we look at our mail right after this, so nobody has to interrupt us
 	LOOKS core_state
 	0 m 1 mail_add
@@ -224,68 +211,68 @@ func ask:i32 kind:i32
 end
 # How the last thing the program asked ended: one of OS_, never OS_WAIT. After OS_GONE & OS_EXEC it has to end
 func answered:i32
-	pr i32.load offset=(PR_MSG MS_STATE +) let r
-	r if pr 1 i32.store offset=(PR_GONE) end
+	pr i32.load offset=(prog.msg msg.state +) let r
+	r if pr 1 =.gone end
 	r
 end
 # writes n bytes to the program's stderr. Gives what ask does
 func ask_say:i32 p:i32 n:i32
 	# core 0 can't see what's ours
-	pr PR_SAID + p n memory.copy
-	pr pr PR_SAID + i32.store offset=(PR_MSG MS_OP +)
-	pr n i32.store offset=(PR_MSG MS_N +)
+	pr (prog.said) + p n memory.copy
+	pr pr (prog.said) + i32.store offset=(prog.msg msg.op +)
+	pr n i32.store offset=(prog.msg msg.n +)
 	MS_SAY ask
 end
-func answer p:i32 state_:i32
+func answer p:*prog state_:i32
 	state_ if p prog_unnum end
-	p state_ i32.store offset=(PR_MSG MS_STATE +)
+	p state_ i32.store offset=(prog.msg msg.state +)
 	p TO_ANSWER 0 tell
 end
 # The calls of os that k1 has a part in. It finds them by name, as each os has a list of its own: see kc_init in sys.wa. An os can lack them, but
 # one with any of the waits needs thread_wait32, as it gets them all as that
-enum 1 { KC_FORK KC_THREAD KC_TEXIT KC_MMAP KC_TWAIT KC_TWAIT64 KC_MWAIT KC_MWAIT64 KC_TWAKE KC_GETPID KC_TSELF KC_SIGTAKE KCN }
+const KC_FORK=1 KC_THREAD= KC_TEXIT= KC_MMAP= KC_TWAIT= KC_TWAIT64= KC_MWAIT= KC_MWAIT64= KC_TWAKE= KC_GETPID= KC_TSELF= KC_SIGTAKE= KCN=
 # What os can't do by itself, as it can't see p's memory: what thread_wait32, thread_wait64 & memory.atomic.wait compare, & the one that thread_exit makes 0.
 # Who wakes one that waits stores first, & then sends its message. So either the new value is there now, or its message comes after this one
-func mail_word p:i32
-	local m:i32 k:i32 a:i64
-	p PR_MSG + =m
-	m i32.load offset=(MS_OP) i32.load8_u offset=(kc_of) =k
+func mail_word p:*prog
+	local m:*msg k:i32 a:i64
+	p (prog.msg) + as *msg =m
+	m.op i32.load8_u offset=(kc_of) =k
 	k ! if return end
-	p i64.load offset=(PR_BASE) m i64.load32_u offset=(MS_ARGS) + =a
+	p.base m i64.load32_u offset=(msg.args) + =a
 	# os only has one of these
 	oneof k { KC_TWAIT KC_TWAIT64 KC_MWAIT KC_MWAIT64 }
 	if
-		oneof k { KC_TWAIT KC_MWAIT } if:i32 a far_load m i32.load offset=(MS_ARGS 8 +) == else a far_load8 m i64.load offset=(MS_ARGS 8 +) == end let same
-		m same oneof k { KC_MWAIT KC_MWAIT64 } if:i32 TW_DEAF else 0 end | i32.store offset=(MS_ARGS 8 +)
-		m KC_TWAIT kc_op i32.store offset=(MS_OP)
+		oneof k { KC_TWAIT KC_MWAIT } if:i32 a far_load m i32.load offset=(msg.args 8 +) == else a far_load8 m i64.load offset=(msg.args 8 +) == end let same
+		m same oneof k { KC_MWAIT KC_MWAIT64 } if:i32 TW_DEAF else 0 end | i32.store offset=(msg.args 8 +)
+		m KC_TWAIT kc_op =.op
 	end
-	k KC_TEXIT == m i32.load offset=(MS_ARGS) 0 != & if a 0 far_put end
+	k KC_TEXIT == m i32.load offset=(msg.args) 0 != & if a 0 far_put end
 end
 # Whose message this is. What os says of that one goes with its answer, as its core can free it once it's told that it ended
-global asking:i32
+global asking:*prog
 global asking_woke:i32
-func mail_do m:i32
-	m i32.load offset=(MS_FROM) let p
+func mail_do m:*msg
+	m.from let p
 	p =asking
 	0 =asking_woke
-	p i32.load offset=(PR_DEAD) if p OS_GONE answer return end
-	m i32.load offset=(MS_PID) let pid
-	m i32.load offset=(MS_KIND) let kind
-	m i64.load offset=(MS_USER) ns_of let user
-	m i64.load offset=(MS_SYS) ns_of let sys_
-	kind MS_SAY == if pid m i32.load offset=(MS_OP) m i32.load offset=(MS_N) user sys_ os_say p OS_DONE answer return end
-	kind MS_ONLY == if pid p i32.load offset=(PR_NUM) os_only p OS_DONE answer return end
+	p.dead if p OS_GONE answer return end
+	m.pid let pid
+	m.kind let kind
+	m.user ns_of let user
+	m.sys ns_of let sys_
+	kind MS_SAY == if pid m.op m.n user sys_ os_say p OS_DONE answer return end
+	kind MS_ONLY == if pid p.num os_only p OS_DONE answer return end
 	kind MS_CALL == if p mail_word end
-	kind MS_EXIT == if:i32 m i32.load offset=(MS_N) pid m i32.load offset=(MS_OP) user sys_ p i32.load offset=(PR_NUM) os_ends else p user sys_ os_call end let r
+	kind MS_EXIT == if:i32 m.n pid m.op user sys_ p.num os_ends else p user sys_ os_call end let r
 	r ! kind MS_CALL == &
 	if
-		m os_r i32.store offset=(MS_RES)
-		m os_n i32.store offset=(MS_N)
+		m os_r =.res
+		m os_n =.n
 		# what it's given is held for it, so it goes with the program if that ends now
-		m i32.load offset=(MS_OP) i32.load8_u offset=(kc_of) KC_MMAP == os_r ! & if p os_n i32.store offset=(PR_SEG) end
+		m.op i32.load8_u offset=(kc_of) KC_MMAP == os_r ! & if p os_n =.seg end
 	end
 	asking_woke if OS_DONE =r end
-	p i32.load offset=(PR_DEAD) if OS_GONE =r end
+	p.dead if OS_GONE =r end
 	r OS_WAIT == if return end
 
 	p r answer
@@ -296,13 +283,13 @@ end
 func host_woke h:i32 r:i32 n:i32
 	h prog_of let p
 	p ! if return end
-	p n i32.store offset=(PR_MSG MS_N +)
-	p r i32.store offset=(PR_MSG MS_RES +)
+	p n i32.store offset=(prog.msg msg.n +)
+	p r i32.store offset=(prog.msg msg.res +)
 	r ! if p n call_back end
-	p i32.load offset=(PR_OSBIG) os_junked
-	p 0 i32.store offset=(PR_OSBIG)
+	p.osbig os_junked
+	p 0 =.osbig
 	p asking == if 1 =asking_woke return end
-	p OS_DONE i32.store offset=(PR_MSG MS_STATE +)
+	p OS_DONE i32.store offset=(prog.msg msg.state +)
 	p TO_WOKE 0 tell
 end
 # What p's call reads to or writes from is in parts, so there can be more than one to copy. There's nothing past the last
@@ -315,13 +302,13 @@ end
 func parts_copy h:i32 at_:i32 ours:i32 n:i32 in_:i32
 	h prog_of let p
 	p ! if return end
-	p i32.load offset=(PR_PARTS) let l
-	l p i32.load offset=(PR_NPARTS) 3 << + let end_
+	p.parts let l
+	l p.nparts 3 << + let end_
 	while n if:i32 l end_ <u else 0 end do
 		l i32.load offset=4 let len
 		at_ len <u
 		if
-			p i64.load offset=(PR_BASE) l i32.load at_ + at_far let a
+			p.base l i32.load at_ + at_far let a
 			len at_ - =len
 			len n >u if n =len end
 			in_ if ours phys a len far_copy else a ours phys len far_copy end
@@ -341,9 +328,9 @@ func host_end h:i32 asleep:i32
 	h prog_of let p
 	p ! if return end
 	p prog_unnum
-	p 1 i32.store offset=(PR_DEAD)
+	p 1 =.dead
 	p asking == if return end
-	asleep if p OS_GONE i32.store offset=(PR_MSG MS_STATE +) p (TO_GONE TO_WOKE |) 0 tell
+	asleep if p OS_GONE i32.store offset=(prog.msg msg.state +) p (TO_GONE TO_WOKE |) 0 tell
 	else p TO_GONE 0 tell end
 end
 func host_stop h:i32 on:i32
@@ -356,13 +343,13 @@ func host_limit h:i32 nice:i32 mem:i64 stack:i64 cpu:i32
 	h prog_of let p
 	p ! if return end
 	nice if NICED 1 i32.store end
-	p nice i32.store offset=(PR_NICE)
-	p mem i64.const 0xffffffff >u if:i32 -1 else mem i32.wrap_i64 end i32.store offset=(PR_MEMMOST)
-	p stack i64.const 0xffffffff >u if:i32 -1 else stack i32.wrap_i64 3 >>u end i32.store offset=(PR_SLOTMOST)
-	p cpu i32.store offset=(PR_TIMED)
+	p nice =.nice
+	p mem i64.const 0xffffffff >u if:i32 -1 else mem i32.wrap_i64 end =.memmost
+	p stack i64.const 0xffffffff >u if:i32 -1 else stack i32.wrap_i64 3 >>u end =.slotmost
+	p cpu =.timed
 end
-func host_unpark p:i32
-	p i32.load offset=(PR_PARKED) if p 0 i32.store offset=(PR_PARKED) p 0 ready_add end
+func host_unpark p:*prog
+	p.parked if p 0 =.parked p 0 ready_add end
 end
 
 # The core a new program is for: the one whose programs that don't wait weigh least. Core 0 has os to do, which counts as a program with nice value 0
@@ -371,7 +358,7 @@ func core_free:i32
 	0x7fffffff let least
 	for k NCORES i32.load do
 		k core_at let a
-		a i32.load offset=(C_PROGS) a i32.load offset=(C_ASLEEP) - k ! 20 * + let n
+		a.progs a.asleep - k ! 20 * + let n
 		n least <s n least == best ! & | if n =least k =best end
 	end
 	best
@@ -381,7 +368,7 @@ func core_idle:i32
 	1 let k
 	while k NCORES i32.load <u do
 		k core_at let a
-		a i32.load offset=(C_STATE) HALTS == a i32.load ! & if k return end
+		a.state HALTS == a.mail ! & if k return end
 		k 1 + =k
 	end
 	0
@@ -390,16 +377,16 @@ end
 func runs_share
 	loop $l
 		runs ! if return end
-		core 0 != runs i32.load offset=(PR_NEXT) ! & if return end
+		core 0 != runs.next ! & if return end
 		core_idle let k
 		k ! if return end
-		core if:i32 ready_take else 0 end let first_
+		core if:*prog ready_take else 0 end let first_
 		ready_take let p
 		first_ if first_ 1 ready_add end
 		p ! if return end
-		core core_at C_PROGS + 0 p i32.load offset=(PR_WEIGHT) - add_at drop
-		k core_at C_PROGS + p i32.load offset=(PR_WEIGHT) add_at drop
-		p k i32.store offset=(PR_CORE)
+		core core_at (corerec.progs) + 0 p.weight - add_at drop
+		k core_at (corerec.progs) + p.weight add_at drop
+		p k =.core
 		p TO_NEW 0 tell
 		br $l
 	end
@@ -417,10 +404,10 @@ func core_main
 		m if 0 =asked end
 		while m do
 			m i32.load let next
-			m PR_LINK - let p
-			p i32.load offset=(PR_CORE) let k
+			m (prog.link) - as *prog let p
+			p.core let k
 			# it moved, & what it was told goes after it
-			k core == if p p PR_TOLD + 0 swap told else k m 1 mail_add end
+			k core == if p p (prog.told) + 0 swap told else k m 1 mail_add end
 			next =m
 		end
 		asked runs 0 != &
@@ -431,10 +418,10 @@ func core_main
 			core core_at i32.load br_if $l
 		end
 		runs_share
-		ready_take =m
-		m ! if core_rest br $l end
+		ready_take let q
+		q ! if core_rest br $l end
 		RUNS core_state
-		m thread_run
+		q thread_run
 		LOOKS core_state
 		br $l
 	end
@@ -443,46 +430,46 @@ end
 # Core 0
 
 # has a core run q from now on, whose nice value is known
-func prog_give q:i32
-	q 20 q i32.load offset=(PR_NICE) - i32.store offset=(PR_WEIGHT)
+func prog_give q:*prog
+	q 20 q.nice - =.weight
 	NPROGS 1 add_at drop
 	core_free let i
-	q i i32.store offset=(PR_CORE)
-	i core_at C_PROGS + q i32.load offset=(PR_WEIGHT) add_at drop
+	q i =.core
+	i core_at (corerec.progs) + q.weight add_at drop
 	q TO_NEW 0 tell
 end
-# The copy is in PR_KID till it has a process, see fork.wa. That starts with the same limits
+# The copy is in prog.kid till it has a process, see fork.wa. That starts with the same limits
 func host_fork:i32 h:i32 pid:i32
-	local q:i32
+	local q:*prog
 	h prog_of let p
-	p if p i32.load offset=(PR_KID) =q end
+	p if p.kid =q end
 	q ! if 0 return end
 	q prog_num let n
 	n ! if 0 return end
-	p 0 i32.store offset=(PR_KID)
-	q pid i32.store offset=(PR_PID)
-	q p i32.load offset=(PR_NICE) i32.store offset=(PR_NICE)
-	q p i32.load offset=(PR_MEMMOST) i32.store offset=(PR_MEMMOST)
-	q p i32.load offset=(PR_SLOTMOST) i32.store offset=(PR_SLOTMOST)
-	q p i32.load offset=(PR_TIMED) i32.store offset=(PR_TIMED)
+	p 0 =.kid
+	q pid =.pid
+	q p.nice =.nice
+	q p.memmost =.memmost
+	q p.slotmost =.slotmost
+	q p.timed =.timed
 	# who asks waits only for this, so its core isn't free
-	p i32.load offset=(PR_CORE) core_at C_PROGS + let c
-	c p i32.load offset=(PR_WEIGHT) add_at drop
+	p.core core_at (corerec.progs) + let c
+	c p.weight add_at drop
 	q prog_give
-	c 0 p i32.load offset=(PR_WEIGHT) - add_at drop
+	c 0 p.weight - add_at drop
 	n
 end
-reserve prog_is (PG_SZ)
+reserve prog_is launch
 data w_noname "a program\0"	# there was no room for its name
 # runs process p's program. It gets a copy of the args & environment, as os may drop its own while the program still runs
 func prog_new p:i32
 	p prog_is os_program
-	prog_is ld PG_PID let pid
+	prog_is.pid let pid
 	# one that was stopped as it asked for exec still waits
-	prog_is ld PG_HOST prog_of let q
+	prog_is.host prog_of let q
 	q if q OS_EXEC answer end
-	prog_is ld PG_ARGS prog_is ld PG_ARGZ os_get let a
-	prog_is ld PG_NUM prog_is ld PG_FILE prog_is ld PG_LEN os_at prog_is ld PG_LEN mod_find let m
+	prog_is.args prog_is.argz os_get let a
+	prog_is.num prog_is.file prog_is.len os_at prog_is.len mod_find let m
 	m !
 	if
 		a if:i32 a else w_noname end load_err said
@@ -492,9 +479,9 @@ func prog_new p:i32
 		return
 	end
 	mod_mine let i
-	p m i32.load offset=(M_NUM) os_compiled
-	PRSZ heap_new =q
-	prog_is ld PG_ENV prog_is ld PG_ENVZ os_get let e
+	p m.num os_compiled
+	(prog) heap_new as *prog =q
+	prog_is.env prog_is.envz os_get let e
 	q 0 != a 0 != & e 0 != & if:i32 q prog_num else 0 end !
 	if
 		# others may have found it already, so it has to be compiled
@@ -508,14 +495,14 @@ func prog_new p:i32
 		pid 126 0 0 0 os_exit drop
 		return
 	end
-	q m i32.store offset=(PR_MODULE)
-	q i i32.store offset=(PR_MINE)
-	q pid i32.store offset=(PR_PID)
-	q a i32.store offset=(PR_ARGS)
-	q prog_is ld PG_ARGZ i32.store offset=(PR_ARGZ)
-	q e i32.store offset=(PR_ENV)
-	q prog_is ld PG_ENVZ i32.store offset=(PR_ENVZ)
-	pid q i32.load offset=(PR_NUM) os_bind
+	q m =.module
+	q i =.mine
+	q pid =.pid
+	q a =.args
+	q prog_is.argz =.argz
+	q e =.env
+	q prog_is.envz =.envz
+	pid q.num os_bind
 	q prog_give
 end
 func events
@@ -540,9 +527,9 @@ func core_run:i32 args:i32 n:i32 env:i32 envz:i32 cwd:i32 cwdn:i32
 	args n env envz cwd cwdn os_boot
 	events
 	loop $l
-		mail_take let m
+		mail_take as *msg let m
 		while m do
-			m i32.load offset=(MS_NEXT) let next
+			m.next let next
 			m mail_do
 			0 =asking
 			events
@@ -567,12 +554,12 @@ func core_run:i32 args:i32 n:i32 env:i32 envz:i32 cwd:i32 cwdn:i32
 			end
 		end
 		runs_share
-		ready_take =m
-		m
+		ready_take let q
+		q
 		if
 			0 =rested
 			RUNS core_state
-			m thread_run
+			q thread_run
 			LOOKS core_state
 			br $l
 		end

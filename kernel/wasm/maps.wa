@@ -1,24 +1,24 @@
 # See ../maps.wa. There are no page tables, so no page can be in two memories by itself. But compiled code compares each address with memory's length, & calls the
 # helper mem_far to find what's past it. So all that mmap gives is there, from WINAT on, where no memory gets to. An entry of a book is for such a page,
-# & PE_OWN is the block that's its own page, if it has one.
+# & bookent.own is the block that's its own page, if it has one.
 #
 # In a CPU's address for such a one the high half is where its memory is, & the low half the program's address. at_far makes them.
 # Such a memory can move, & a page can go, so this is only looked up when it's used
 
-const WINAT (MAXPAGES 16 <<)
+const WINAT=(MAXPAGES 16 <<)
 
-func book_of:i32 a:i64
+func book_of:*book a:i64
 	a 32 >>u i32.wrap_i64 let base_
 	base_ ! if a i32.wrap_i64 =base_ end
-	books i32.load let b
-	while b if:i32 b i32.load offset=(BK_BASE) base_ != else 0 end do b i32.load =b end
+	books i32.load as *book let b
+	while b if:i32 b i32.load offset=(book.base) base_ != else 0 end do b.next =b end
 	b
 end
 func page_num:i32 a:i32
 	a (WINAT) - 16 >>u
 end
 # one that isn't there, for an address that isn't mmap's
-func page_at:i32 b:i32 a:i64
+func page_at:i32 b:*book a:i64
 	a 32 >>u ! if:i32 -1 else a i32.wrap_i64 page_num end
 end
 func at_far:i64 base_:i64 a:i32
@@ -29,17 +29,17 @@ func maps_has:i32 base_:i64 a:i32 n:i32
 	a (WINAT) <u a n + 1 - a <u n 0 != & | if 0 return end
 	n ! if 1 return end
 	base_ has_book let b
-	b if:i32 a n + 1 - page_num b i32.load offset=(BK_N) <u else 0 end
+	b if:i32 a n + 1 - page_num b.n <u else 0 end
 end
 func maps_most:i32 base_:i64
 	local n:i32 i:i32
 	base_ has_book let b
 	b ! if 0 return end
-	for i b i32.load offset=(BK_N) do b i entry_at page_used n + =n end
+	for i b.n do b i entry_at page_used n + =n end
 	n 16 <<
 end
-func page_used:i32 e:i32
-	e i32.load e page_there | 0 !=
+func page_used:i32 e:*bookent
+	e.seg e page_there | 0 !=
 end
 func map_fits:i32
 	local i:i32 n:i32
@@ -51,7 +51,7 @@ func map_fits:i32
 	our_mem i64.load has_book let b
 	a page_num =a
 	for i most do
-		b if:i32 a i + b i32.load offset=(BK_N) >=u else 1 end if:i32 1 else b a i + entry_at page_used ! end n + =n
+		b if:i32 a i + b.n >=u else 1 end if:i32 1 else b a i + entry_at page_used ! end n + =n
 	end
 	n if n 16 << mem_allowed ! if ENOMEM return end end
 	0
@@ -68,32 +68,32 @@ end
 func page_phys:i64 p:i32
 	p phys
 end
-func page_there:i32 e:i32
-	e i32.load offset=(PE_OWN)
+func page_there:i32 e:*bookent
+	e.own
 end
-func page_ready:i32 b:i32 i:i32 own_:i32
-	b i entry_at =i
-	i page_there own_ ! | if 1 return end
-	i page_new i32.store offset=(PE_OWN)
-	i page_there
+func page_ready:i32 b:*book i:i32 own_:i32
+	b i entry_at let e
+	e page_there own_ ! | if 1 return end
+	e page_new =.own
+	e page_there
 end
-func page_gone b:i32 i:i32
-	b i entry_at =i
-	i page_there heap_drop
-	i 0 i32.store offset=(PE_OWN)
+func page_gone b:*book i:i32
+	b i entry_at let e
+	e page_there heap_drop
+	e 0 =.own
 end
-func page_put b:i32 i:i32
-	b i entry_at i32.load if b i page_gone end
+func page_put b:*book i:i32
+	b i entry_at .seg if b i page_gone end
 end
-func pages_own b:i32
+func pages_own b:*book
 	local i:i32
-	for i b i32.load offset=(BK_N) do b i page_gone end
+	for i b.n do b i page_gone end
 end
 func maps_moved from:i64 to:i64
 	books i32.load ! if return end
 	MAPLOCK lock_
 	from book_of let b
-	b if b to i64.store offset=(BK_BASE) end
+	b if b to =.base end
 	RANGESYNC 1 add_at drop
 	MAPLOCK unlock_
 end
@@ -102,7 +102,7 @@ func maps_fork:i32 to:i64 from:i64
 	local i:i32
 	from has_book let b
 	b ! if 1 return end
-	b i32.load offset=(BK_N) let n
+	b.n let n
 	to n book_to ! if 0 return end
 	1 let ok
 	MAPLOCK lock_
@@ -111,13 +111,13 @@ func maps_fork:i32 to:i64 from:i64
 	for i n do
 		b i entry_at let e
 		c i entry_at let f
-		f e (PE_OWN) memory.copy
-		e i32.load let s
-		s if s s i32.load offset=(SG_REFS) 1 + i32.store offset=(SG_REFS)
+		f e (bookent.own) memory.copy
+		e.seg let s
+		s if s s.refs 1 + =.refs
 		else e page_there
 		then
 			0x10000 heap_get let p
-			f p i32.store offset=(PE_OWN)
+			f p =.own
 			p if p e page_there 0x10000 memory.copy else 0 =ok end
 		end
 	end
@@ -136,13 +136,13 @@ func maps_real:i32 a:i64 how:i32
 	b
 	if
 		b a page_at let i
-		i b i32.load offset=(BK_N) <u
+		i b.n <u
 		if
 			b i entry_at let e
 			e page_how how & !
 			if
-				e i32.load let s
-				s if:i32 s e i32.load offset=(PE_AT) seg_page else e page_there end =r
+				e.seg let s
+				s if:i32 s e.at seg_page else e page_there end =r
 				r if r a i32.wrap_i64 0xffff & + =r end
 			end
 		end
@@ -208,7 +208,7 @@ func reach:i32 mem:i32 len:i32 a:i32 n:i32 how:i32
 	mem phys a n maps_has if:i32 mem phys a at_far n how maps_ok else 0 end
 end
 # The pages it was asked for last: memory, page's address, + 1 if it can be written to, where that is, & RANGESYNC then, which goes up when books change
-const SEENN 64	# a power of 2
+const SEENN=64	# a power of 2
 reserve pages_seen (SEENN 16 *)
 func page_seen:i32 a:i32
 	a 16 >>u (SEENN 1 -) & 4 << pages_seen +

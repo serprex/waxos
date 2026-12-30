@@ -4,37 +4,37 @@
 # Each core has an instance of its own, made when it first compiles something. It has a program's record, comp_pr, but no thread, as os has.
 # What it runs doesn't give others a turn. If it traps it ends in stop, as k1's own does, & mod_make calls comp_done
 
-global comp_pr:i32	# this core's, or 0
+global comp_pr:*prog	# this core's, or 0
 global comp_on:i32	# whether it runs, or what it gave is still to be used
-global comp_for:i32	# pr & argsat meanwhile
+global comp_for:*prog	# pr & argsat meanwhile
 global comp_args:i32
 global comp_lost:i32	# it ended in a way it shouldn't, so it's not used again
 global comp_pages:i32	# what's counted in n_pages for it
-const COMPKEEP 0x800000	# with more memory than that it goes once it's done
+const COMPKEEP=0x800000	# with more memory than that it goes once it's done
 
 # Its memories: its own, the one it reads the module from, & with COVER one for marks
-enum { COMPRAM COMPTEXT COMPMARKED }
-func comp_mem:i32 i:i32
-	V_MEMS i 16 at_in
+const COMPRAM= COMPTEXT= COMPMARKED=
+func comp_mem:*extent i:i32
+	i mem_item
 end
 # The module isn't copied: during a compile that memory is the n bytes of ours at t. It's empty otherwise, & this is where it is then
 global comp_empty:i64
 func comp_lend t:i32 n:i32
 	COMPTEXT comp_mem let m
-	m i64.load =comp_empty
-	m t phys i64.store
-	m n i32.store offset=8
+	m.at =comp_empty
+	m t phys =.at
+	m n =.len
 end
 # before anything can free that memory, as the module's bytes would go too
 func comp_unlend
 	comp_empty ! if return end
 	COMPTEXT comp_mem let m
-	m comp_empty i64.store
-	m 0 i32.store offset=8
+	m comp_empty =.at
+	m 0 =.len
 	0 =comp_empty
 end
 
-# Where the last compile's memory starts, as the CPU has it, & what to add to an address in the module to get the one at M_TEXT
+# Where the last compile's memory starts, as the CPU has it, & what to add to an address in the module to get the one at mod.text
 global out_from:i64
 global text_by:i32
 # n bytes from a there
@@ -42,10 +42,10 @@ func from_out to:i32 a:i32 n:i32
 	to phys out_from a i64.extend_i32_u + n far_copy
 end
 # has OUT be what compiling m's text for its place gives
-func compiled m:i32
-	m i32.load offset=(M_TEXT) let t
-	m i32.load offset=(M_TLEN) let n
-	m i32.load offset=(M_AT) let at_
+func compiled m:*mod
+	m.text let t
+	m.tlen let n
+	m.at let at_
 	ticked phys i32.wrap_i64 =tickat
 	compiler_m i32.load if t n at_ comp_compile return end
 	HEAP =brk
@@ -54,10 +54,10 @@ func compiled m:i32
 	t n at_ compile drop
 end
 # puts its code, of n bytes, in place
-func code_from m:i32 n:i32
-	m i32.load offset=(M_AT) CODEAT + =m
-	m OUT O_CODE list_ n from_out
-	m n code_at
+func code_from m:*mod n:i32
+	m.at CODEAT + let to
+	to OUT (out.code) list_ n from_out
+	to n code_at
 end
 
 data c_room "room\0"
@@ -81,7 +81,7 @@ func comp_count n:i32
 end
 
 func comp_arg k:i32 v:i32
-	pr i32.load offset=(PR_STACK) k 3 << + v i64.extend_i32_u i64.store
+	pr.slots k 3 << + v i64.extend_i32_u i64.store
 end
 # the number of its export with this name
 func comp_find:i32 name:i32 kind:i32
@@ -91,15 +91,15 @@ end
 func comp_call:i32 name:i32
 	name 0 comp_find let f
 	# there may be frames left from when it trapped
-	pr pr i32.load offset=(PR_FRAMES) phys i64.store offset=(X_FTOP)
-	pr ticked i64.load i64.store offset=(X_SEEN)
+	pr pr.frames phys =.ftop
+	pr ticked i64.load =.seen
 	f 0 first_func let why
 	why ! if go =why end
 	why
 end
 # where a global's value is
 func comp_global:i32 name:i32
-	V_GSLOTS V_GLOBALS name 3 comp_find 12 at_in i32.load 8 at_in
+	(prog.vgslots) (prog.vglobals) name 3 comp_find 12 at_in i32.load 8 at_in
 end
 func comp_fail why:i32
 	comp_unlend
@@ -109,25 +109,25 @@ func comp_fail why:i32
 end
 # it trapped. That's how it says that a module is bad
 func comp_bad why:i32
-	COMPRAM comp_mem i32.load offset=8 comp_count
+	COMPRAM comp_mem .len comp_count
 	c_bad comp_global i32.load ! if why comp_fail end
 	c_which comp_call =why
 	why if why comp_fail end
-	pr i32.load offset=(PR_STACK) i32.load e_end + =err
+	pr.slots i32.load e_end + =err
 	stop
 end
 
 # has pr be a new one
 func comp_new
-	PRSZ heap_new let p
+	(prog) heap_new as *prog let p
 	p ! if e_room comp_fail end
 	p =comp_pr
 	p =pr
 	comps_n 1 add_at drop
-	pr -1 i32.store offset=(PR_MEMMOST)
-	pr -1 i32.store offset=(PR_SLOTMOST)
-	compiler_m i32.load mod_use
-	pr compiler_m i32.load i32.store offset=(PR_MODULE)
+	pr -1 =.memmost
+	pr -1 =.slotmost
+	compiler_m i32.load as *mod mod_use
+	pr compiler_m i32.load as *mod =.module
 	prog_load let why
 	why if why comp_fail end
 end
@@ -157,8 +157,8 @@ func comp_spare:i32
 	1
 end
 when COVER
-const COMPCOVER 0x10000	# where in our marks its marks are, & how many there can be. cover/report.awk has both too
-const COMPMARKS 0x4000
+const COMPCOVER=0x10000	# where in our marks its marks are, & how many there can be. cover/report.awk has both too
+const COMPMARKS=0x4000
 reserve comp_marks (COMPMARKS)
 # adds its marks to ours. They stay in its memory too, so this has all since it was made
 func comp_cover
@@ -166,9 +166,9 @@ func comp_cover
 	comp_pr ! if return end
 	pr let was_
 	comp_pr =pr
-	V_MEMS many_in COMPMARKED >u
+	(prog.vmems) many_in COMPMARKED >u
 	if
-		comp_marks phys COMPMARKED comp_mem i64.load (COMPMARKS) far_copy
+		comp_marks phys COMPMARKED comp_mem .at (COMPMARKS) far_copy
 		# only 1s are written, as other cores do this too
 		for i (COMPMARKS) do comp_marks i + i32.load8_u if (COVERAT COMPCOVER +) i + 1 i32.store8 end end
 	end
@@ -210,9 +210,9 @@ func comp_compile t:i32 n:i32 at_:i32
 	comp_unlend
 	why if why comp_bad end
 	# it's somewhere else if it grew
-	COMPRAM comp_mem i64.load =out_from
-	OUT pr i32.load offset=(PR_STACK) i32.load 128 from_out
-	COMPRAM comp_mem i32.load offset=8 comp_count
+	COMPRAM comp_mem .at =out_from
+	OUT pr.slots i32.load 128 from_out
+	COMPRAM comp_mem .len comp_count
 	t =text_by
 	comp_for =pr
 	comp_args =argsat
@@ -229,7 +229,7 @@ func comps_drop
 	while comps_n i32.load do
 		1 let k
 		while k NCORES i32.load <u do
-			k core_at i32.load offset=(C_ID) core_wake
+			k core_at .id core_wake
 			k 1 + =k
 		end
 		100000 core_look
@@ -242,7 +242,7 @@ data t_jit "the compiler\0"
 func comp_make
 	t_compiler wa_make
 	NOFILE made_text made_n mod_find let m
-	m if m mod_mine mod_ready =m end
+	m if m mod_mine mod_ready as *mod =m end
 	m ! if t_jit =os_doing load_err os_fail end
 	made_text heap_drop
 	compiler_m m i32.store

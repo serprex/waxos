@@ -1,116 +1,116 @@
 # Sound. Each open file of it has samples that wait to be played, in a ring the host has, or a headless one. Here it's only known which there are,
-# in AV_SOUNDS. See SN_ in layout.wa for what the host does
+# in avdev.sounds. See SN_ in layout.wa for what the host does
 
-const SNDLEAST 256	# the smallest ring, in frames
-const HEADWAIT 10000000	# how often a headless one is mixed, in ns
+const SNDLEAST=256	# the smallest ring, in frames
+const HEADWAIT=10000000	# how often a headless one is mixed, in ns
 reserve snd_info 16	# what SN_INFO gave
 
-func snd_at:i32 v:i32 s:i32
-	v AV_SOUNDS + s SD_SZ * +
+func snd_at:*avsound v:*avdev s:i32
+	v (avdev.sounds) + s (avsound) * + as *avsound
 end
-func snd_seen v:i32
+func snd_seen v:*avdev
 	local s:i32
 	for s SNDS do
 		v s snd_at let a
-		a ld SD_OF
+		a.of
 		if
-			a ld SD_OF of_live a ld SD_HUSH ! & let on
-			on a ld SD_ON !=
+			a.of of_live a.hush ! & let on
+			on a.on !=
 			if
-				a on st SD_ON
+				a on =.on
 				v SN_GO s on 0 0 av_sound drop
 			end
 		end
 	end
 end
-func snd_close v:i32 s:i32
+func snd_close v:*avdev s:i32
 	v SN_CLOSE s 0 0 0 av_sound drop
-	v s snd_at 0 st SD_OF
+	v s snd_at 0 =.of
 end
 # room is how many frames can wait, of what's written & not heard yet. how is as for op_screen
 func op_sound:i32 rate:i32 chans:i32 room:i32 how:i32 res:i32
 	local s:i32
 	av_mine let v
-	v ld AV_HEAD ! box 0 != & if box ld BX_MAY MAY_SOUND & ! if EACCES return end end
+	v.head ! box 0 != & if box.may MAY_SOUND & ! if EACCES return end end
 	rate 8000 - 40000 >u chans 1 - 1 >u | how -5 & | if EINVAL return end
 	room rate >u if rate =room end
 	room SNDLEAST <u if SNDLEAST =room end
-	while s SNDS <u if:i32 v s snd_at ld SD_OF else 0 end do s 1 + =s end
+	while s SNDS <u if:i32 v s snd_at .of else 0 end do s 1 + =s end
 	s SNDS == if EBUSY return end
 	v OF_SOUND how av_file let f
 	f ! if os_err return end
 	v SN_OPEN s rate chans room av_sound let e
 	e 0 <s if f heap_drop v av_drop e real_e return end
-	f 1 st OF_W
-	f s 1 + st OF_SND
+	f 1 =.w
+	f s 1 + =.snd
 	v s snd_at let a
-	a f st SD_OF
-	a rate st SD_RATE
-	a chans st SD_CHANS
-	a e st SD_ROOM
-	a 1 st SD_ON
-	a 0 st SD_HUSH
+	a f =.of
+	a rate =.rate
+	a chans =.chans
+	a e =.room
+	a 1 =.on
+	a 0 =.hush
 	os_me f fd_add =e
 	e -1 == if os_err return end
 	res e i32.store
 	0
 end
 # what's known of f's
-func snd_of:i32 f:i32
-	f ld OF_AV f ld OF_SND 1 - snd_at
+func snd_of:*avsound f:*ofile
+	f.av f.snd 1 - snd_at
 end
 # how many frames of it wait to be heard, with what the host still holds
-func snd_waits:i32 f:i32
-	f ld OF_AV SN_INFO f ld OF_SND 1 - snd_info 0 0 av_sound drop
+func snd_waits:i32 f:*ofile
+	f.av SN_INFO f.snd 1 - snd_info 0 0 av_sound drop
 	snd_info i32.load snd_info i32.load offset=12 +
 end
-func snd_key:i32 f:i32
-	f ld OF_AV K_SOUND +
+func snd_key:i32 f:*ofile
+	f.av K_SOUND +
 end
-func snd_write:i32 f:i32 n:i32 res:i32
-	n f snd_of ld SD_CHANS 2 * %u if EINVAL return end
-	# PT_ST is how much went in so far
-	os_th ld8 PT_ST i32.wrap_i64 let sum
-	f ld OF_AV SN_PUT f ld OF_SND 1 - os_th ld PT_HOST sum n sum - av_sound let e
+func snd_write:i32 f:*ofile n:i32 res:i32
+	n f snd_of .chans 2 * %u if EINVAL return end
+	# thread.st is how much went in so far
+	os_th.st i32.wrap_i64 let sum
+	f.av SN_PUT f.snd 1 - os_th.host sum n sum - av_sound let e
 	e 0 <s if e real_e return end
 	sum e + =sum
 	sum n == if res sum i32.store 0 return end
-	sum f ld OF_NB f snd_key res write_waits
+	sum f.nb f snd_key res write_waits
 end
 # waits till all was heard
-func snd_sync:i32 f:i32
+func snd_sync:i32 f:*ofile
 	f snd_waits ! if 0 return end
 	f snd_key pc_key
 	0 pc_wait
 end
 # as op_ready, but only once a quarter is free, or a program would wake for each few samples
-func snd_ready:i32 f:i32
-	f snd_of ld SD_ROOM let room
+func snd_ready:i32 f:*ofile
+	f snd_of .room let room
 	room f snd_waits - let left
 	left 0 <s if 0 =left end
-	left f snd_of ld SD_CHANS * 1 << =ready_n
+	left f snd_of .chans * 1 << =ready_n
 	left 2 << room >=u if 1 return end
 	f snd_key pc_key
 	0
 end
 # rate, channels & room, then what SN_INFO gives
-func op_sndinfo:i32 f:i32 p:i32
+func op_sndinfo:i32 f:*ofile p:i32
 	f ! if os_err return end
-	f ld OF_SND ! if EINVAL return end
+	f.snd ! if EINVAL return end
 	f snd_of let a
 	p 0 32 memory.fill
-	f ld OF_AV SN_INFO f ld OF_SND 1 - p 12 + 0 0 av_sound real_e =f
-	p a ld SD_RATE i32.store
-	p a ld SD_CHANS i32.store offset=4
-	p a ld SD_ROOM i32.store offset=8
+	f.av SN_INFO f.snd 1 - p 12 + 0 0 av_sound real_e as *ofile =f
+	p a.rate i32.store
+	p a.chans i32.store offset=4
+	p a.room i32.store offset=8
 	f
 end
 # with on 0 it's silent, & goes on where it was with 1
-func op_sndgo:i32 f:i32 on:i32
+func op_sndgo:i32 f:*ofile on:i32
 	f ! if os_err return end
-	f ld OF_SND ! if EINVAL return end
-	f snd_of on ! st SD_HUSH
-	f ld OF_AV snd_seen
+	f.snd ! if EINVAL return end
+	f snd_of on ! =.hush
+	f.av snd_seen
 	0
 end
 
@@ -120,21 +120,21 @@ func mix_from h:i32 at_:i32 p:i32 n:i32
 	at_ p n from_call
 end
 # host_sound for v
-func av_sound:i32 v:i32 op:i32 s:i32 a:i32 b:i32 c:i32
-	v ld AV_HEAD ! if op s a b c host_sound return end
-	v AV_MIX + let m
+func av_sound:i32 v:*avdev op:i32 s:i32 a:i32 b:i32 c:i32
+	v.head ! if op s a b c host_sound return end
+	v (headdev.mix) + as *mixing let m
 	m s ring_at let g
 	switch op
 	case SN_OPEN
 		m s a b c ring_open ! if (0 ENOMEM -) return end
-		m ld MX_OPENS 1 ==
+		m.opens 1 ==
 		if
-			m os_mono st8 MX_AT
+			m os_mono =.at
 			os_mono HEADWAIT + os_due
 		end
 		c return
 	case SN_CLOSE m g ring_drop
-	case SN_GO g a st RI_ON
+	case SN_GO g a =.on
 	case SN_PUT g a b c mix_put return
 	case SN_INFO m g 0 a ring_info
 	end
@@ -143,17 +143,18 @@ end
 # mixes what's due of all of them, & has os_tick called again while one plays
 func head_tick
 	av let v
-	while v ld AV_NEXT :=v do
-		v AV_MIX + let m
-		m ld MX_OPENS
+	while v.next :=v do
+		v as *headdev let d
+		d (headdev.mix) + as *mixing let m
+		m.opens
 		if
-			v ld AV_OUT let q
+			d.out let q
 			# what isn't read yet has to have room
-			m os_mono q ld PI_R if:i32 q pipe_room 2 >>u else -1 end mix_due let n
+			m os_mono q.r if:i32 q pipe_room 2 >>u else -1 end mix_due let n
 			while n do
 				n MIXMOST n MIXMOST <u select let k
 				m k mix
-				q ld PI_R if q 0 mix_out k 2 << pipe_put drop end
+				q.r if q 0 mix_out k 2 << pipe_put drop end
 				n k - =n
 			end
 			v K_SOUND + pc_wake
@@ -165,7 +166,7 @@ end
 # what the host's screen, keys & sound have to say
 func os_device op:i32 a:i32 b:i32 c:i32
 	switch $s op
-	case DV_SHOWN av 0 st AV_BUSY (av K_SCREEN +) pc_wake br $s
+	case DV_SHOWN av 0 =.busy (av K_SCREEN +) pc_wake br $s
 	case DV_EVENT av a b c scr_event br $s
 	case DV_UPS av scr_ups br $s
 	case DV_KILL av scr_kill br $s

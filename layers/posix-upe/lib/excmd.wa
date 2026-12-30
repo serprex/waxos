@@ -2,9 +2,9 @@
 
 # names, each after how many letters of it are enough: a is 1, b 2 & c 3. X_ are their places
 data x_cmds "babbreviate\0aappend\0bargs\0bcd\0bchdir\0achange\0bcopy\0at\0adelete\0aedit\0bex\0afile\0aglobal\0ainsert\0ajoin\0alist\0cmap\0bmark\0ak\0amove\0anext\0bnumber\0aopen\0cpreserve\0aprint\0bput\0aquit\0aread\0crecover\0crewind\0bset\0bshell\0bsource\0bstop\0bsuspend\0asubstitute\0btag\0cunabbreviate\0aundo\0cunmap\0av\0bversion\0bvisual\0awrite\0bwq\0axit\0byank\0az\0\0"
-enum { X_AB X_APPEND X_ARGS X_CD X_CHDIR X_CHANGE X_COPY X_T X_DELETE X_EDIT X_EX X_FILE X_GLOBAL X_INSERT X_JOIN X_LIST X_MAP X_MARK
-	X_K X_MOVE X_NEXT X_NUMBER X_OPEN X_PRESERVE X_PRINT X_PUT X_QUIT X_READ X_RECOVER X_REWIND X_SET X_SHELL X_SOURCE X_STOP
-	X_SUSPEND X_SUBST X_TAG X_UNAB X_UNDO X_UNMAP X_V X_VERSION X_VISUAL X_WRITE X_WQ X_XIT X_YANK X_Z }
+const X_AB= X_APPEND= X_ARGS= X_CD= X_CHDIR= X_CHANGE= X_COPY= X_T= X_DELETE= X_EDIT= X_EX= X_FILE= X_GLOBAL= X_INSERT= X_JOIN= X_LIST= X_MAP= X_MARK=
+	X_K= X_MOVE= X_NEXT= X_NUMBER= X_OPEN= X_PRESERVE= X_PRINT= X_PUT= X_QUIT= X_READ= X_RECOVER= X_REWIND= X_SET= X_SHELL= X_SOURCE= X_STOP=
+	X_SUSPEND= X_SUBST= X_TAG= X_UNAB= X_UNDO= X_UNMAP= X_V= X_VERSION= X_VISUAL= X_WRITE= X_WQ= X_XIT= X_YANK= X_Z=
 data e_cmd "unknown command\0"
 data e_extra "too much after the command\0"
 data e_nofile "no file name\0"
@@ -62,8 +62,11 @@ global subc:i32
 # where the match of xexec is
 global ms:i32
 global me:i32
-# buffers: 0 the unnamed, 1 to 9, then a to z from 10. Each a buf of lines, or 0, & 1 when it's a part of a line, not
-# whole lines
+# buffers: 0 the unnamed, 1 to 9, then a to z from 10
+layout register {
+	lines:i32	# a buf, or 0
+	part:i32	# 1 when it's a part of a line, not whole lines
+}
 global regs:i32
 # the buffer a command names, 0 when none, & whether to add to it
 global regno:i32
@@ -71,19 +74,19 @@ global regadd:i32
 # lines for the message of a change
 global wrote:i32
 
-func regbuf:i32 r:i32 regs r 3 << + i32.load end
-func regpart:i32 r:i32 regs r 3 << + i32.load offset=4 end
+func regbuf:i32 r:i32 regs r 3 << + as *register .lines end
+func regpart:i32 r:i32 regs r 3 << + as *register .part end
 
 # the lines in new as buffer r
 func setreg r:i32 part:i32
-	regs r 3 << + let q
-	q i32.load let b
+	regs r 3 << + as *register let q
+	q.lines let b
 	b ! if
 		buf =b
-		q b i32.store
+		q b =.lines
 	end
 	b new bcopy
-	q part i32.store offset=4
+	q part =.part
 end
 
 # puts the lines in new in buffer regno & the unnamed one. part is 1 for a part of a line. del is 1 when they're deleted
@@ -93,27 +96,27 @@ func regset part:i32 del:i32
 		9 regbuf let b
 		b if b bfree end
 		regs 16 + regs 8 + 64 memory.copy
-		regs 0 i32.store offset=8
+		regs (register) + as *register 0 =.lines
 		1 part setreg
 	end
 	regno if
-		regs regno 3 << + let q
-		regadd q i32.load 0 != & if
-			q i32.load let k
-			part q i32.load offset=4 & if
+		regs regno 3 << + as *register let q
+		regadd q.lines 0 != & if
+			q.lines let k
+			part q.part & if
 				# goes on in its last line
 				tmp bclear
-				k bptr k blen + 4 - i32.load let i
-				tmp i i32.load i i32.load offset=4 bput
-				new bptr i32.load =i
-				tmp i i32.load i i32.load offset=4 bput
+				k bptr k blen + 4 - i32.load as *textline let i
+				tmp i.text i.len bput
+				new bptr i32.load as *textline =i
+				tmp i.text i.len bput
 				k k blen 4 - bset
 				NUMBUF tmp bptr tmp blen mkline i32.store
 				k NUMBUF 4 bput
 				k new bptr 4 + new blen 4 - bput
 			else
 				k new bptr new blen bput
-				q 0 i32.store offset=4
+				q 0 =.part
 			end
 		else regno part setreg end
 	end
@@ -163,15 +166,15 @@ func yanklines a:i32 b:i32 del:i32
 end
 
 # puts l where line i is, marks & all
-func replace i:i32 l:i32
+func replace i:i32 l:*textline
 	local k:i32
 	i line let old
 	for k 27 do marks k 2 << + i32.load old == if marks k 2 << + l i32.store end end
-	l old i32.load offset=8 i32.store offset=8
+	l old.todo =.todo
 	i l setline
 end
 
-func mkre:i32 t:i32
+func mkre:*edre t:i32
 	local c:i32 st:i32 e:i32
 	opt O_MAGIC let magic
 	buf let b
@@ -220,7 +223,7 @@ func inword:i32 s:i32 len:i32 i:i32
 end
 
 # looks for r in the len bytes at s from from on. Sets ms & me
-func xexec:i32 r:i32 s:i32 len:i32 from:i32
+func xexec:i32 r:*edre s:i32 len:i32 from:i32
 	r rxof let re
 	loop $l
 		from len >s if 0 return end
@@ -228,11 +231,11 @@ func xexec:i32 r:i32 s:i32 len:i32 from:i32
 		0 regstart =ms
 		0 regend =me
 		block $no
-			r i32.load offset=8 if
+			r.start if
 				ms if s len ms 1 - inword br_if $no end
 				s len ms inword ! br_if $no
 			end
-			r i32.load offset=12 if
+			r.stop if
 				# the longest that ends where a word does
 				me let e
 				loop $e
@@ -253,9 +256,9 @@ func xexec:i32 r:i32 s:i32 len:i32 from:i32
 	unreachable
 end
 
-func has:i32 r:i32 i:i32
-	i line =i
-	r i i32.load i i32.load offset=4 0 xexec
+func has:i32 r:*edre i:i32
+	i line let l
+	r l.text l.len 0 xexec
 end
 
 # Input
@@ -471,8 +474,8 @@ end
 func show i:i32 how:i32
 	i line let l
 	how 2 & 0 != opt O_NU | if i i64.extend_i32_u 10 6 ' ' outu ' ' putc ' ' putc end
-	how 1 & 0 != opt O_LIST | if l i32.load l i32.load offset=4 listl return end
-	l i32.load l i32.load offset=4 putn
+	how 1 & 0 != opt O_LIST | if l.text l.len listl return end
+	l.text l.len putn
 	10 putc
 end
 
@@ -679,7 +682,7 @@ import func textfd:i32 "waxos" "textfd" p:i32 n:i32 res:i32
 func filter a:i32 b:i32 s:i32
 	buf let t
 	a let i
-	while i b <=s do i line let l t l i32.load l i32.load offset=4 bput t 10 bputc inc i end
+	while i b <=s do i line let l t l.text l.len bput t 10 bputc inc i end
 	t bptr t blen NUMBUF textfd
 	t bfree
 	if e_run =err return end
@@ -812,14 +815,14 @@ func asksub:i32 i:i32 s:i32
 end
 
 # s in lines a1 to a2
-func dosub r:i32 t:i32 how:i32
+func dosub r:*edre t:i32 how:i32
 	local s:i32 any:i32 stop:i32
 	buf let b
 	a1 let i
 	while $lines i a2 <=s stop ! & do
 		i line let l
-		l i32.load =s
-		l i32.load offset=4 let len
+		l.text =s
+		l.len let len
 		0 let pos
 		0 let did
 		-1 let last
@@ -908,7 +911,7 @@ func subcmd again:i32
 	zero if return end
 	r lastrep how dosub
 end
-global lastsub:i32
+global lastsub:*edre
 
 # Commands
 
@@ -930,7 +933,7 @@ func movecopy move:i32
 	from let i
 	while i to <=s do
 		i line let l
-		move if:i32 l else l i32.load l i32.load offset=4 mkline end addnew
+		move if:*textline l else l.text l.len mkline end addnew
 		inc i
 	end
 	nnew let k
@@ -950,8 +953,8 @@ func joinlines:i32 a:i32 b:i32 bang:i32
 	a let i
 	while i b <=s do
 		i line let l
-		l i32.load =s
-		l i32.load offset=4 let len
+		l.text =s
+		l.len let len
 		i a != bang ! & if
 			while len if:i32 s i32.load8_u ' ' == s i32.load8_u 9 == | else 0 end do inc s dec len end
 			t blen =at
@@ -983,8 +986,8 @@ func shift a:i32 b:i32 k:i32
 	a let i
 	while i b <=s do
 		i line let l
-		l i32.load =s
-		s l i32.load offset=4 + let e
+		l.text =s
+		s l.len + let e
 		0 let w
 		while s e <u if:i32 s i32.load8_u ' ' == s i32.load8_u 9 == | else 0 end do
 			s i32.load8_u 9 == if w ts + w ts %s - =w else inc w end
@@ -1016,8 +1019,8 @@ func putlines b:i32 a:i32
 	# each put is lines of its own, for marks
 	0 =b
 	while b new blen <s do
-		new bptr b + i32.load =regno
-		new bptr b + regno i32.load regno i32.load offset=4 mkline i32.store
+		new bptr b + i32.load as *textline let l
+		new bptr b + l.text l.len mkline i32.store
 		b 4 + =b
 	end
 	0 =regno
@@ -1046,7 +1049,7 @@ func global_ not:i32
 	while i n <=s do
 		i line
 		i a1 >=s i a2 <=s & if:i32 r i has not != else 0 end
-		i32.store offset=8
+		=.todo
 		inc i
 	end
 	savecopy
@@ -1057,8 +1060,8 @@ func global_ not:i32
 	block $end
 		while $next i n <=s do
 			i line let l
-			l i32.load offset=8 ! if inc i br $next end
-			l 0 i32.store offset=8
+			l.todo ! if inc i br $next end
+			l 0 =.todo
 			i =cur
 			list runtext
 			err quit | br_if $end
@@ -1165,12 +1168,12 @@ func gotag t:i32 bang:i32
 	f =p
 	opt O_MAGIC let m
 	O_MAGIC 0 setopt
-	k mkre =k
+	k mkre let r
 	O_MAGIC m setopt
-	k ! if return end
+	r ! if return end
 	1 let i
 	while i n <=s do
-		k i has if i jump return end
+		r i has if i jump return end
 		inc i
 	end
 	e_match =err
@@ -1203,8 +1206,8 @@ func runbuf r:i32
 	r =lastat
 	buf let t
 	while i b blen <s do
-		b bptr i + i32.load let l
-		t l i32.load l i32.load offset=4 bput
+		b bptr i + i32.load as *textline let l
+		t l.text l.len bput
 		t 10 bputc
 		i 4 + =i
 	end
@@ -1378,18 +1381,19 @@ func docmd
 		a1 n >s if:i32 n else a1 end =cur
 		how after
 	case X_OPEN
+		local re:*edre
 		blanks
 		p i32.load8_u =c
 		# the pattern has to be on the line
 		c 32 >u c isletter c isdigit | ! & oneof c { '#' '|' '"' '\\' } ! & if
 			inc p
-			c getre =k
+			c getre =re
 			err if return end
 		end
 		flags drop
 		err if return end
 		naddr if a2 jump end
-		k if cur ! if:i32 1 else k cur has ! end if e_match =err return end end
+		re if cur ! if:i32 1 else re cur has ! end if e_match =err return end end
 		1 =openm
 		1 =wantvi
 		return

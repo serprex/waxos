@@ -2,233 +2,233 @@
 
 
 
-const PIPEROOM 0x10000
-const PIPE_BUF 4096	# up to this many go in whole
-const FDMAX 0x10000
+const PIPEROOM=0x10000
+const PIPE_BUF=4096	# up to this many go in whole
+const FDMAX=0x10000
 
 
 # adds n bytes, see bring. There has to be room, or a new pipe
-func pipe_put:i32 q:i32 from:i32 own:i32 n:i32
+func pipe_put:i32 q:*fifo from:i32 own:i32 n:i32
 	n ! if 1 return end
-	q ld PI_BUF !
+	q.buf !
 	if
 		n PIPEROOM n PIPEROOM >u select let cap
-		q cap heap_new st PI_BUF
-		q ld PI_BUF ! if ENOSPC fs_fail return end
-		q cap st PI_CAP
+		q cap heap_new =.buf
+		q.buf ! if ENOSPC fs_fail return end
+		q cap =.cap
 	end
-	q ld PI_CAP let cap
-	q ld PI_SIZE ! if q 0 st PI_HEAD end
-	q ld PI_HEAD q ld PI_SIZE + let at_
+	q.cap let cap
+	q.size ! if q 0 =.head end
+	q.head q.size + let at_
 	at_ cap >=u if at_ cap - =at_ end
 	cap at_ - let k
 	k n >u if n =k end
-	from own q ld PI_BUF at_ + k bring
-	from k + own q ld PI_BUF n k - bring
-	q q ld PI_SIZE n + st PI_SIZE
+	from own q.buf at_ + k bring
+	from k + own q.buf n k - bring
+	q q.size n + =.size
 	q pc_wake
 	1
 end
 # gives me's call n bytes at most, at_ bytes in
-func pipe_take:i32 q:i32 at_:i32 n:i32
-	q ld PI_CAP let cap
-	n q ld PI_SIZE >u if q ld PI_SIZE =n end
+func pipe_take:i32 q:*fifo at_:i32 n:i32
+	q.cap let cap
+	n q.size >u if q.size =n end
 	n ! if 0 return end
-	cap q ld PI_HEAD - let k
+	cap q.head - let k
 	k n >u if n =k end
-	at_ q ld PI_BUF q ld PI_HEAD + k to_call
-	at_ k + q ld PI_BUF n k - to_call
-	q ld PI_HEAD n + =k
+	at_ q.buf q.head + k to_call
+	at_ k + q.buf n k - to_call
+	q.head n + =k
 	k cap >=u if k cap - =k end
-	q k st PI_HEAD
-	q q ld PI_SIZE n - st PI_SIZE
+	q k =.head
+	q q.size n - =.size
 	q pc_wake
 	n
 end
-func pipe_room:i32 q:i32
-	q ld PI_BUF if:i32 q ld PI_CAP else PIPEROOM end let cap
-	cap q ld PI_SIZE -
+func pipe_room:i32 q:*fifo
+	q.buf if:i32 q.cap else PIPEROOM end let cap
+	cap q.size -
 end
 
-func of_new:i32 t:i32
-	OF_SZ heap_new let f
-	f ! if ENOMEM fs_fail return end
-	f t st OF_T
+func of_new:*ofile t:i32
+	(ofile) heap_new as *ofile let f
+	f ! if ENOMEM fs_fail as *ofile return end
+	f t =.t
 	f
 end
-func of_dir:i32 i:i32
+func of_dir:*ofile i:*inode
 	OF_DIR of_new let f
 	f ! if 0 return end
-	f i st OF_IN
-	f 1 st OF_R
+	f i =.in
+	f 1 =.r
 	i in_hold
 	f
 end
 # an end of pipe q, the one to read or the one to write
-func of_pipe:i32 q:i32 r:i32
+func of_pipe:*ofile q:*fifo r:i32
 	OF_ISPIPE of_new let f
 	f ! if 0 return end
-	f q st OF_PIPE
-	f r st OF_R
-	f r ! st OF_W
+	f q =.pipe
+	f r =.r
+	f r ! =.w
 	f
 end
 # one that can be neither read nor written
-func of_shut:i32
-	PI_SZ heap_new let q
-	q ! if ENOMEM fs_fail return end
+func of_shut:*ofile
+	(fifo) heap_new as *fifo let q
+	q ! if ENOMEM fs_fail as *ofile return end
 	q 1 of_pipe let f
 	f ! if q heap_drop 0 return end
-	f 0 st OF_R
+	f 0 =.r
 	f
 end
-func of_hold f:i32
-	f ld OF_PIPE let q
-	q if:i32 f ld OF_REFS ! else 0 end
+func of_hold f:*ofile
+	f.pipe let q
+	q if:i32 f.refs ! else 0 end
 	if
-		f ld OF_R if q q ld PI_R 1 + st PI_R q q ld PI_ROPENS 1 + st PI_ROPENS end
-		f ld OF_W if q q ld PI_W 1 + st PI_W q q ld PI_WOPENS 1 + st PI_WOPENS end
+		f.r if q q.r 1 + =.r q q.ropens 1 + =.ropens end
+		f.w if q q.w 1 + =.w q q.wopens 1 + =.wopens end
 	end
-	f f ld OF_REFS 1 + st OF_REFS
+	f f.refs 1 + =.refs
 end
-func of_drop f:i32
-	f f ld OF_REFS 1 - st OF_REFS
-	f ld OF_REFS if f ld OF_T OF_SCREEN >=u if of_seen end return end
-	f ld OF_IN let i
+func of_drop f:*ofile
+	f f.refs 1 - =.refs
+	f.refs if f.t OF_SCREEN >=u if of_seen end return end
+	f.in let i
 	i if i f lk_free end
-	f ld OF_T OF_MASTER == f ld OF_T OF_HEAD == |
+	f.t OF_MASTER == f.t OF_HEAD == |
 	if
 		# it only reads the pipe, which goes with the rest
-		f 0 st OF_PIPE
-		f ld OF_T OF_MASTER == if f ld OF_TTY pty_shut else f ld OF_AV head_shut end
-	else f ld OF_TTY then f ld OF_TTY -1 tty_opens end
-	f ld OF_PIPE let q
+		f 0 =.pipe
+		f.t OF_MASTER == if f.tty as *pty pty_shut else f.av as *headdev head_shut end
+	else f.tty then f.tty -1 tty_opens end
+	f.pipe let q
 	q
 	if
-		q q ld PI_R f ld OF_R - st PI_R
-		q q ld PI_W f ld OF_W - st PI_W
+		q q.r f.r - =.r
+		q q.w f.w - =.w
 		q pc_wake
-		q ld PI_R q ld PI_W | !
+		q.r q.w | !
 		if
 			# nobody has it open, so what it held is forgotten
-			q ld PI_BUF heap_drop
-			q 0 st PI_BUF
-			q 0 st PI_SIZE
-			q ld PI_FIFO ! if q heap_drop end
+			q.buf heap_drop
+			q 0 =.buf
+			q 0 =.size
+			q.fifo ! if q heap_drop end
 		end
 	end
-	f ld OF_H if RL_DROP f ld OF_H 1 - 0 0 real_do drop end
-	f ld OF_SO if f ld OF_SO so_close end
-	f ld OF_T OF_SCREEN == if f ld OF_AV scr_close end
-	f ld OF_SND if f ld OF_AV f ld OF_SND 1 - snd_close end
-	f ld OF_AV if f ld OF_AV av_drop end
+	f.h if RL_DROP f.h 1 - 0 0 real_do drop end
+	f.so if f.so so_close end
+	f.t OF_SCREEN == if f.av scr_close end
+	f.snd if f.av f.snd 1 - snd_close end
+	f.av if f.av av_drop end
 	i in_drop
 	f heap_drop
 end
 
 # ---- fds. A process has a table of them: each an open file, + 1 if its parent gave it
 
-func fd_get:i32 p:i32 n:i32
-	n p ld PC_NFDS >=u if EBADF fs_fail return end
-	p ld PC_FDS n 2 << + i32.load -2 & =n
-	n ! if EBADF fs_fail return end
-	n
+func fd_get:*ofile p:*proc n:i32
+	n p.nfds >=u if EBADF fs_fail as *ofile return end
+	p.fds n 2 << + i32.load -2 & =n
+	n ! if EBADF fs_fail as *ofile return end
+	n as *ofile
 end
-func fd_grow:i32 p:i32 n:i32
-	n p ld PC_NFDS <=u if 1 return end
+func fd_grow:i32 p:*proc n:i32
+	n p.nfds <=u if 1 return end
 	n FDMAX >u if EMFILE fs_fail return end
 	n 15 + -16 & let cap
-	cap p ld PC_NFDS 2 * <u if p ld PC_NFDS 2 * =cap end
+	cap p.nfds 2 * <u if p.nfds 2 * =cap end
 	cap 4 * heap_new let a
 	a ! if ENOMEM fs_fail return end
-	a p ld PC_FDS p ld PC_NFDS 4 * memory.copy
-	p ld PC_FDS heap_drop
-	p a st PC_FDS
-	p cap st PC_NFDS
+	a p.fds p.nfds 4 * memory.copy
+	p.fds heap_drop
+	p a =.fds
+	p cap =.nfds
 	1
 end
 # puts f in the first free one, & gives that, or -1. f is dropped then
-func fd_add:i32 p:i32 f:i32
+func fd_add:i32 p:*proc f:*ofile
 	local n:i32
 	f ! if -1 return end
 	f of_hold
-	while n p ld PC_NFDS <u if:i32 p ld PC_FDS n 2 << + i32.load else 0 end do n 1 + =n end
+	while n p.nfds <u if:i32 p.fds n 2 << + i32.load else 0 end do n 1 + =n end
 	n i64.extend_i32_u p LM_FILES pc_limit >=u if EMFILE =os_err f of_drop -1 return end
 	p n 1 + fd_grow ! if f of_drop -1 return end
-	p ld PC_FDS n 2 << + f i32.store
+	p.fds n 2 << + f i32.store
 	n
 end
 # p closes n, so it has no more locks on that file
-func fd_shut p:i32 n:i32
-	p ld PC_FDS n 2 << + let e
-	e i32.load -2 & let f
+func fd_shut p:*proc n:i32
+	p.fds n 2 << + let e
+	e i32.load -2 & as *ofile let f
 	f ! if return end
 	e 0 i32.store
-	f ld OF_IN if f ld OF_IN p lk_free end
+	f.in if f.in p lk_free end
 	f of_drop
 end
 # The file at fd n, for calls that need an offset
-func fd_file:i32 p:i32 n:i32
-	p n fd_get =p
-	p ! if 0 return end
-	p ld OF_T OF_FILE != if ESPIPE fs_fail return end
-	p
+func fd_file:*ofile p:*proc n:i32
+	p n fd_get let f
+	f ! if 0 return end
+	f.t OF_FILE != if ESPIPE fs_fail as *ofile return end
+	f
 end
-func fd_seekable:i32 p:i32 n:i32
-	p n fd_file =p
-	p ! if 0 return end
-	p ld OF_PIPE if ESPIPE fs_fail return end
-	p
+func fd_seekable:*ofile p:*proc n:i32
+	p n fd_file let f
+	f ! if 0 return end
+	f.pipe if ESPIPE fs_fail as *ofile return end
+	f
 end
 # what's open in f, or 0 for the console, pipes & sockets
-func of_in:i32 p:i32 f:i32
-	f ld OF_T OF_DIR == f ld OF_IN ! &
-	if:i32 f ld OF_N 1 == if:i32 p ld PC_CWD else fs_top end
-	else f ld OF_IN end =f
-	f in_load
-	f
+func of_in:*inode p:*proc f:*ofile
+	f.t OF_DIR == f.in ! &
+	if:*inode f.n 1 == if:*inode p.cwd else fs_top end
+	else f.in end let i
+	i in_load
+	i
 end
 # whether device d is a terminal
 func dev_term:i32 d:i32
 	d DEV_TTY == d DEV_CONSOLE == | d DEV_PTS - PTSMOST <u |
 end
 # the terminal it is, or 0
-func of_istty:i32 f:i32
-	f ld OF_T OF_MASTER == if 0 return end
-	f ld OF_TTY
+func of_istty:*tty f:*ofile
+	f.t OF_MASTER == if 0 return end
+	f.tty
 end
 # the inode behind fd n, when it has one to change
-func fd_in:i32 p:i32 n:i32
-	p n fd_get =n
-	n ! if 0 return end
-	p n of_in =n
-	n ! if EINVAL fs_fail return end
-	n
+func fd_in:*inode p:*proc n:i32
+	p n fd_get let f
+	f ! if 0 return end
+	p f of_in let i
+	i ! if EINVAL fs_fail return end
+	i
 end
 # the same, if it can be changed
-func fd_rw:i32 p:i32 n:i32
+func fd_rw:*inode p:*proc n:i32
 	p n fd_in let i
 	i ! if 0 return end
 	p n fd_get let f
-	i ld IN_KIND S_DIR == if:i32 i fs_ro else f ld OF_RO end if EROFS fs_fail return end
+	i.kind S_DIR == if:i32 i fs_ro else f.ro end if EROFS fs_fail return end
 	i
 end
 # whether i, which the last path led to, is a file of what's read only. Ptys aren't
-func path_ro:i32 i:i32
-	i ld IN_KIND S_DIR != fs_in ld IN_H ! & fs_in ld IN_HAVE 2 == & if 0 return end
+func path_ro:i32 i:*inode
+	i.kind S_DIR != fs_in.h ! & fs_in.have 2 == & if 0 return end
 	i found_ro
 end
 # i, which a path led to, if it can be changed
-func path_rw:i32 i:i32
+func path_rw:*inode i:*inode
 	i ! if 0 return end
-	i fd_node == if os_me fd_node ld IN_BUF fd_rw return end
+	i fd_node == if os_me fd_node.buf fd_rw return end
 	i path_ro if EROFS fs_fail return end
 	i
 end
-# what a path to /dev/fd/N leads to when that isn't a dir. IN_BUF is N. Opening it is a dup, & the rest is done to what N has open
-reserve fd_node IN_SZ
+# what a path to /dev/fd/N leads to when that isn't a dir. inode.buf is N. Opening it is a dup, & the rest is done to what N has open
+reserve fd_node inode
 # the inode for a name in /dev/fd
-func fd_named:i32 s:i32 len:i32
+func fd_named:*inode s:i32 len:i32
 	local n:i32 k:i32
 	os_me ! len 5 >u | if ENOENT fs_fail return end
 	len 1 >u s i32.load8_u '0' == & if ENOENT fs_fail return end
@@ -238,96 +238,95 @@ func fd_named:i32 s:i32 len:i32
 		n 10 * c + =n
 		k 1 + =k
 	end
-	os_me n fd_get =k
-	k ! if 0 return end
-	k ld OF_T OF_DIR == if os_me k of_in return end
-	fd_node S_CHR st IN_KIND
-	fd_node 1 st IN_NLINK
-	fd_node n st IN_BUF
+	os_me n fd_get let f
+	f ! if 0 return end
+	f.t OF_DIR == if os_me f of_in return end
+	fd_node S_CHR =.kind
+	fd_node 1 =.nlink
+	fd_node n =.buf
 	fd_node
 end
 # the dir a path from dir fd d starts at. A whole path doesn't need it, but the fd has to be a dir
-func fd_dir:i32 p:i32 d:i32
-	p d fd_get =d
-	d ! if 0 return end
-	d ld OF_T OF_DIR != if ENOTDIR fs_fail return end
-	p d of_in
+func fd_dir:*inode p:*proc d:i32
+	p d fd_get let f
+	f ! if 0 return end
+	f.t OF_DIR != if ENOTDIR fs_fail return end
+	p f of_in
 end
 
 # ---- locks
 
 # takes away all of an owner's
-func lk_free i:i32 by:i32
-	local l:i32
-	i ld IN_LOCKS ! if return end
-	i IN_LOCKS + let prev
-	while prev i32.load :=l do
-		l ld LK_BY by ==
+func lk_free i:*inode by:i32
+	local l:*filelock
+	i.locks ! if return end
+	i (inode.locks) + let prev
+	while prev i32.load as *filelock :=l do
+		l.by by ==
 		if
-			prev l i32.load i32.store
+			prev l.next i32.store
 			l heap_drop
 		else l =prev end
 	end
 	i pc_wake
 end
 # the first in the way of lock w, or of those after l
-func lk_clash:i32 w:i32 l:i32
-	l if:i32 l i32.load else w ld LK_IN ld IN_LOCKS end =l
+func lk_clash:*filelock w:*filelock l:*filelock
+	l if:*filelock l.next else w.in.locks as *filelock end =l
 	while l do
-		l ld LK_BY w ld LK_BY !=
-		l ld LK_WRITE w ld LK_WRITE | &
-		l ld8 LK_FROM w ld8 LK_TO <u &
-		w ld8 LK_FROM l ld8 LK_TO <u &
+		l.by w.by !=
+		l.write w.write | &
+		l.from w.to <u &
+		w.from l.to <u &
 		if l return end
-		l i32.load =l
+		l.next =l
 	end
 	0
 end
 # whether one that's in the way of w waits for p, maybe through others
-func lk_stuck:i32 p:i32 w:i32 depth:i32
-	local l:i32
+func lk_stuck:i32 p:*proc w:*filelock depth:i32
+	local l:*filelock
 	# with more threads another one can let go of what it waits for
-	depth 16 >u p ld PC_THREADS ld PT_NEXT 0 != | if 0 return end
+	depth 16 >u p.threads.next 0 != | if 0 return end
 	while w l lk_clash :=l do
-		l ld LK_ISPC
+		l.ispc
 		if
-			l ld LK_BY let q
-			q p == if 1 return end
-			q ld PC_THREADS =q
-			q ld PT_WANT if:i32 q ld PT_NEXT ! else 0 end if:i32 p q ld PT_WANT depth 1 + lk_stuck else 0 end if 1 return end
+			l.by p == if 1 return end
+			l.by as *proc .threads let q
+			q.want if:i32 q.next ! else 0 end if:i32 p q.want depth 1 + lk_stuck else 0 end if 1 return end
 		end
 	end
 	0
 end
-func lk_new:i32 of:i32 from:i64 to:i64
-	LK_SZ heap_new let l
+func lk_new:*filelock of:*filelock from:i64 to:i64
+	(filelock) heap_new as *filelock let l
 	l ! if 0 return end
-	l of LK_SZ memory.copy
-	l from st8 LK_FROM
-	l to st8 LK_TO
-	l of ld LK_IN ld IN_LOCKS i32.store
-	of ld LK_IN l st IN_LOCKS
+	l of (filelock) memory.copy
+	l from =.from
+	l to =.to
+	l of.in.locks as *filelock =.next
+	of.in l =.locks
 	l
 end
 # puts w in place of what its owner has there, or just takes that away
-func lk_set w:i32 off:i32
-	local l:i32
-	w ld LK_IN IN_LOCKS + let prev
-	while prev i32.load :=l do
-		l ld LK_BY w ld LK_BY ==
-		l ld8 LK_FROM w ld8 LK_TO <u &
-		w ld8 LK_FROM l ld8 LK_TO <u &
+func lk_set w:*filelock off:i32
+	local l:*filelock
+	w.in (inode.locks) + let prev
+	while prev i32.load as *filelock :=l do
+		l.by w.by ==
+		l.from w.to <u &
+		w.from l.to <u &
 		if
-			prev l i32.load i32.store
+			prev l.next i32.store
 			# what sticks out on either side stays. These go first in the list, so they aren't seen here again
-			l ld8 LK_FROM w ld8 LK_FROM <u if l l ld8 LK_FROM w ld8 LK_FROM lk_new drop end
-			w ld8 LK_TO l ld8 LK_TO <u if l w ld8 LK_TO l ld8 LK_TO lk_new drop end
+			l.from w.from <u if l l.from w.from lk_new drop end
+			w.to l.to <u if l w.to l.to lk_new drop end
 			# if this was the first, what's before the next one has changed
-			prev w ld LK_IN IN_LOCKS + ==
-			if while prev i32.load l i32.load != do prev i32.load =prev end end
+			prev w.in (inode.locks) + ==
+			if while prev i32.load l.next != do prev i32.load =prev end end
 			l heap_drop
 		else l =prev end
 	end
-	off ! if w w ld8 LK_FROM w ld8 LK_TO lk_new drop end
-	w ld LK_IN pc_wake
+	off ! if w w.from w.to lk_new drop end
+	w.in pc_wake
 end

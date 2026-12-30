@@ -2,9 +2,9 @@
 
 # each: b off or B on, n a number or s a text, then its name & its short name. O_ are their places
 data x_opts "bautoindent\0ai\0Bautoprint\0ap\0bautowrite\0aw\0berrorbells\0eb\0bexrc\0ex\0bignorecase\0ic\0blist\0li\0Bmagic\0ma\0bnumber\0nu\0Bprompt\0pr\0breadonly\0ro\0Bremap\0re\0bshowmatch\0sm\0bshowmode\0smd\0bterse\0te\0Bwarn\0wn\0Bwrapscan\0ws\0bwriteany\0wa\0nreport\0rp\0nscroll\0scr\0nshiftwidth\0sw\0ntabstop\0ts\0ntaglength\0tl\0nwindow\0wi\0nwrapmargin\0wm\0sdirectory\0dir\0sshell\0sh\0stags\0tag\0sterm\0tty\0sparagraphs\0para\0ssections\0sect\0sedcompatible\0ed\0\0"
-enum { O_AI O_AP O_AW O_EB O_EXRC O_IC O_LIST O_MAGIC O_NU O_PROMPT O_RO O_REMAP O_SM O_SMD O_TERSE O_WARN O_WS O_WA
-	O_REPORT O_SCROLL O_SW O_TS O_TL O_WINDOW O_WM O_DIR O_SHELL O_TAGS O_TERM O_PARA O_SECT O_ED }
-const NOPTS 32
+const O_AI= O_AP= O_AW= O_EB= O_EXRC= O_IC= O_LIST= O_MAGIC= O_NU= O_PROMPT= O_RO= O_REMAP= O_SM= O_SMD= O_TERSE= O_WARN= O_WS= O_WA=
+	O_REPORT= O_SCROLL= O_SW= O_TS= O_TL= O_WINDOW= O_WM= O_DIR= O_SHELL= O_TAGS= O_TERM= O_PARA= O_SECT= O_ED=
+const NOPTS=32
 data x_tags "tags /usr/lib/tags\0"
 data x_tmp "/tmp\0"
 data x_tmpdir "TMPDIR=\0"
@@ -159,28 +159,32 @@ func showopts some:i32
 	end
 end
 
-# Maps: a list of 4 i32s: the next, what's typed, what it stands for, & 0 for a map in command mode, 1 in insert
-# mode, 2 for an abbreviation. They're in heap.wa's memory
-global maps:i32
+# Maps are in heap.wa's memory
+layout mapping {
+	next:*mapping
+	typed:i32 is:i32	# what's typed, & what it stands for
+	kind:i32	# 0 for a map in command mode, 1 in insert mode, 2 for an abbreviation
+}
+global maps:*mapping
 
-func findmap:i32 s:i32 kind:i32
+func findmap:*mapping s:i32 kind:i32
 	maps let m
 	while m do
-		m i32.load offset=12 kind == if m i32.load offset=4 s streq if m return end end
-		m i32.load =m
+		m.kind kind == if m.typed s streq if m return end end
+		m.next =m
 	end
 	0
 end
 
-func delmap m:i32
-	maps m == if m i32.load =maps
+func delmap m:*mapping
+	maps m == if m.next =maps
 	else
 		maps let q
-		while q i32.load m != do q i32.load =q end
-		q m i32.load i32.store
+		while q.next m != do q.next =q end
+		q m.next =.next
 	end
-	m i32.load offset=4 free
-	m i32.load offset=8 free
+	m.typed free
+	m.is free
 	m free
 end
 
@@ -207,25 +211,25 @@ func domap kind:i32
 	t i32.load8_u ! if
 		maps let m
 		while m do
-			m i32.load offset=12 kind == if
-				s i32.load8_u ! s m i32.load offset=4 streq | if
-					m i32.load offset=4 outs 9 putc m i32.load offset=8 outs 10 putc
+			m.kind kind == if
+				s i32.load8_u ! s m.typed streq | if
+					m.typed outs 9 putc m.is outs 10 putc
 				end
 			end
-			m i32.load =m
+			m.next =m
 		end
 		return
 	end
 	s kind findmap let m
 	m ! if
-		16 tryalloc =m
+		(mapping) tryalloc as *mapping =m
 		m ! if oom end
-		m maps i32.store
+		m maps =.next
 		m =maps
-		m s hdup i32.store offset=4
-		m kind i32.store offset=12
-	else m i32.load offset=8 free end
-	m t hdup i32.store offset=8
+		m s hdup =.typed
+		m kind =.kind
+	else m.is free end
+	m t hdup =.is
 end
 
 func dounmap kind:i32

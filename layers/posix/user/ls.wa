@@ -21,8 +21,10 @@ data m_comma ", \0"
 data e_cols "COLUMNS=\0"
 data m_colon ":\n\0"
 
-# an entry: name 0, path 4, symlink text 8, 16.. its stat
-const ESIZE 96
+layout entry:filestat {
+	name:i32 path:i32
+	link:i32 4	# a symlink's text
+}
 
 global all:i32
 global fmt:i32
@@ -49,25 +51,25 @@ func long:i32 fmt 'l' == end
 
 # a new entry for name at path, its stat following symlinks when fol & it's not dangling.
 # Gives 0 when it can't be found, said so
-func newent:i32 name:i32 path:i32 fol:i32
-	ESIZE alloc let e
-	e name i32.store
-	e path i32.store offset=4
-	path fol e 16 + statto let r
-	r fol & if path 0 e 16 + statto =r end
+func newent:*entry name:i32 path:i32 fol:i32
+	(entry) alloc as *entry let e
+	e name =.name
+	e path =.path
+	path fol e statto let r
+	r fol & if path 0 e statto =r end
 	r if path r ffail 0 return end
-	e 16 + kind S_IFLNK == long & if e path readlink i32.store offset=8 end
+	e kind S_IFLNK == long & if e path readlink =.link end
 	e
 end
 
-func etime:i64 e:i32
-	tm 'c' == if e i64.load offset=72 return end
-	tm 'u' == if e i64.load offset=56 return end
-	e i64.load offset=64
+func etime:i64 e:*entry
+	tm 'c' == if e.ctime return end
+	tm 'u' == if e.atime return end
+	e.mtime
 end
 
 # how a goes before b: less than 0 when a comes first
-func cmp:i32 a:i32 b:i32
+func cmp:i32 a:*entry b:*entry
 	local r:i32
 	sort 't' == if
 		a etime let x
@@ -76,12 +78,12 @@ func cmp:i32 a:i32 b:i32
 		x y i64.lt_s if 1 =r end
 	end
 	sort 'S' == if
-		a i64.load offset=48 let x
-		b i64.load offset=48 let y
+		a.size let x
+		b.size let y
 		x y i64.gt_s if -1 =r end
 		x y i64.lt_s if 1 =r end
 	end
-	r ! if a i32.load b i32.load strcmp =r end
+	r ! if a.name b.name strcmp =r end
 	rev if 0 r - =r end
 	r
 end
@@ -92,12 +94,12 @@ func esort v:i32 n:i32
 	while gap do
 		gap let i
 		for i n do
-			v i 4 * + i32.load let t
+			v i 4 * + i32.load as *entry let t
 			i let j
 			block $ins
 			loop $l
 				j gap <s br_if $ins
-				v j gap - 4 * + i32.load t cmp 0 <=s br_if $ins
+				v j gap - 4 * + i32.load as *entry t cmp 0 <=s br_if $ins
 				v j 4 * + v j gap - 4 * + i32.load i32.store
 				j gap - =j
 				br $l
@@ -110,24 +112,24 @@ func esort v:i32 n:i32
 end
 
 # the blocks shown for entry e
-func eblocks:i64 e:i32
-	kilo if e i64.load offset=80 i64.const 1 i64.add i64.const 2 i64.div_u return end
-	e i64.load offset=80
+func eblocks:i64 e:*entry
+	kilo if e.blocks i64.const 1 i64.add i64.const 2 i64.div_u return end
+	e.blocks
 end
 
 # whether entry e is a char or block device
-func isdev:i32 e:i32
-	e 16 + kind let k
+func isdev:i32 e:*entry
+	e kind let k
 	k S_IFCHR == k S_IFBLK == |
 end
 
 # a device's major & minor numbers, split from its number as Linux does
-func emaj:i64 e:i32
-	e i64.load offset=88 i64.const 8 i64.shr_u i64.const 4095 i64.and
+func emaj:i64 e:*entry
+	e.rdev i64.const 8 i64.shr_u i64.const 4095 i64.and
 end
 
-func emin:i64 e:i32
-	e i64.load offset=88 let d
+func emin:i64 e:*entry
+	e.rdev let d
 	d i64.const 255 i64.and d i64.const 12 i64.shr_u i64.const 1048320 i64.and i64.or
 end
 
@@ -139,15 +141,15 @@ func ndig:i32 v:i64
 end
 
 # the suffix -F or -p puts after e's name, or 0
-func esuf:i32 e:i32
-	e 16 + kind let k
+func esuf:i32 e:*entry
+	e kind let k
 	suffix ! if 0 return end
 	k S_IFDIR == if '/' return end
 	suffix 'p' == if 0 return end
 	k S_IFLNK == if '@' return end
 	k S_IFIFO == if '|' return end
 	k S_IFSOCK == if '=' return end
-	k S_IFREG == e i32.load offset=32 73 & 0 != & if '*' return end
+	k S_IFREG == e.mode 73 & 0 != & if '*' return end
 	0
 end
 
@@ -163,15 +165,15 @@ func qouts p:i32
 end
 
 # the inode & blocks before a name, & their widths
-func prefix e:i32 wi:i32 wb:i32
-	ino if e i64.load offset=24 10 wi ' ' outu ' ' putc end
+func prefix e:*entry wi:i32 wb:i32
+	ino if e.ino 10 wi ' ' outu ' ' putc end
 	blocks if e eblocks 10 wb ' ' outu ' ' putc end
 end
 
 # a name & its suffix; gives how wide that was
-func ename:i32 e:i32
+func ename:i32 e:*entry
 	local s:i32
-	e i32.load qouts
+	e.name qouts
 	e esuf :=s
 	if s putc 1 return end
 	0
@@ -223,49 +225,49 @@ end
 func group v:i32 n:i32 dir:i32
 	local i:i32 wi:i32 wb:i32 wl:i32 wu:i32 wg:i32 ws:i32 wj:i32 wn:i32 tot:i64 k:i32
 	for i n do
-		v i 4 * + i32.load let e
-		e i64.load offset=24 ndig wi imax =wi
+		v i 4 * + i32.load as *entry let e
+		e.ino ndig wi imax =wi
 		e eblocks :=tot ndig wb imax =wb
-		e i32.load offset=36 i64.extend_i32_u ndig wl imax =wl
-		e i32.load offset=40 0 idwidth wu imax =wu
-		e i32.load offset=44 1 idwidth wg imax =wg
+		e.nlink i64.extend_i32_u ndig wl imax =wl
+		e.uid 0 idwidth wu imax =wu
+		e.gid 1 idwidth wg imax =wg
 		e isdev if
 			e emaj ndig wj imax =wj
 			e emin ndig wn imax =wn
 		else
-			e i64.load offset=48 ndig ws imax =ws
+			e.size ndig ws imax =ws
 		end
 	end
 	# with devices the size column fits "major, minor"
 	wj if wj 2 + wn + ws imax =ws end
 	i64.const 0 =tot
 	0 =i
-	for i n do v i 4 * + i32.load eblocks tot i64.add =tot end
+	for i n do v i 4 * + i32.load as *entry eblocks tot i64.add =tot end
 	dir long blocks | & if m_total outs tot outnum 10 putc end
 	long if
 		0 =i
 		for i n do
-			v i 4 * + i32.load let e
+			v i 4 * + i32.load as *entry let e
 			e wi wb prefix
-			e i32.load offset=32 (NUMBUF 32 +) modestr
+			e.mode (NUMBUF 32 +) modestr
 			(NUMBUF 32 +) 10 putn
 			' ' putc
-			e i32.load offset=36 i64.extend_i32_u 10 wl ' ' outu
+			e.nlink i64.extend_i32_u 10 wl ' ' outu
 			' ' putc
-			noowner ! if e i32.load offset=40 0 wu idout ' ' putc end
-			nogroup ! if e i32.load offset=44 1 wg idout ' ' putc end
+			noowner ! if e.uid 0 wu idout ' ' putc end
+			nogroup ! if e.gid 1 wg idout ' ' putc end
 			e isdev if
 				e emaj 10 ws 2 - wn - ' ' outu
 				m_comma outs
 				e emin 10 wn ' ' outu
 			else
-				e i64.load offset=48 10 ws ' ' outu
+				e.size 10 ws ' ' outu
 			end
 			' ' putc
 			e etime dateout
 			' ' putc
 			e ename drop
-			e i32.load offset=8 if m_arrow outs e i32.load offset=8 qouts end
+			e.link if m_arrow outs e.link qouts end
 			10 putc
 		end
 		return
@@ -274,7 +276,7 @@ func group v:i32 n:i32 dir:i32
 		0 let at
 		0 =i
 		for i n do
-			v i 4 * + i32.load let e
+			v i 4 * + i32.load as *entry let e
 			e cell let len
 			i n 1 - <s if len 1 + =len end
 			at if
@@ -291,7 +293,7 @@ func group v:i32 n:i32 dir:i32
 	# columns, or one a line for -1
 	0 let w
 	0 =i
-	for i n do v i 4 * + i32.load cell w imax =w end
+	for i n do v i 4 * + i32.load as *entry cell w imax =w end
 	ino if w wi 1 + + =w end
 	blocks if w wb 1 + + =w end
 	1 let cols
@@ -303,9 +305,9 @@ func group v:i32 n:i32 dir:i32
 		for c cols do
 			fmt 'x' == if:i32 r cols * c + else c rows * r + end :=k
 			n <s if
-				v k 4 * + i32.load let e
+				v k 4 * + i32.load as *entry let e
 				e wi wb prefix
-				e ename e i32.load strlen + let len
+				e ename e.name strlen + let len
 				# padding, unless it's the last in its row
 				fmt 'x' == if:i32 k 1 + n <s c 1 + cols <s &
 				else k rows + n <s c 1 + cols <s & end
@@ -323,13 +325,13 @@ end
 func imax:i32 a:i32 b:i32 a b a b >s select end
 
 # how wide e's name & suffix are
-func cell:i32 e:i32
-	e i32.load strlen e esuf 0 != +
+func cell:i32 e:*entry
+	e.name strlen e esuf 0 != +
 end
 
 # lists dir path, named name in the header
 func listdir path:i32 name:i32 head:i32
-	local list:i32 k:i32 e:i32 s:i32
+	local list:i32 k:i32 e:*entry s:i32
 	head if
 		any if 10 putc end
 		name outs m_colon outs
@@ -355,16 +357,16 @@ func listdir path:i32 name:i32 head:i32
 	rec if
 		0 =i
 		for i k do
-			v i 4 * + i32.load =e
-			e 16 + isdir e i32.load isdots ! & if
-				e i32.load offset=4 e i32.load offset=4 1 listdir
+			v i 4 * + i32.load as *entry =e
+			e isdir e.name isdots ! & if
+				e.path e.path 1 listdir
 			end
 		end
 	end
 end
 
 func main
-	local c:i32 i:i32 p:i32 e:i32 nf:i32 nd:i32
+	local c:i32 i:i32 p:i32 e:*entry nf:i32 nd:i32
 	init
 	0 now i64.const 1000000000 i64.div_s =nowsec
 	'n' =sort
@@ -406,7 +408,7 @@ func main
 	for i n do
 		p ! if:i32 optind i + arg else p end =c
 		c c fol newent :=e if
-			e 16 + isdir dflag ! & if
+			e isdir dflag ! & if
 				dirs nd 4 * + e i32.store inc nd
 			else
 				files nf 4 * + e i32.store inc nf
@@ -419,8 +421,8 @@ func main
 	dirs nd esort
 	0 =i
 	for i nd do
-		dirs i 4 * + i32.load =e
-		e i32.load offset=4 e i32.load n 1 >s rec | nf | listdir
+		dirs i 4 * + i32.load as *entry =e
+		e.path e.name n 1 >s rec | nf | listdir
 	end
 	done
 end

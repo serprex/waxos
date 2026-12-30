@@ -31,48 +31,77 @@
 #   __tls_size  __tls_align
 # In all other programs thread-local data is like any other.
 #
-# A name or symbol, SYM bytes:
-#   0 name, 4 its length
-#   8 kind: UNDEF FUNC DATA IMPORT GLOBAL
-#   12 flags: LIVE SCANNED WEAK FOLLOWED TLS FIXED
-#   16 its func type, or a global's type byte & << 8 whether it can be set
-#   20 entry in the table of names, 0 when static
-#   24 unit
-#   28 code with its locals, data, a global's first value or an import's names, 32 its length
-#   36 rels, 40 how many
-#   44 data: size. A func: how many rels are LOCAL
-#   48 alignment
-#   52 where the part of code to put in callers ends, 0 when it's only called
-#   56 where code starts past the types of its locals
-#   60 how many params & locals
-#   64 index in the program   68 place in its table   72 address, with TLS from __tls_base, or the import this names
-#   76 next in the unit
-# A rel, something in code or data to fill in, REL bytes:
-#   0 where, 4 how many bytes are there now, 8 kind, 12 what to add or a param's number, 16 symbol or type
-# A func type: 0 next with its hash, 4 index in the program or -1, 8 length, 12 its bytes, 16 next in the program
-# A name's entry: 0 next with its hash, 4 text, 8 length, 12 symbol
-# A unit, an object that's read:
-#   0 the file's name, 4 funcs, 8 globals as pairs of what & symbol, 12 how many, 16 types, 20 how many, 24 first symbol,
-#   28 how many funcs
 include "../../base/str.wa"
 
-const SYM 80
-const REL 20
-enum { UNDEF FUNC DATA IMPORT GLOBAL }
-const LIVE 1
-const SCANNED 2
-const WEAK 4
-const FOLLOWED 8
+const UNDEF= FUNC= DATA= IMPORT= GLOBAL=
+const LIVE=1
+const SCANNED=2
+const WEAK=4
+const FOLLOWED=8
 # thread-local
-const TLS 16
+const TLS=16
 # the linker sets its address
-const FIXED 32
-enum { R_CALL R_TAIL R_TYPE R_BLOCK R_FUNC R_ADDR R_GLOBAL R_LOCAL }
+const FIXED=32
+const R_CALL= R_TAIL= R_TYPE= R_BLOCK= R_FUNC= R_ADDR= R_GLOBAL= R_LOCAL=
+
+# A func type
+layout ftype {
+	next:*ftype	# with its hash
+	index:i32	# in the program or -1
+	len:i32 text:i32
+	after:*ftype	# in the program
+}
+# A name in the table
+layout named {
+	next:*named	# with its hash
+	text:i32 len:i32
+	sym:*symbol
+}
+# An object that's read
+layout objfile {
+	file:i32	# its name
+	funcs:i32	# the symbol of each
+	globals:i32 nglobals:i32	# objglobals
+	types:i32 ntypes:i32
+	syms:*symbol	# the first
+	nfuncs:i32
+}
+layout objglobal { what:i32 sym:*symbol }
+# A name or symbol
+layout symbol {
+	name:i32 len:i32
+	kind:i32	# UNDEF FUNC DATA IMPORT GLOBAL
+	flags:i32	# LIVE SCANNED WEAK FOLLOWED TLS FIXED
+	type:*ftype	# or a global's type byte & << 8 whether it can be set
+	entry:*named	# 0 when static
+	unit:*objfile
+	code:i32 codelen:i32	# with its locals, or data, a global's first value or an import's names
+	rels:*reloc nrels:i32
+	size:i32	# of data. For a func, how many rels are LOCAL
+	align:i32
+	inlend:i32	# where the part of code to put in callers ends, 0 when it's only called
+	start:i32	# where code starts past the types of its locals
+	nlocals:i32	# & params
+	index:i32	# in the program
+	slot:i32	# in the program's table
+	addr:i32	# with TLS from __tls_base, or the import this names
+	next:*symbol	# in the unit
+}
+# Something in code or data to fill in
+layout reloc {
+	at:i32
+	len:i32	# how many bytes are there now
+	kind:i32	# R_
+	add:i32	# or a param's number
+	to:*symbol	# or a type
+}
+# A segment of c.awk's program
+layout absseg { next:*absseg addr:i32 data:i32 len:i32 }
 # what a global of an object is
-enum { G_DATA G_FUNC G_REAL G_SP G_MEMBASE G_TABBASE G_TLSBASE }
-const STACK 0x100000
+const G_DATA= G_FUNC= G_REAL= G_SP= G_MEMBASE= G_TABBASE= G_TLSBASE=
+const STACK=0x100000
 # the largest func put in its callers, less the numbers of its params
-const INLMAX 64
+const INLMAX=64
 
 data t_damaged ": this file is damaged\0"
 data t_arch "!<arch>\n"
@@ -112,24 +141,24 @@ data t_tag "\x01\x7f\0"
 global NAMES:i32
 global TYPES:i32
 global MSG:i32
-global SPSYM:i32
-global HEAPSYM:i32
-global TLSIMAGE:i32
-global TLSFILLED:i32
-global TLSSIZE:i32
-global TLSALIGN:i32
+global SPSYM:*symbol
+global HEAPSYM:*symbol
+global TLSIMAGE:*symbol
+global TLSFILLED:*symbol
+global TLSSIZE:*symbol
+global TLSALIGN:*symbol
 global MORE:i32
 global MAP:i32
 data t_linker "the linker\0"
 # a name whose address the linker sets
-func fixed:i32 p:i32 n:i32
-	32 alloc =unit
-	unit t_linker i32.store
+func fixed:*symbol p:i32 n:i32
+	(objfile) alloc as *objfile =unit
+	unit t_linker =.file
 	0 =lastsym
 	DATA newsym let s
-	s FIXED i32.store offset=12
+	s FIXED =.flags
 	s p n setname
-	p n 0 entry s i32.store offset=12
+	p n 0 entry s =.sym
 	s
 end
 func linkinit
@@ -137,7 +166,7 @@ func linkinit
 	16384 alloc =NAMES
 	1024 alloc =TYPES
 	4096 alloc =MSG
-	SYM alloc =SPSYM
+	(symbol) alloc as *symbol =SPSYM
 	1024 alloc =MORE
 	1024 alloc =MAP
 	t_heap 11 fixed =HEAPSYM
@@ -151,25 +180,25 @@ end
 global rp:i32
 global rend:i32
 global rfrom:i32
-global unit:i32
-global lastsym:i32
+global unit:*objfile
+global lastsym:*symbol
 # where the next rel goes, where the room for them ends & where those of this symbol start
-global relp:i32
+global relp:*reloc
 global relend:i32
-global rels:i32
+global rels:*reloc
 # the program
 global all:i32
 global nall:i32
 global callall:i32
-global types1:i32
-global typesn:i32
+global types1:*ftype
+global typesn:*ftype
 global ntypes:i32
 global ntab:i32
 global missing:i32
 global nmore:i32
-# of c.awk's program: where its data ends, & its segments: next, address, data, length
+# of c.awk's program: where its data ends, & its segments
 global absend:i32
-global abssegs:i32
+global abssegs:*absseg
 # whether it has threads, the index of __tls_base & what thread-local data is aligned to
 global threads:i32
 global tlsidx:i32
@@ -196,8 +225,8 @@ func say p:i32 p p strlen sayn end
 func stop MSG linkerr unreachable end
 func badfile why:i32 rfrom say why say stop end
 func damaged t_damaged badfile end
-func sayname s:i32
-	s i32.load s i32.load offset=4 sayn
+func sayname s:*symbol
+	s.name s.len sayn
 end
 
 # Reading
@@ -259,103 +288,103 @@ end
 # Tables
 
 # the entry of a name, made when it's new. imp is 1 for the names of an import, which are apart from others
-func entry:i32 p:i32 n:i32 imp:i32
-	local e:i32
+func entry:*named p:i32 n:i32 imp:i32
+	local e:*named
 	n imp 30 << | let len
 	NAMES p n memhash 4095 & 2 << + let at
-	while at i32.load :=e do
-		e i32.load offset=8 len == if e i32.load offset=4 p n memeq if e return end end
+	while at i32.load as *named :=e do
+		e.len len == if e.text p n memeq if e return end end
 		e =at
 	end
-	16 alloc =e
+	(named) alloc as *named =e
 	at e i32.store
-	e p i32.store offset=4
-	e len i32.store offset=8
+	e p =.text
+	e len =.len
 	e
 end
 
-func functype:i32 p:i32 n:i32
-	local t:i32
+func functype:*ftype p:i32 n:i32
+	local t:*ftype
 	TYPES p n memhash 255 & 2 << + let at
-	while at i32.load :=t do
-		t i32.load offset=8 n == if t i32.load offset=12 p n memeq if t return end end
+	while at i32.load as *ftype :=t do
+		t.len n == if t.text p n memeq if t return end end
 		t =at
 	end
-	20 alloc =t
+	(ftype) alloc as *ftype =t
 	at t i32.store
-	t -1 i32.store offset=4
-	t n i32.store offset=8
-	t p i32.store offset=12
+	t -1 =.index
+	t n =.len
+	t p =.text
 	t
 end
 # gives t an index in the program
-func usetype t:i32
-	t i32.load offset=4 -1 != if return end
-	t ntypes i32.store offset=4
+func usetype t:*ftype
+	t.index -1 != if return end
+	t ntypes =.index
 	inc ntypes
-	typesn if typesn t i32.store offset=16 else t =types1 end
+	typesn if typesn t =.after else t =types1 end
 	t =typesn
 end
 
-func newsym:i32 kind:i32
-	SYM alloc let s
-	s kind i32.store offset=8
-	s unit i32.store offset=24
-	lastsym if lastsym s i32.store offset=76 else unit s i32.store offset=24 end
+func newsym:*symbol kind:i32
+	(symbol) alloc as *symbol let s
+	s kind =.kind
+	s unit =.unit
+	lastsym if lastsym s =.next else unit s =.syms end
 	s =lastsym
 	s
 end
-func setname s:i32 p:i32 n:i32
-	s p i32.store
-	s n i32.store offset=4
+func setname s:*symbol p:i32 n:i32
+	s p =.name
+	s n =.len
 end
 
-func addrel at:i32 len:i32 kind:i32 add:i32 to:i32
+func addrel at:i32 len:i32 kind:i32 add:i32 to:*symbol
 	relp relend >=u if
 		relp rels - let n
-		n 1 << 65520 + REL /u REL * =relend
-		relend alloc let new
+		n 1 << 65520 + (reloc) /u (reloc) * =relend
+		relend alloc as *reloc let new
 		new rels n memory.copy
 		new =rels
-		new n + =relp
+		new n + as *reloc =relp
 		new relend + =relend
 	end
-	relp at i32.store
-	relp len i32.store offset=4
-	relp kind i32.store offset=8
-	relp add i32.store offset=12
-	relp to i32.store offset=16
-	relp REL + =relp
+	relp at =.at
+	relp len =.len
+	relp kind =.kind
+	relp add =.add
+	relp to =.to
+	relp (reloc) + as *reloc =relp
 end
-func relsdone s:i32
-	s rels i32.store offset=36
-	s relp rels - REL /u i32.store offset=40
+func relsdone s:*symbol
+	s rels =.rels
+	s relp rels - (reloc) /u =.nrels
 end
 
 # Objects
 
-func getfunc:i32 i:i32
-	i unit i32.load offset=28 >=u if damaged end
-	unit i32.load offset=4 i 2 << + i32.load
+func getfunc:*symbol i:i32
+	i unit.nfuncs >=u if damaged end
+	unit.funcs i 2 << + i32.load as *symbol
 end
-func gettype:i32 i:i32
-	i unit i32.load offset=20 >=u if damaged end
-	unit i32.load offset=16 i 2 << + i32.load
+func gettype:*ftype i:i32
+	i unit.ntypes >=u if damaged end
+	unit.types i 2 << + i32.load as *ftype
 end
-func getglobal:i32 i:i32
-	i unit i32.load offset=12 >=u if damaged end
-	unit i32.load offset=8 i 3 << +
+func getglobal:*objglobal i:i32
+	i unit.nglobals >=u if damaged end
+	unit.globals i 3 << + as *objglobal
 end
-func addfunc s:i32
-	unit i32.load offset=28 let n
-	unit i32.load offset=4 n 2 << + s i32.store
-	unit n 1 + i32.store offset=28
+func addfunc s:*symbol
+	unit.nfuncs let n
+	unit.funcs n 2 << + s i32.store
+	unit n 1 + =.nfuncs
 end
-func addglobal what:i32 s:i32
-	unit i32.load offset=12 let n
-	unit i32.load offset=8 n 3 << + what i32.store
-	unit i32.load offset=8 n 3 << + s i32.store offset=4
-	unit n 1 + i32.store offset=12
+func addglobal what:i32 s:*symbol
+	unit.nglobals let n
+	unit.globals n 3 << + as *objglobal what =.what
+	unit.globals n 3 << + as *objglobal s =.sym
+	unit n 1 + =.nglobals
 end
 # makes room for n more of what's in unit's array at off, which has size << shift bytes
 func more off:i32 have:i32 n:i32 shift:i32
@@ -373,7 +402,7 @@ end
 
 func sectypes
 	rcount let n
-	16 0 rend rp - 2 more
+	(objfile.types) 0 rend rp - 2 more
 	while $next n do
 		n 1 - =n
 		rb let c
@@ -388,9 +417,9 @@ func sectypes
 			rcount let i
 			while i do valtype drop i 1 - =i end
 		end
-		unit i32.load offset=20 let i
-		unit i32.load offset=16 i 2 << + at rp at - functype i32.store
-		unit i 1 + i32.store offset=20
+		unit.ntypes let i
+		unit.types i 2 << + at rp at - functype i32.store
+		unit i 1 + =.ntypes
 	end
 end
 
@@ -400,10 +429,10 @@ func is:i32 p:i32 n:i32 text:i32 len:i32
 end
 
 func secimports
-	local s:i32
+	local s:*symbol
 	rcount let n
-	4 0 n 2 more
-	8 0 n 3 more
+	(objfile.funcs) 0 n 2 more
+	(objfile.globals) 0 n 3 more
 	while $next n do
 		n 1 - =n
 		rp let at
@@ -417,18 +446,18 @@ func secimports
 			ru gettype let t
 			env if
 				UNDEF newsym =s
-				s f fn 0 entry i32.store offset=20
+				s f fn 0 entry =.entry
 			else
 				IMPORT newsym =s
-				s at i32.store offset=28
-				s rp at - i32.store offset=32
+				s at =.code
+				s rp at - =.codelen
 				# less the kind & type, to find those that are the same
 				f fn + at - =m
-				s m i32.store offset=32
-				s at m 1 entry i32.store offset=20
+				s m =.codelen
+				s at m 1 entry =.entry
 			end
 			s f fn setname
-			s t i32.store offset=16
+			s t =.type
 			s addfunc
 			br $next
 		end
@@ -446,18 +475,18 @@ func secimports
 		t 0x7f != m | if t_old badfile end
 		UNDEF newsym =s
 		s f fn setname
-		s f fn 0 entry i32.store offset=20
+		s f fn 0 entry =.entry
 		G_DATA s addglobal
 	end
 end
 
 func secfuncs
 	rcount let n
-	4 unit i32.load offset=28 n 2 more
+	(objfile.funcs) unit.nfuncs n 2 more
 	while n do
 		n 1 - =n
 		FUNC newsym let s
-		s ru gettype i32.store offset=16
+		s ru gettype =.type
 		s addfunc
 	end
 end
@@ -498,7 +527,7 @@ end
 func secglobals
 	local at:i32
 	rcount let n
-	8 unit i32.load offset=12 n 3 more
+	(objfile.globals) unit.nglobals n 3 more
 	while $next n do
 		n 1 - =n
 		valtype let t
@@ -509,28 +538,28 @@ func secglobals
 			-1 == if G_TLSBASE based =at TLS =tls end
 			at -1 != if
 				DATA newsym let s
-				s tls i32.store offset=12
-				s at i32.store offset=72
-				s 1 i32.store offset=48
+				s tls =.flags
+				s at =.addr
+				s 1 =.align
 				G_DATA s addglobal
 				br $next
 			end
 			# the func isn't known until the elem segment is read
 			G_TABBASE based :=at
-			-1 != if G_FUNC at addglobal br $next end
+			-1 != if G_FUNC at as *symbol addglobal br $next end
 		end
 		rp =at
 		skipexpr
 		GLOBAL newsym let s
-		s t i32.store offset=16
-		s at i32.store offset=28
-		s rp at - i32.store offset=32
+		s t as *ftype =.type
+		s at =.code
+		s rp at - =.codelen
 		G_REAL s addglobal
 	end
 end
 
 func secexports
-	local s:i32
+	local s:*symbol
 	rcount let n
 	while $next n do
 		n 1 - =n
@@ -540,40 +569,40 @@ func secexports
 		ru let i
 		kind ! if
 			i getfunc =s
-			s i32.load offset=8 IMPORT == if
+			s.kind IMPORT == if
 				# it's the name here of an import
 				IMPORT newsym let g
-				g s i32.load offset=16 i32.store offset=16
-				g s i32.store offset=72
+				g s.type =.type
+				g s =.addr
 				g =s
-			else s i32.load offset=8 FUNC != s i32.load offset=20 0 != | then t_old badfile end
+			else s.kind FUNC != s.entry 0 != | then t_old badfile end
 		else
 			kind 3 != br_if $next
 			i getglobal let g
-			g i32.load offset=4 =s
-			g i32.load G_DATA != br_if $next
-			s i32.load offset=8 DATA != s i32.load offset=20 0 != | if t_old badfile end
+			g.sym =s
+			g.what G_DATA != br_if $next
+			s.kind DATA != s.entry 0 != | if t_old badfile end
 		end
 		s p len setname
-		s p len 0 entry i32.store offset=20
+		s p len 0 entry =.entry
 	end
 end
 
 # a whole program's first globals are its stack pointer & where its data ends
 func wholeglobals
 	0 getglobal let g
-	g G_SP i32.store
-	g SPSYM i32.store offset=4
+	g G_SP =.what
+	g SPSYM =.sym
 	1 getglobal =g
 	rp let was
-	g i32.load offset=4 i32.load offset=28 1 + =rp
+	g.sym.code 1 + =rp
 	rs =absend
 	was =rp
 	UNDEF newsym let s
-	g G_DATA i32.store
-	g s i32.store offset=4
+	g G_DATA =.what
+	g s =.sym
 	s t_heap 11 setname
-	s t_heap 11 0 entry i32.store offset=20
+	s t_heap 11 0 entry =.entry
 end
 
 # the funcs whose address is taken, for the globals that have those
@@ -598,29 +627,29 @@ func secelems
 		for i nf do funcs i 2 << + ru getfunc i32.store end
 	end
 	0 let i
-	for i unit i32.load offset=12 do
+	for i unit.nglobals do
 		i getglobal let g
-		g i32.load G_FUNC == if
-			g i32.load offset=4 let k
+		g.what G_FUNC == if
+			g.sym let k
 			k nf >=u if damaged end
-			g funcs k 2 << + i32.load i32.store offset=4
+			g funcs k 2 << + i32.load as *symbol =.sym
 		end
 	end
 end
 
 func seccode
-	local i:i32 s:i32
+	local i:i32 s:*symbol
 	rcount let n
 	while n do
 		# past the imports
 		loop $l
 			i getfunc =s
 			inc i
-			s i32.load offset=8 FUNC != br_if $l
+			s.kind FUNC != br_if $l
 		end
 		ru let len
-		s len skip i32.store offset=28
-		s len i32.store offset=32
+		s len skip =.code
+		s len =.codelen
 		n 1 - =n
 	end
 end
@@ -628,7 +657,7 @@ end
 func secdata
 	local at:i32
 	rcount let n
-	unit i32.load offset=24 let s
+	unit.syms let s
 	while $next n do
 		n 1 - =n
 		ru let c
@@ -640,70 +669,70 @@ func secdata
 		at -1 == if
 			absend ! if t_old badfile end
 			0x41 want
-			16 alloc =c
-			c abssegs i32.store
-			c =abssegs
-			c rs i32.store offset=4
+			(absseg) alloc as *absseg let g
+			g abssegs =.next
+			g =abssegs
+			g rs =.addr
 			0x0b want
 			ru let len
-			c len i32.store offset=12
-			c len skip i32.store offset=8
-			c i32.load offset=4 c i32.load offset=12 + absend >u c i32.load offset=4 STACK <u | if damaged end
+			g len =.len
+			g len skip =.data
+			g.addr g.len + absend >u g.addr STACK <u | if damaged end
 			br $next
 		end
 		# symbols & segments are in the same order
 		while
 			s ! if damaged end
-			s i32.load offset=8 DATA != s i32.load offset=72 at != | s i32.load offset=12 TLS & tls != |
+			s.kind DATA != s.addr at != | s.flags TLS & tls != |
 		do
-			s i32.load offset=76 =s
+			s.next =s
 		end
 		ru let len
-		s len i32.store offset=32
-		s len skip i32.store offset=28
-		s len i32.store offset=44
+		s len =.codelen
+		s len skip =.code
+		s len =.size
 	end
 end
 
 func secwaxlink
-	local s:i32 last:i32
+	local s:*symbol last:*symbol
 	rcount let n
 	while n do
 		n 1 - =n
 		ru getglobal let g
-		g i32.load offset=4 =s
-		g i32.load if damaged end
-		s ru i32.store offset=44
-		s ru i32.store offset=48
-		s i32.load offset=48 ! s i32.load offset=32 s i32.load offset=44 >u | if damaged end
+		g.sym =s
+		g.what if damaged end
+		s ru =.size
+		s ru =.align
+		s.align ! s.codelen s.size >u | if damaged end
 	end
 	rcount =n
 	while n do
 		n 1 - =n
 		rb if
 			ru getglobal let g
-			g i32.load if damaged end
-			g i32.load offset=4 =s
+			g.what if damaged end
+			g.sym =s
 		else ru getfunc =s end
-		s s i32.load offset=12 WEAK | i32.store offset=12
+		s s.flags WEAK | =.flags
 	end
 	rcount =n
 	relp =rels
 	while n do
 		n 1 - =n
 		ru getglobal let g
-		g i32.load if damaged end
-		g i32.load offset=4 =s
+		g.what if damaged end
+		g.sym =s
 		s last != if
 			last if last relsdone end
 			relp =rels
 			s =last
 		end
 		ru let at
-		at 4 + s i32.load offset=32 >u at -5 >u | if damaged end
+		at 4 + s.codelen >u at -5 >u | if damaged end
 		ru getglobal =g
-		g i32.load G_FUNC >u if damaged end
-		at 4 g i32.load if:i32 R_FUNC else R_ADDR end rs g i32.load offset=4 addrel
+		g.what G_FUNC >u if damaged end
+		at 4 g.what if:i32 R_FUNC else R_ADDR end rs g.sym addrel
 	end
 	last if last relsdone end
 end
@@ -722,7 +751,7 @@ func secnames
 			ru getfunc let s
 			ru =len
 			len skip let p
-			s i32.load offset=8 IMPORT == s i32.load ! | if s p len setname end
+			s.kind IMPORT == s.name ! | if s p len setname end
 		end
 		to =rp
 	end
@@ -733,13 +762,13 @@ func isobj:i32 p:i32 n:i32
 	0
 end
 
-func readobj:i32 p:i32 n:i32
+func readobj:*objfile p:i32 n:i32
 	local wax:i32 waxend:i32 names:i32 namesend:i32 whole:i32
 	p 8 + =rp
 	p n + let to
 	0 =lastsym
-	32 alloc =unit
-	unit rfrom i32.store
+	(objfile) alloc as *objfile =unit
+	unit rfrom =.file
 	while rp to <u do
 		to =rend
 		rb let id
@@ -779,54 +808,54 @@ end
 
 # The program's parts
 
-func addunit u:i32
-	local e:i32
-	u i32.load offset=24 let s
+func addunit u:*objfile
+	local e:*named
+	u.syms let s
 	while s do
-		s i32.load offset=20 :=e
+		s.entry :=e
 		if
-			e i32.load offset=12 let o
+			e.sym let o
 			block $no
 				o if
-					s i32.load offset=8 ! br_if $no
-					o i32.load offset=8 if
+					s.kind ! br_if $no
+					o.kind if
 						# Of data with no value in either, the largest is it: char a[]; is one char
-						o i32.load offset=12 s i32.load offset=12 & WEAK & WEAK ==
-						o i32.load offset=8 DATA == & s i32.load offset=8 DATA == & if
-							s i32.load offset=44 o i32.load offset=44 <=u br_if $no
+						o.flags s.flags & WEAK & WEAK ==
+						o.kind DATA == & s.kind DATA == & if
+							s.size o.size <=u br_if $no
 						else
-							s i32.load offset=12 WEAK & s i32.load offset=8 IMPORT == | br_if $no
+							s.flags WEAK & s.kind IMPORT == | br_if $no
 						end
-						o i32.load offset=12 WEAK & ! if
+						o.flags WEAK & ! if
 							s sayname
 							t_twice say
-							o i32.load offset=24 i32.load say
+							o.unit.file say
 							t_and say
-							u i32.load say
+							u.file say
 							stop
 						end
 					end
 				end
-				e s i32.store offset=12
+				e s =.sym
 			end
 		end
-		s i32.load offset=76 =s
+		s.next =s
 	end
 end
 
 # whether u defines a name that's missing so far
-func wanted:i32 u:i32
-	local e:i32
-	u i32.load offset=24 let s
+func wanted:i32 u:*objfile
+	local e:*named o:*symbol
+	u.syms let s
 	while s do
-		s i32.load offset=20 :=e
+		s.entry :=e
 		if
-			s i32.load offset=8 if
-				e i32.load offset=12 :=e
-				if e i32.load offset=8 ! if 1 return end end
+			s.kind if
+				e.sym :=o
+				if o.kind ! if 1 return end end
 			end
 		end
-		s i32.load offset=76 =s
+		s.next =s
 	end
 	0
 end
@@ -834,18 +863,18 @@ end
 # notes that name is needed, for what's in a .a
 func linkneed name:i32
 	linkinit
-	32 alloc =unit
-	unit t_colon i32.store
+	(objfile) alloc as *objfile =unit
+	unit t_colon =.file
 	0 =lastsym
 	UNDEF newsym let s
 	s name name strlen setname
-	s name s i32.load offset=4 0 entry i32.store offset=20
+	s name s.len 0 entry =.entry
 	unit addunit
 end
 
 # adds the n bytes of file name at p: an object, or the parts of a .a that define what's missing so far
 func linkadd name:i32 p:i32 n:i32
-	local c:i32 nu:i32 again:i32 u:i32
+	local c:i32 nu:i32 again:i32 u:*objfile
 	linkinit
 	name =rfrom
 	p n isobj if p n readobj addunit return end
@@ -871,7 +900,7 @@ func linkadd name:i32 p:i32 n:i32
 		0 =again
 		0 let i
 		for i nu do
-			units i 2 << + i32.load :=u
+			units i 2 << + i32.load as *objfile :=u
 			if
 				u wanted if
 					u addunit
@@ -886,28 +915,28 @@ end
 
 # Reads the code of s, a func or a global's first value: notes what to fill in, & if a func can go in its callers.
 # It can if it's short, has no locals, & calls & sets nothing. A return or a jump out of it would need more
-func scan s:i32
+func scan s:*symbol
 	local nl:i32 ok:i32 depth:i32 params:i32 last:i32
-	s i32.load offset=12 let n
-	n SCANNED & s i32.load offset=8 FUNC != s i32.load offset=8 GLOBAL != & | if return end
-	s n SCANNED | i32.store offset=12
-	s i32.load offset=24 =unit
-	unit i32.load =rfrom
-	s i32.load offset=28 let base
+	s.flags let n
+	n SCANNED & s.kind FUNC != s.kind GLOBAL != & | if return end
+	s n SCANNED | =.flags
+	s.unit =unit
+	unit.file =rfrom
+	s.code let base
 	base ! if damaged end
 	base =rp
-	base s i32.load offset=32 + =rend
-	s i32.load offset=8 FUNC == if
-		s i32.load offset=16 i32.load offset=12 i32.load8_u =params
+	base s.codelen + =rend
+	s.kind FUNC == if
+		s.type.text i32.load8_u =params
 		rcount =n
-		n ! s i32.load offset=32 200 <u & params 100 <u & =ok
+		n ! s.codelen 200 <u & params 100 <u & =ok
 		while n do
 			nl ru + =nl
 			valtype drop
 			n 1 - =n
 		end
-		s nl params + i32.store offset=60
-		s rp base - i32.store offset=56
+		s nl params + =.nlocals
+		s rp base - =.start
 	end
 	ok let small
 	0 =nl
@@ -958,7 +987,7 @@ func scan s:i32
 		case 0x11 case 0x13
 			0 =ok
 			ru gettype let k
-			at 1 + base - rp at - 1 - R_TYPE 0 k addrel
+			at 1 + base - rp at - 1 - R_TYPE 0 k as *symbol addrel
 			ru if t_old badfile end
 			br $next
 		# throw
@@ -998,16 +1027,16 @@ func scan s:i32
 		# global.get & global.set
 		case 0x23 case 0x24
 			ru getglobal let g
-			g i32.load let k
-			g i32.load offset=4 =n
+			g.what let k
+			g.sym =n
 			c 0x24 == if 0 =ok end
 			k G_SP == k G_REAL == | if
-				at 1 + base - rp at - 1 - R_GLOBAL 0 n addrel
+				at 1 + base - rp at - 1 - R_GLOBAL 0 n as *symbol addrel
 				br $next
 			end
 			k G_FUNC >u c 0x24 == | if t_old badfile end
 			k G_FUNC == if
-				at base - rp at - R_FUNC 0 n addrel
+				at base - rp at - R_FUNC 0 n as *symbol addrel
 				br $next
 			end
 			# a number added to an address is part of it
@@ -1018,7 +1047,7 @@ func scan s:i32
 				rs =k
 				rb 0x6a != if c =rp 0 =k end
 			end
-			at base - rp at - R_ADDR k n addrel
+			at base - rp at - R_ADDR k n as *symbol addrel
 			br $next
 		# loads & stores
 		case 0x28 case 0x29 case 0x2a case 0x2b case 0x2c case 0x2d case 0x2e case 0x2f
@@ -1068,9 +1097,9 @@ func scan s:i32
 			br $next
 		end
 		s relsdone
-		s nl i32.store offset=44
-		ok last base - s i32.load offset=56 - nl - INLMAX <=s & if
-			s last base - i32.store offset=52
+		s nl =.size
+		ok last base - s.start - nl - INLMAX <=s & if
+			s last base - =.inlend
 		end
 		return
 		end
@@ -1090,14 +1119,14 @@ func blocktype
 	at =rp
 	rs =at2
 	at2 0 <s if t_old badfile end
-	at unitcode - rp at - R_BLOCK 0 at2 gettype addrel
+	at unitcode - rp at - R_BLOCK 0 at2 gettype as *symbol addrel
 end
 global at2:i32
 global unitcode:i32
 
-func use s:i32
-	s i32.load offset=12 LIVE & if return end
-	s s i32.load offset=12 LIVE | i32.store offset=12
+func use s:*symbol
+	s.flags LIVE & if return end
+	s s.flags LIVE | =.flags
 	nall callall == if
 		callall 1 << 1024 + =callall
 		callall 2 << alloc let new
@@ -1109,62 +1138,62 @@ func use s:i32
 end
 
 # finds what s refers to, & has that in the program too
-func follow s:i32
-	s i32.load offset=12 FOLLOWED & if return end
-	s s i32.load offset=12 FOLLOWED | i32.store offset=12
-	s i32.load offset=36 let r
-	s i32.load offset=40 let n
+func follow s:*symbol
+	s.flags FOLLOWED & if return end
+	s s.flags FOLLOWED | =.flags
+	s.rels let r
+	s.nrels let n
 	while $next n do
 		block $done
-		r i32.load offset=8 let kind
-		r i32.load offset=16 let to
+		r.kind let kind
+		r.to let to
 		kind R_LOCAL == br_if $done
-		kind R_TYPE == kind R_BLOCK == | if to usetype br $done end
+		kind R_TYPE == kind R_BLOCK == | if to as *ftype usetype br $done end
 		to let t
-		t i32.load offset=20 if t i32.load offset=20 i32.load offset=12 =t end
-		t i32.load offset=8 IMPORT == if
-			t i32.load offset=72 if t i32.load offset=72 =t end
-			t i32.load offset=20 i32.load offset=12 =t
+		t.entry if t.entry.sym =t end
+		t.kind IMPORT == if
+			t.addr if t.addr as *symbol =t end
+			t.entry.sym =t
 		end
-		r t i32.store offset=16
-		t i32.load offset=8 ! if
-			t i32.load offset=12 LIVE & br_if $done
-			t t i32.load offset=12 LIVE | i32.store offset=12
+		r t =.to
+		t.kind ! if
+			t.flags LIVE & br_if $done
+			t t.flags LIVE | =.flags
 			missing if t_nl say end
 			1 =missing
-			s i32.load offset=24 i32.load say
+			s.unit.file say
 			t_colon say
-			t i32.load t i32.load offset=4 t_main 6 is if t_main 2 + 4 sayn else t sayname end
+			t.name t.len t_main 6 is if t_main 2 + 4 sayn else t sayname end
 			t_undef say
 			s sayname
 			br $done
 		end
 		kind R_GLOBAL == if t use br $done end
-		kind R_ADDR != t i32.load offset=8 DATA == == if
-			s i32.load offset=24 i32.load say t_colon say
+		kind R_ADDR != t.kind DATA == == if
+			s.unit.file say t_colon say
 			t sayname t_both say stop
 		end
-		s i32.load offset=8 FUNC != t i32.load offset=12 TLS & 0 != & if
-			s i32.load offset=24 i32.load say t_colon say
+		s.kind FUNC != t.flags TLS & 0 != & if
+			s.unit.file say t_colon say
 			t sayname t_istls say s sayname stop
 		end
 		kind R_TAIL <=u if
-			to i32.load offset=16 t i32.load offset=16 != if
-				s i32.load offset=24 i32.load say t_colon say
+			to.type t.type != if
+				s.unit.file say t_colon say
 				s sayname t_calls say t sayname
-				t_as say t i32.load offset=24 i32.load say stop
+				t_as say t.unit.file say stop
 			end
 			kind R_CALL == if
 				t scan
-				t i32.load offset=52 if t follow br $done end
+				t.inlend if t follow br $done end
 			end
 		end
 		kind R_FUNC == if
-			t i32.load offset=68 ! if inc ntab t ntab i32.store offset=68 end
+			t.slot ! if inc ntab t ntab =.slot end
 		end
 		t use
 		end
-		r REL + =r
+		r (reloc) + as *reloc =r
 		n 1 - =n
 	end
 end
@@ -1226,23 +1255,23 @@ end
 
 # Puts t's code in place of a call. Its args are on the stack. If it takes them in order, once each, they stay there.
 # Else they go in new locals from base on, whose types are in MORE. Calls in the same func share those
-func inlined t:i32 base:i32
+func inlined t:*symbol base:i32
 	local k:i32 l:i32
-	t i32.load offset=16 i32.load offset=12 let types
+	t.type.text let types
 	types i32.load8_u let np
 	types 1 + =types
-	t i32.load offset=36 let r
-	t i32.load offset=56 let at
+	t.rels let r
+	t.start let at
 	block $b loop $l
-		k np >=u k t i32.load offset=40 >=u | br_if $b
-		r k REL * + let i
-		i i32.load offset=8 R_LOCAL != i i32.load offset=12 k != | br_if $b
-		i i32.load at k 1 << + 1 + != br_if $b
+		k np >=u k t.nrels >=u | br_if $b
+		r k (reloc) * + as *reloc let i
+		i.kind R_LOCAL != i.add k != | br_if $b
+		i.at at k 1 << + 1 + != br_if $b
 		inc k
 		br $l
 	end end
-	k np == t i32.load offset=44 np == & if
-		t at np 1 << + t i32.load offset=52 np 0 0 range
+	k np == t.size np == & if
+		t at np 1 << + t.inlend np 0 0 range
 		return
 	end
 	0 let i
@@ -1268,56 +1297,56 @@ func inlined t:i32 base:i32
 		base MAP i 2 << + i32.load + ou
 	end
 	k if at 2 + =at end
-	t at t i32.load offset=52 k 0 != 1 base range
+	t at t.inlend k 0 != 1 base range
 end
 
 # Writes s's code from at to to, with all from rel number i on filled in. With mapped, params are the locals MAP says,
 # from base on
-func range s:i32 at:i32 to:i32 i:i32 mapped:i32 base:i32
-	s i32.load offset=28 let code
-	s i32.load offset=36 let r
-	r s i32.load offset=40 REL * + let rend
-	r i REL * + =r
+func range s:*symbol at:i32 to:i32 i:i32 mapped:i32 base:i32
+	s.code let code
+	s.rels let r
+	r s.nrels (reloc) * + let rend
+	r i (reloc) * + as *reloc =r
 	while $l r rend <u do
 		block $next
-		r i32.load offset=8 let kind
+		r.kind let kind
 		kind R_LOCAL == mapped ! & br_if $next
-		code at + r i32.load at - on
-		r i32.load r i32.load offset=4 + =at
-		r i32.load offset=16 let t
+		code at + r.at at - on
+		r.at r.len + =at
+		r.to let t
 		switch kind
 		case R_CALL
-			t i32.load offset=52 if t s i32.load offset=60 inlined
-			else 0x10 o1 t i32.load offset=64 ou end
-		case R_TAIL 0x12 o1 t i32.load offset=64 ou
-		case R_TYPE t i32.load offset=4 ou
-		case R_BLOCK t i32.load offset=4 os
-		case R_FUNC 0x41 o1 t i32.load offset=68 os
+			t.inlend if t s.nlocals inlined
+			else 0x10 o1 t.index ou end
+		case R_TAIL 0x12 o1 t.index ou
+		case R_TYPE t as *ftype .index ou
+		case R_BLOCK t as *ftype .index os
+		case R_FUNC 0x41 o1 t.slot os
 		case R_ADDR
-			t i32.load offset=72 r i32.load offset=12 + =kind
-			t i32.load offset=12 TLS & if
+			t.addr r.add + =kind
+			t.flags TLS & if
 				0x23 o1 tlsidx ou
 				kind if 0x41 o1 kind os 0x6a o1 end
 			else 0x41 o1 kind os end
-		case R_GLOBAL t i32.load offset=64 ou
-		case R_LOCAL base MAP r i32.load offset=12 2 << + i32.load + ou
+		case R_GLOBAL t.index ou
+		case R_LOCAL base MAP r.add 2 << + i32.load + ou
 		end
 		end
-		r REL + =r
+		r (reloc) + as *reloc =r
 	end
 	code at + to at - on
 end
 
-func ofunc s:i32
+func ofunc s:*symbol
 	local i:i32
-	s i32.load offset=56 let start
-	s i32.load offset=28 let code
+	s.start let start
+	s.code let code
 	code rsat2 let runs
 	runs lebsize let skip1
 	0 =nmore
 	oswap
 	ob =op
-	s start s i32.load offset=32 0 0 0 range
+	s start s.codelen 0 0 0 range
 	oswap
 	runs nmore + lebsize start skip1 - + nmore 1 << + op2 ob2 - + ou
 	runs nmore + ou
@@ -1335,9 +1364,9 @@ end
 func eachidx:i32 kind:i32 n:i32
 	local i:i32
 	for i nall do
-		all i 2 << + i32.load let s
-		s i32.load offset=8 kind == if
-			s n i32.store offset=64
+		all i 2 << + i32.load as *symbol let s
+		s.kind kind == if
+			s n =.index
 			inc n
 		end
 	end
@@ -1351,14 +1380,14 @@ end
 func layout:i64 at:i64 zeros:i32 tls:i32
 	local i:i32
 	for i nall do block $no
-		all i 2 << + i32.load let s
-		s i32.load offset=12 let j
-		s i32.load offset=8 DATA != j FIXED & | s i32.load offset=32 ! zeros != | j TLS & tls != | br_if $no
-		s i32.load offset=48 =j
+		all i 2 << + i32.load as *symbol let s
+		s.flags let j
+		s.kind DATA != j FIXED & | s.codelen ! zeros != | j TLS & tls != | br_if $no
+		s.align =j
 		tls if j tlsalign >u if j =tlsalign end end
 		at j roundup =at
-		s at i32.wrap_i64 i32.store offset=72
-		at s i32.load offset=44 i64.extend_i32_u i64.add =at
+		s at i32.wrap_i64 =.addr
+		at s.size i64.extend_i32_u i64.add =at
 		at i64.const 0x7fff0000 i64.gt_u if t_large say stop end
 	end end
 	at
@@ -1367,21 +1396,21 @@ end
 # Makes the program of what was added. Gives where it is, & puts its length at len. With strip it has no names
 func linkall:i32 strip:i32 len:i32
 	local i:i32
-	t_start 6 0 entry i32.load offset=12 let start
-	start if:i32 start i32.load offset=8 FUNC != else 1 end if t_nostart say stop end
-	SPSYM (LIVE SCANNED |) i32.store offset=12
-	SPSYM GLOBAL i32.store offset=8
+	t_start 6 0 entry .sym let start
+	start if:i32 start.kind FUNC != else 1 end if t_nostart say stop end
+	SPSYM (LIVE SCANNED |) =.flags
+	SPSYM GLOBAL =.kind
 	start use
 	while i nall <u do
-		all i 2 << + i32.load let s
+		all i 2 << + i32.load as *symbol let s
 		s scan
 		s follow
 		inc i
 	end
 	missing if stop end
 
-	t_thread 17 1 entry i32.load offset=12 let s
-	s if s i32.load offset=12 LIVE & 0 != =threads end
+	t_thread 17 1 entry .sym let s
+	s if s.flags LIVE & 0 != =threads end
 	IMPORT 0 eachidx let nimp
 	FUNC nimp eachidx let nfn
 	GLOBAL 1 eachidx let nglob
@@ -1389,8 +1418,8 @@ func linkall:i32 strip:i32 len:i32
 	else
 		0 =i
 		for i nall do
-			all i 2 << + i32.load =s
-			s s i32.load offset=12 -1 TLS - & i32.store offset=12
+			all i 2 << + i32.load as *symbol =s
+			s s.flags -1 TLS - & =.flags
 		end
 	end
 	1 =tlsalign
@@ -1399,44 +1428,44 @@ func linkall:i32 strip:i32 len:i32
 	# data with values first, then what's all 0
 	absend if:i32 absend else STACK end i64.extend_i32_u 0 0 layout let at
 	at i32.wrap_i64 let full
-	TLSIMAGE full i32.store offset=72
+	TLSIMAGE full =.addr
 	at filled i64.extend_i32_u i64.add tlsalign roundup =at
 	at i32.wrap_i64 let first
 	filled if first filled + =full end
 	at size i64.extend_i32_u i64.add 1 0 layout i64.const 15 i64.add i64.const -16 i64.and =at
-	HEAPSYM at i32.wrap_i64 i32.store offset=72
-	TLSFILLED filled i32.store offset=72
-	TLSSIZE size i32.store offset=72
-	TLSALIGN tlsalign i32.store offset=72
+	HEAPSYM at i32.wrap_i64 =.addr
+	TLSFILLED filled =.addr
+	TLSSIZE size =.addr
+	TLSALIGN tlsalign =.addr
 
 	t_tag 3 functype let tag
 	tag usetype
 	0 =i
 	for i nall do
-		all i 2 << + i32.load =s
-		s i32.load offset=8 let j
-		j FUNC == j IMPORT == | if s i32.load offset=16 usetype end
+		all i 2 << + i32.load as *symbol =s
+		s.kind let j
+		j FUNC == j IMPORT == | if s.type usetype end
 	end
 
 	t_wasm 8 on
 	1 secstart
 	ntypes ou
-	types1 let p
-	while p do
+	types1 let t
+	while t do
 		0x60 o1
-		p i32.load offset=12 p i32.load offset=8 on
-		p i32.load offset=16 =p
+		t.text t.len on
+		t.after =t
 	end
 	secend
 	2 secstart
 	nimp ou
 	0 =i
 	for i nall do
-		all i 2 << + i32.load =s
-		s i32.load offset=8 IMPORT == if
-			s i32.load offset=28 s i32.load offset=32 on
+		all i 2 << + i32.load as *symbol =s
+		s.kind IMPORT == if
+			s.code s.codelen on
 			0 o1
-			s i32.load offset=16 i32.load offset=4 ou
+			s.type.index ou
 		end
 	end
 	secend
@@ -1444,8 +1473,8 @@ func linkall:i32 strip:i32 len:i32
 	nfn nimp - ou
 	0 =i
 	for i nall do
-		all i 2 << + i32.load =s
-		s i32.load offset=8 FUNC == if s i32.load offset=16 i32.load offset=4 ou end
+		all i 2 << + i32.load as *symbol =s
+		s.kind FUNC == if s.type.index ou end
 	end
 	secend
 	4 secstart
@@ -1459,18 +1488,18 @@ func linkall:i32 strip:i32 len:i32
 	secend
 	13 secstart
 	1 o1 0 o1
-	tag i32.load offset=4 ou
+	tag.index ou
 	secend
 	6 secstart
 	nglob ou
 	0x7f o1 1 o1 0x41 o1 STACK os 0x0b o1
 	0 =i
 	for i nall do
-		all i 2 << + i32.load =s
-		s i32.load offset=8 GLOBAL == if
-			s i32.load offset=16 255 & o1
-			s i32.load offset=16 8 >>u o1
-			s 0 s i32.load offset=32 0 0 0 range
+		all i 2 << + i32.load as *symbol =s
+		s.kind GLOBAL == if
+			s.type 255 & o1
+			s.type 8 >>u o1
+			s 0 s.codelen 0 0 0 range
 		end
 	end
 	threads if 0x7f o1 1 o1 0x41 o1 first os 0x0b o1 end
@@ -1487,14 +1516,14 @@ func linkall:i32 strip:i32 len:i32
 	2 o1 0 o1
 	t_start 6 ostr
 	0 o1
-	start i32.load offset=64 ou
+	start.index ou
 	secend
 	ntab if
-		ntab 1 + 2 << alloc =p
+		ntab 1 + 2 << alloc let p
 		0 =i
 		for i nall do
-			all i 2 << + i32.load =s
-			s i32.load offset=68 if p s i32.load offset=68 2 << + s i32.load offset=64 i32.store end
+			all i 2 << + i32.load as *symbol =s
+			s.slot if p s.slot 2 << + s.index i32.store end
 		end
 		9 secstart
 		1 o1 0 o1 0x41 o1 1 o1 0x0b o1
@@ -1507,35 +1536,35 @@ func linkall:i32 strip:i32 len:i32
 	nfn nimp - ou
 	0 =i
 	for i nall do
-		all i 2 << + i32.load =s
-		s i32.load offset=8 FUNC == if s ofunc end
+		all i 2 << + i32.load as *symbol =s
+		s.kind FUNC == if s ofunc end
 	end
 	secend
 	full STACK >u if
-		full STACK - alloc =p
-		abssegs =s
-		while s do
-			p s i32.load offset=4 + STACK - s i32.load offset=8 s i32.load offset=12 memory.copy
-			s i32.load =s
+		full STACK - alloc let p
+		abssegs let g
+		while g do
+			p g.addr + STACK - g.data g.len memory.copy
+			g.next =g
 		end
 		0 =i
 		for i nall do block $no
-			all i 2 << + i32.load =s
-			s i32.load offset=8 DATA != s i32.load offset=32 ! | br_if $no
-			p s i32.load offset=72 + s i32.load offset=12 TLS & if:i32 TLSIMAGE i32.load offset=72 else 0 end + STACK - let j
-			j s i32.load offset=28 s i32.load offset=32 memory.copy
-			s i32.load offset=36 let r
-			s i32.load offset=40 let v
+			all i 2 << + i32.load as *symbol =s
+			s.kind DATA != s.codelen ! | br_if $no
+			p s.addr + s.flags TLS & if:i32 TLSIMAGE.addr else 0 end + STACK - let j
+			j s.code s.codelen memory.copy
+			s.rels let r
+			s.nrels let v
 			while v do
-				j r i32.load +
-				r i32.load offset=8 R_FUNC == if:i32 r i32.load offset=16 i32.load offset=68
-				else r i32.load offset=16 i32.load offset=72 r i32.load offset=12 + end
+				j r.at +
+				r.kind R_FUNC == if:i32 r.to.slot
+				else r.to.addr r.add + end
 				i32.store align=1
-				r REL + =r
+				r (reloc) + as *reloc =r
 				v 1 - =v
 			end
 		end end
-		p first + STACK - p TLSIMAGE i32.load offset=72 + STACK - filled memory.copy
+		p first + STACK - p TLSIMAGE.addr + STACK - filled memory.copy
 		11 secstart
 		1 o1 0 o1 0x41 o1 STACK os 0x0b o1
 		p full STACK - ostr
@@ -1553,10 +1582,10 @@ func linkall:i32 strip:i32 len:i32
 		for pass 2 do
 			0 =i
 			for i nall do
-				all i 2 << + i32.load =s
-				s i32.load offset=8 pass if:i32 FUNC else IMPORT end == if
-					s i32.load offset=64 ou
-					s i32.load s i32.load offset=4 ostr
+				all i 2 << + i32.load as *symbol =s
+				s.kind pass if:i32 FUNC else IMPORT end == if
+					s.index ou
+					s.name s.len ostr
 				end
 			end
 		end

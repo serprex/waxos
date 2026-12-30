@@ -6,34 +6,34 @@ func needs end_:i32
 	end_ (COMPILEREND) >u check e_room
 end
 
-func cache_gone m:i32
-	m i32.load offset=(M_TEXT) heap_drop
-	m i32.load offset=(M_INFO) heap_drop
+func cache_gone m:*mod
+	m.text heap_drop
+	m.info heap_drop
 	n_freed n_freed i32.load 1 + i32.store
 end
 
-# What's kept of a module, at M_INFO: a copy of OUT, then of the lists it has, then of the types' own lists.
-# Addresses in the module's bytes are of the copy at M_TEXT.
+# What's kept of a module, at mod.info: a copy of OUT, then of the lists it has, then of the types' own lists.
+# Addresses in the module's bytes are of the copy at mod.text.
 # How large the items of each list are
 data itemsizes "\x00\x28\x18\x10\x10\x0c\x0c\x10\x1c\x10\x10\x00\x00\x00\x04\x08"
 # the lists' fields that are such addresses: list, field
 data itemaddrs "\x10\x00\x10\x08\x30\x08\x38\x00\x40\x08\x40\x14\x48\x04\x48\x08\x78\x04\x00"
 
-reserve one_type (TYPESZ)
+reserve one_type typedef
 
 # how many module info has of a kind, & where the list is
 func many_:i32 info:i32 kind:i32
-	info kind + i32.load
+	info kind + as *listing .n
 end
 func list_:i32 info:i32 kind:i32
-	info kind + i32.load offset=4
+	info kind + as *listing .at
 end
-# how long the lists of a type are, at T_PP & T_RP, as multiples of 8
-func pp_size:i32 t:i32
-	t i32.load 1 << 7 + -8 &
+# how long the lists of a type are, at pp & rp, as multiples of 8
+func pp_size:i32 t:*typedef
+	t.np 1 << 7 + -8 &
 end
-func rp_size:i32 t:i32
-	t i32.load offset=(T_KIND) if:i32 t i32.load 3 << else t i32.load offset=(T_NR) 1 << 7 + -8 & end
+func rp_size:i32 t:*typedef
+	t.kind if:i32 t.np 3 << else t.nr 1 << 7 + -8 & end
 end
 # keeps what the last compile gave, 0 if there's no room
 func keep_info:i32
@@ -44,11 +44,11 @@ func keep_info:i32
 		e if OUT i 3 << + i32.load e * 7 + -8 & n + =n end
 	end
 	0 =i
-	OUT O_TYPES list_ let p
-	for i O_TYPES count do
-		one_type p TYPESZ from_out
+	OUT (out.types) list_ as *typedef let p
+	for i (out.types) count do
+		one_type p (typedef) from_out
 		n one_type pp_size + one_type rp_size + =n
-		p TYPESZ + =p
+		p (typedef) + as *typedef =p
 	end
 	n heap_new let info
 	info ! if 0 return end
@@ -60,31 +60,31 @@ func keep_info:i32
 		e
 		if
 			OUT i 3 << + i32.load e * =n
-			a OUT i 3 << + i32.load offset=4 n from_out
-			info i 3 << + a i32.store offset=4
+			a OUT i 3 << + as *listing .at n from_out
+			info i 3 << + as *listing a =.at
 			a n 7 + -8 & + =a
 		end
 	end
 	0 =i
-	info O_TYPES list_ =p
-	for i O_TYPES count do
-		a p i32.load offset=(T_PP) p pp_size from_out
-		p a i32.store offset=(T_PP)
+	info (out.types) list_ as *typedef =p
+	for i (out.types) count do
+		a p.pp p pp_size from_out
+		p a =.pp
 		a p pp_size + =a
-		a p i32.load offset=(T_RP) p rp_size from_out
-		p a i32.store offset=(T_RP)
+		a p.rp p rp_size from_out
+		p a =.rp
 		a p rp_size + =a
-		p TYPESZ + =p
+		p (typedef) + as *typedef =p
 	end
 	itemaddrs =i
 	while i i32.load8_u :=n do
 		info n list_ =a
 		itemsizes n 3 >>u + i32.load8_u let e
 		info n many_ e * a + =n
-		i i32.load8_u offset=1 a + =p
-		while p n <u do
-			p p i32.load text_by + i32.store
-			p e + =p
+		i i32.load8_u offset=1 a + let q
+		while q n <u do
+			q q i32.load text_by + i32.store
+			q e + =q
 		end
 		i 2 + =i
 	end
@@ -92,26 +92,26 @@ func keep_info:i32
 end
 
 # One more user, or less
-func mod_use m:i32
+func mod_use m:*mod
 	cache_lock
 	m cache_use
 	cache_unlock
 end
-func mod_drop m:i32
+func mod_drop m:*mod
 	cache_lock
 	m cache_drop
 	cache_unlock
 end
 
-const WAITS 2	# the program can't go on now. For what else gives 0, 1 when it exits, or a text that says why it ends
+const WAITS=2	# the program can't go on now. For what else gives 0, 1 when it exits, or a text that says why it ends
 global load_err:i32	# why there's no module
 global mod_mine:i32	# mod_find made a new one, so who called it has to have mod_ready compile it
 
-const NOFILE -1
-func mod_look:i32 num:i32 a:i32 n:i32
-	num NOFILE != if:i32 num cache_file else a n cache_text end =a
-	a if n_found n_found i32.load 1 + i32.store end
-	a
+const NOFILE=-1
+func mod_look:*mod num:i32 a:i32 n:i32
+	num NOFILE != if:*mod num cache_file else a n cache_text end let m
+	m if n_found n_found i32.load 1 + i32.store end
+	m
 end
 # How many of the n bytes of wasm at a are code, to guess how much it turns into: some have far more data. Nothing has checked them yet, so
 # when they make no sense it's n
@@ -137,9 +137,9 @@ func code_bytes:i32 a:i32 n:i32
 	end
 	n
 end
-# The module of the n bytes at a, with one more user, or 0. num is its file's M_NUM, 0 if that has none yet, or NOFILE for module_new.
+# The module of the n bytes at a, with one more user, or 0. num is its file's mod.num, 0 if that has none yet, or NOFILE for module_new.
 # Call mod_ready before it's used
-func mod_find:i32 num:i32 a:i32 n:i32
+func mod_find:*mod num:i32 a:i32 n:i32
 	0 =mod_mine
 	cache_lock
 	num a n mod_look let m
@@ -158,8 +158,8 @@ func mod_find:i32 num:i32 a:i32 n:i32
 		m
 		if
 			1 =mod_mine
-			m t i32.store offset=(M_TEXT)
-			m n i32.store offset=(M_TLEN)
+			m t =.text
+			m n =.tlen
 			0 =t
 		end
 	end
@@ -167,19 +167,19 @@ func mod_find:i32 num:i32 a:i32 n:i32
 	t heap_drop
 	m
 end
-func mod_make m:i32
+func mod_make m:*mod
 	0 =typesof	# it uses the same buckets
 	m mod_try if return end
 	comp_done
 	cache_lock
 	m cache_failed
-	m err i32.store offset=(M_HASH)
+	m err =.hash
 	cache_unlock
 end
 # compiles it. That ends in stop when it's bad, see stacks.wa
-func mod_compile m:i32
-	m i32.load offset=(M_TEXT) let t
-	m i32.load offset=(M_TLEN) let n
+func mod_compile m:*mod
+	m.text let t
+	m.tlen let n
 	# if there isn't as much as it's likely to need, it may do with less
 	t n code_bytes CODEPER * 4096 + let len
 	while m len code_room ! do
@@ -188,16 +188,16 @@ func mod_compile m:i32
 	end
 	while
 		m compiled
-		O_CODE count =len
-		len m i32.load offset=(M_LEN) >u
+		(out.code) count =len
+		len m.len >u
 	do
 		# its place changes, so it has to be compiled again
 		m len code_room ! if e_room fail end
 	end
 	keep_info =len
 	len ! if e_room fail end
-	m len i32.store offset=(M_INFO)
-	O_CODE count =len
+	m len =.info
+	(out.code) count =len
 	m len code_from
 	comp_done
 	when PROFILE
@@ -210,12 +210,12 @@ func mod_compile m:i32
 end
 # Compiles it if it's mine to do. Gives 0 if it can't be used, & then it has one less user. While another core compiles it others get their turn,
 # & this gives WAITS: who called it has to do so again when the program goes on
-func mod_ready:i32 m:i32 mine:i32
+func mod_ready:i32 m:*mod mine:i32
 	mine if m mod_make end
 	cache_lock
-	m i32.load let state_
+	m.state let state_
 	cache_unlock
 	state_ BUSY == if pr 0 ready_add WAITS return end
-	state_ BAD == if m i32.load offset=(M_HASH) =load_err m mod_drop 0 return end
+	state_ BAD == if m.hash =load_err m mod_drop 0 return end
 	m
 end

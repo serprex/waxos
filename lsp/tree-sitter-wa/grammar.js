@@ -3,7 +3,7 @@
 
 const NAME = /[A-Za-z_][A-Za-z0-9_]*/;
 const TYPE =
-  /[&?][A-Za-z_][A-Za-z0-9_.]*|i8|i16|i32|i64|f32|f64|v128|(any|eq|i31|struct|array|func|extern|exn|null|nullextern|nullfunc|nullexn)ref/;
+  /[&?*][A-Za-z_][A-Za-z0-9_.]*|i8|i16|i32|i64|f32|f64|v128|void|(any|eq|i31|struct|array|func|extern|exn|null|nullextern|nullfunc|nullexn)ref/;
 
 module.exports = grammar({
   name: "wa",
@@ -11,6 +11,8 @@ module.exports = grammar({
   externals: ($) => [$._decl],
   extras: ($) => [/[ \t\r\n]/, $.comment],
   word: ($) => $.identifier,
+  // in x= y= only the = after y says it is a name, & no value
+  conflicts: ($) => [[$.const]],
 
   rules: {
     source_file: ($) => repeat(seq($._decl, $._declaration)),
@@ -20,6 +22,7 @@ module.exports = grammar({
     _declaration: ($) =>
       choice(
         $.type_declaration,
+        $.layout_declaration,
         $.rec_declaration,
         $.func_declaration,
         $.import_declaration,
@@ -27,7 +30,6 @@ module.exports = grammar({
         $.string_declaration,
         $.const_declaration,
         $.when_declaration,
-        $.enum_declaration,
         $.data_declaration,
         $.ops_declaration,
         $.reserve_declaration,
@@ -73,6 +75,15 @@ module.exports = grammar({
             $.value_type,
           ),
         ),
+      ),
+    layout_declaration: ($) =>
+      seq(
+        "layout",
+        field("name", $.identifier),
+        optional($.results),
+        "{",
+        repeat(choice(alias($.param, $.field), $.number, $.expr)),
+        "}",
       ),
     rec_declaration: ($) => seq("rec", "{", repeat($.type_declaration), "}"),
     super: ($) => /sub=[^ \t\r\n#]+/,
@@ -161,11 +172,15 @@ module.exports = grammar({
         $.string,
       ),
     const_declaration: ($) =>
-      seq(choice("const", "const?"), field("name", $.identifier), field("value", $._item)),
+      seq(
+        choice("const", "const?"),
+        choice(repeat1($.const), seq(field("name", $.identifier), field("value", $._item))),
+      ),
+    // NAME=value, or NAME= for 1 more than the last
+    const: ($) =>
+      seq(field("name", $.identifier), token.immediate("="), optional(field("value", $._item))),
     // in code it is only words
     when_declaration: ($) => seq("when", $._value),
-    enum_declaration: ($) => seq("enum", optional($._value), $.enum_body),
-    enum_body: ($) => seq("{", repeat($.identifier), "}"),
     data_declaration: ($) =>
       seq("data", field("name", $.identifier), repeat($._item)),
     ops_declaration: ($) =>

@@ -4,20 +4,20 @@
 # is the ref of the next one.
 # After the blocks comes a bit for each 8 bytes, set in a collection, then a byte for each block, then the list of what's to trace
 
-const GBLOCK 0x8000
-const GWORDS 4096	# 8 byte words in a block
-const GBITS 512	# bytes of bits for one
-const GFIRST 256	# how many blocks can be in use before the first collection
-const GTODO 256	# bytes a block adds to the list. When that's full, all that's marked is looked at again
+const GBLOCK=0x8000
+const GWORDS=4096	# 8 byte words in a block
+const GBITS=512	# bytes of bits for one
+const GFIRST=256	# how many blocks can be in use before the first collection
+const GTODO=256	# bytes a block adds to the list. When that's full, all that's marked is looked at again
 # A block's byte is 0 when it's free, or
-const LARGE 0x40	# the first of a large object
-const REST 0x41	# the rest of it
-const DIRTY 0x80	# + with its class of cells, + 1: some are dead but not in the list of free ones yet
+const LARGE=0x40	# the first of a large object
+const REST=0x41	# the rest of it
+const DIRTY=0x80	# + with its class of cells, + 1: some are dead but not in the list of free ones yet
 # sizes of cells in words, 2 bytes each. jit/gc.wa has the first of these too
 data gsizes "\x01\0\x02\0\x03\0\x04\0\x05\0\x06\0\x07\0\x08\0\x0a\0\x0c\0\x0e\0\x10\0\x14\0\x18\0\x1c\0\x20\0"
 	"\x28\0\x30\0\x38\0\x40\0\x50\0\x60\0\x70\0\x80\0\xa0\0\xc0\0\x00\x01\x40\x01\x99\x01\x00\x02\xaa\x02\x00\x04"
-const NCLASS 32
-const GSMALL 1024
+const NCLASS=32
+const GSMALL=1024
 
 # of the program that runs, or is collected
 global gbase:i32
@@ -35,32 +35,32 @@ global gseen:i32	# each class has no dirty blocks before this one
 
 # keeps these while another program runs
 func gc_save
-	pr PR_GC + let a
-	a gbase i32.store
-	a gblocks i32.store offset=4
-	a gmarks i32.store offset=8
-	a gkinds i32.store offset=12
-	a gtodo i32.store offset=16
-	a gtodos i32.store offset=20
-	a gover i32.store offset=24
-	a gused i32.store offset=28
-	a glimit i32.store offset=32
-	a ghint i32.store offset=36
+	pr (prog.gc) + as *gcstate let a
+	a gbase =.base
+	a gblocks =.blocks
+	a gmarks =.marks
+	a gkinds =.kinds
+	a gtodo =.todo
+	a gtodos =.todos
+	a gover =.over
+	a gused =.used
+	a glimit =.limit
+	a ghint =.hint
 end
 func gc_load
-	pr PR_GC + let a
-	a i32.load =gbase
-	a i32.load offset=4 =gblocks
-	a i32.load offset=8 =gmarks
-	a i32.load offset=12 =gkinds
-	a i32.load offset=16 =gtodo
-	a i32.load offset=20 =gtodos
-	a i32.load offset=24 =gover
-	a i32.load offset=28 =gused
-	a i32.load offset=32 =glimit
-	a i32.load offset=36 =ghint
-	pr PR_FREE + =gfree
-	pr PR_SEEN + =gseen
+	pr (prog.gc) + as *gcstate let a
+	a.base =gbase
+	a.blocks =gblocks
+	a.marks =gmarks
+	a.kinds =gkinds
+	a.todo =gtodo
+	a.todos =gtodos
+	a.over =gover
+	a.used =gused
+	a.limit =glimit
+	a.hint =ghint
+	pr (prog.gfree) + =gfree
+	pr (prog.gseen) + =gseen
 end
 
 func gc_init
@@ -186,10 +186,10 @@ end
 func gc_trace r:i32
 	r gcat let a
 	a i32.load coretype let t
-	t i32.load offset=(T_RP) let f
-	t i32.load offset=(T_KIND) ARRAY ==
+	t.rp as *field let f
+	t.kind ARRAY ==
 	if
-		f i32.load16_u offset=(F_MUT) TRACED & ! if return end
+		f.mut TRACED & ! if return end
 		a i32.load offset=4 let n
 		while n do
 			a i32.load offset=8 gc_mark
@@ -198,10 +198,10 @@ func gc_trace r:i32
 		end
 		return
 	end
-	t i32.load let n
+	t.np let n
 	while n do
-		f i32.load16_u offset=(F_MUT) TRACED & if a f i32.load offset=(F_AT) + i32.load gc_mark end
-		f 8 + =f
+		f.mut TRACED & if a f.at + i32.load gc_mark end
+		f (field) + as *field =f
 		n 1 - =n
 	end
 end
@@ -293,14 +293,14 @@ end
 # whether the program's memories & GC heap can have n bytes more
 func mem_allowed:i32 n:i32
 	local i:i32
-	pr i32.load offset=(PR_MEMMOST) -1 == if 1 return end
+	pr.memmost -1 == if 1 return end
 	gblocks i64.extend_i32_u GBLOCK * n i64.extend_i32_u + let sum
 	sum our_mem i64.load maps_most i64.extend_i32_u + =sum
-	while i V_MEMS many_in <u do
-		sum i mem_at i64.load32_u offset=8 + =sum
+	while i (prog.vmems) many_in <u do
+		sum i mem_at i64.load32_u offset=(extent.len) + =sum
 		i 1 + =i
 	end
-	sum pr i64.load32_u offset=(PR_MEMMOST) <=u
+	sum pr i64.load32_u offset=(prog.memmost) <=u
 end
 # has n blocks. 0 when there's no memory for that
 func gc_grow:i32 n:i32

@@ -1,8 +1,4 @@
-# jobs, fg & bg. The list of jobs is wash's, see newjob there: each is
-#   0 the pid of its last command, or 0 for none, 4 its process group, 8 its state: 0 it runs, 1 it's done, 2 it's stopped
-#   12 its status, or the signal that stopped it, 20 a number that's higher the later it started or stopped, 24 whether a
-#   change is to be told, 32 its text
-const NJOBS 64
+# jobs, fg & bg. The list of jobs is wash's
 data w_cur "%%\0"
 data j_run "Running\0"
 data j_done "Done\0"
@@ -17,43 +13,43 @@ reserve SHMODES TMODES
 global ontty:i32
 # the modes each job had the terminal in when it stopped, 40 bytes each. Before them is the job's number from offset 20, as
 # another job may have its place now
-reserve JMODES (NJOBS 40 *)
+reserve JMODES (MAXJOBS 40 *)
 
-func modesof:i32 j:i32 JMODES j jobnum 1 - 40 * + end
+func modesof:i32 j:*job JMODES j jobnum 1 - 40 * + end
 
 # puts back the shell's modes, but for TOSTOP & the characters, as stty may have set them. A job that was in front & has
 # just stopped keeps its own till fg
 func ourmodes
-	local n:i32 q:i32 at:i32
+	local n:i32 q:*job at:i32
 	ontty ! if return end
 	# the one that stopped last
-	for n NJOBS do block $n
+	for n MAXJOBS do block $n
 		n jobslot let j
-		j i32.load ! j i32.load offset=8 2 != | j i32.load offset=24 ! | br_if $n
-		j i32.load offset=20 at >s if j i32.load offset=20 =at j =q end
+		j.pid ! j.state JS_STOP != | j.tell ! | br_if $n
+		j.seq at >s if j.seq =at j =q end
 	end end
 	q if q keepmodes
 	else tin T_NOW ttyget ! if SHMODES 20 + T_NOW 20 + 16 memory.copy end end
 	tin SHMODES ttyset drop
 end
 
-func keepmodes j:i32
+func keepmodes j:*job
 	j modesof let m
-	m i32.load j i32.load offset=20 == if return end
+	m i32.load j.seq == if return end
 	T_NOW 0 TMODES memory.fill
 	tin T_NOW ttyget if return end
-	m j i32.load offset=20 i32.store
+	m j.seq i32.store
 	m 4 + T_NOW TMODES memory.copy
 end
 
 # the current job, or with skip that one the previous: the last that stopped, else the last that started
-func curjob:i32 skip:i32
-	local n:i32 best:i32 k:i32 top:i32
-	for n NJOBS do block $n
+func curjob:*job skip:*job
+	local n:i32 best:*job k:i32 top:i32
+	for n MAXJOBS do block $n
 		n jobslot let j
-		j i32.load ! j skip == | br_if $n
+		j.pid ! j skip == | br_if $n
 		# those that are done come last
-		j i32.load offset=20 j i32.load offset=8 :=k 2 == if:i32 2 else k ! end 24 << + =k
+		j.seq j.state :=k JS_STOP == if:i32 2 else k ! end 24 << + =k
 		k top >s if k =top j =best end
 	end end
 	best
@@ -71,8 +67,8 @@ end
 
 # the job that w names: %% %+ % the current one, %- the one before, %text by its start & %?text by what's in it.
 # wash itself does %n
-func jobof:i32 w:i32
-	local n:i32
+func jobof:*job w:i32
+	local n:*job
 	w i32.load8_u '%' != if 0 return end
 	inc w
 	w i32.load8_u let c
@@ -80,13 +76,13 @@ func jobof:i32 w:i32
 	c '-' == if
 		0 curjob =n
 		n curjob let j
-		j if:i32 j else n end return
+		j if:*job j else n end return
 	end
-	for n NJOBS do block $n
+	for n MAXJOBS do block $n
 		n jobslot let j
-		j i32.load ! br_if $n
-		c '?' == if j i32.load offset=32 w 1 + find if j return end
-		else j i32.load offset=32 w w strlen memeq if j return end end
+		j.pid ! br_if $n
+		c '?' == if j.text w 1 + find if j return end
+		else j.text w w strlen memeq if j return end end
 	end end
 	0
 end
@@ -94,17 +90,17 @@ end
 func puttext fd:i32 p:i32 n:i32 fd p n write drop end
 
 # [n] + pid state text
-func showjob fd:i32 j:i32 long:i32
+func showjob fd:i32 j:*job long:i32
 	local k:i32
 	fd '[' putch fd j jobnum putnum fd ']' putch fd ' ' putch
 	0 curjob let c
 	j c == if '+' =k else j c curjob == if '-' =k else ' ' =k end end
 	fd k putch fd ' ' putch
-	long if fd j i32.load putnum fd ' ' putch end
-	j i32.load offset=12 let s
-	j i32.load offset=8 =k
+	long if fd j.pid putnum fd ' ' putch end
+	j.status let s
+	j.state =k
 	k ! if fd j_run puts
-	else k 1 == then
+	else k JS_DONE == then
 		fd j_done puts
 		s if fd '(' putch fd s putnum fd ')' putch end
 	else
@@ -115,7 +111,7 @@ func showjob fd:i32 j:i32 long:i32
 		s 22 == if fd j_ttou puts end
 	end
 	fd ' ' putch
-	fd j i32.load offset=32 puts
+	fd j.text puts
 	fd newline
 end
 
@@ -128,13 +124,13 @@ end
 func telljobs:i32
 	local n:i32 any:i32
 	reap
-	for n NJOBS do block $n
+	for n MAXJOBS do block $n
 		n jobslot let j
-		j i32.load 0 != j i32.load offset=24 0 != & ! br_if $n
-		j 0 i32.store offset=24
+		j.pid 0 != j.tell 0 != & ! br_if $n
+		j 0 =.tell
 		1 =any
 		err j 0 showjob
-		j i32.load offset=8 1 == if j 0 i32.store end
+		j.state JS_DONE == if j 0 =.pid end
 	end end
 	any
 end
@@ -148,7 +144,7 @@ func idle
 		opts O_B & ! if return end
 		0 let any
 		0 let n
-		for n NJOBS do n jobslot i32.load 0 != n jobslot i32.load offset=8 1 != & if 1 =any end end
+		for n MAXJOBS do n jobslot .pid 0 != n jobslot .state JS_DONE != & if 1 =any end end
 		any ! if return end
 		# waits for something typed, or any command to end
 		T_SUBS 0 96 memory.fill
@@ -161,7 +157,7 @@ func idle
 		reap
 		0 =any
 		0 =n
-		for n NJOBS do n jobslot i32.load 0 != n jobslot i32.load offset=24 0 != & if 1 =any end end
+		for n MAXJOBS do n jobslot .pid 0 != n jobslot .tell 0 != & if 1 =any end end
 		any if
 			err newline
 			telljobs drop
@@ -192,56 +188,56 @@ func dojobs:i32
 	end
 	reap
 	i nargs >s if
-		for n NJOBS do n jobslot i32.load if n jobslot how onejob end end
+		for n MAXJOBS do n jobslot .pid if n jobslot how onejob end end
 		0 return
 	end
 	while i nargs <=s do
-		i ba shjobof :=a
-		if a how onejob else i ba m_nojob badarg drop 1 =st end
+		i ba shjobof let j
+		j if j how onejob else i ba m_nojob badarg drop 1 =st end
 		inc i
 	end
 	st
 end
 
-func onejob j:i32 how:i32
+func onejob j:*job how:i32
 	how 'p' == if
-		out j i32.load offset=4 :=how if:i32 how else j i32.load end putnum
+		out j.group :=how if:i32 how else j.pid end putnum
 		out newline
 		return
 	end
 	out j how 'l' == showjob
-	j 0 i32.store offset=24
-	j i32.load offset=8 1 == if j 0 i32.store end
+	j 0 =.tell
+	j.state JS_DONE == if j 0 =.pid end
 end
 
 # the job for arg i of fg or bg, the current one when there's none, or 0 having said so. fg can have one that has just ended
-func argjob:i32 i:i32 ended:i32
-	local j:i32
+func argjob:*job i:i32 ended:i32
+	local j:*job
 	reap
 	i ba let a
 	a i32.load8_u ! if 0 curjob =j
 	else a i32.load8_u '%' == then a shjobof =j end
-	j if j i32.load offset=8 1 == ended ! & if 0 =j end end
+	j if j.state JS_DONE == ended ! & if 0 =j end end
 	j ! if a i32.load8_u if:i32 a else w_cur end m_nojob badarg drop end
 	j
 end
 
 # gives the terminal the modes j had when it stopped. The shell is still in front then, as only that one may
-func itsmodes j:i32
+func itsmodes j:*job
 	j modesof let m
-	j i32.load offset=8 2 == m i32.load j i32.load offset=20 == & if
+	j.state JS_STOP == m i32.load j.seq == & if
 		tin m 4 + ttyset drop
 	end
 end
 
 # lets j run on
-func goon j:i32
-	j i32.load offset=4 let g
-	j i32.load offset=8 2 == if
+func goon j:*job
+	j.group let g
+	j.state JS_STOP == if
 		j modesof 0 i32.store
-		j 0 i32.store offset=8
-		j 0 i32.store offset=24
-		g if:i32 0 g - else j i32.load end SIGCONT sendsig drop
+		j 0 =.state
+		j 0 =.tell
+		g if:i32 0 g - else j.pid end SIGCONT sendsig drop
 	end
 end
 
@@ -251,19 +247,19 @@ end
 
 # fg [job]
 func dofg:i32
-	local j:i32
+	local j:*job
 	firstarg 1 argjob :=j
 	! if 1 return end
-	out j i32.load offset=32 puts
+	out j.text puts
 	out newline
-	j i32.load offset=4 let g
+	j.group let g
 	j itsmodes
 	g if g front end
 	j goon
 	j 0 waitjob let st
 	g if
 		infront
-		j i32.load 0 != st (128 SIGINT +) == | if err newline end
+		j.pid 0 != st (128 SIGINT +) == | if err newline end
 	end
 	ourmodes
 	st
@@ -271,14 +267,14 @@ end
 
 # bg [job ..]
 func dobg:i32
-	local j:i32 st:i32
+	local j:*job st:i32
 	firstarg let i
 	loop $l
 		i 0 argjob :=j
 		if
 			j goon
 			out '[' putch out j jobnum putnum out ']' putch out ' ' putch
-			out j i32.load offset=32 puts
+			out j.text puts
 			out newline
 		else 1 =st end
 		inc i
