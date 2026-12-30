@@ -1,0 +1,555 @@
+# the loader: a UEFI program that starts the seed on a PC as QEMU does. It has the seed in it, & reads the tape from the disk the firmware found it on
+# h0.sh turns this into uefi.h0, as it does with seed.wa, but this reads seed.h0. The same goes for comments here.
+#
+# It gives the seed an hvm_start_info with the memory map & where ACPI's tables start. A second module in that, after the tape, has what there's no place
+# for: see X_ below, & kernel/x86/start.wa, which reads it.
+# All of that is in one piece of memory with the tape. The seed, k0 & k1 have fixed places from 1 to 64 MiB, which a PC may use for something else. So page tables
+# swap those 63 MiB with as many in our piece, & nothing there has to be free. The first MiB of the piece isn't swapped: a copy of the loader is there, & what it
+# tells the kernel. The seed is 32 bit code, which 64 bit mode can run too. k0 & k1 go on with these page tables.
+#
+# It's in 64 bit mode, & what the firmware's funcs are given is in rcx, rdx, r8, r9 & from 32 bytes up on the stack, which is a multiple of 16
+include "ins.wa"
+
+macro ldr r m { 0x4c byte 0x8b byte @r @m rm }	# r8 is 0 here, & r9 is 1
+macro lear r m { 0x4c byte 0x8d byte @r @m rm }
+macro movr r s { 0x49 byte 0x89 @r @s rr }
+macro movir r n { 0x41 byte 0xb8 @r | byte @n word }
+macro leaq d l { w 0x8d byte @d 3 << 5 | byte @l place o 4 + - word }	# a label's address
+macro learq r l { 0x4c byte 0x8d byte @r 3 << 5 | byte @l place o 4 + - word }
+macro movq d lo hi { w 0xb8 @d | byte @lo word @hi word }
+macro rdtsc { 0x0f byte 0x31 byte }
+macro cli { 0xfa byte }
+macro movseg s r { 0x8e @r @s rr }
+macro services n { w ld eax { ebp BS } callm { eax @n } }	# calls one of the boot services
+macro check { w test eax eax jne fail }	# esi is what to say
+
+# What's kept, from rbp
+const IMAGE_ -96	# our handle
+const SYS -88	# the system table
+const BS -80	# its boot services
+const FILE -72
+const SIZE -64	# of the tape
+const ROOM -56	# our piece of memory, from a multiple of 2 MiB on
+const MAPSZ -48
+const MAPKEY -40
+const DESCSZ -32
+const DESCV -24
+const GOT -16
+
+# In that piece, after our copy
+const INFO 0x2000	# hvm_start_info, then its two modules
+const MODS (INFO 64 +)
+const MORE (INFO 128 +)
+const TOP 0x3000	# of the stack
+const MAP 0x3000
+const MAPMOST 0x10000
+const TAB0 (MAP MAPMOST +)	# page tables for the first 2 MiB, & for the first 2 of the piece
+const TAB1 (TAB0 0x1000 +)
+const PLAIN (TAB1 0x1000 +)	# page tables with nothing swapped, for ResetSystem
+const TABSZ 0x6000	# one page for all, one for the first 512 GiB, & 4 for a GiB each
+const USED (PLAIN TABSZ +)
+const TABS 0x200000	# those in use, where k0 & k1 have them
+const TAPEAT 0x4000000
+
+# From MORE
+const X_TSC 0	# how far the TSC goes in 50 ms
+const X_TIMEAT 8	# where it was at that time
+const X_TIME 16	# an EFI_TIME
+const X_SCREEN 32	# address, & size, 8 bytes each. 0 if there's none
+const X_WIDTH 48	# & height, format, & masks for red, green, blue & the rest
+const X_LINE 76	# how many pixels from one row to the next
+const X_LOW 80	# a page under 1 MiB, for how other cores start
+const X_RESET 88	# ResetSystem
+const X_OFF 96	# where off is, which calls that
+const X_AT 104	# our piece
+const X_SZ 112
+
+const B 0x100000	# where the seed goes
+const HEADERS 0x200
+const SECTION 0x1000	# where what comes after them is loaded
+
+enum 16 {
+	pe start end_ fail say read map free_ exit flat gdt gdtr off tables
+	g_image g_files g_screen s_name s_waxos s_tape s_disk s_room s_line seedat seedend scan noscreen notime nolow
+	acpi1 nextacpi doneacpi conv
+}
+
+data t_waxos "waxos: \0"
+data t_disk "can't read the disk\0"
+data t_tape "no file named tape on the disk\0"
+data t_room "no room for the tape\0"
+data t_name "tape\0"
+data t_line "\r\n\0"
+# as UTF-16
+func text16 s:i32
+	loop $l
+		s i32.load8_u half
+		s i32.load8_u s 1 + =s br_if $l
+	end
+end
+func zeros n:i32
+	local i:i32
+	for i n do 0 byte end
+end
+func long v:i32
+	v word 0 word
+end
+
+func seed
+	SECTION HEADERS - base
+	'MZ' half 58 zeros
+	pe place word
+	label pe
+	'PE' word 0x8664 half 1 half 0 word 0 word 0 word 0xf0 half 0x22e half	# for AMD & Intel CPUs, with one section
+	0x20b half 0 half	# the kind with long addresses
+	end_ place HEADERS - word 0 word 0 word start at word SECTION word	# sizes, where it starts
+	0 long SECTION word HEADERS word	# it can be loaded at any address
+	0 word 0 word 2 word 0 word	# versions
+	end_ at 4095 + -4096 & word HEADERS word 0 word 10 half 0 half	# a UEFI application, which has nothing to write in its image
+	0x10000 long 0x10000 long 0 long 0 long 0 word 16 word
+	128 zeros
+	'.tex' word 't' word end_ place HEADERS - word SECTION word end_ place HEADERS - word HEADERS word 0 word 0 word 0 word 0x60000020 word
+	0x200 align
+
+	label start
+	cld
+	w subi esp 0x148
+	w lea ebp { esp 0xa0 }
+	w st { ebp IMAGE_ } ecx
+	w st { ebp SYS } edx
+	w ld eax { edx 96 }
+	w st { ebp BS } eax
+
+# open the tape
+	leaq esi s_disk
+	leaq edx g_image	# what we came from
+	lear 0 { ebp GOT }
+	services 152
+	check
+	w ld eax { ebp GOT }
+	w ld ecx { eax 24 }
+	leaq edx g_files	# its files
+	lear 0 { ebp GOT }
+	services 152
+	check
+	w ld ecx { ebp GOT }
+	w lea edx { ebp FILE }
+	callm { ecx 8 }
+	check
+	leaq esi s_tape
+	w ld ecx { ebp FILE }
+	w lea edx { ebp FILE }
+	learq 0 s_name
+	movir 1 1	# to read
+	w sti { esp 32 } 0
+	callm { ecx 8 }
+	check
+	leaq esi s_disk
+	w ld ecx { ebp FILE }	# how long it is
+	w ori edx -1
+	callm { ecx 56 }
+	check
+	w ld ecx { ebp FILE }
+	w lea edx { ebp SIZE }
+	callm { ecx 48 }
+	check
+	w ld ecx { ebp FILE }
+	xor edx edx
+	callm { ecx 56 }
+	check
+
+# get memory for all, under 4 GiB
+	leaq esi s_room
+	movi eax -1
+	w st { ebp ROOM } eax
+	movi ecx 1
+	movi edx 1	# as code
+	w ld eax { ebp SIZE }
+	w addi eax (TAPEAT 0x200000 + 4095 +)
+	w shr eax 12
+	movr 0 eax
+	lear 1 { ebp ROOM }
+	services 40
+	check
+	w ld ebx { ebp ROOM }
+	cmpi ebx 0x4000000
+	jb fail
+	addi ebx 0x1fffff
+	andi ebx -0x200000
+	w st { ebp ROOM } ebx
+	xor eax eax
+	mov edi ebx
+	movi ecx USED
+	rep stosb
+	lea edi { ebx TABS }
+	movi ecx TABSZ
+	rep stosb
+	leaq esi start	# our copy
+	mov edi ebx
+	movi ecx { end_ place start place - }
+	rep movsb
+
+# read it, a part at a time
+	leaq esi s_disk
+	w lea edi { ebx TAPEAT }
+	addi ebx MORE	# from here on ebx is what we tell the kernel
+	label read
+	w ld eax { ebp ROOM }
+	w addi eax TAPEAT
+	w addm eax { ebp SIZE }
+	w sub eax edi	# what is left
+	je scan
+	cmpi eax 0x100000
+	jbe f1
+	movi eax 0x100000
+	label 1
+	w st { ebp GOT } eax
+	w ld ecx { ebp FILE }
+	w lea edx { ebp GOT }
+	movr 0 edi
+	callm { ecx 32 }
+	check
+	w ld eax { ebp GOT }
+	w test eax eax
+	je fail
+	w add edi eax
+	jmp read
+
+# where the tables of ACPI start. The newer kind is better
+	label scan
+	w ld edx { ebp SYS }
+	ld ecx { edx 104 }
+	w ld edx { edx 112 }
+	xor edi edi
+	test ecx ecx
+	je doneacpi
+	label acpi1
+	w ld eax { edx 0 }
+	movq esi 0x8868e871 0x11d3e4f1
+	w cmp eax esi
+	je f1
+	movq esi 0xeb9d2d30 0x11d32d88
+	w cmp eax esi
+	jne nextacpi
+	w test edi edi
+	jne nextacpi
+	label 1
+	w ld edi { edx 16 }
+	label nextacpi
+	w addi edx 24
+	subi ecx 1
+	jne acpi1
+	label doneacpi
+	w st { ebx (INFO 32 + MORE -) } edi
+
+# the screen, if there is one whose memory can be written to
+	leaq ecx g_screen
+	xor edx edx
+	lear 0 { ebp GOT }
+	services 320
+	w test eax eax
+	jne noscreen
+	w ld eax { ebp GOT }
+	w ld eax { eax 24 }	# its mode
+	w ld esi { eax 8 }
+	cmpmi { esi 12 } 3
+	jae noscreen
+	w ld ecx { eax 24 }
+	w st { ebx X_SCREEN } ecx
+	w ld ecx { eax 32 }
+	w st { ebx (X_SCREEN 8 +) } ecx
+	w addi esi 4	# from its width on
+	w lea edi { ebx X_WIDTH }
+	movi ecx 32
+	rep movsb
+	label noscreen
+
+# the time
+	w ld esi { ebp SYS }
+	w ld esi { esi 88 }	# the runtime services
+	w ld eax { esi 104 }
+	w st { ebx X_RESET } eax
+	w lea ecx { ebx X_TIME }
+	xor edx edx
+	callm { esi 24 }
+	w test eax eax
+	je notime
+	sti { ebx X_TIME } 0
+	label notime
+	rdtsc
+	st { ebx X_TIMEAT } eax
+	st { ebx (X_TIMEAT 4 +) } edx
+
+	w sti { ebp GOT } 0x9ffff	# a page for the other cores
+	movi ecx 1
+	movi edx 2
+	movir 0 1
+	lear 1 { ebp GOT }
+	services 40
+	w test eax eax
+	jne nolow
+	ld eax { ebp GOT }
+	st { ebx X_LOW } eax
+	label nolow
+
+	rdtsc
+	w shl edx 32
+	w or eax edx
+	w mov esi eax
+	movi ecx 50000
+	services 248
+	rdtsc
+	w shl edx 32
+	w or eax edx
+	w sub eax esi
+	w st { ebx X_TSC } eax
+
+
+# from here on the firmware can't be asked for anything else. It says no if the map has changed since
+	label exit
+	calls map
+	w ld ecx { ebp IMAGE_ }
+	w ld edx { ebp MAPKEY }
+	services 232
+	w test eax eax
+	jne exit
+	cli
+	cld
+
+# the map as the start info has it. That is shorter, so it can go in the same place
+	w ld esi { ebp ROOM }
+	w addi esi MAP
+	w mov edi esi
+	w st { ebx (INFO 40 + MORE -) } edi
+	w ld ecx { ebp MAPSZ }
+	w add ecx esi
+	label conv
+	w cmp esi ecx
+	jae f1
+	ld eax { esi 0 }
+	calls free_
+	w ld edx { esi 8 }
+	w st { edi 0 } edx
+	w ld edx { esi 24 }
+	w shl edx 12
+	w st { edi 8 } edx
+	w st { edi 16 } eax
+	w addi edi 24
+	addmi { ebx (INFO 48 + MORE -) } 1
+	w addm esi { ebp DESCSZ }
+	jmp conv
+	label 1
+	w ld edx { ebp ROOM }
+	sti { ebx (INFO MORE -) } 0x336ec578
+	sti { ebx (INFO 4 + MORE -) } 1
+	sti { ebx (INFO 12 + MORE -) } 2
+	lea eax { edx MODS }
+	st { ebx (INFO 16 + MORE -) } eax
+	lea eax { edx TAPEAT }
+	st { ebx (MODS MORE -) } eax
+	w ld eax { ebp SIZE }
+	w st { ebx (MODS 8 + MORE -) } eax
+	st { ebx (MODS 32 + MORE -) } ebx
+	sti { ebx (MODS 40 + MORE -) } X_SZ
+	st { ebx X_AT } edx
+	lea eax { edx off place start place - }
+	st { ebx X_OFF } eax
+
+# go on in our copy, back to the old mode, with no paging, as the firmware may have tables of 5 levels
+	lea esp { edx TOP }
+	lea eax { edx gdt place start place - }
+	st { edx gdtr place start place - 2 + } eax
+	0x0f byte 0x01 byte 2 edx gdtr place start place - rm	# lgdt
+	lea eax { edx flat place start place - }
+	0x6a byte 8 byte
+	push eax
+	w 0xcb byte	# far return
+	label flat
+	movi eax 16
+	movseg 3 eax
+	movseg 0 eax
+	movseg 2 eax
+	movseg 4 eax
+	movseg 5 eax
+	movi eax 0x11
+	tocr 0 eax
+	mov esi edx
+	movi ecx 0xc0000080
+	xor eax eax
+	xor edx edx
+	wrmsr
+	movi eax 0x620	# long addresses, & SSE
+	tocr 4 eax
+	mov edx esi
+
+# page tables, with & without the swap
+	lea edi { edx PLAIN }
+	calls tables
+	lea edi { edx TABS }
+	calls tables
+	lea esi { edi 0x2000 }	# the entry for the start of memory
+	mov ebx edx
+	shr ebx 21
+	lea ebx { (ebx IX * BY8 + esi +) 0 }	# & for that of our piece
+	movi ecx 1
+	label 1
+	ld eax { (ecx IX * BY8 + esi +) 0 }
+	xchg { (ecx IX * BY8 + ebx +) 0 } eax
+	st { (ecx IX * BY8 + esi +) 0 } eax
+	inc ecx
+	cmpi ecx 32
+	jne b1
+	lea eax { edx (TAB0 3 +) }	# the first of each is cut up, as only half of it is swapped
+	st { esi 0 } eax
+	addi eax (TAB1 TAB0 -)
+	st { ebx 0 } eax
+	xor ecx ecx
+	movi eax 3
+	lea ebx { edx 3 }
+	label 1
+	cmpi ecx 256
+	jne f2
+	0x93 byte	# xchg eax ebx
+	label 2
+	st { (ecx IX * BY8 + edx +) TAB0 } eax
+	st { (ecx IX * BY8 + edx +) TAB1 } ebx
+	addi eax 0x1000
+	addi ebx 0x1000
+	inc ecx
+	cmpi ecx 512
+	jne b1
+
+# to 64 bit mode, but still with 32 bit code
+	mov ebx edx
+	tocr 3 edi
+	movi ecx 0xc0000080
+	movi eax 0x100
+	xor edx edx
+	wrmsr
+	movi eax 0x80000013
+	tocr 0 eax
+	mov edx ebx
+	lea esi { edx seedat place start place - }
+	movi edi B
+	movi ecx { seedend place seedat place - }
+	rep movsb
+	ld eax { ABS (B 128 +) }	# where its note is, which says where it starts
+	ld eax { eax (B 16 +) }
+	lea ebx { edx INFO }
+	jmpr eax
+
+# the type eax of memory as the start info has it, free or not
+	label free_
+	cmpi eax 7
+	je f1
+	subi eax 1
+	cmpi eax 4
+	jb f1
+	movi eax 2
+	ret
+	label 1
+	movi eax 1
+	ret
+
+# get the map
+	label map
+	w subi esp 0x28
+	w sti { ebp MAPSZ } MAPMOST
+	w lea ecx { ebp MAPSZ }
+	w ld edx { ebp ROOM }
+	w addi edx MAP
+	lear 0 { ebp MAPKEY }
+	lear 1 { ebp DESCSZ }
+	w lea eax { ebp DESCV }
+	w st { esp 32 } eax
+	services 56
+	w addi esp 0x28
+	leaq esi s_room
+	check
+	ret
+
+# page tables at edi for 4 GiB, each address being itself
+	label tables
+	lea eax { edi 0x1003 }
+	st { edi 0 } eax
+	lea eax { edi 0x2003 }
+	xor ecx ecx
+	label 1
+	st { (ecx IX * BY8 + edi +) 0x1000 } eax
+	addi eax 0x1000
+	inc ecx
+	cmpi ecx 4
+	jne b1
+	movi eax 0x83	# pages of two MiB
+	xor ecx ecx
+	label 1
+	st { (ecx IX * BY8 + edi +) 0x2000 } eax
+	addi eax 0x200000
+	inc ecx
+	cmpi ecx 2048
+	jne b1
+	ret
+
+# k1 jumps here in 64 bit mode to turn the PC off. The firmware may be where the swap is
+	label off
+	leaq ebx start
+	lea eax { ebx PLAIN }
+	tocr 3 eax
+	lea esp { ebx (TOP 32 -) }
+	movi ecx 2	# to turn it off, not start it again
+	xor edx edx
+	movir 0 0
+	movir 1 0
+	callm { ebx (MORE X_RESET +) }
+	label 1
+	hlt
+	jmp b1
+
+# say why at esi & stop
+	label fail
+	w lea esp { ebp -0xa0 }
+	leaq edx s_waxos
+	calls say
+	label 1
+	w mov edx esi
+	calls say
+	leaq edx s_line
+	calls say
+	movi eax 1	# as the seed does, for when this is QEMU
+	movi edx 0xf4
+	outal
+	label 2
+	hlt
+	jmp b2
+# the text at edx
+	label say
+	w subi esp 0x28
+	w ld ecx { ebp SYS }
+	w ld ecx { ecx 64 }
+	callm { ecx 8 }
+	w addi esp 0x28
+	ret
+
+	8 align
+	label gdt
+	0 long 0xffff word 0x00cf9b00 word 0xffff word 0x00cf9300 word	# none, code & data, both all of memory
+	label gdtr
+	23 half 0 long
+	label g_image
+	0x5b1b31a1 word 0x11d29562 word 0xa0003f8e word 0x3b7269c9 word
+	label g_files
+	0x964e5b22 word 0x11d26459 word 0xa000398e word 0x3b7269c9 word
+	label g_screen
+	0x9042a9de word 0x4a3823dc word 0xde7afb96 word 0x6a5180d0 word
+	label s_name t_name text16
+	label s_waxos t_waxos text16
+	label s_disk t_disk text16
+	label s_tape t_tape text16
+	label s_room t_room text16
+	label s_line t_line text16
+	label seedat
+	module
+	label seedend
+	0x200 align
+	label end_
+end

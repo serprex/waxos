@@ -12,7 +12,16 @@ gamepads() {
 		if [ -r "/dev/input/${f##*/}" ] && awk '{ exit !(NF > 4 && $(NF - 4) ~ /[13579bdf]............$/) }' "$f/device/capabilities/key" 2>/dev/null; then echo "/dev/input/${f##*/}"; fi
 	done | head -n 4
 }
-# qemu CPU SEED TAPE: gives the status waxos ended with. display=1 has a window & sound, & volume=FILE a disk for files that last
+# the UEFI firmware for QEMU. Each distro has it elsewhere
+ovmf() {
+	for f in "$OVMF" /usr/share/edk2/x64/OVMF.4m.fd /usr/share/ovmf/OVMF.fd /usr/share/qemu/OVMF.fd /usr/share/edk2/ovmf/OVMF.fd /usr/share/qemu/ovmf-x86_64.bin; do
+		if [ -f "$f" ]; then echo "$f"; return; fi
+	done
+	echo "OVMF, UEFI firmware for QEMU, isn't where it's looked for. OVMF=FILE says where it is" >&2
+	return 1
+}
+# qemu CPU SEED TAPE: gives the status waxos ended with. display=1 has a window & sound, & volume=FILE a disk for files that last.
+# With uefi=DIR it starts from that dir, see uefi_dir in tape.sh, & SEED & TAPE aren't used
 qemu() {
 	cpu=$1 seed=$2 tape=$3 st=0
 	screen="-display none -vga none"
@@ -35,7 +44,12 @@ qemu() {
 		disk="-device $disk,drive=volume"
 	fi
 	# QEMUFLAGS come last, so they can change the others
-	set -- -m 2G -no-reboot $screen -serial mon:stdio -netdev "user,id=net$HOSTFWD" -kernel "$seed" -initrd "$tape" $disk \
+	if [ -n "$uefi" ]; then
+		firm=$(ovmf) || return
+		# what the firmware writes there is dropped
+		set -- -bios "$firm" -drive "if=none,id=boot,format=raw,snapshot=on,file=fat:$uefi" -device ide-hd,drive=boot,bootindex=0
+	else set -- -kernel "$seed" -initrd "$tape"; fi
+	set -- -m 2G -no-reboot $screen -serial mon:stdio -netdev "user,id=net$HOSTFWD" "$@" $disk \
 		${volume:+-drive "if=none,id=volume,format=raw,file=$(printf %s "$volume" | sed 's/,/,,/g')"} $QEMUFLAGS
 	# the virt machines have the card without PCI, & by default as it was before virtio 1.0
 	mmio="-global virtio-mmio.force-legacy=false -device virtio-net-device,netdev=net"

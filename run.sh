@@ -15,6 +15,8 @@
 #   AUDIO=wav,path=FILE ./run.sh -d ..    the sound goes to FILE instead. It's what QEMU's -audiodev takes, less the id
 #   ./run.sh -p -- awk -f x.awk    say why programs' code stopped & how often, at the end. With CPU=linux also what took the time,
 #                                  see kernel/linux/prof.sh
+#   ./run.sh -u ..                 starts it from UEFI firmware, as a PC does. OVMF=FILE says where that is
+#   ./run.sh -u -n                 leaves out/waxos/LAYER/uefi, which goes on a USB stick with FAT for a PC with Secure Boot off
 #   ./run.sh -n                    only build: the root is in out/waxos/LAYER/root, & what QEMU boots next to it
 #   ./run.sh -q ..                 quick: builds nothing, & uses what the last ./run.sh -n for that layer & CPU left
 #   ./run.sh -w                    only build the web page, with js/build.sh
@@ -52,8 +54,8 @@ profile=
 reals=
 outs= nreal=0	# for CPU=waxos, what the one outside is told
 start=
-display= volume=
-while getopts a:dg:l:npqr:w o; do
+display= volume= uefi=
+while getopts a:dg:l:npqr:uw o; do
 	case $o in
 	a | g)
 		case $cpu in linux | wasm | waxos) ;; *) echo "run.sh: -$o is only for CPU=linux, wasm & waxos" >&2; exit 2 ;; esac
@@ -84,6 +86,9 @@ while getopts a:dg:l:npqr:w o; do
 		[ $cpu != waxos ] || { echo "run.sh: -p is not for CPU=waxos" >&2; exit 2; }
 		profile=1 ;;
 	q) quick=1 ;;
+	u)
+		[ $cpu = x86 ] || { echo "run.sh: -u is only for CPU=x86" >&2; exit 2; }
+		uefi=1 ;;
 	w) web=1 ;;
 	*) exit 2 ;;
 	esac
@@ -128,6 +133,7 @@ tape() {
 }
 r=$reals s=$start p=$profile reals= start= profile=
 [ -n "$quick" ] || tape >"$out/$tape"
+[ -z "$uefi" ] || [ -n "$quick" ] || uefi_dir "$out/uefi" "$out/$tape"
 [ -z "$build_only" ] || exit 0
 
 tape=$out/$tape
@@ -154,6 +160,11 @@ if [ $cpu = linux ]; then
 	if [ -n "$p" ]; then ./boot/boot.sh boot/js/host.js out/boot; ./kernel/linux/prof.sh boot/js/host.js out/boot "$out/$seed" "$tape" || st=$?
 	else "$out/$seed" "$tape" || st=$?; fi
 	exit $st
+fi
+if [ -n "$uefi" ]; then
+	uefi=$(mktemp -d)
+	trap 'rm -r "$uefi"; [ "$tape" = "$out/tape" ] || rm -f "$tape"' EXIT
+	uefi_dir "$uefi" "$tape"
 fi
 qemu $cpu "$out/$seed" "$tape" || st=$?
 exit $st

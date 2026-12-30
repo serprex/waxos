@@ -12,13 +12,15 @@ macro lidtm m { 0x0f byte 0x01 byte 3 @m rm }
 macro movss r { 0x8e @r 2 rr }
 macro movseg s r { 0x8e @r @s rr }
 macro fninit { 0xdb byte 0xe3 byte }
+macro mfence { 0x0f byte 0xae byte 0xf0 byte }
+macro wbinvd { 0x0f byte 0x09 byte }
 macro rdrand r { w 0x0f byte 0xc7 @r 6 rr }
 macro setc { 0x0f byte 0x92 eax 0 rr }	# al = whether it gave any
 # in 16 bit mode, on 32 bits
 macro mov32 r n { 0x66 byte 0xb8 @r | byte @n word }
 macro or32 n { 0x66 byte 0x0d byte @n word }	# eax
-func there_:i32 l:i32	# where a label of on_start is once that's copied
-	l place from - 0x8000 +
+func there_:i32 l:i32	# where a label of on_start is from its start
+	l place from -
 end
 name enter
 name port_out
@@ -32,8 +34,13 @@ name has_rand
 name rand8
 name tables_forget
 name write_checks
+name msr_get
+name msr_put
+name caches
+name firm_call
 name fault_back
 name on_tick
+name on_tick2
 name on_other
 name on_fault
 name on_start
@@ -78,6 +85,23 @@ func seed
 	fn tables_forget fromcr 3 eax tocr 3 eax endfn
 	fn write_checks fromcr 0 eax movi ecx 0x10000 or eax ecx tocr 0 eax endfn
 	fn power_off pop eax movdx 0xf4 outal hlt endfn
+	fn msr_get pop ecx rdmsr w shl edx 32 w or eax edx endres
+	# x2APIC's don't wait for what was stored before, as others & memory do
+	fn msr_put pop eax pop ecx w mov edx eax w shr edx 32 mfence wrmsr endfn
+	fn caches
+	pop ecx
+	fromcr 0 eax
+	andi eax 0x9fffffff
+	test ecx ecx
+	jne f1
+	ori eax 0x40000000
+	label 1
+	tocr 0 eax
+	wbinvd
+	fromcr 3 eax tocr 3 eax
+	endfn
+	# it never comes back
+	fn firm_call pop eax mov eax eax jmpr eax endfn
 	# cpuid 1 has a bit for rdrand
 	fn has_rand
 	push ebx
@@ -105,6 +129,18 @@ func seed
 	pop eax
 	iretq
 	enddata
+	# the same with the APIC in x2APIC mode
+	s_on_tick2 dbegin
+	push eax
+	w incm { AT 0 }
+	push ecx push edx
+	movi ecx 0x80b
+	xor eax eax
+	xor edx edx
+	wrmsr
+	pop edx pop ecx pop eax
+	iretq
+	enddata
 	s_on_other dbegin iretq enddata
 	# timer_init puts the number & the CPU's code before it on the stack. This adds the registers & cr2, & goes to fault_show with a stack of its own
 	s_on_fault dbegin
@@ -118,19 +154,27 @@ func seed
 	movi eax 1
 	jmpm { AT (FAULTS 8 +) }
 	enddata
-	# What cores_start copies to START, where the others start in 16 bit mode. As inst 0x20c in boot/seed/x86/k0.wa does, but from 16 bits straight to 64
+	# What cores_call copies to low_page, where the others start in 16 bit mode. As inst 0x20c in boot/seed/x86/k0.wa does, but from 16 bits straight to 64.
+	# cores_call adds that page to the addresses in its first bytes
 	s_on_start dbegin
+	label 7
+	jmp f4
+	while o from - 4 != do 0 byte end
+	f2 there_ word 8 half	# at 4: the code segment & where in it to go on
+	0 half
+	15 half f3 there_ word	# at 12: the GDT
+	0 half
+	0 word	# at 20: core 0's page tables
+	label 4
 	irq_off
-	xor eax eax
-	movseg 3 eax
-	mov32 eax 0x200000 tocr 3 eax
+	fromcs eax
+	movseg 3 eax	# ds is where we are
+	0x66 byte 0xa1 byte 20 half tocr 3 eax	# from there
 	fromcr 4 eax or32 0x620 tocr 4 eax
 	mov32 ecx 0xc0000080 rdmsr or32 0x100 wrmsr
-	0x66 byte 0x0f byte 0x01 byte 0x16 byte f1 there_ half	# lgdt
+	0x66 byte 0x0f byte 0x01 byte 0x16 byte 12 half	# lgdt
 	fromcr 0 eax 0x66 byte 0x25 byte 0x9ffffffb word or32 0x80010003 tocr 0 eax
-	0x66 byte 0xea byte f2 there_ word 8 half	# jump to the code segment
-	label 1
-	15 half f3 there_ word
+	0x66 byte 0xff byte 0x2e byte 4 half	# jump there
 	label 3
 	0 word 0 word 0xffff word 0x00af9a00 word
 	label 2
@@ -139,20 +183,22 @@ func seed
 	fninit
 	# our number, then wait for a stack & page tables
 	movi edi 1
-	lock_ 0x0f byte 0xc1 byte 0x3c byte 0x25 byte 0x8200 word	# xadd
+	leaq ebx b7
+	lock_ 0x0f byte 0xc1 byte 0xbb byte 0x200 word	# xadd, in edi
 	cmpi edi 32
 	jae f5
 	label 4
 	pause_
-	ld eax { (edi IX * X8 +) 0x8400 }
+	ld eax { (edi IX * BY8 + ebx +) 0x400 }
 	test eax eax
 	je b4
-	ld esp { (edi IX * X8 +) 0x8404 }
+	ld esp { (edi IX * BY8 + ebx +) 0x404 }
+	ld ebp { (edi IX * BY8 + ebx +) 0x600 }
 	# copies the 4 MiB that core_new says
 	mov edi eax addi edi 0x200000
 	movi esi 0x400000 movi ecx 0x200000 rep movsb
 	movi esi 0x3000000 movi ecx 0x200000 rep movsb
-	tocr 3 eax
+	tocr 3 ebp
 	movi eax 1
 	pop ebp pop edx
 	jmpr edx

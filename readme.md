@@ -20,6 +20,7 @@ QEMUFLAGS='-s -S' ./run.sh ...    more flags for QEMU
 BUILD=node ./run.sh ...           builds in node, where the kernel is wasm
 CPU=linux ./run.sh -g FILE -a FILE   what programs show goes to a PPM file, & what they play to a WAV file. wasm & waxos can do that too
 ./run.sh -q ...                   builds nothing, & uses what the last -n left
+./run.sh -u ...                   boots from UEFI firmware, as a PC does. It needs OVMF
 ```
 
 `^C` goes to waxos. `^A x` stops QEMU.
@@ -29,6 +30,8 @@ Only the candles `fetch` & `btget` are here. For the others, as Lua & Doom, have
 Or `wick refresh` & `wick add lua` in waxwing, as `./run.sh` has `fetch` & `btget`.
 
 `-d` needs QEMU's virtio-gpu, a window, & sound. In Arch: `qemu-hw-display-virtio-gpu-pci` (without `-pci` for ARM64 & RISC-V), `qemu-ui-sdl`, & `qemu-audio-pipewire`.
+
+`./run.sh -u -n` leaves `out/waxos/LAYER/uefi`. Copy what's in it to a USB stick with FAT, & a PC with UEFI can start waxos from it, with Secure Boot off. It has a screen & a PS/2 keyboard, as most laptops do. USB keyboards aren't supported yet, & no real PC was tried yet. Files are in memory.
 
 With `run.sh` files are gone when waxos ends. `seed.sh` makes a dir with a waxos whose files last, & which needs nothing of this repo:
 

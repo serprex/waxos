@@ -14,7 +14,7 @@ Build chain starts with a 201 byte wasm file. Each step is built by the one befo
 - `k1.sh` runs a command in waxos on Linux, with nothing built before: `./boot/k1.sh CMD ..`. It runs the chain there, & `k1build` builds the posix layer with that. `BUILD=node` has it in node
 - `k1build.wa` builds layers, in waxos. `build.sh` starts it, & k1 finds its os with it
 - `js/` has `host.js`, which runs one wasm program in node
-- `seed/` has the seeds, & `k0`, the compiler to machine code that they go on with
+- `seed/` has the seeds, a loader for UEFI, & `k0`, the compiler to machine code that they go on with
 - `test/` has a small file for each part of `.wa`, with the bytes it should give in a `.hex`. `bad.txt` has what each error looks like
 
 ## Tests

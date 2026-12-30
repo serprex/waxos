@@ -29,15 +29,35 @@ func pci_store d:i32 at_:i32 v:i32
 	0xcf8 0x80000000 d | at_ | port_out4
 	0xcfc v port_out4
 end
+# UEFI can put a device's memory over 4 GiB, where our addresses don't reach. These 3 pages of 2 MiB under 16 MiB are only used till os has started, so then they can
+# show what's there instead. That's just for core 0, which has all the devices
+const PAGE_FIRST 5
+const PAGE_MOST 3
+const UNCACHED 0xfb	# with the bits the CPU sets once it uses it
+const PAGE_TABLE (0x202000 GUEST -)	# where k0 has the entries for the first GiB
+global high_n:i32
+func pci_high:i32 a:i64
+	local i:i32
+	a i64.const -0x200000 & UNCACHED | let v
+	while i high_n <u if:i32 i PAGE_FIRST + 3 << PAGE_TABLE + i64.load v != else 0 end do i 1 + =i end
+	i PAGE_MOST == if 0 return end
+	i high_n == if i PAGE_FIRST + 3 << PAGE_TABLE + v i64.store tables_forget i 1 + =high_n end
+	i PAGE_FIRST + 21 << LOWMEM + a i32.wrap_i64 0x1fffff & +
+end
 # where its memory number i is to us, or 0 if we can't reach it
 func pci_bar:i32 d:i32 i:i32
 	i 5 >u if 0 return end
 	d i 2 << 16 + pci_load let a
 	a 1 & if 0 return end
-	a 6 & 4 == if d i 2 << 20 + pci_load if 0 return end end
+	0 let high
+	a 6 & 4 == if d i 2 << 20 + pci_load =high end
 	a -16 & =a
+	high if high i64.extend_i32_u 32 << a i64.extend_i32_u | pci_high return end
 	a GUEST <=u if 0 return end
 	a GUEST -
+end
+func vio_at:i64 a:i32
+	a GUEST + real i64.extend_i32_u
 end
 func vio_find:i32 v:i32 kind:i32 n:i32
 	local k:i32
@@ -97,7 +117,7 @@ func vio_int:i32 v:i32
 	d off 7 & pci_bar let a
 	a ! if 0 return end
 	a off -8 & + =a
-	a APIC i32.load offset=0x20 24 >>u 12 << 0xfee00000 | i32.store
+	a apic_id 12 << 0xfee00000 | i32.store
 	a 0 i32.store offset=4
 	a TIMER_INT i32.store offset=8
 	a 0 i32.store offset=12
@@ -132,11 +152,11 @@ func vio_queue:i32 v:i32 k:i32 q:i32 how:i32
 	q v i32.load offset=(V_NOTIFY) c i32.load16_u offset=(VC_QNOTIFY) v i32.load offset=(V_NOTIFYMUL) * + i32.store offset=(Q_BELL)
 	c n i32.store16 offset=(VC_QSIZE)
 	c 0 0xffff how Q_OUT != select i32.store16 offset=(VC_QINT)
-	c q phys i64.store32 offset=(VC_QDESC)
+	c q vio_at i64.store32 offset=(VC_QDESC)
 	c 0 i32.store offset=(VC_QDESC 4 +)
-	c q Q_AVAIL + phys i64.store32 offset=(VC_QAVAIL)
+	c q Q_AVAIL + vio_at i64.store32 offset=(VC_QAVAIL)
 	c 0 i32.store offset=(VC_QAVAIL 4 +)
-	c q Q_USED + phys i64.store32 offset=(VC_QUSED)
+	c q Q_USED + vio_at i64.store32 offset=(VC_QUSED)
 	c 0 i32.store offset=(VC_QUSED 4 +)
 	c 1 i32.store16 offset=(VC_QON)
 	n

@@ -1,0 +1,112 @@
+# A PS/2 keyboard with a US layout, looked at when the serial port is. Its controller gives it the oldest set of codes, as PCs always had it
+
+const KB_DATA 0x60
+const KB_STATUS 0x64
+const KB_FULL 1	# there's a byte for us
+const KB_BUSY 2	# it hasn't taken our last one
+const KB_MOUSE 0x20	# the byte is the mouse's
+const KEYMOST 0x3a
+data key_plain "\0\x1b1234567890-=\x7f\tqwertyuiop[]\r\0asdfghjkl;'`\0\\zxcvbnm,./\0*\0 \0"
+data key_shift "\0\x1b!@#$%^&*()_+\x7f\tQWERTYUIOP{}\r\0ASDFGHJKL:\"~\0|ZXCVBNM<>?\0*\0 \0"
+data key_pad "789-456+1230."	# from 0x47 on
+# from 0x47 on too, after 0xe0: what comes after ESC [
+data key_far "H\0\0" "A\0\0" "5~\0" "\0\0\0" "D\0\0" "\0\0\0" "C\0\0" "\0\0\0" "F\0\0" "B\0\0" "6~\0" "2~\0" "3~\0"
+global has_keys:i32
+global key_shifts:i32	# a bit for each that's down: KS_
+global key_e0:i32
+const KS_SHIFT 1
+const KS_CTRL 2
+const KS_ALT 4
+const KS_CAPS 8
+reserve key_buf 8
+global key_at:i32
+global key_n:i32
+
+# waits till it's taken what it was told, or 10 ms
+func kb_wait
+	cpu_ticks let t
+	while KB_STATUS port_in KB_BUSY & if:i32 cpu_ticks t - cpu_hz 100 /u <u else 0 end do relax end
+end
+func kb_tell port:i32 v:i32
+	kb_wait
+	port v port_out
+end
+# the byte it has within 20 ms, or -1
+func kb_answer:i32
+	cpu_ticks let t
+	while cpu_ticks t - cpu_hz 50 /u <u do
+		KB_STATUS port_in KB_FULL & if KB_DATA port_in return end
+		relax
+	end
+	-1
+end
+func keys_start
+	local i:i32
+	# where there's none all bits are 1
+	KB_STATUS port_in 0xff == if return end
+	KB_STATUS 0xad kb_tell	# both ports off
+	KB_STATUS 0xa7 kb_tell
+	for i 32 do KB_STATUS port_in KB_FULL & if KB_DATA port_in drop end end
+	KB_STATUS 0x20 kb_tell
+	kb_answer let how
+	how 0 <s if return end
+	KB_STATUS 0x60 kb_tell
+	# the old codes, no interrupts, & no mouse
+	KB_DATA how 0x40 | 0x20 | 0xec & kb_tell
+	KB_STATUS 0xae kb_tell
+	KB_DATA 0xf4 kb_tell
+	kb_answer drop
+	1 =has_keys
+end
+func key_add c:i32
+	key_n 8 <u if key_buf key_n + c i32.store8 key_n 1 + =key_n end
+end
+func key_mark bit:i32 up:i32
+	key_shifts bit -1 ^ & 0 bit up select | =key_shifts
+end
+func key_code b:i32
+	b 0xe0 == if 1 =key_e0 return end
+	key_e0 let far_
+	0 =key_e0
+	b 7 >>u let up
+	b 0x7f & =b
+	b 0x2a == b 0x36 == | if far_ ! if KS_SHIFT up key_mark end return end
+	b 0x1d == if KS_CTRL up key_mark return end
+	b 0x38 == if KS_ALT up key_mark return end
+	up if return end
+	b 0x3a == if key_shifts KS_CAPS ^ =key_shifts return end
+	b 0x47 - let k
+	far_ k 13 <u &
+	if
+		k 3 * key_far + let p
+		p i32.load8_u ! if return end
+		0x1b key_add
+		'[' key_add
+		p i32.load8_u key_add
+		p i32.load8_u offset=1 if p i32.load8_u offset=1 key_add end
+		return
+	end
+	0 let c
+	k 13 <u if key_pad k + i32.load8_u =c end
+	b KEYMOST <u if key_plain key_shift key_shifts KS_SHIFT & ! select b + i32.load8_u =c end
+	far_ if 13 0 b 0x1c == select =c b 0x35 == if '/' =c end end
+	c ! if return end
+	key_shifts KS_CAPS & if c 0x20 | 'a' - 26 <u if c 0x20 ^ =c end end
+	key_shifts KS_CTRL & if c 0x40 >=u if c 0x1f & =c else c ' ' == if 0 =c end end end
+	key_shifts KS_ALT & if 0x1b key_add end
+	c key_add
+end
+func keys_have:i32
+	local s:i32
+	has_keys ! if 0 return end
+	key_at key_n == if 0 =key_at 0 =key_n end
+	while key_n ! if:i32 KB_STATUS port_in :=s KB_FULL & else 0 end do
+		KB_DATA port_in let b
+		s KB_MOUSE & ! if b key_code end
+	end
+	key_n 0 !=
+end
+func keys_get:i32
+	key_at 1 + =key_at
+	key_buf key_at + 1 - i32.load8_u
+end

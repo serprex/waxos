@@ -1,14 +1,13 @@
 # Starting the other cores of a PC. See ../cores.wa, & ../pages.wa for what's private to each
-# It's meant for QEMU: a PC would want its MTRRs copied too.
 
 const LOW (0 GUEST -)
 const ENTRIES 0x2000
 const PAGEBITS 0x83
 func pte:i64 a:i32
-	a phys
+	a GUEST + real i64.extend_i32_u
 end
 func pte_at:i32 v:i32
-	v -0x1000 & GUEST -
+	v -0x1000 & at_real
 end
 const FORGETNEW 0
 include "../pages.wa"
@@ -33,10 +32,13 @@ end
 func tables_forget
 end
 
-# What the start of on_start is copied to has to be under 1 MiB. After it come how many cores came by, & for each its page tables & stack
-const START (LOW 0x8000 +)
-const CAME (START 0x200 +)
-const GIVEN (START 0x400 +)
+# on_start is copied to low_page. After it come how many cores came by, for each its stack & where that has where to go, & for each its page tables
+func low_at:i32
+	low_page GUEST -
+end
+const CAME 0x200
+const GIVEN 0x400
+const GIVENTABLES 0x600
 
 # 4 GiB, with 4 levels as k0 has them: f was copied from those, so only what points to a table changes
 func tables_new f:i32
@@ -51,55 +53,122 @@ func pause_ us:i32
 	cpu_ticks let t
 	while cpu_ticks t - ns_of us 1000 * i64.extend_i32_u <u do relax end
 end
-# for all others. See Intel's volume 3, 11.4.4
+# The other cores there are, by the ids of their APICs
+reserve core_ids (MAXCORES 4 *)
+global ids_n:i32
+global ids_known:i32	# whether ACPI says which there are
+func core_found id:i32 flags:i32
+	flags 1 & ! id apic_id == | id 255 >=u x2apic ! & | ids_n (MAXCORES 1 -) >=u | if return end
+	ids_n 2 << core_ids + id i32.store
+	ids_n 1 + =ids_n
+end
+func cores_find
+	'APIC' acpi_table let t
+	t ! if return end
+	1 =ids_known
+	t t i32.load offset=4 + let e
+	t 44 + =t
+	while t 2 + e <=u if:i32 t i32.load8_u offset=1 2 >=u else 0 end do
+		t i32.load8_u let kind
+		kind ! if t i32.load8_u offset=3 t i32.load offset=4 core_found end
+		kind 9 == if t i32.load offset=4 t i32.load offset=8 core_found end
+		t t i32.load8_u offset=1 + =t
+	end
+end
+# See Intel's volume 3, 11.4.4
 func to_others how:i32
-	APIC (0xc4000) how | i32.store offset=0x300
+	local i:i32
+	ids_known ! if -1 how apic_send return end
+	for i ids_n do i 2 << core_ids + i32.load how apic_send end
 end
 global called_at:i64
 const COMENS 20000000	# how long they have to come
 # clock_init has reset them, & they need 10 ms after that. They wait at GIVEN, so not long before cores_start, as two can share what a core has
 func cores_call
-	START 0 4096 memory.fill
-	START on_start 0x200 memory.copy
-	CAME 1 i32.store
-	0x608 to_others
+	low_page ! if return end
+	low_at let at_
+	at_ 0 4096 memory.fill
+	at_ on_start CAME memory.copy
+	# the addresses in it: where it jumps to, its GDT, & core 0's page tables
+	at_ at_ i32.load offset=4 low_page + i32.store offset=4
+	at_ at_ i32.load offset=14 low_page + i32.store offset=14
+	at_ (0x200000) real i32.store offset=20
+	at_ 1 i32.store offset=(CAME)
+	mtrrs_keep
+	low_page 12 >>u 0x4600 | to_others
 	200 pause_
-	0x608 to_others
+	low_page 12 >>u 0x4600 | to_others
 	cpu_ticks =called_at
 end
 # Starts the other cores, once all else is set up. There are as many as it finds, but no more than one for each 32 MiB
 func cores_start
 	local f:i32
 	ranges_init
-	0 core_at APIC i32.load offset=0x20 24 >>u i32.store offset=(C_ID)
+	0 core_at apic_id i32.store offset=(C_ID)
+	low_page ! if NCORES 1 i32.store return end
+	low_at let at_
 	while cpu_ticks called_at - ns_of COMENS <u do relax end
-	CAME i32.load let n
+	at_ i32.load offset=(CAME) let n
 	heap_left 25 >>u let most
 	n most >u if most =n end
 	1 let k
 	while k n <u k MAXCORES <u & if:i32 k core_new :=f else 0 end do
-		GIVEN k 3 << + (BORNAT) i32.store offset=4
-		GIVEN k 3 << + f GUEST + i32.store
+		at_ k 3 << + (BORNAT) i32.store offset=(GIVEN 4 +)
+		at_ k 3 << + f GUEST + real i32.store offset=(GIVENTABLES)
+		at_ k 3 << + f GUEST + i32.store offset=(GIVEN)
 		k 1 + =k
 	end
 	k cores_wait
 	NCORES k i32.store
+end
+# What kind of memory is where. The firmware should have set all cores the same, but if not they get core 0's, see Intel's volume 3, 12.11.8
+const MTRRS 0x2ff	# whether they're on, & what's elsewhere
+const MTRRCAP 0xfe
+const MTRRMOST 44
+reserve mtrrs (MTRRMOST 8 *)
+global mtrrs_n:i32
+# number i of them
+func mtrr:i32 i:i32
+	i ! if MTRRS return end
+	i 12 <u if i 2 <u if 0x250 return end i 4 <u if i 0x256 + return end i 0x264 + return end
+	i (0x200 12 -) +
+end
+func mtrrs_keep
+	local i:i32
+	MTRRCAP msr_get i32.wrap_i64 255 & 1 << 12 + =mtrrs_n
+	mtrrs_n MTRRMOST >u if MTRRMOST =mtrrs_n end
+	for i mtrrs_n do i 3 << mtrrs + i mtrr msr_get i64.store end
+end
+# turns this core's cache off, or on again
+func caches on:i32
+end
+func mtrrs_same
+	local i:i32
+	while i mtrrs_n <u if:i32 i 3 << mtrrs + i64.load i mtrr msr_get == else 0 end do i 1 + =i end
+	i mtrrs_n == if return end
+	0 caches
+	MTRRS 0 msr_put
+	1 =i
+	while i mtrrs_n <u do i mtrr i 3 << mtrrs + i64.load msr_put i 1 + =i end
+	MTRRS mtrrs i64.load msr_put
+	1 caches
 end
 # what a core does first
 func core_init
 	idt_ptr lidt
 	apic_on
 	timer_on
-	core core_at APIC i32.load offset=0x20 24 >>u i32.store offset=(C_ID)
+	core core_at apic_id i32.store offset=(C_ID)
+	mtrrs_same
+	scr if pat_init end
 end
 # interrupts the core with this id
 func core_wake id:i32
-	APIC id 24 << i32.store offset=0x310
-	APIC (0x4000 TIMER_INT |) i32.store offset=0x300
+	id (0x4000 TIMER_INT |) apic_send
 end
 # till it's interrupted by another core
 func core_halt
-	APIC 0x10000 i32.store offset=0x320
+	0x320 0x10000 apic_put
 	halt
 	timer_on
 end

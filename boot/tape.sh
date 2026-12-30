@@ -1,9 +1,17 @@
 # What run.sh & k1.sh both need to start waxos: . boot/tape.sh, from the top dir
 . boot/host.sh
 
+# from_hex FILE: writes what h0 would
+from_hex() {
+	printf "$(printf '\\%03o' $(tr -cd '0-9:;<=>?' <"$1" | tr ':;<=>?' abcdef | sed 's/../0x& /g'))"
+}
 # seed_of CPU: writes the seed. h0 could, but a shell can do it too, & then nothing has to be there before
-seed_of() {
-	printf "$(printf '\\%03o' $(tr -cd '0-9:;<=>?' <boot/seed/$1/seed.h0 | tr ':;<=>?' abcdef | sed 's/../0x& /g'))"
+seed_of() { from_hex boot/seed/$1/seed.h0; }
+# uefi_dir DIR TAPE: what a disk needs to start waxos on UEFI
+uefi_dir() {
+	mkdir -p "$1/EFI/BOOT"
+	from_hex boot/seed/x86/uefi.h0 >"$1/EFI/BOOT/BOOTX64.EFI"
+	cp "$2" "$1/tape"
 }
 # main_of CPU: the file k1 is built from. COVER=CPU has that one with marks: see cover/run.sh
 main_of() { if [ "$COVER" = $1 ]; then echo cover/main/$1.wa; else echo kernel/$1/main.wa; fi; }

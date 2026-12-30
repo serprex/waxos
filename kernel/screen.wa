@@ -1,0 +1,309 @@
+# The console on a screen, for a CPU whose cpu.wa has a framebuffer. It does the escape codes js/term.js does, but as a grid from the start.
+# What's shown is kept in memory & drawn from there, as reading the screen's own is slow. All cores share it, so it's on the heap
+include "font.wa"
+
+const MOSTCOLS 512
+const MOSTROWS 256
+const S_LOCK 0
+const S_ROWS 4
+const S_COLS 8
+const S_R 12	# where the cursor is. The column can be one past the last
+const S_C 16
+const S_ATTR 20	# AT_
+const S_STATE 24	# what comes next: IN_
+const S_ARGN 28	# of an escape code: the number that's being read
+const S_ARGS 32	# & all of them
+const S_CHAR 64	# of UTF-8: what there is of it, & how many bytes are to come
+const S_LEFT 68
+const S_AT 72	# where the screen is, as the CPU has it
+const S_PITCH 80	# bytes from one row of pixels to the next
+const S_ZOOM 84
+const S_COLOR 88	# plain & bold
+const S_SHOWN 96	# the cell with the cursor on the screen
+const S_DREW 104	# when it was last drawn
+const S_STOPS 128	# tab stops, a byte for each column
+const S_DIRTY (S_STOPS MOSTCOLS +)	# for each row, the first cell to draw & the one after the last, 16 bits each
+const S_CELLS (S_DIRTY MOSTROWS 4 * +)	# a char each, with its attributes from bit 24 on
+const ARGMOST 8
+const AT_BOLD 1
+const AT_LINE 2
+const AT_SWAP 4
+enum { IN_TEXT IN_ESC IN_CSI }
+const TALL 16
+global scr:i32	# 0 when there's none
+global scr_line:i32	# a row of pixels
+
+func scr_open at_:i64 pitch:i32 w:i32 h:i32 plain:i32 bold:i32
+	h 1000 /u let zoom
+	zoom ! if 1 =zoom end
+	w zoom 3 << /u let cols
+	h zoom 4 << /u let rows
+	cols MOSTCOLS >u if MOSTCOLS =cols end
+	rows MOSTROWS >u if MOSTROWS =rows end
+	cols 8 <u rows 2 <u | if return end
+	S_CELLS cols rows * 2 << + w 2 << + heap_new let s
+	s ! if return end
+	s rows i32.store offset=(S_ROWS)
+	s cols i32.store offset=(S_COLS)
+	s at_ i64.store offset=(S_AT)
+	s pitch i32.store offset=(S_PITCH)
+	s zoom i32.store offset=(S_ZOOM)
+	s plain i32.store offset=(S_COLOR)
+	s bold i32.store offset=(S_COLOR 4 +)
+	s S_CELLS + cols rows * 2 << + =scr_line
+	s =scr
+	at_ pitch h * far_zero
+	scr_reset
+end
+# another core can have it, but one that had a fault doesn't give it back
+func scr_lock
+	local i:i32
+	while scr 0 1 i32.atomic.rmw.cmpxchg i 10000000 <u & do i 1 + =i relax end
+end
+func scr_unlock
+	scr 0 i32.atomic.store
+end
+func scr_cell:i32 r:i32 c:i32
+	r scr i32.load offset=(S_COLS) * c + 2 << scr + S_CELLS +
+end
+# cells a to b of row r have to be drawn
+func scr_mark r:i32 a:i32 b:i32
+	r 2 << scr + S_DIRTY + let d
+	d i32.load16_u offset=2 let e
+	e ! d i32.load16_u a >u | if d a i32.store16 end
+	b e >u if d b i32.store16 offset=2 end
+end
+func scr_blank r:i32 a:i32 b:i32
+	a b >=u if return end
+	r a scr_cell let p
+	r b scr_cell let q
+	r a b scr_mark
+	while p q <u do p ' ' i32.store p 4 + =p end
+end
+func scr_stops
+	local i:i32
+	for i MOSTCOLS do scr S_STOPS + i + i 7 & ! i32.store8 end
+end
+func scr_reset
+	local i:i32
+	scr_stops
+	scr 0 i32.store offset=(S_ATTR)
+	for i scr i32.load offset=(S_ROWS) do i 0 scr i32.load offset=(S_COLS) scr_blank end
+	scr 0 i32.store offset=(S_R)
+	scr 0 i32.store offset=(S_C)
+end
+func scr_newline
+	local i:i32
+	scr i32.load offset=(S_ROWS) 1 - let last
+	scr i32.load offset=(S_COLS) let cols
+	scr i32.load offset=(S_R) let r
+	r last <u if scr r 1 + i32.store offset=(S_R) return end
+	0 0 scr_cell 1 0 scr_cell last cols * 2 << memory.copy
+	for i last do i 0 cols scr_mark end
+	last 0 cols scr_blank
+end
+
+# how many columns it takes, as width() in js/term.js
+func scr_width:i32 c:i32
+	c 0x300 <u if 1 return end
+	c 0x36f <=u c 0x200b - 4 <=u | c 0x20d0 - 0x2f <=u | c 0xfe00 - 15 <=u | if 0 return end
+	c 0x1100 - 0x5f <=u c 0x2e80 - 0x764f <=u | c 0xac00 - 0x2ba3 <=u | c 0xf900 - 0x1ff <=u | c 0xfe30 - 0x3f <=u |
+	c 0xff00 - 0x60 <=u | c 0xffe0 - 6 <=u | c 0x1f300 - 0x7ff <=u | c 0x20000 - 0x1fffd <=u | 1 +
+end
+func scr_char ch:i32
+	ch scr_width let w
+	w ! if return end
+	scr i32.load offset=(S_COLS) let cols
+	scr i32.load offset=(S_C) w + cols >u if scr 0 i32.store offset=(S_C) scr_newline end
+	scr i32.load offset=(S_R) let r
+	scr i32.load offset=(S_C) let c
+	r c scr_cell let p
+	scr i32.load offset=(S_ATTR) 24 << let a
+	p ch a | i32.store
+	w 2 == if p ' ' a | i32.store offset=4 end
+	r c c w + scr_mark
+	scr c w + i32.store offset=(S_C)
+end
+# number i of the escape code
+func scr_arg:i32 i:i32
+	i 2 << scr + i32.load offset=(S_ARGS)
+end
+func scr_escape k:i32
+	local i:i32
+	scr i32.load offset=(S_ROWS) let rows
+	scr i32.load offset=(S_COLS) let cols
+	scr i32.load offset=(S_R) let r
+	scr i32.load offset=(S_C) let c
+	k 'm' ==
+	if
+		scr i32.load offset=(S_ATTR) let a
+		scr i32.load offset=(S_ARGN) 1 + let n
+		for i n do
+			i scr_arg let v
+			v ! if 0 =a end
+			v 1 == if a AT_BOLD | =a end
+			v 4 == if a AT_LINE | =a end
+			v 7 == if a AT_SWAP | =a end
+			v 22 == if a (AT_BOLD -1 ^) & =a end
+			v 24 == if a (AT_LINE -1 ^) & =a end
+			v 27 == if a (AT_SWAP -1 ^) & =a end
+		end
+		scr a i32.store offset=(S_ATTR)
+	else k 'g' ==
+	then
+		0 scr_arg 3 == if scr S_STOPS + 0 MOSTCOLS memory.fill end
+		0 scr_arg ! c cols <u & if scr c + 0 i32.store8 offset=(S_STOPS) end
+	else k 'K' == then r c cols scr_blank
+	else k 'H' ==
+	then
+		0 scr_arg let y
+		1 scr_arg let x
+		y y ! + =y
+		x x ! + =x
+		scr y rows y rows <u select 1 - i32.store offset=(S_R)
+		scr x cols x cols <u select 1 - i32.store offset=(S_C)
+	else k 'J' ==
+	then
+		0 scr_arg 2 == if:i32 0 else r c cols scr_blank r 1 + end =i
+		while i rows <u do i 0 cols scr_blank i 1 + =i end
+	end
+end
+func scr_control c:i32
+	local i:i32
+	scr i32.load offset=(S_COLS) 1 - let last
+	scr i32.load offset=(S_C) let at_
+	switch c
+	case 8
+		at_ last >u if last =at_ end
+		scr at_ at_ 0 != - i32.store offset=(S_C)
+	case 9
+		at_ 1 + =i
+		while i last <u if:i32 scr i + i32.load8_u offset=(S_STOPS) ! else 0 end do i 1 + =i end
+		scr i last i last <u select i32.store offset=(S_C)
+	case 10
+		scr_newline
+		scr 0 i32.store offset=(S_C)
+	case 13 scr 0 i32.store offset=(S_C)
+	case 27 scr IN_ESC i32.store offset=(S_STATE)
+	end
+end
+func scr_byte c:i32
+	local left:i32
+	switch scr i32.load offset=(S_STATE)
+	case IN_ESC
+		c 0x20 >=u c 0x30 <u & if return end
+		scr IN_TEXT i32.store offset=(S_STATE)
+		c '[' ==
+		if
+			scr IN_CSI i32.store offset=(S_STATE)
+			scr 0 i32.store offset=(S_ARGN)
+			scr S_ARGS + 0 (ARGMOST 4 *) memory.fill
+		end
+		c 'H' == if scr scr i32.load offset=(S_C) + 1 i32.store8 offset=(S_STOPS) end
+		c 'c' == if scr_reset end
+		return
+	case IN_CSI
+		scr i32.load offset=(S_ARGN) let n
+		c '0' - 10 <u
+		if
+			n 2 << scr + let p
+			p p i32.load offset=(S_ARGS) 10 * c + '0' - 0xffff & i32.store offset=(S_ARGS)
+		end
+		c ';' == n (ARGMOST 1 -) <u & if scr n 1 + i32.store offset=(S_ARGN) end
+		c 0x40 >=u if scr IN_TEXT i32.store offset=(S_STATE) c scr_escape end
+		return
+	end
+	c 0x20 <u if scr 0 i32.store offset=(S_LEFT) c scr_control return end
+	c 0x7f <u if scr 0 i32.store offset=(S_LEFT) c scr_char return end
+	c 0xc0 >=u
+	if
+		# as many bytes as there are ones at the start
+		c 0xe0 >=u c 0xf0 >=u + 1 + =left
+		scr left i32.store offset=(S_LEFT)
+		scr c 0x3f left >>u & i32.store offset=(S_CHAR)
+		return
+	end
+	scr i32.load offset=(S_LEFT) =left
+	left ! c 0x7f == | if return end
+	scr i32.load offset=(S_CHAR) 6 << c 0x3f & | let ch
+	scr ch i32.store offset=(S_CHAR)
+	scr left 1 - i32.store offset=(S_LEFT)
+	left 1 == if ch scr_char end
+end
+func scr_put c:i32
+	scr ! if return end
+	scr_lock
+	c scr_byte
+	scr_unlock
+end
+
+func scr_glyph:i32 ch:i32
+	ch 0x20 - 95 <u if ch 0x20 - 4 << font + return end
+	ch 0xa0 - 96 <u if ch (0xa0 95 -) - 4 << font + return end
+	('?' 0x20 -) 4 << font +
+end
+# cells a to b of row r
+func scr_row r:i32 a:i32 b:i32 cursor:i32
+	local y:i32 i:i32 x:i32 bits:i32 color:i32
+	scr i32.load offset=(S_ZOOM) let zoom
+	scr i32.load offset=(S_PITCH) let pitch
+	for y TALL do
+		scr_line let to
+		r a scr_cell let p
+		r b scr_cell let q
+		while p q <u do
+			p i32.load let v
+			v 0xffffff & scr_glyph y + i32.load8_u =bits
+			v 24 >>u let how
+			how AT_LINE & 0 != y 14 == & if 255 =bits end
+			how AT_SWAP & 0 != p cursor == ^ if bits 255 ^ =bits end
+			scr how AT_BOLD & 2 << + i32.load offset=(S_COLOR) =color
+			7 =i
+			while i 0 >=s do
+				0 =x
+				for x zoom do to color 0 bits i >>u 1 & select i32.store to 4 + =to end
+				i 1 - =i
+			end
+			p 4 + =p
+		end
+		scr i64.load offset=(S_AT) r TALL * y + zoom * pitch * a zoom * 5 << + i64.extend_i32_u + let at_
+		0 =x
+		for x zoom do
+			at_ scr_line phys to scr_line - far_move
+			at_ pitch i64.extend_i32_u + =at_
+		end
+	end
+end
+func scr_draw
+	local r:i32
+	scr i32.load offset=(S_ROWS) let rows
+	scr i32.load offset=(S_COLS) let cols
+	scr i32.load offset=(S_C) let c
+	c cols 1 - >u if cols 1 - =c end
+	scr i32.load offset=(S_R) cols * c + let cursor
+	scr i32.load offset=(S_SHOWN) let old
+	cursor old !=
+	if
+		old cols /u old cols %u old cols %u 1 + scr_mark
+		scr i32.load offset=(S_R) c c 1 + scr_mark
+		scr cursor i32.store offset=(S_SHOWN)
+	end
+	for r rows do
+		r 2 << scr + S_DIRTY + let d
+		d i32.load16_u offset=2 let b
+		b
+		if
+			r d i32.load16_u b 0 cursor scr_cell scr_row
+			d 0 i32.store
+		end
+	end
+	scr cpu_ticks i64.store offset=(S_DREW)
+end
+# Draws what has changed, but not more often than can be seen, unless now is 1
+func scr_flush now_:i32
+	scr ! if return end
+	now_ cpu_ticks scr i64.load offset=(S_DREW) - cpu_hz 60 /u >=u | ! if return end
+	scr_lock
+	scr_draw
+	scr_unlock
+end

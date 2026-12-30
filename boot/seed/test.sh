@@ -95,17 +95,20 @@ ops() {
 	cmp "$t/k0ops-$1.want" "$t/k0ops-$1.serial"
 	echo "ok $1 k0: ops.wa, $(($(wc -l <"$t/k0ops-$1.want"))) results"
 }
-# itself CPU/FILE: wa makes the program that writes this, which reads h0.h0
+# itself CPU/FILE: wa makes the program that writes this, which reads h0.h0, or x86's seed.h0 for uefi.h0
 itself() {
 	n=itself-${1%/*}-${1##*/}
+	hex=boot/h0.h0
+	[ $1 != x86/uefi.h0 ] || hex=$d/x86/seed.h0
 	{
 		tape x86 $d/${1%.*}.wa
-		texts boot/h0.h0
+		texts $hex
 		files
 	} >"$t/$n.tape"
 	boot x86 "$n"
 	case $1 in
-	*.h0) "$host" h0 <"$t/$n.serial" | cmp - "$t/seed-${1%/*}" ;;
+	*/seed.h0) "$host" h0 <"$t/$n.serial" | cmp - "$t/seed-${1%/*}" ;;
+	*.h0) "$host" h0 <"$t/$n.serial" >"$t/$n.made"; "$host" h0 <$d/$1 | cmp - "$t/$n.made" ;;
 	*) cmp "$t/$n.serial" $d/$1 ;;
 	esac
 	echo "ok ${1%.*}.wa, assembled in QEMU, gives $1"
@@ -152,6 +155,7 @@ for a in $seeds; do
 done
 case " $seeds " in *" x86 "*)
 	for a in x86 arm64 riscv; do itself $a/seed.h0 & all="$all $!"; itself $a/k0.w0 & all="$all $!"; done
+	itself x86/uefi.h0 & all="$all $!"
 esac
 bad=0
 for p in $all; do wait $p || bad=1; done

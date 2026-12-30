@@ -1,5 +1,5 @@
 #!/bin/sh
-# Writes the seed.h0 of each CPU from its seed.wa, for after a change to those. No other assembler is needed
+# Writes the seed.h0 of each CPU from its seed.wa, & x86's uefi.h0 from uefi.wa, for after a change to those. No other assembler is needed
 #   ./boot/seed/h0.sh HOST OUT      from the top dir, as boot.sh has them
 set -e
 host=$(cd "$(dirname "$1")" && pwd)/${1##*/}
@@ -35,17 +35,24 @@ numbers risc.wa 10000
 numbers arm64/ins.wa 30000
 numbers riscv/ins.wa 40000
 numbers x86/ins.wa 50000
-for a in x86 arm64 riscv; do
+# uefi reads the new seed.h0 of x86, so it comes after that
+for f in x86/seed arm64/seed riscv/seed x86/uefi; do
+	case $f in
+	*/uefi)
+		hex=$d/x86/seed.h0
+		what='the loader, a UEFI program that has the seed in it. Made' ;;
+	*)
+		hex=boot/h0.h0
+		what='the seed, which boots with nothing under it & runs raw wasm. Made' ;;
+	esac
 	grep -v '^2[0-9][0-9][0-9][0-9]	' "$t/notes" >"$t/n2" || :
 	mv "$t/n2" "$t/notes"
-	numbers $a/seed.wa 20000
-	"$host" wa "$t/$a/seed.wa" "$t/prog"
-	"$host" prog <boot/h0.h0 >"$t/lines"
+	numbers $f.wa 20000
+	"$host" wa "$t/$f.wa" "$t/prog"
+	"$host" prog <$hex >"$t/lines"
 	{
-		cat <<'EOF'
-the seed, which boots with nothing under it & runs raw wasm. Made from the .wa of the same name, see there for how it works.
-Names in brackets are labels
-EOF
+		echo "$what from the .wa of the same name, see there for how it works."
+		echo 'Names in brackets are labels'
 		awk '
 		function flush(  i, s) {
 			for (i = 1; i <= n; i++) {
@@ -68,10 +75,10 @@ EOF
 			next
 		}
 		END { flush() }' "$t/notes" "$t/lines"
-	} >"$t/$a/seed.h0"
+	} >"$t/$f.h0"
 	# the notes can't have changed a byte
-	WAXBIN="$out/bin" "$host" wa $d/$a/seed.wa "$t/plain"
-	"$host" plain <boot/h0.h0 | "$host" h0 >"$t/want"
-	"$host" h0 <"$t/$a/seed.h0" | cmp - "$t/want"
-	cp "$t/$a/seed.h0" $d/$a/seed.h0
+	WAXBIN="$out/bin" "$host" wa $d/$f.wa "$t/plain"
+	"$host" plain <$hex | "$host" h0 >"$t/want"
+	"$host" h0 <"$t/$f.h0" | cmp - "$t/want"
+	cp "$t/$f.h0" $d/$f.h0
 done

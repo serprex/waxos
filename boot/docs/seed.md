@@ -113,6 +113,10 @@ They're in [`seed/`](../seed), & run in QEMU. The x86 one is a Linux program too
 ./boot/seed/h0.sh $PWD/boot/js/host.js out/boot   # after a change to a seed.wa or what it includes, writes each seed.h0 again
 ```
 
+`x86/uefi.wa` is the loader, a UEFI program with the x86 seed in it. It starts that on a PC as QEMU does, with an `hvm_start_info` & the file `tape` from the disk it's on.
+The firmware may keep any of the memory from 1 to 64 MiB, where the seed, k0 & k1 go: page tables swap that with a piece the loader got elsewhere under 4 GiB.
+It stops with a message if there's no such piece with room for 66 MiB & the tape. `h0.sh` writes its `uefi.h0`, also after a change to the seed.
+
 `js/` is the seed where there's a JS engine, which runs wasm by itself. So there's no k0 on its tape, & it's in JS, not in hex. `seed.js` does what a seed & k0 do, &
 `node.js` runs it in node: `boot/seed/js/node.js TAPE`. Its part of the kernel is `kernel/wasm/`, & what that asks of it is imported from `k0`:
 k1's compiler with a memory of its own, modules made of code, other stacks, sleep, the clock & the console.
