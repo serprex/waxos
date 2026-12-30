@@ -741,6 +741,10 @@ static void gen(Node *n, bool want) {
 		// in the buffer: which call, the piece, the value given to longjmp, the stack pointer
 		int t = newloc('i');
 		sjused = true;
+		// not again after longjmp, as in setjmp(envs[n++])
+		get(sjval);
+		op(0x45);
+		open(0x04, 0x40);
 		gen(n->a, true);
 		tee(t);
 		get(sjid);
@@ -751,6 +755,7 @@ static void gen(Node *n, bool want) {
 		get(t);
 		op2(0x23, 0);
 		store(&tint, 12);
+		close();
 		freel(t);
 		if (want) get(sjval);
 		return;

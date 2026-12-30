@@ -3,8 +3,8 @@
 
 
 # ---- devices. What each does is at its place in these tables. Those that give an i32 give 0 & call fail if they can't, unless it says more here
-data devs "/cde|spM"
-enum { DEV_ROOT DEV_CONS DEV_FD DEV_ENV DEV_PIPE DEV_SRV DEV_PROC DEV_MNT NDEVS }
+data devs "/cde|spvM"
+enum { DEV_ROOT DEV_CONS DEV_FD DEV_ENV DEV_PIPE DEV_SRV DEV_PROC DEV_VID DEV_MNT NDEVS }
 # whether #x can still be used after RFNOMNT
 func dev_kept:i32 dev:i32
 	oneof dev { DEV_CONS DEV_FD DEV_ENV DEV_PIPE DEV_PROC }
@@ -16,26 +16,26 @@ type fn_walk func:i32 i32 i32 i32
 type fn_create func:i32 i32 i32 i32 i32 i32
 type fn_io func:i32 i32 i32 i64
 # makes c the device's top
-table d_attach:funcref { rt_attach gen_attach gen_attach env_attach pipe_attach srv_attach gen_attach mnt_attach }
+table d_attach:funcref { rt_attach gen_attach gen_attach env_attach pipe_attach srv_attach gen_attach gen_attach mnt_attach }
 # has c, which is a dir, be what name p n in it is
-table d_walk:funcref { rt_walk gen_walk gen_walk mem_walk gen_walk mem_walk gen_walk mnt_walk }
+table d_walk:funcref { rt_walk gen_walk gen_walk mem_walk gen_walk mem_walk gen_walk gen_walk mnt_walk }
 # puts in de_ the first thing in dir c whose place is k or later. It gives 0 after the last. For #M see mnt_dir
-table d_ent:funcref { rt_ent con_ent fd_ent mem_ent pipe_ent mem_ent proc_ent no_ent }
+table d_ent:funcref { rt_ent con_ent fd_ent mem_ent pipe_ent mem_ent proc_ent vid_ent no_ent }
 # puts c itself in de_
-table d_stat:funcref { rt_stat gen_stat gen_stat mem_stat gen_stat mem_stat gen_stat mnt_stat }
+table d_stat:funcref { rt_stat gen_stat gen_stat mem_stat gen_stat mem_stat gen_stat gen_stat mnt_stat }
 # opens c for a mode. Gives the open channel, which can be another. c goes with it, or if it fails
-table d_open:funcref { rt_open con_open fd_open mem_open pipe_open srv_open gen_open mnt_open }
+table d_open:funcref { rt_open con_open fd_open mem_open pipe_open srv_open gen_open vid_open mnt_open }
 # makes p n in dir c, for a mode & with permissions. c is that then, & is open
-table d_create:funcref { rt_create no_create no_create mem_create no_create srv_create no_create mnt_create }
+table d_create:funcref { rt_create no_create no_create mem_create no_create srv_create no_create no_create mnt_create }
 # Up to n bytes to dst from pos on, or from src. How many goes in io_n. These give 0 or BAD, or are done again if they had to wait. Not for a dir
-table d_read:funcref { rt_read con_read no_io mem_read pipe_read no_io proc_read mnt_read }
-table d_write:funcref { rt_write con_write no_io mem_write pipe_write srv_write proc_write mnt_write }
-table d_remove:funcref { rt_remove no_change no_change mem_remove no_change mem_remove no_change mnt_remove }
+table d_read:funcref { rt_read con_read no_io mem_read pipe_read no_io proc_read vid_read mnt_read }
+table d_write:funcref { rt_write con_write no_io mem_write pipe_write srv_write proc_write vid_write mnt_write }
+table d_remove:funcref { rt_remove no_change no_change mem_remove no_change mem_remove no_change no_change mnt_remove }
 # has the file be as ws_ says
-table d_wstat:funcref { rt_wstat no_change no_change mem_wstat no_change srv_wstat no_change mnt_wstat }
+table d_wstat:funcref { rt_wstat no_change no_change mem_wstat no_change srv_wstat no_change no_change mnt_wstat }
 # one more channel has what c has, or one less
-table d_hold:funcref { rt_hold gen_hold gen_hold mem_hold pipe_hold mem_hold gen_hold mnt_hold }
-table d_close:funcref { rt_close con_close gen_hold mem_close pipe_close mem_close gen_hold mnt_close }
+table d_hold:funcref { rt_hold gen_hold gen_hold mem_hold pipe_hold mem_hold gen_hold gen_hold mnt_hold }
+table d_close:funcref { rt_close con_close gen_hold mem_close pipe_close mem_close gen_hold vid_close mnt_close }
 global dst:i32
 global src:i32
 global io_n:i32
@@ -197,7 +197,7 @@ end
 # c is open from now on
 func ch_opened c:i32 how:i32
 	c how 3 & st C_MODE
-	c how OCEXEC & 0 != FL_EXEC * how ORCLOSE & 0 != FL_REMOVE * | st C_FLAG
+	c how ORCLOSE & 0 != FL_REMOVE * st C_FLAG
 end
 # opens it if its permissions say so
 func gen_open:i32 c:i32 how:i32
@@ -353,7 +353,7 @@ end
 
 const FDMOST 1024
 func fg_new:i32
-	12 heap_new let g
+	G_SZ heap_new let g
 	g ! if e_mem fail return end
 	g 1 st G_REFS
 	g
@@ -375,6 +375,7 @@ func fg_copy:i32 g:i32
 	to g ld G_TAB heap_copy st G_TAB
 	to ld G_TAB ! if to fg_drop e_mem fail return end
 	to g ld G_N st G_N
+	to G_EXEC + g G_EXEC + G_SZ G_EXEC - memory.copy
 	for i g ld G_N do g ld G_TAB i 2 << + i32.load let c c if c ch_hold end end
 	to
 end
@@ -385,7 +386,7 @@ func fd_at:i32 k:i32
 	c ! if e_fd fail return end
 	c
 end
-# has fd k be c, in place of what it was. Gives 0 if it can't
+# has fd k be c, in place of what it was. exec keeps it. Gives 0 if it can't
 func fd_set:i32 k:i32 c:i32
 	me ld P_FDS let g
 	k FDMOST >=u if e_fd fail return end
@@ -403,7 +404,13 @@ func fd_set:i32 k:i32 c:i32
 	e i32.load let old
 	e c i32.store
 	old ch_drop
+	k 0 fd_exec
 	1
+end
+# whether exec closes fd k of me, 1 or 0
+func fd_exec k:i32 on:i32
+	me ld P_FDS G_EXEC + k 3 >>u + let b
+	b b i32.load8_u 1 k 7 & << -1 ^ & on k 7 & << | i32.store8
 end
 # gives c the lowest that's free, or gives -1, & then c is gone
 func fd_new:i32 c:i32

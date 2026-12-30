@@ -162,6 +162,13 @@ static int counted(void) {
 	if (setjmp(env) < 3) longjmp(env, ++k);
 	return k;
 }
+// setjmp's argument is only evaluated once
+static int once(void) {
+	static jmp_buf envs[3];
+	static int n;
+	if (!setjmp(envs[n++])) longjmp(envs[0], 1);
+	return n;
+}
 static int vla(int n) {
 	int a[n][n + 1], s = 0;
 	for (int i = 0; i < n; i++) for (int j = 0; j <= n; j++) a[i][j] = i * j;
@@ -189,7 +196,7 @@ int main(void) {
 	T(sum(4, 1, 2, 3, 4) == 10 && mixed("dls", 1.5, 7ll, s) == 14.5);
 	T(pick(1) == 10 && pick(2) == 3 && pick(3) == 3 && pick(-5) == 55 && pick(1000000) == 7 && pick(77) == 9);
 	T(duff(7) == 7 && duff(8) == 8 && jumps(50) == 105 && jumps(3) == 3);
-	T(catcher() == 47 && counted() == 3);
+	T(catcher() == 47 && counted() == 3 && once() == 1);
 	T(vla(4) == 24 + 80 && old(3, 4.5f) == 7);
 	T(sizeof list / sizeof *list == 5 - 1 && list[1] == 2 && list[2] == 9 && list[3] == 4);
 	T(!names[3] && *names[4] == 'z' && first.n->v == 2 && fp[1](9) == 9);

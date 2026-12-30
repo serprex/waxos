@@ -1,0 +1,141 @@
+# #v: the computer's screen, keys, & mouse, for one program at a time. drawfs, of chandlery's rio, makes /dev/draw, /dev/mouse, & /dev/kbd of it
+#   screen   While it's open its pictures are shown in place of the console. A read gives whole events: 4 words each, see SE_ in ../os/layout.wa.
+#            Pictures are shown by the call screen_put
+#   ctl      Reads as 6 numbers: how large the screen is, how large the window is that it's shown in, how often a second that shows a picture, & 1 for
+#            keys + 2 for a mouse. What's 0 isn't known. It takes `size W H`, for the next to open screen, & `mouse HOW`, as SC_MOUSE does
+
+const SCRMOST 0x4000	# of its width & height
+const SCRPIXELS 0x800000
+reserve av (AV_MIX)
+global vid_w:i32
+global vid_h:i32
+func pc_wake key:i32
+	key wake
+end
+include "../os/keys.wa"
+
+data vid_names "ctl\0screen\0"
+enum 1 { VQ_CTL VQ_SCREEN }
+func vid_ent:i32 c:i32 k:i32
+	k 2 >=u if 0 return end
+	vid_names k 2 << + let s
+	k 1 + 0x1b0 s s text_n de_set
+	k 1 + =de_next
+	1
+end
+data e_noscreen "no screen\0"
+data e_busy "device or object already in use\0"
+func vid_open:i32 c:i32 how:i32
+	c how gen_open =c
+	c ! if 0 return end
+	c ld C_QID VQ_SCREEN != if c return end
+	# it's this one that gets it, so till then closing it does nothing
+	c -1 st C_MODE
+	av ld AV_OF if c ch_drop e_busy fail return end
+	SC_OPEN 0 vid_size 0 0 0 host_screen 0 <s if c ch_drop e_noscreen fail return end
+	c how ch_opened
+	av AV_OF + 0 (AV_SOUNDS AV_OF -) memory.fill
+	av c st AV_OF
+	av vid_w st AV_W
+	av vid_h st AV_H
+	av 1 st AV_ON
+	c
+end
+func vid_size:i32:i32
+	vid_w ! if 1024 =vid_w 768 =vid_h end
+	vid_w vid_h
+end
+func vid_close c:i32
+	av ld AV_OF c != if return end
+	SC_CLOSE 0 0 0 0 0 0 host_screen drop
+	av 0 st AV_OF
+end
+reserve vid_info 16
+func vid_read:i32 c:i32 n:i32 pos:i64
+	local i:i32
+	c ld C_QID VQ_CTL ==
+	if
+		vid_info 0 16 memory.fill
+		SC_INFO 0 vid_info 0 0 0 0 host_screen drop
+		0 =tx_n
+		vid_size drop drop
+		vid_w i64.extend_i32_u 11 tx_field
+		vid_h i64.extend_i32_u 11 tx_field
+		for i 4 do vid_info i 2 << + i64.load32_u 11 tx_field end
+		10 tx_char
+		n pos tx_read return
+	end
+	n 16 <u if e_short bad return end
+	av ld AV_N ! if av K_KEYS + 0 wait return end
+	while av ld AV_N 0 != io_n 16 + n <=u & do
+		dst io_n + av 0 scr_at 16 memory.copy
+		av av ld AV_AT 1 + EVMOST %u st AV_AT
+		av av ld AV_N 1 - st AV_N
+		io_n 16 + =io_n
+	end
+	0
+end
+data s_size "size "
+data s_mouse "mouse "
+func vid_write:i32 c:i32 n:i32 pos:i64
+	c ld C_QID VQ_CTL != if e_use bad return end
+	n =io_n
+	n if:i32 src n + 1 - i32.load8_u 10 == else 0 end if n 1 - =n end
+	n 6 >u if:i32 src 6 s_mouse 6 text_same else 0 end
+	if
+		src 6 + n 6 - num_of let how
+		how 2 >u if:i32 1 else SC_MOUSE 0 how 0 0 0 0 host_screen end if e_arg bad return end
+		0 return
+	end
+	n 5 >u if:i32 src 5 s_size 5 text_same else 0 end ! if e_ctl bad return end
+	5 let i
+	while i n <u if:i32 src i + i32.load8_u ' ' != else 0 end do i 1 + =i end
+	src 5 + i 5 - num_of let w
+	i n <u if:i32 src i + 1 + n i - 1 - num_of else 0 end let h
+	w 1 - SCRMOST >=u h 1 - SCRMOST >=u | if e_arg bad return end
+	w h * SCRPIXELS >u if e_arg bad return end
+	w =vid_w
+	h =vid_h
+	0
+end
+# Shows w by h pixels at x, y, of the n bytes that me's call has, with stride bytes from one row to the next. It waits till the last picture was
+# shown. A pixel is red, green, blue, & a byte that means nothing
+func do_put:i32 k:i32 n:i32 x:i32 y:i32 w:i32 h:i32 stride:i32
+	k hold_fd let c
+	c ! if BAD return end
+	av ld AV_OF c != if e_use bad return end
+	w av ld AV_W >u h av ld AV_H >u | if e_arg bad return end
+	x av ld AV_W w - >u y av ld AV_H h - >u | if e_arg bad return end
+	w ! h ! | if 0 return end
+	stride w 2 << <u stride (SCRMOST 2 <<) >u | if e_arg bad return end
+	stride h 1 - * w 2 << + n >u if e_arg bad return end
+	av ld AV_BUSY if av K_SCREEN + 0 wait return end
+	SC_PUT me ld P_HOST x y w h stride host_screen let e
+	av e 0 >s st AV_BUSY
+	e 0 <s if e_noscreen bad return end
+	0
+end
+# what the host has to say of it
+func vid_event op:i32 a:i32 b:i32 c:i32
+	local i:i32 hit:i32
+	switch $s op
+	case DV_SHOWN av 0 st AV_BUSY av K_SCREEN + wake br $s
+	case DV_EVENT av a b c scr_event br $s
+	case DV_UPS av scr_ups br $s
+	# all who have it end
+	case DV_KILL
+		av ld AV_OF let f
+		f ! if return end
+		procs let p
+		while p do
+			0 =hit
+			p ld P_GONE !
+			if
+				p ld P_FDS let g
+				for i g ld G_N do g ld G_TAB i 2 << + i32.load f == if 1 =hit end end
+			end
+			hit if p t_killed 6 pr_end end
+			p ld P_NEXT =p
+		end
+	end
+end

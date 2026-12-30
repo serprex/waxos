@@ -9,7 +9,8 @@ from=libcurl                   has the version & source of that recipe, but for 
 needs='base wash'              layers & candles it runs with
 tools=posix-xsi                layers & candles it's built with. With base, .wa files can include ../../layers/base/*.wa,
                                with waxwing ../../layers/waxwing/lib/*.wa,
-                               & with posix-c-dev the linker, ../../layers/posix-c-dev/ld/*.wa
+                               & with posix-c-dev the linker, ../../layers/posix-c-dev/ld/*.wa. c17's source is in
+                               /layers/posix-c-dev/c17, & what it takes from libc next to that
 run=sqlite3                    what run.sh & the page start when they're given no command. Its words are split at spaces, as no sh reads it
 build() { }                    puts its files in $root. It starts in /build, which has the sources & all that's in the recipe's dir
 ```

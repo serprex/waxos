@@ -61,9 +61,14 @@ end
 
 global state:i32	# what became of me's call: OS_
 global again:i32	# whether some process has P_AGAIN
+# whether me's call ends instead of waiting
+func pr_intr:i32
+	me ld P_INTR if me 0 st P_INTR 1 return end
+	me ld P_NOTES 0 !=
+end
 # Has me's call wait for key, or till a time that's not 0. It's done again then. Gives 0, or BAD if there's a note first
 func wait:i32 key:i32 until:i64
-	me ld P_NOTES if e_intr bad return end
+	pr_intr if e_intr bad return end
 	me key st P_KEY
 	me until st8 P_UNTIL
 	me 1 st P_WAITS
@@ -230,6 +235,11 @@ func note_post p:i32 s:i32
 	a 4 + s n memory.copy
 	l a i32.store
 	p ld P_HOST 1 host_sig
+	p pr_wakes drop
+end
+# Has the call that p waits in end. Gives 0 if it's in none
+func pr_wakes:i32 p:i32
+	p ld P_WAITS let was
 	p ld P_WAITS p me != & if:i32 p rp_note ! else 0 end
 	if
 		p log_of
@@ -238,6 +248,7 @@ func note_post p:i32 s:i32
 		e_intr bad drop
 		p BAD 0 pr_answer
 	end
+	was
 end
 func note_group g:i32 s:i32
 	procs let p
@@ -376,7 +387,7 @@ func do_exec:i32 name:i32 n:i32 a:i32 an:i32
 	for k g ld G_N do
 		g ld G_TAB k 2 << + let e
 		e i32.load let c
-		c if c ld C_FLAG FL_EXEC & if e 0 i32.store c ch_drop end end
+		c if g G_EXEC + k 3 >>u + i32.load8_u k 7 & >>u 1 & if e 0 i32.store c ch_drop end end
 	end
 	me 0 st P_CATCH
 	me ld P_NOTES chain_drop
