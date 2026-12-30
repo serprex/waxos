@@ -16,6 +16,17 @@ const [what, jitfile, ...rest] = process.argv.slice(2);
 const jit = new WebAssembly.Module(fs.readFileSync(jitfile));
 const often = process.env.TICKS;
 
+// Func 0 of the table. Here nothing is past memory's end, so it always gives 0
+const nothing = new WebAssembly.Instance(
+  new WebAssembly.Module(
+    Buffer.from(
+      "0061736d0100000001090160047f7e7f7f017f030201000705010166" +
+        "00000a0601040041000b",
+      "hex",
+    ),
+  ),
+).exports.f;
+
 // What the runtime & compiled code share, as jit/x86/cpu.wa has it. All addresses are in one memory
 const X = {
   CODE: 0,
@@ -345,6 +356,7 @@ class Program {
         element: "anyfunc",
         initial: BASE / 16 + funcs.length,
       });
+      this.table.set(0, nothing);
       for (const code of c.pieces)
         new WebAssembly.Instance(new WebAssembly.Module(code), {
           rt: { memory: this.memory, code: this.table },

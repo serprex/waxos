@@ -6,7 +6,7 @@
 #include <unistd.h>
 #include "wax.h"
 
-// The host changes what pages of our memory are, but not how much there is. So mmap gets whole pages from malloc, & those that are unmapped are
+// k1 changes what pages of our memory are, but not how much there is. So mmap gets whole pages from malloc, & those that are unmapped are
 // for the next mmap. A bit for each page of 64 KiB says whether it's from here, & whether it's mapped
 static unsigned ours[PAGESIZE / 32], used[PAGESIZE / 32];
 static unsigned top;   // after the last of ours
@@ -34,15 +34,26 @@ static int fits(const void *a, size_t n) {
 static int how(int prot) { return prot & PROT_WRITE ? 0 : prot & PROT_READ ? NOWRITE : NOUSE; }
 static char *at(unsigned i) { return (char *)(uintptr_t)(i * PAGESIZE); }
 
+// With no page tables, k1 has pages for this past the end of our memory, in place of those from malloc: all from HIGH on, where no memory gets to there.
+// The last one stays free, so what's after a map isn't 0
+enum { HIGH = 0x4000 };   // MAXPAGES in kernel/blocks.wa
+static int high = -1;   // whether k1 is like that, once that's known
+static void look(void) {
+	high = __asm__(unsigned, "memory.size") <= HIGH && !__wax_mmap(at(HIGH), PAGESIZE, NOUSE, OWN, 0);
+	if (!high) return;
+	top = PAGESIZE - 1;
+	set(ours, HIGH, top - HIGH, 1);
+}
 // the first of n pages, or 0
 static unsigned find(unsigned n) {
 	unsigned i, k = 0;
+	if (high < 0) look();
 	for (i = 0; i < top; i++) {
 		if (!k && !(i % 32) && !(ours[i / 32] & ~used[i / 32])) { i += 31; continue; }
 		k = bit(ours, i) && !bit(used, i) ? k + 1 : 0;
 		if (k == n) return i + 1 - n;
 	}
-	char *p = n < PAGESIZE / 2 ? aligned_alloc(PAGESIZE, n * PAGESIZE) : NULL;
+	char *p = n < PAGESIZE / 2 && !high ? aligned_alloc(PAGESIZE, n * PAGESIZE) : NULL;
 	if (!p) return 0;
 	i = (uintptr_t)p / PAGESIZE;
 	set(ours, i, n, 1);
@@ -61,7 +72,7 @@ static int copy(char *p, unsigned n, int prot, int fd, off_t off) {
 		if ((e = __wasi_fd_pread(fd, &v, 1, off + k, &got))) return e;
 		k += got;
 	} while (got && k < all);
-	// what's wholly past its end can't be used. Without page tables it can
+	// what's wholly past its end can't be used, unless this gives ENOTSUP
 	unsigned have = pages(k);
 	if (have < n && (e = __wax_mmap(p + have * PAGESIZE, (n - have) * PAGESIZE, NOUSE, KEEP, 0)) && e != ENOTSUP) return e;
 	return have && how(prot) ? __wax_mmap(p, have * PAGESIZE, how(prot), KEEP, 0) : 0;
@@ -120,7 +131,7 @@ int munmap(void *a, size_t len) {
 	for (; i < end && !e; i = k) {
 		for (k = i; k < end && bit(used, k); k++) ;
 		if (k == i) { k++; continue; }
-		// without page tables they stay as they are
+		// they stay as they are if it can't do that
 		e = __wax_mmap(at(i), (k - i) * PAGESIZE, NOUSE, OWN, 0);
 		if (e == ENOTSUP) e = 0;
 		if (!e) set(used, i, k - i, 0);

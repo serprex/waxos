@@ -1,22 +1,286 @@
-# See ../maps.wa. There are no page tables, so no page can be in two memories, or be taken away
+# See ../maps.wa. There are no page tables, so no page can be in two memories by itself. But compiled code compares each address with memory's length, & calls the
+# helper mem_far to find what's past it. So all that mmap gives is there, from WINAT on, where no memory gets to. An entry of a book is for such a page,
+# & PE_OWN is the block that's its own page, if it has one.
+#
+# In a CPU's address for such a one the high half is where its memory is, & the low half the program's address. at_far makes them.
+# Such a memory can move, & a page can go, so this is only looked up when it's used
 
-func host_seg:i32 op:i32 id:i32 at_:i32 a:i32 n:i32
-	(0 ENOTSUP -)
+const WINAT (MAXPAGES 16 <<)
+
+func book_of:i32 a:i64
+	a 32 >>u i32.wrap_i64 let base_
+	base_ ! if a i32.wrap_i64 =base_ end
+	books i32.load let b
+	while b if:i32 b i32.load offset=(BK_BASE) base_ != else 0 end do b i32.load =b end
+	b
 end
-func seg_unhold id:i32
+func page_num:i32 a:i32
+	a (WINAT) - 16 >>u
 end
-func maps_ok:i32 a:i64 n:i32 how:i32
-	1
+# one that isn't there, for an address that isn't mmap's
+func page_at:i32 b:i32 a:i64
+	a 32 >>u ! if:i32 -1 else a i32.wrap_i64 page_num end
 end
-func maps_key:i64 a:i64
+func at_far:i64 base_:i64 a:i32
+	a (WINAT) >=u if base_ 32 << =base_ end
+	a i64.extend_i32_u base_ +
+end
+func maps_has:i32 base_:i64 a:i32 n:i32
+	a (WINAT) <u a n + 1 - a <u n 0 != & | if 0 return end
+	n ! if 1 return end
+	base_ has_book let b
+	b if:i32 a n + 1 - page_num b i32.load offset=(BK_N) <u else 0 end
+end
+func maps_most:i32 base_:i64
+	local n:i32 i:i32
+	base_ has_book let b
+	b ! if 0 return end
+	for i b i32.load offset=(BK_N) do b i entry_at page_used n + =n end
+	n 16 <<
+end
+func page_used:i32 e:i32
+	e i32.load e page_there | 0 !=
+end
+func map_fits:i32
+	local i:i32 n:i32
+	arg 0 let a
+	arg 1 16 >>u let most
+	a (WINAT) <u a 16 >>u most + 0x10000 >u | if EINVAL return end
+	arg 3 MAP_KEEP == arg 2 NOUSE & | if 0 return end
+	# how many more it has then
+	our_mem i64.load has_book let b
+	a page_num =a
+	for i most do
+		b if:i32 a i + b i32.load offset=(BK_N) >=u else 1 end if:i32 1 else b a i + entry_at page_used ! end n + =n
+	end
+	n if n 16 << mem_allowed ! if ENOMEM return end end
 	0
 end
-func sys_map:i32 slot:i32
-	AF_CALL KC_MMAP kc_op slot sys_os
+
+# Pages: blocks of the heap
+
+func page_new:i32
+	0x10000 heap_new
 end
-func map_done:i32 slot:i32
-	0
+func page_drop p:i32
+	p heap_drop
 end
-func has_book:i32 a:i64
+func page_phys:i64 p:i32
+	p phys
+end
+func page_there:i32 e:i32
+	e i32.load offset=(PE_OWN)
+end
+func page_ready:i32 b:i32 i:i32 own_:i32
+	b i entry_at =i
+	i page_there own_ ! | if 1 return end
+	i page_new i32.store offset=(PE_OWN)
+	i page_there
+end
+func page_gone b:i32 i:i32
+	b i entry_at =i
+	i page_there heap_drop
+	i 0 i32.store offset=(PE_OWN)
+end
+func page_put b:i32 i:i32
+	b i entry_at i32.load if b i page_gone end
+end
+func pages_own b:i32
+	local i:i32
+	for i b i32.load offset=(BK_N) do b i page_gone end
+end
+func maps_moved from:i64 to:i64
+	books i32.load ! if return end
+	MAPLOCK lock_
+	from book_of let b
+	b if b to i64.store offset=(BK_BASE) end
+	RANGESYNC 1 add_at drop
+	MAPLOCK unlock_
+end
+# to has a copy of from's memory already
+func maps_fork:i32 to:i64 from:i64
+	local i:i32
+	from has_book let b
+	b ! if 1 return end
+	b i32.load offset=(BK_N) let n
+	to n book_to ! if 0 return end
+	1 let ok
+	MAPLOCK lock_
+	from book_of =b
+	to book_of let c
+	for i n do
+		b i entry_at let e
+		c i entry_at let f
+		f e (PE_OWN) memory.copy
+		e i32.load let s
+		s if s s i32.load offset=(SG_REFS) 1 + i32.store offset=(SG_REFS)
+		else e page_there
+		then
+			0x10000 heap_get let p
+			f p i32.store offset=(PE_OWN)
+			p if p e page_there 0x10000 memory.copy else 0 =ok end
+		end
+	end
+	MAPLOCK unlock_
+	ok
+end
+
+# Where they really are
+
+# where a, one of at_far's, is, or 0 when it's in a page that has one of the bits of how. Just what's in the same page comes after it
+func maps_real:i32 a:i64 how:i32
+	a 32 >>u ! if a i32.wrap_i64 return end
+	MAPLOCK lock_
+	a book_of let b
+	0 let r
+	b
+	if
+		b a page_at let i
+		i b i32.load offset=(BK_N) <u
+		if
+			b i entry_at let e
+			e page_how how & !
+			if
+				e i32.load let s
+				s if:i32 s e i32.load offset=(PE_AT) seg_page else e page_there end =r
+				r if r a i32.wrap_i64 0xffff & + =r end
+			end
+		end
+	end
+	MAPLOCK unlock_
+	r
+end
+func maps_seen:i32 a:i64
+	a NOUSE maps_real
+end
+# how many of n bytes, from a on or up to a, are next to each other
+func piece_on:i32 a:i64 n:i32
+	a 32 >>u ! if n return end
+	0x10000 a i32.wrap_i64 0xffff & - let k
+	k n k n <u select
+end
+func piece_back:i32 a:i64 n:i32
+	a 32 >>u ! if n return end
+	a i32.wrap_i64 1 - 0xffff & 1 + let k
+	k n k n <u select
+end
+# As far_copy, piece by piece, for who knows that the pages can be used. What goes to a higher address is done from its end, as they can overlap
+func maps_copy to:i64 from:i64 n:i32
+	local k:i32
+	to from >u let back
+	back
+	if
+		to n i64.extend_i32_u + =to
+		from n i64.extend_i32_u + =from
+	end
+	while n do
+		back
+		if
+			from to n piece_back piece_back =k
+			to k i64.extend_i32_u - =to
+			from k i64.extend_i32_u - =from
+		else from to n piece_on piece_on =k end
+		to NOWRITE NOUSE | maps_real let p
+		from NOUSE maps_real let q
+		p if:i32 q else 0 end if p q k memory.copy end
+		back !
+		if
+			to k i64.extend_i32_u + =to
+			from k i64.extend_i32_u + =from
+		end
+		n k - =n
+	end
+end
+func far_move to:i64 from:i64 n:i32
+	to from n far_copy
+end
+
+# A helper: compiled code calls it when bytes may be past the end of memory, see jit/wasm/cpu.wa
+
+global split:i32	# room for the bytes of an access over the edge of two pages. It's over 64 KiB, as all that mem_far gives has to be
+global split_a:i32	# where those of a store go: split_n to the first page, or 0 when there was none, & split_m to the second
+global split_b:i32
+global split_n:i32
+global split_m:i32
+# whether code can use the n bytes at a, in the memory at mem that's len long
+func reach:i32 mem:i32 len:i32 a:i32 n:i32 how:i32
+	n len <=u if:i32 a len n - <=u else 0 end if 1 return end
+	mem phys a n maps_has if:i32 mem phys a at_far n how maps_ok else 0 end
+end
+# The pages it was asked for last: memory, page's address, + 1 if it can be written to, where that is, & RANGESYNC then, which goes up when books change
+const SEENN 64	# a power of 2
+reserve pages_seen (SEENN 16 *)
+func page_seen:i32 a:i32
+	a 16 >>u (SEENN 1 -) & 4 << pages_seen +
+end
+func far_bytes:i32 mem:i32 a:i32 n:i32 how:i32
+	mem 0 a n how reach ! if 0 return end
+	mem phys a at_far let at_
+	at_ n piece_on let k
+	at_ how maps_real let p
+	k n ==
+	if
+		p
+		if
+			a page_seen =k
+			k mem i32.store
+			k a -65536 & how NOWRITE & 0 != | i32.store offset=4
+			k p a 0xffff & - i32.store offset=8
+			k RANGESYNC i32.load i32.store offset=12
+		end
+		p return
+	end
+	at_ k i64.extend_i32_u + how maps_real let q
+	how NOWRITE &
+	if
+		p =split_a
+		q =split_b
+		k =split_n
+		n k - =split_m
+	else
+		split p k memory.copy
+		split k + q n k - memory.copy
+	end
+	split
+end
+func mem_far:i32 mem:i32 a:i64 n:i32 how:i32
+	local s:i32 k:i32
+	a i32.wrap_i64 =s
+	how FAR_WRITE <=u
+	if
+		s page_seen =k
+		k i32.load mem == k i32.load offset=4 -65536 & s -65536 & == & k i32.load offset=4 1 & how >=u & k i32.load offset=12 RANGESYNC i32.load == &
+		s 0xffff & n + 0x10000 <=u & a 32 >>u ! &
+		if k i32.load offset=8 s 0xffff & + return end
+	end
+	(NOWRITE NOUSE |) let writes
+	switch how
+	case FAR_READ a 32 >>u ! if:i32 mem s n NOUSE far_bytes else 0 end return
+	case FAR_WRITE a 32 >>u ! if:i32 mem s n writes far_bytes else 0 end return
+	case FAR_BACK
+		split_n
+		if
+			split_a split split_n memory.copy
+			split_b split split_n + split_m memory.copy
+			0 =split_n
+		end
+		0 return
+	case FAR_COPY
+		s i32.load offset=16 =k
+		mem n s i32.load k writes reach mem n s i32.load offset=8 k NOUSE reach & ! if 0 return end
+		mem phys s i32.load at_far mem phys s i32.load offset=8 at_far k far_copy
+		1 return
+	case FAR_FILL
+		s i32.load offset=16 =k
+		mem n s i32.load k writes reach ! if 0 return end
+		mem phys s i32.load at_far =a
+		while k do
+			a k piece_on =n
+			a writes maps_real s i32.load offset=8 n memory.fill
+			a n i64.extend_i32_u + =a
+			k n - =k
+		end
+		1 return
+	end
 	0
 end

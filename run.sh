@@ -26,7 +26,7 @@
 #   CPU=linux ./run.sh ..         without QEMU: the x86 seed runs as a program, with all else the same. ^C goes to waxos there too
 #   CPU=wasm ./run.sh ..          in node, where k1 is wasm & so is what it compiles programs to. -r works there too
 #   CPU=waxos ./run.sh ..         in waxos in waxos: the k1 of CPU=wasm is a program in that of CPU=linux. -r, -g & -a work there too
-#   MEMORY=256 ./run.sh ..         how many MiB waxos has with CPU=wasm & waxos, 1024 if not set
+#   MEMORY=256 ./run.sh ..         how many MiB waxos has with CPU=wasm & waxos, 2048 at most, 1024 if not set
 # CPU=linux, wasm & waxos have this computer's network. What listens on 0.0.0.0 in waxos can be reached from outside.
 # x86, arm64 & riscv have the one QEMU makes, where 10.0.2.2 is this computer
 #   HOSTFWD=,hostfwd=tcp::8080-:80 ./run.sh ..   what listens on port 80 there can be reached at 8080 here

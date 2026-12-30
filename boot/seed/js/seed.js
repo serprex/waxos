@@ -8,7 +8,7 @@
 //   modes(modes, chars)  what programs set for one that's 2: [lines, echo, signals], & its characters, see tty_chars in layers/os/tty.wa
 //   size()               its [rows, columns]
 //   quit(status)         k1 ended
-//   memory               how many MiB k1 has, 1024 at most & if not given
+//   memory               how many MiB k1 has, 2048 at most, 1024 if not given
 //   real(u8, op, ..)     the computer's own files, see js/real.js. If it has them
 //   screen(u8, op, ..)   its screen, & sound(u8, op, ..) its sound: see SC_ & SN_ in layers/os/layout.wa, but SC_PUT is
 //                        (frame, x, y, w, h) for part of the whole frame, & SN_PUT (s, at, n, 0) asks how much it can take, & 1 gives it that
@@ -197,7 +197,7 @@ async function program(wasm, text, tar, host, maker) {
     fd_read: wasi_snapshot_preview1.fd_read,
     // at the end of memory, which gets as long as it is to be first. k1 uses all that's before it
     tar(len) {
-      const end = Math.min(host.memory ?? 1024, 1024) * 1048576;
+      const end = Math.min(host.memory ?? 1024, 2048) * 1048576;
       x.memory.grow((end - x.memory.buffer.byteLength) / 65536);
       const p = (end - tar.length) & -4096;
       u8().set(tar, p);

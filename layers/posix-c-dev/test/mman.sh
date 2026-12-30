@@ -15,14 +15,12 @@ cat >t.c <<'X'
 #include <time.h>
 #include <unistd.h>
 static int bad;
-static int nopages;   // there are no page tables on wasm, so no page is shared or protected
 #define T(e) do if (!(e)) { printf("line %d: %s, errno %d\n", __LINE__, #e, errno); bad = 1; } while (0)
 #define FAILS(e, n) T((errno = 0, (e)) && errno == (n))
 #define P PAGESIZE
 #define RW (PROT_READ | PROT_WRITE)
 static int ended(void) { int s; wait(&s); return WIFSIGNALED(s) ? WTERMSIG(s) : WEXITSTATUS(s) ? -WEXITSTATUS(s) : 0; }
 static int faults(volatile char *p, int writes) {
-	if (nopages) return SIGSEGV;
 	if (!fork()) { if (writes) *p = 1; else (void)*p; _exit(0); }
 	return ended();
 }
@@ -49,17 +47,15 @@ int main(int argc, char **argv) {
 	}
 
 	// anonymous
-	nopages = mmap(NULL, P, RW, MAP_SHARED | MAP_ANON, -1, 0) == MAP_FAILED;
-	T(!nopages || errno == ENOTSUP);
 	T((p = mmap(NULL, 3 * P - 5, RW, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)) != MAP_FAILED && !((long)p % P));
 	for (i = 0; i < 3 * P && !p[i]; i++) ;
 	T(i == 3 * P);
 	memset(p, 7, 3 * P);
 	T(!munmap(p + P, P) && p[0] == 7 && p[2 * P] == 7);
-	T(faults(p + P, 0) == SIGSEGV && (nopages || !faults(p, 1)));
+	T(faults(p + P, 0) == SIGSEGV && !faults(p, 1));
 	T(!munmap(p + P, P));
 	// the page is used again, & is 0
-	T((q = mmap(NULL, 1, RW, MAP_PRIVATE | MAP_ANON, -1, 0)) != MAP_FAILED && (nopages || q == p + P) && !q[0] && !q[P - 1]);
+	T((q = mmap(NULL, 1, RW, MAP_PRIVATE | MAP_ANON, -1, 0)) != MAP_FAILED && q == p + P && !q[0] && !q[P - 1]);
 	T(!munmap(p, 3 * P));
 	FAILS(mmap(NULL, 0, RW, MAP_PRIVATE | MAP_ANON, -1, 0) == MAP_FAILED, EINVAL);
 	FAILS(mmap(NULL, P, RW, MAP_ANON, -1, 0) == MAP_FAILED, EINVAL);
@@ -85,14 +81,6 @@ int main(int argc, char **argv) {
 	FAILS(mmap(NULL, P, PROT_READ, MAP_PRIVATE, g, 0) == MAP_FAILED, EACCES);
 	close(g);
 
-	if (nopages) {
-		FAILS(mmap(NULL, P, PROT_READ, MAP_SHARED, f, 0) == MAP_FAILED, ENOTSUP);
-		T((p = mmap(NULL, P, RW, MAP_PRIVATE | MAP_ANON, -1, 0)) != MAP_FAILED && !mprotect(p, P, RW) && !msync(p, P, MS_SYNC));
-		FAILS(mprotect(p, P, PROT_READ) == -1, ENOTSUP);
-		FAILS(mmap(NULL, P, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0) == MAP_FAILED, ENOTSUP);
-		puts(bad ? "bad" : "all right");
-		return bad;
-	}
 	// a shared one: what's written is seen both ways, at once
 	T(!futimens(f, (struct timespec[]){ { 5 }, { 5 } }));
 	T((p = mmap(NULL, 2 * P, RW, MAP_SHARED, f, 0)) != MAP_FAILED && !memcmp(p, "0123456789", 11));
@@ -156,6 +144,55 @@ int main(int argc, char **argv) {
 	for (i = 0; i < 200 * P && q[i] == 1; i++) ;
 	T(i == 200 * P && !munmap(p, 100 * P));
 	free(q);
+
+	// what's over the edge of two pages that were made apart, in all sizes, by copies & by calls
+	T((r = mmap(NULL, 6 * P, RW, MAP_PRIVATE | MAP_ANON, -1, 0)) != MAP_FAILED);
+	for (i = 0; i < 6; i += 2) T(mmap(r + i * P, P, RW, MAP_SHARED | MAP_ANON | MAP_FIXED, -1, 0) == r + i * P);
+	for (i = 1; i < 8; i++) {
+		p = r + P - i;
+		long long l = 0x1122334455667788;
+		memset(p - 8, 0, 24);
+		*(long long *)p = l;
+		T(*(long long *)p == l && !memcmp(p, &l, 8) && !p[-1] && !p[8]);
+		*(int *)p = 0x01020304;
+		T(*(int *)p == 0x01020304 && p[4] == 0x44 && *(short *)(p + 1) == 0x0203);
+		*(double *)p = 1.5;
+		T(*(double *)p == 1.5);
+	}
+	// far from what the pointer says
+	struct far { char a[3 * P - 3], n[4]; } *w = (void *)r;
+	*(int *)w->n = 0x0a0b0c0d;
+	T(*(int *)w->n == 0x0a0b0c0d && r[3 * P - 3] == 13 && r[3 * P] == 10);
+	for (i = 0; i < 6 * P; i++) r[i] = i % 251;
+	memmove(r + 1000, r, 5 * P);
+	for (i = 0; i < 5 * P && r[i + 1000] == (char)(i % 251); i++) ;
+	T(i == 5 * P);
+	memmove(r, r + 1000, 5 * P);
+	for (i = 0; i < 5 * P && r[i] == (char)(i % 251); i++) ;
+	T(i == 5 * P);
+	memset(r + 5, 3, 4 * P);
+	T(r[4] == 4 && r[5] == 3 && r[4 * P + 4] == 3 && r[4 * P + 5] == (char)((4 * P + 5) % 251));
+	T((q = malloc(6 * P)) != NULL);
+	memcpy(q, r, 6 * P);
+	T(!memcmp(q, r, 6 * P));
+	T((f = open("edge", O_RDWR | O_CREAT | O_TRUNC, 0600)) >= 0 && write(f, r + 7, 5 * P) == 5 * P);
+	memset(r, 0, 6 * P);
+	T(pread(f, r + 9, 5 * P, 0) == 5 * P && !memcmp(r + 9, q + 7, 5 * P) && !r[8] && !r[5 * P + 9]);
+	T(!close(f) && !unlink("edge"));
+	free(q);
+	// what a child writes to a private page is only its own
+	r[P] = 1, r[0] = 1;
+	if (!fork()) { T(r[P] == 1); r[P] = 2, r[0] = 2; _exit(r[P] != 2); }
+	T(!ended() && r[P] == 1 && r[0] == 2);
+	T(!mprotect(r + 2 * P, P, PROT_READ) && !munmap(r + 4 * P, P));
+	T(faults(r + 2 * P - 1, 1) == 0);
+	if (!fork()) { *(int *)(r + 2 * P - 1) = 0; _exit(0); }
+	T(ended() == SIGSEGV);
+	if (!fork()) { memset(r, 1, 3 * P); _exit(0); }
+	T(ended() == SIGSEGV);
+	if (!fork()) { memcpy(r, r + P, 3 * P + 1); _exit(0); }
+	T(ended() == SIGSEGV);
+	T(!munmap(r, 6 * P));
 
 	// shared memory objects
 	shm_unlink("/t.mman");

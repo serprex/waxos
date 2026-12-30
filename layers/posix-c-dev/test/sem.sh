@@ -29,12 +29,6 @@ int main(int argc, char **argv) {
 		for (i = 0; i < ROUNDS; i++) { T(!sem_wait(a)); T(!sem_post(b)); }
 		return bad;
 	}
-	if (mmap(NULL, 1, PROT_READ, MAP_SHARED | MAP_ANON, -1, 0) == MAP_FAILED) {
-		// not without page tables
-		FAILS(sem_open("/t.a", O_CREAT, 0600, 0) == SEM_FAILED, ENOTSUP);
-		puts(bad ? "bad" : "all right");
-		return bad;
-	}
 	sem_unlink("/t.a");
 	sem_unlink("/t.b");
 	FAILS(sem_open("/t.a", 0) == SEM_FAILED, ENOENT);

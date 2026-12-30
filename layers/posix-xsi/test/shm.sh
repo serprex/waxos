@@ -46,12 +46,6 @@ int main(int argc, char **argv) {
 	FAILS(shmdt(&d) == -1, EINVAL);
 
 	p = shmat(id, NULL, 0);
-	if (p == SHM_FAILED && errno == ENOTSUP) {
-		// without page tables no memory can be shared
-		T(!now().shm_nattch && !shmctl(id, IPC_RMID, NULL));
-		puts(bad ? "bad" : "no shared memory");
-		return bad;
-	}
 	T(p != SHM_FAILED && !((uintptr_t)p % SHMLBA) && !p[0] && !p[99999]);
 	d = now();
 	T(d.shm_nattch == 1 && d.shm_lpid == getpid() && d.shm_atime >= from && !d.shm_dtime);
@@ -128,7 +122,6 @@ int main(int argc, char **argv) {
 }
 X
 ok 0 '' c17 -D _XOPEN_SOURCE=800 -o t t.c
-filt='sed "s/^no shared memory$/all right/"'
 ok 0 'all right\n' ./t
 ok 0 '' ./t 0x1234
 filt='sed "1d; s/^m  *[0-9][0-9]*/m ID/; s/  *[0-9][0-9]*  *0 no-entry/ PID 0 no-entry/; s/  *[0-9][0-9]*:..:..$/ TIME/"'

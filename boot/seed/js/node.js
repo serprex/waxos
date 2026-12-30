@@ -1,5 +1,5 @@
 #!/usr/bin/env -S node --no-warnings
-//   boot/seed/js/node.js TAPE       MEMORY=N has k1 use N MiB, not the 1024 it could
+//   boot/seed/js/node.js TAPE       MEMORY=N has k1 use N MiB, 2048 at most, not 1024
 import fs from "node:fs";
 import { net } from "../../../js/net.js";
 import { real } from "../../../js/real.js";

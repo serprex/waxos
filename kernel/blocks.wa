@@ -12,6 +12,7 @@
 #   range_sync              has to be done before a program goes on, on the core that does
 
 func far_copy to:i64 from:i64 n:i32
+	to from | 32 >>u ! ! if to from n maps_copy return end
 	to i32.wrap_i64 GUEST - from i32.wrap_i64 GUEST - n memory.copy
 end
 func range_sync
@@ -22,13 +23,16 @@ end
 func far_zero to:i64 n:i32
 	to i32.wrap_i64 GUEST - 0 n memory.fill
 end
+# 0 if it's in a page that's gone by now
 func far_load:i32 a:i64
-	a i32.wrap_i64 GUEST - i32.load
+	a maps_seen let p
+	p if:i32 p i32.load else 0 end
 end
 func far_load8:i64 a:i64
-	a i32.wrap_i64 GUEST - i64.load
+	a maps_seen let p
+	p if:i64 p i64.load else 0 end
 end
-const MAXPAGES 0x2000
+const MAXPAGES 0x4000	# what's after it is for mmap, see wasm/maps.wa
 # the third word of x is how much there's room for
 func room_to:i32 m:i32 x:i32 len:i32
 	x i32.load offset=8 let cap
@@ -38,7 +42,12 @@ func room_to:i32 m:i32 x:i32 len:i32
 	cap heap_new let a
 	a ! if len =cap cap heap_new =a end
 	a ! if 0 return end
-	m i32.load if a m i32.load GUEST - m i32.load offset=8 memory.copy m i64.load room_drop end
+	m i32.load
+	if
+		a m i32.load GUEST - m i32.load offset=8 memory.copy
+		m i64.load a phys maps_moved
+		m i32.load GUEST - heap_drop
+	end
 	m a phys i64.store
 	x cap i32.store offset=8
 	1
@@ -49,10 +58,12 @@ func room_copy:i32 m:i32 x:i32
 	len heap_get let a
 	a ! if 0 return end
 	a m i32.load GUEST - len memory.copy
+	a phys m i64.load maps_fork ! if a phys room_drop 0 return end
 	m a phys i64.store
 	x len i32.store offset=8
 	1
 end
 func room_drop a:i64
+	a maps_drop
 	a i32.wrap_i64 GUEST - heap_drop
 end

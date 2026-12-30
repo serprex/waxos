@@ -1,6 +1,6 @@
 # What ../jit.wa needs from a kind of CPU, for one whose machine code is wasm. What it gives are whole modules, for an engine that compiles them again.
 #
-# Some funcs at a time are a module, a piece, so not all code has to be in memory at once. Who includes this has
+# Some funcs at a time are a module, a piece, so not all code has to be in memory at once. Who includes this has func 0 of the table, see `Memory`, &
 #   piece:i32 at_ n p np end_    takes the n bytes of a piece at at_, & the np bytes at p that are kept of it. Its funcs are in the table before end_.
 #                                Gives 0 if it can't
 #   pieces:i32                   after the last one. Gives what O_CODE says, how many bytes are kept, & has code be where, if they still are somewhere
@@ -493,7 +493,13 @@ func m_num k:i32 r:i32 x:i32 y:i32
 	r s i32.load8_u offset=4 result
 end
 
-# Memory
+# Memory. What's past its end may still be there, as mmap's pages are, see kernel/wasm/maps.wa. So then the code calls a helper, func 0 of the table:
+#   (LMEM, address: i64, how many bytes, one of FAR_READ ..) -> where the bytes really are, or 0 if it's a trap
+# FAR_BACK comes after a store of more than a byte there. For FAR_COPY & FAR_FILL the address is that of the 3 slots, & the bytes are memory's length:
+# that does it all, & gives 1
+
+enum { FAR_READ FAR_WRITE FAR_BACK FAR_COPY FAR_FILL }
+const FARMOST 0x10000	# all that func 0 gives is over this, so a smaller offset can be taken off it
 
 # LT = where its address & length are, when farmem
 func memrec
@@ -528,8 +534,80 @@ func m_high e:i32 k:i32
 	wop 0xa7
 	k trapif
 end
-# puts the address of e on wasm's stack, but for off, when size bytes at e + off are in memory
-func address e:i32 off:i64 size:i32
+# An engine that takes hints is told that code there hardly ever runs. Else V8 has loops keep less in registers, & some take a third longer.
+# It's a section of its own, before the funcs: https://github.com/WebAssembly/branch-hinting. Others don't look at it.
+# Till a piece ends this is a list of what each func has: its number, how many, & where they are from the start of its code
+global hints:i32	# where the list is
+global hint_:i32	# where the next goes
+global hint0:i32	# where this func's starts
+# an if comes next, for which that's so
+func hint_if
+	dead konst | if return end
+	hint_ o i32.store
+	hint_ 4 + =hint_
+end
+func hints_open
+	hint_ =hint0
+	hint_ 8 + =hint_
+end
+# those of a func whose code was moved by d bytes
+func hints_close d:i32
+	hint_ hint0 - 2 >>u 2 - let n
+	n ! if hint0 =hint_ return end
+	hint0 findex base 4 >>u - first_ - F_OWN + i32.store
+	hint0 n i32.store offset=4
+	hint0 8 + let p
+	while p hint_ <u do
+		p p i32.load d + fstart - 5 - i32.store
+		p 4 + =p
+	end
+end
+data s_hints "\x19metadata.code.branch_hint"
+# puts the section where the one for the code starts
+func hints_put
+	secq 1 - let at_
+	o let from
+	local n:i32
+	hints let p
+	p hint_ == if return end
+	while p hint_ <u do
+		n 1 + =n
+		p i32.load offset=4 2 << 8 + p + =p
+	end
+	# a place takes 5 bytes at most, & what's hinted 2
+	o hint_ hints - 2 << 64 + 2 * + needs
+	0 section_ let q
+	o s_hints 26 memory.copy
+	o 26 + =o
+	n un
+	hints =p
+	while p hint_ <u do
+		p i32.load un
+		p i32.load offset=4 =n
+		n un
+		p 8 + =p
+		while n do
+			p i32.load un
+			1 db 0 db
+			p 4 + =p
+			n 1 - =n
+		end
+	end
+	q sized
+	o from - =n
+	from n + from n memory.copy
+	at_ n + at_ from at_ - memory.copy
+	at_ from n + n memory.copy
+end
+
+# wasm's stack has what func 0 takes
+func farcall how:i32
+	how ci
+	0 ci
+	0x11 db 2 db 0 db
+end
+# puts whether size bytes at e + off aren't all in memory on wasm's stack. LT = e
+func outside e:i32 off:i64 size:i32
 	needmem
 	e I32 value
 	teel LT
@@ -538,50 +616,114 @@ func address e:i32 off:i64 size:i32
 	wop 0x7c
 	getl LLEN
 	wop 0x56
-	T_MEMORY trapif
+end
+# How much of off a load or store can add by itself
+func offpart:i64 off:i64
+	off i64.const (FARMOST) >=u if:i64 0 else off end
+end
+# puts the address of LT + off there, less offpart
+func inside off:i64
 	getl LMEM getl LT wop 0x6a
+	off off offpart != if off i32.wrap_i64 ci wop 0x6a end
+end
+# the same for bytes that are outside
+func farther off:i64 size:i32 how:i32
+	getl LMEM
+	getl LT wop 0xad off cl wop 0x7c
+	size ci
+	how farcall
+	teel LX
+	wop 0x45
+	T_MEMORY trapif
+	getl LX
+	off offpart let k
+	k 0 != if k i32.wrap_i64 ci wop 0x6b end
+end
+# puts the address of e + off on wasm's stack, less what this gives, for an access of size bytes.
+func address:i64 e:i32 off:i64 size:i32 how:i32
+	e off size outside
+	hint_if
+	0x04 db 0x7f db
+	off size how farther
+	0x05 db
+	off inside
+	end__
+	off offpart
 end
 func loadtype:i32 c:i32
 	c 0x28 - 1 << loads + i32.load8_u offset=1
 end
 func m_read c:i32 r:i32 e:i32 off:i64 n:i32
-	e off n address
+	e off n FAR_READ address =off
 	c db 0 db off uleb
 	r c loadtype result
 end
-func m_write c:i32 e:i32 v:i32 off:i64 n:i32
-	e off n address
-	v c loadtype value
-	c db 0 db off uleb
+# after a store of n bytes far away: they may be of two pages
+func farback n:i32
+	n 1 == if return end
+	0 ci 0 cl 0 ci
+	FAR_BACK farcall
+	wop 0x1a
 end
-# traps when the bytes at what's in slot a, as many as slot n says, aren't all in memory
-func inmem a:i32 n:i32
+func m_write c:i32 e:i32 v:i32 off:i64 n:i32
+	off offpart let k
+	e off n outside
+	hint_if
+	if_
+	off n FAR_WRITE farther
+	v c loadtype value
+	c db 0 db k uleb
+	n farback
+	0x05 db
+	off inside
+	v c loadtype value
+	c db 0 db k uleb
+	end__
+end
+# puts whether the bytes at what's in slot a, as many as slot n says, aren't all in memory on wasm's stack
+func slotsout a:i32 n:i32
 	needmem
 	getl FP_ 0x35 a 3 << mem
 	getl FP_ 0x35 n 3 << mem
 	wop 0x7c
 	getl LLEN
 	wop 0x56
-	T_MEMORY trapif
 end
 func slot32 s:i32
 	getl FP_
 	0x28 s 3 << mem
 end
+# the slots from s on are for func 0
+func farslots s:i32 how:i32
+	hint_if
+	if_
+	getl LMEM
+	getl FP_ s 3 << ci wop 0x6a wop 0xad
+	getl LLEN wop 0xa7
+	how farcall
+	wop 0x45
+	T_MEMORY trapif
+	0x05 db
+end
 func m_copy s:i32
-	s s 2 + inmem
-	s 1 + s 2 + inmem
+	s s 2 + slotsout
+	s 1 + s 2 + slotsout
+	wop 0x72
+	s FAR_COPY farslots
 	getl LMEM s slot32 wop 0x6a
 	getl LMEM s 1 + slot32 wop 0x6a
 	s 2 + slot32
 	0xfc db 10 db 0 db 0 db
+	end__
 end
 func m_fill s:i32
-	s s 2 + inmem
+	s s 2 + slotsout
+	s FAR_FILL farslots
 	getl LMEM s slot32 wop 0x6a
 	s 1 + slot32
 	s 2 + slot32
 	0xfc db 11 db 0 db
+	end__
 end
 func m_grow e:i32 s:i32
 	getl CTX
@@ -627,7 +769,7 @@ end
 func m_rmw k:i32 c:i32 r:i32 e:i32 x:i32 v:i32 off:i64 n:i32
 	c loadtype let t
 	e off n aligned
-	e off n address
+	e off n FAR_WRITE address =off
 	k A_CMPXCHG == if x t value end
 	v t value
 	0xfe db k 7 * 16 + seventh + db n i32.ctz db off uleb
@@ -819,8 +961,8 @@ end
 func sized q:i32
 	q o q - 5 - at5
 end
-const HEADERSZ 59
-data header_ "\0asm\x01\0\0\0" "\x01\x15\x02" "\x60\x05\x7f\x7f\x7f\x7f\x7f\x01\x7f" "\x60\x07\x7f\x7f\x7f\x7f\x7f\x7f\x7f\x01\x7f"
+const HEADERSZ 67
+data header_ "\0asm\x01\0\0\0" "\x01\x1d\x03" "\x60\x05\x7f\x7f\x7f\x7f\x7f\x01\x7f" "\x60\x07\x7f\x7f\x7f\x7f\x7f\x7f\x7f\x01\x7f" "\x60\x04\x7f\x7e\x7f\x7f\x01\x7f"
 	"\x02\x1a\x02" "\x02rt\x06memory\x02\0\0" "\x02rt\x04code\x01\x70\0\0"
 func m_start
 	base 15 & if todo end
@@ -853,7 +995,10 @@ func piece_start i:i32
 	n 0x4000000 >u check e_room
 	kept =kept_
 	kept n 5 << + 64 + =keptend
-	keptend =o
+	keptend =hints
+	hints =hint_
+	# an op with an address has 2 bytes at least, & a func with none 3
+	hints n 2 << + 16 + =o
 	next_ i - =n
 	o n 8 * + 4096 + needs
 	o =module
@@ -882,6 +1027,7 @@ func piece_start i:i32
 end
 func piece_end
 	secq sized
+	hints_put
 	kept_ kept - let n
 	module o module - kept n base 4 >>u next_ + piece ! check e_room
 	keptn n + =keptn
@@ -998,6 +1144,7 @@ func m_enter:i32 np:i32
 	0 =segat
 	0 =tleft
 	backs 0 i32.store
+	hints_open
 	kept_ =kept0
 	# its code. What goes before that comes in m_leave
 	o =fstart
@@ -1071,6 +1218,7 @@ func m_leave
 		l i32.load offset=12 -1 == if l i32.load offset=8 =i to i 3 * + i label3 end
 		l 16 + =l
 	end
+	o fstart - hints_close
 	o n + =o
 	0x0b db 0x0b db 0 db 0x0b db
 	fstart sized
