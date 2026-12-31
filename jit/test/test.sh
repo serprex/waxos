@@ -11,7 +11,7 @@
 #     - the compiler for each CPU, by which it has compiled itself. The code it makes has to be the same as when V8 runs it
 set -e
 . boot/tape.sh
-# part CPU HOW K N: the Kth of N parts of the runs, or the compilers when K is code. The kernel takes up to 64 KB of commands
+# part CPU HOW K N: the Kth of N parts of the runs, or a compiler when K is code-NAME. The kernel takes up to 64 KB of commands
 part() {
 	case $1 in x86) k=linux s=linux b=x86 ;; x86-nosimd) k=linux-nosimd s=linux b=x86 ;; *) k=$1 s=$1 b=$1 ;; esac
 	n=$t/$1.$2.$3
@@ -20,13 +20,18 @@ part() {
 		os_of
 		echo "cd /"
 		# some throw or make objects so often that it takes too long to move all each time
-		if [ $3 = code ]; then
+		# a run for a trap repeats calls that the script's first run moved all in, so QEMU does those with fewer moves
+		case $3 in
+		code-*)
 			[ $2 = plain ] || echo shake
-			for c in $compilers; do echo "/code-$c code-$c.list"; done
-		else awk -v k=$3 -v n=$4 -v how=$2 'NR % n == k {
-			if (how != "plain") print "shake", $1 ~ /^(arrays-|gc-|exceptions)/ ? 47 : 1
+			echo "/$3 $3.list"
+			;;
+		*)
+			awk -v k=$3 -v n=$4 -v how=$2 -v s=$s 'NR % n == k {
+			if (how != "plain") print "shake", $1 ~ /^(arrays-|gc-|exceptions)/ ? 47 : $2 && s != "linux" ? 8 : 1
 			print "/spec-test", $1, $2 }' "$t/runs"
-		fi
+			;;
+		esac
 		printf '\0'
 		cat "$t/files.tar"
 	} >"$n.tape"
@@ -166,7 +171,7 @@ for c in $cpus; do
 	case $c in x86*) n=1000 ;; *) n=450 ;; esac
 	n=$(($(wc -l <"$t/runs") / n + 1))
 	for how in moved plain; do
-		echo "$n $c $how code $n"
+		for k in $compilers; do echo "$n $c $how code-$k $n"; done
 		for k in $(seq 0 $((n - 1))); do echo "$n $c $how $k $n"; done
 	done
 done | sort -srn | cut -d ' ' -f 2- >"$t/parts"
@@ -175,7 +180,8 @@ xargs -P ${P:-$(nproc)} -L 1 "$0" part <"$t/parts"
 for c in $cpus; do for how in plain moved; do
 	echo "== $c, $how"
 	node jit/test/spec.js check "$t" "$t/$c.$how".[0-9]*.said || bad=1
-	for k in $compilers; do cat "$t/code-$k.want"; done | diff - "$t/$c.$how.code.said" >"$t/diff" && echo "$(wc -l <"$t/$c.$how.code.said") modules compiled the same by itself" ||
+	for k in $compilers; do cat "$t/code-$k.want"; done >"$t/want"
+	for k in $compilers; do cat "$t/$c.$how.code-$k.said"; done | diff "$t/want" - >"$t/diff" && echo "$(wc -l <"$t/want") modules compiled the same by itself" ||
 		{ bad=1; head -5 "$t/diff"; }
 done; done
 [ ! -s "$t/ends" ] || cat "$t/ends"
