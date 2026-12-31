@@ -19,9 +19,10 @@ typedef double double_t;
 #define math_errhandling MATH_ERRNO
 int __fpclass(double), __fpclassf(float);
 #define fpclassify(x) (sizeof(x) == 4 ? __fpclassf(x) : __fpclass(x))
-#define isfinite(x) (fpclassify(x) > 1)
-#define isinf(x) (fpclassify(x) == FP_INFINITE)
-#define isnan(x) (fpclassify(x) == FP_NAN)
+// these use x only once
+#define isfinite(x) (__asm__(double, "f64.abs", (double)(x)) < __builtin_inf())
+#define isinf(x) (__asm__(double, "f64.abs", (double)(x)) == __builtin_inf())
+#define isnan(x) (!((x) <= __builtin_inf()))
 #define isnormal(x) (fpclassify(x) == FP_NORMAL)
 #define signbit(x) ((int)(__asm__(unsigned long long, "i64.reinterpret_f64", (double)(x)) >> 63))
 #define isgreater(x, y) ((x) > (y))

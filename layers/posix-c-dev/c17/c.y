@@ -124,6 +124,34 @@ static Type *promote(Type *t) {
 	return qual(t, 0);
 }
 
+// Finds the leaves of a struct or union, if it's a small one. A union has those of its largest member, the first if there are more.
+// libffi's users describe unions like that too
+static void findleaves(Body *b, bool uni) {
+	int n = 0, bytes = 0;
+	Mem *most = b->mem;
+	if (uni) for (Mem *m = b->mem; m; m = m->next) if (size(m->ty) > size(most->ty)) most = m;
+	b->mixed = uni && b->mem && b->mem->next;
+	for (Mem *m = most; m; m = uni ? NULL : m->next) {
+		Type *t = m->ty;
+		int len = 1;
+		for (; t->kind == TY_ARRAY; t = t->base) {
+			if (t->len < 1 || t->len > MAXLEAF) return;
+			len *= t->len;
+		}
+		int c = isscalar(t) ? 1 : isagg(t) ? t->body->nleaf : 0;
+		if (!c || m->bit || n + c * len > MAXLEAF) return;
+		if (isagg(t) && t->body->mixed) b->mixed = true;
+		for (int i = 0; i < c * len; i++, n++) {
+			b->leaf[n] = isagg(t) ? t->body->leaf[i % c] : t;
+			b->leafat[n] = m->off + i / c * size(t) + (isagg(t) ? t->body->leafat[i % c] : 0);
+			bytes += size(b->leaf[n]);
+		}
+	}
+	// other members may have something where this one has a gap
+	if (uni && b->mem->next && bytes != size(most->ty)) return;
+	b->nleaf = n;
+}
+
 // The complex type with parts of type p
 static Type *cxof(Type *p) {
 	static Type types[3];
@@ -137,6 +165,7 @@ static Type *cxof(Type *p) {
 	b->mem = re;
 	b->size = size(p) * 2;
 	b->done = true;
+	findleaves(b, false);
 	t->kind = TY_STRUCT;
 	t->body = b;
 	return t;
@@ -365,7 +394,14 @@ static Node *ptradd(Node *p, Node *i, int k) {
 	if (p->ty->base->kind != TY_VOID && p->ty->base->kind != TY_FUNC && p->ty->base->kind != TY_VLA) size(p->ty->base);
 	Node *s = p->ty->base->kind == TY_VOID || p->ty->base->kind == TY_FUNC ? num(1, &tint, p->tok) : cast(sizenode(p->ty->base, p->tok), &tint);
 	i = cast(i, &tint);
+	// (x + 1) * 4 as x * 4 + 4, for gen.c to put the 4 in a load
+	Node *x = i->k == N_CAST && isint(i->a->ty) && size(i->a->ty) == 4 ? i->a : i, *more = NULL;
+	if (isk(s) && x->k == N_ADD && isk(x->b)) {
+		more = num(x->b->v * s->v, &tint, i->tok);
+		i = cast(x->a, &tint);
+	}
 	i = isk(s) && s->v == 1 ? i : bin(N_MUL, &tint, i, s);
+	if (more) i = bin(N_ADD, &tint, i, more);
 	if (k == N_SUB && isk(i)) { k = N_ADD; i = num(-i->v, &tint, i->tok); }
 	return bin(k, qual(p->ty, 0), p, i);
 }
@@ -557,8 +593,13 @@ static Node *opassign(int k, Node *l, Node *r, Tok *t, bool post) {
 
 // Scopes
 
+static Var **marks;     // the last local from before each scope
+static int cmarks;
+
 static void enter(void) {
-	depth++;
+	if (++depth >= cmarks) marks = realloc(marks, (cmarks = depth * 2 + 64) * sizeof *marks);
+	if (!marks) fail("out of memory");
+	marks[depth] = locals;
 }
 
 static void leave(void) {
@@ -791,6 +832,7 @@ static Node *cxnode(Node *pre, Node *re, Node *im, Type *ty) {
 	n->b = im;
 	return comma(pre, n);
 }
+static Node *cxpart(Node *n, bool im);
 static Cx split(Node *n) {
 	Cx c = {0};
 	for (; n->k == N_COMMA && !n->v; n = n->b) c.pre = comma(c.pre, n->a);
@@ -798,15 +840,19 @@ static Cx split(Node *n) {
 	Node *re = n->a, *im = n->b;
 	if (n->k != N_CX) {
 		if (n->k != N_VAR) n = held(n, &c.pre);
-		Mem *m = n->ty->body->mem;
-		re = wrap(N_MEMBER, qual(m->ty, n->ty->q), n, n->tok);
-		im = wrap(N_MEMBER, re->ty, n, n->tok);
-		re->mem = m;
-		im->mem = m->next;
+		re = cxpart(n, false);
+		im = cxpart(n, true);
 	}
 	c.re = held(re, &c.pre);
 	c.im = held(im, &c.pre);
 	return c;
+}
+// The imaginary part of n, or the real one
+static Node *cxpart(Node *n, bool im) {
+	Mem *m = n->ty->body->mem;
+	Node *p = wrap(N_MEMBER, qual(m->ty, n->ty->q), n, n->tok);
+	p->mem = im ? m->next : m;
+	return p;
 }
 static Node *negated(Node *n) { return isk(n) ? flo(-n->f, n->ty, n->tok) : wrap(N_NEG, n->ty, n, n->tok); }
 
@@ -815,6 +861,8 @@ static Node *cxcast(Node *n, Type *ty) {
 	if (iscx(ty) && iscx(n->ty) && ty->body == n->ty->body) return n;
 	Type *p = part(ty);
 	if (!iscx(n->ty)) return cxnode(NULL, cast(n, p), flo(0, p, n->tok), ty);
+	// constants are looked for in what's worked out
+	if (!iscx(ty) && ty->kind != TY_BOOL && n->k != N_CX && n->k != N_COMMA) return cast(cxpart(n, false), ty);
 	Cx c = split(n);
 	if (iscx(ty)) return cxnode(c.pre, cast(c.re, p), cast(c.im, p), ty);
 	return comma(c.pre, cast(ty->kind == TY_BOOL ? logic(N_LOR, c.re, c.im, n->tok) : c.re, ty));
@@ -842,10 +890,8 @@ static Node *cxbinary(int k, Node *a, Node *b, Tok *t) {
 		xi = flo(0, p, t);
 	}
 	if (isk(xr) && isk(xi) && isk(yr) && isk(yi)) {
-		double r[2];
-		if (k == N_MUL) cxmul(xr->f, xi->f, yr->f, yi->f, r);
-		else cxdiv(xr->f, xi->f, yr->f, yi->f, r);
-		return cxnode(pre, flo(r[0], p, t), flo(r[1], p, t), ty);
+		Parts r = k == N_MUL ? __cxmul(xr->f, xi->f, yr->f, yi->f) : __cxdiv(xr->f, xi->f, yr->f, yi->f);
+		return cxnode(pre, flo(r.re, p, t), flo(r.im, p, t), ty);
 	}
 	Var *f = libfunc(k == N_MUL ? "__cxmul" : "__cxdiv", cxof(&tdouble), &tdouble, &tdouble, 4);
 	Node *args = add(NULL, wrap(N_CAST, NULL, xr, t));
@@ -909,6 +955,11 @@ static Node *builtin(Tok *t, Node *args) {
 		if (!isflo(re->ty) || !isflo(im->ty)) die(t, "a complex number is made of two floats");
 		Type *p = common(re->ty, im->ty);
 		return cxnode(NULL, cast(re, p), cast(im, p), cxof(p));
+	}
+	if (!strcmp(s, "cimag")) {
+		Node *z = rval(a->a);
+		if (!iscx(z->ty)) die(t, "a complex number expected");
+		return cxpart(z, true);
 	}
 	if (!strcmp(s, "alloca")) return wrap(N_ALLOCA, ptrto(&tvoid), convert(a->a, &tint, t), t);
 	n = wrap(N_SETJMP, &tint, convert(a->a, ptrto(&tint), t), t);
@@ -1271,6 +1322,7 @@ static Type *closetag(Type *ty) {
 	Body *b = ty->body;
 	b->size = (b->size + b->align - 1) / b->align * b->align;
 	b->done = true;
+	findleaves(b, ty->kind == TY_UNION);
 	return ty;
 }
 
@@ -1444,6 +1496,7 @@ static Node *initcode(Init *in, Node *to, Node *before, Tok *t) {
 	if (in->e) {
 		Node *n;
 		if (in->ty->kind == TY_ARRAY) {
+			addrof(to, ptrto(to->ty)); // to is kept in memory
 			n = node(N_COPY, &tvoid, t);
 			n->a = to;
 			n->b = in->e;
@@ -1470,7 +1523,11 @@ static Node *initcode(Init *in, Node *to, Node *before, Tok *t) {
 // Whether in gives every byte, so there's nothing to clear
 static bool full(Init *in) {
 	if (in->e) return !(in->ty->kind == TY_ARRAY && size(in->ty) > size(in->e->ty));
-	return false;
+	// bytes between a small struct's leaves don't count
+	if (!isagg(in->ty) || !in->ty->body->nleaf || in->ty->body->mixed || in->n < nkids(in->ty)) return false;
+	for (int i = 0; i < in->n; i++)
+		if (!in->kid[i] || !full(in->kid[i])) return false;
+	return true;
 }
 
 static Node *initlocal(Var *v, Init *in, Tok *t) {
@@ -1631,6 +1688,16 @@ static Node *exprstmt(Node *e, Tok *t) {
 	return n;
 }
 static Node *block(Node *list, Tok *t) { return wrap(S_BLOCK, NULL, done(list), t); }
+// b has the locals of the scope that just ended, so that others can use the same place after it
+static Node *owns(Node *b) {
+	for (Var *v = locals; v != marks[depth + 1]; v = v->lnext) {
+		if (v->inner) continue;
+		v->inner = true;
+		v->bnext = b->vars;
+		b->vars = v;
+	}
+	return b;
+}
 // A declaration's code as one statement
 static Node *one(Node *list) { return !list || !list->next ? list : block(list, list->tok); }
 
@@ -1762,7 +1829,7 @@ static Node *endloop(Node *n, Node *cond, Node *body) {
 static Node *endfor(Node *n, Node *cond, Node *step, Node *body) {
 	leave();
 	endloop(n, cond, body)->c = step;
-	return n->d ? block(add(n->d, n), n->tok) : n;
+	return n->d ? owns(block(add(n->d, n), n->tok)) : n;
 }
 
 static Node *condition(Node *c) {
@@ -2074,7 +2141,7 @@ step: expr0 {
 loop: { $$ = startloop(tok); } ;
 for: FOR loop '(' enter decl { $$ = $2; $$->d = $5; }
 	| FOR loop '(' enter expr0 ';' { $$ = $2; $$->d = $5 ? add(NULL, exprstmt(rval($5), $1)) : NULL; } ;
-stmt: '{' enter body { leave(); $$ = block($3, $1); }
+stmt: '{' enter body { leave(); $$ = owns(block($3, $1)); }
 	| ';' { $$ = NULL; }
 	| expr ';' { $$ = exprstmt(rval($1), $1->tok); }
 	| lab stmt { $1->a = $2; }
@@ -2098,7 +2165,7 @@ static const struct { char *s; int op, v; } words[] = {
 	{ "sizeof", SIZEOF }, { "_Alignof", SIZEOF, 1 }, { "_Generic", GENERIC }, { "__asm__", ASM },
 	{ "__builtin_va_arg", VA_ARG }, { "__builtin_offsetof", OFFSETOF }, { "__builtin_va_start", BUILTIN },
 	{ "__builtin_setjmp", BUILTIN }, { "__builtin_alloca", BUILTIN }, { "__builtin_nan", BUILTIN }, { "__builtin_inf", BUILTIN },
-	{ "__builtin_complex", BUILTIN }, { "_Complex", WORD, COMPLEX },
+	{ "__builtin_complex", BUILTIN }, { "__builtin_cimag", BUILTIN }, { "_Complex", WORD, COMPLEX },
 	{ "void", WORD, VOID }, { "_Bool", WORD, BOOL }, { "char", WORD, CHAR }, { "short", WORD, SHORT }, { "int", WORD, INT },
 	{ "long", WORD, LONG }, { "float", WORD, FLOAT }, { "double", WORD, DOUBLE }, { "signed", WORD, SIGNED }, { "unsigned", WORD, UNSIGNED },
 	{ "struct", SU }, { "union", SU }, { "enum", ENUM }, { "typedef", SPEC }, { "static", SPEC }, { "extern", SPEC }, { "register", SPEC },

@@ -418,6 +418,199 @@ X
 ok 0 '' c17 -o goto goto.c
 ok 0 '0 11 1113 230 1\n11101 122 1100 220 16\n1202 10 1101 5 6\n11313 120 3 5230 6\n11413 107 113 10230 6\n11514 105 1113 4230 6\n10514 105 1113 5 6\n' ./goto
 
+# goto: up, into a { } further in, & to labels whose blocks would cross. Then small copies, & tests turned round
+cat >jump.c <<'X'
+#include <stdio.h>
+#include <string.h>
+#include <setjmp.h>
+#include <math.h>
+
+// back to labels at the top, & into a { } of a case, as an interpreter does
+static int vm(const char *p) {
+	int r = 0, n = 0;
+start:
+	r += 1000;
+	if (n > 3) return -r;
+again:
+	r += 100;
+	for (;;) {
+		switch (*p++) {
+		case 'a': r++; break;
+		case 'b': { if (r % 2) goto ret; r += 2; break; }
+		case 'c': n++; goto again;
+		case 'd': { n++; { goto start; } }
+		case 'e': {
+			int k = r;
+			if (k > 5000) goto skip;
+		ret:
+			r += 10;
+			if (*p == 'x') return r;
+		skip:
+			r += 5;
+			break;
+		}
+		case 'f': continue;
+		case 'g': { if (n) goto ret2; r += 7; break; }
+		case 'h': { r += 3; ret2: r += 4; break; }
+		default: return r;
+		}
+		r += 3;
+	}
+}
+// blocks that would cross, had each opened as late as it can
+static int cross(int n) {
+	int r = 0;
+	if (n == 1) goto in;
+	{
+		if (n == 2) goto in;
+		if (n == 3) goto after;
+		r++;
+		{
+			if (n == 4) goto after;
+			if (n == 5) goto deep;
+			r += 10;
+		deep:
+			r += 100;
+		in:
+			r += 1000;
+			if (n == 6) goto after;
+		}
+		r += 10000;
+	after:
+		r += 100000;
+		if (n == 7) goto out;
+	}
+	r += 1000000;
+out:
+	return r;
+}
+// a label with gotos on both sides, loops in loops, & one that's jumped into
+static int both(int n) {
+	int r = 0, i = 0;
+	if (n & 1) goto mid;
+	r = 1;
+mid:
+	r = r * 3 + 1;
+	if (++i < 4) goto mid;
+	{
+		int j = 0;
+	inner:
+		if (j++ < n) { r += j; if (r > 400) goto end; goto inner; }
+		if (n == 6 && i++ < 9) goto mid;
+	}
+	if (n == 7) goto into;
+	while (i-- > 0) { r++; into: r += 2; if (r % 5 == 0) goto end; }
+end:
+	return r;
+}
+// a jump back to a case, in a switch in a loop
+static int later(const char *p) {
+	int r = 0;
+	for (; *p; p++)
+		switch (*p) {
+		case 'a': jump: r = r * 2 + 1; if (r > 1000) return r; break;
+		case 'b': r += 3; if (r & 1) goto jump; goto check;
+		case 'c': check: r ^= 5; break;
+		case 'd': r -= 2; goto check;
+		case 'e': r++; if (r < 20) goto jump;
+		default: r += 100;
+		}
+	return r;
+}
+static jmp_buf env;
+static int kept(void) {
+	volatile int n = 0;
+	int r = 0;
+	for (int i = 0; i < 3; i++) {
+		int v = setjmp(env);
+		if (v < 2) longjmp(env, v + 1);
+		r = r * 10 + i + v;
+		n++;
+	}
+	{ int a = 5; r += a; }
+	{ int b; b = n; r += b * 1000; }
+	return r;
+}
+// each round starts with what the last left, in the same places
+static int scopes(int n) {
+	int s = 0;
+	for (int i = 0; i < n; i++) { int z = 0; z += i; s += z; { int y = z; s += y; } { long long y = z; s += y; } }
+	for (int i = 0; i < n; i++) { int z = 0; float f = 0; z++; f += z; s += z + f; }
+	int late = 0;
+	while (late < 3) late++;
+	return s * 10 + late;
+}
+
+#define S(n) struct s##n { char c[n]; }; static struct s##n g##n[3]; static struct s##n ret##n(struct s##n *p) { return *p; } \
+	static int by##n(int x, struct s##n a, int y) { int r = x + y; for (int i = 0; i < n; i++) r = r * 31 + a.c[i]; a.c[0]++; return r; } \
+	static void do##n(void) { \
+		struct s##n a[3] = {0}, z = { { 1 } }; \
+		for (int i = 0; i < n; i++) g##n[1].c[i] = i * 7 + n; \
+		a[1] = a[2] = g##n[1]; a[0] = ret##n(&a[1]); a[1] = a[1]; \
+		int i = 1; struct s##n *p = a; *++p = ret##n(p); \
+		printf(#n " %d %d %d %d %d\n", by##n(1, a[0], 2), by##n(3, *p, 4), by##n(0, (i ? a[2] : z), 1), memcmp(a, a + 1, n), by##n(0, z, 0)); \
+	}
+S(1) S(2) S(3) S(5) S(8) S(12) S(15) S(16) S(23) S(63) S(64) S(65) S(100)
+
+static int cmp(double a, double b, int i, unsigned u, long long l) {
+	int r = 0;
+	r = r * 2 + !(a < b); r = r * 2 + !(a >= b); r = r * 2 + !(a == b); r = r * 2 + !(a != b);
+	if (!(a > b)) r += 7;
+	while (!(a <= b) && r < 1000) r = r * 2 + 1;
+	r = r * 2 + !(i < -1); r = r * 2 + !(u < 5); r = r * 2 + !(l > -1); r = r * 2 + !!i; r = r * 2 + !!l; r = r * 2 + (l == 0); r = r * 2 + (0 != i);
+	_Bool x = i, y = l, z = a, w = !i, v = i == 0, k = (l != 0) == 0;
+	r = r * 2 + x; r = r * 2 + y; r = r * 2 + z; r = r * 2 + w; r = r * 2 + v; r = r * 2 + k;
+	r += (!!(i & 6)) + (!(i & 6) == 0) + ((i != 0) + (i != 0)) * 3 + (!l ? 5 : 9) + (i && !(l && !u)) * 11 + !(i || (l && u));
+	return r;
+}
+int main(void) {
+	printf("%d %d %d %d %d\n", vm("aabaexq"), vm("abxq"), vm("cacdaebgq"), vm("dddddd"), vm("fahcgaq"));
+	for (int i = 0; i < 9; i++) printf("%d %d %d\n", cross(i), both(i), scopes(i));
+	printf("%d %d %d\n", later("abcdeabcde"), later("bbdedcba"), later("aeaaaaaaaaaaaaaaaaa"));
+	printf("%d %d\n", kept(), kept());
+	do1(); do2(); do3(); do5(); do8(); do12(); do15(); do16(); do23(); do63(); do64(); do65(); do100();
+	double nan = NAN;
+	printf("%d %d %d %d\n", cmp(1, 2, 3, 4, 5), cmp(nan, 1, 0, 9, 0), cmp(2, nan, -4, 0, -1ll << 32), cmp(0, -0., 1, 5, 1ll << 40));
+	return 0;
+}
+X
+ok 0 '' c17 -o jump jump.c
+ok 0 '1127 1109 2438 -5400 1225\n1111111 130 3\n1111000 50 23\n1111000 130 73\n1100000 55 153\n1100001 140 263\n1111101 67 403\n1101111 428 573\n111111 70 773\n1111111 160 1003\n134 35 1535\n3239 3239\n1 94 218 32 0 1\n2 2954 6798 1032 0 31\n3 92583 211747 33001 0 961\n5 90881648 205398252 33623346 0 923521\n8 1015576863 -1919273693 335518493 0 1742810335\n12 1915953325 742341297 -1792207957 0 129082719\n15 1435157213 -606979495 -1838741729 0 1507551809\n16 726317627 1844589119 -1980301767 0 -510534177\n23 319655681 51628669 453669187 0 1244764481\n63 1565626805 1456841009 1620019703 0 -208698303\n64 1619601635 -1752758041 -989185823 0 2120287199\n65 -609152898 -2073087750 122814528 0 1304393729\n100 -136810527 1543871973 1170331871 0 -1198735265\n111508 11532437 11528073 138122\n' ./jump
+
+# a constant in an index goes in the load, also when what is left is below the array
+cat >index.c <<'X'
+#include <stdio.h>
+
+struct in { int a, b[4]; short c[6]; };
+static struct in many[5];
+static int grid[4][8];
+static int index_(int *p, int i, unsigned u, struct in *q, char c, signed char *t) {
+	int r = p[i + 1] + p[i - 1] * 3 + p[u + 2] + *(p + (i + 1)) + (p + 3)[i] + (p + 1)[-1];
+	r += q[i + 1].b[i + 2] + q[i].c[i + 1] * 5 + (q + 1)->b[i] + q[-1].a;
+	r += grid[i + 1][i + 2] + (&grid[1][3])[i - 4];
+	r += (t + 128)[c] + (t + 128)[c + 1];
+	int far[600];
+	for (int j = 0; j < 600; j++) far[j] = j;
+	r += far[i + 500] + (far + 599)[-i] + far[(u & 7) + 1];
+	int *e = p + 5;
+	e -= i + 1;
+	e += (int)(u + 1);
+	return r + (e - p) + (&q[i + 1] - q) + ((char *)&far[7] - (char *)far) + (int)((long long *)(p + 6) - (long long *)p);
+}
+int main(void) {
+	int p[20];
+	signed char t[257];
+	for (int i = 0; i < 20; i++) p[i] = i * i;
+	for (int i = 0; i < 257; i++) t[i] = i * 3;
+	for (int i = 0; i < 5; i++) { many[i].a = i; for (int j = 0; j < 4; j++) many[i].b[j] = i * j + 9; for (int j = 0; j < 6; j++) many[i].c[j] = i - j; }
+	for (int i = 0; i < 32; i++) grid[i / 8][i % 8] = i * 5;
+	printf("%d %d %d\n", index_(p + 2, 1, 1, many + 1, -5, t), index_(p + 2, 0, -1, many + 1, -128, t), index_(p + 2, 1, -2, many + 1, 100, t));
+	return 0;
+}
+X
+ok 0 '' c17 -o index index.c
+ok 0 '1641 1312 1228\n' ./index
+
 # switches with labels inside, whose cases are close enough for a table
 cat >table.c <<'X'
 #include <stdio.h>
@@ -649,3 +842,213 @@ ok 0 '#line 8 "x.y"\nint a = 8;\n' c17 -E ln.c
 printf '#include "ln.h"\n\nint b;\n\n\n\n\n\n\n\n\n\nint c;\n' >ln.c
 echo 'int h;' >ln.h
 ok 0 '#line 1 "ln.h"\nint h;\n#line 3 "ln.c"\nint b;\n#line 13 "ln.c"\nint c;\n' c17 -E ln.c
+
+# structs of one or two numbers or pointers, or arrays of them, are passed, returned & kept as those
+cat >small.c <<'X'
+#include <setjmp.h>
+#include <stdarg.h>
+#include <stdatomic.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <string.h>
+static int bad;
+#define T(e) do if (!(e)) { printf("line %d: %s\n", __LINE__, #e); bad = 1; } while (0)
+typedef struct { double x, y; } P;
+typedef struct { char c; long long l; } M;
+typedef struct { signed char c; } One;
+typedef struct { One a; struct { float f; } b; } Nest;
+typedef struct { P p; int more; } Big;
+typedef struct { int *p, n; } Span;
+typedef struct { _Bool b; unsigned short u; } Low;
+typedef struct { unsigned a : 3, b : 5; } Bits;
+typedef struct { _Alignas(16) int a; int b; } Wide;
+typedef union { int i; float f; } U;
+typedef struct { float f[2]; } Two;
+typedef struct { char s[2]; } Str;
+typedef struct { One o[1][2]; } Deep;
+typedef union { short s; float f; int i; unsigned char c[4]; } Half;
+typedef union { int i; double d; long long l; struct { int a, b; } p; } Wider;
+typedef struct { int kind; union { int i; float f; unsigned char c[4]; } u; } Tagged;
+typedef union { M m; long long l[2]; } Gap;
+typedef union { M m; } Only;
+struct late;
+struct late made(int);
+static struct late (*volatile early)(int) = made;
+struct late { int a; double b; };
+
+static P swap(P p) { return (P){ p.y, p.x }; }
+static P add(P a, P b) { a.x += b.x; a.y += b.y; return a; }
+static M m(char c, long long l) { M r = { c, l }; return r; }
+static One one(int c) { return (One){ c }; }
+static Nest nest(One a, float f) { Nest n; n.a = a; n.b.f = f; return n; }
+static Big big(P p, int n) { return (Big){ p, n }; }
+static Low low(Low l) { l.b = !l.b; l.u--; return l; }
+static Bits bits(Bits b) { b.a++; return b; }
+static U u(U a) { a.i++; return a; }
+static Wide wide(Wide w) { return ((size_t)&w & 15) ? (Wide){ 0 } : (Wide){ w.b, w.a }; }
+static int sum(Span s) { int r = 0; while (s.n--) r += *s.p++; return r; }
+static double old(p, f, o) P p; float f; One o; { return p.x + p.y * 10 + f * 100 + o.c * 1000; }
+static double unknown();
+static P fact(int n, P p) { return n ? fact(n - 1, (P){ p.x * n, p.y + 1 }) : p; }
+static void change(P *p) { double x = p->x; p->x = p->y; p->y = x; }
+static double all(int n, ...) {
+	va_list ap;
+	double r = 0;
+	va_start(ap, n);
+	while (n--) { P p = va_arg(ap, P); One o = va_arg(ap, One); r = r * 10 + p.x + p.y * o.c; }
+	va_end(ap);
+	return r;
+}
+static Two two(Two t) { float f = t.f[0]; t.f[0] = t.f[1]; t.f[1] = f; return t; }
+static Str str(int i) { Str s = { "a" }; s.s[i] = 'z'; return s; }
+static Deep deep(Deep d) { d.o[0][1].c++; return d; }
+static Half half(Half h) { h.f++; return h; }
+static Wider wider(Wider w, int neg) { if (neg) w.l ^= 1ull << 63; return w; }
+static Tagged tagged(int k, float f) { Tagged t; t.kind = k; if (k) t.u.f = f; else t.u.i = f; return t; }
+static Tagged again(Tagged t) { t.kind++; return t; }
+static Gap gap(Gap g) { g.l[0]++; return g; }
+static Only only(Only o) { o.m.l += o.m.c; return o; }
+static int anyargs(int n, ...) {
+	va_list ap;
+	int r = 0;
+	va_start(ap, n);
+	while (n--) r = r * 10 + va_arg(ap, Half).i;
+	va_end(ap);
+	return r;
+}
+static int calls;
+static P *next(P *p) { calls++; return p; }
+static P none(int n) { if (n) return (P){ n, n }; }
+static P global = { 1, 2 }, list[3] = { { 1, 2 }, [2] = { 5, 6 } };
+static P (*const table[])(P) = { swap };
+static P taken(P p) { P *q = &p; q->x = 9; return p; }
+static P jumped(P p) {
+	static jmp_buf e;
+	volatile P v = p;
+	if (setjmp(e)) return (P){ v.x, v.y + 1 };
+	v.x = 7;
+	longjmp(e, 1);
+}
+static P pick(int n, P p) {
+	switch (n) { case 0: return p; case 1: { P q = swap(p); return q; } default: { P z = { 0 }; if (n == 2) z.y = 4; return z; } }
+}
+static P jump(int n) {
+	P p = { 0, 0 };
+again:
+	p.x += n;
+	if (n & 1) goto odd;
+	p.y++;
+odd:
+	if (--n > 0) goto again;
+	return p;
+}
+double unknown(a, b) P a, b; { return a.x - b.y; }
+
+int main(void) {
+	P a = { 1, 2 }, b, *q = &global;
+	b = a;
+	b.x = 3;
+	T(a.x == 1 && b.x == 3 && b.y == 2);
+	b = swap(a);
+	T(b.x == 2 && b.y == 1 && swap(a).x == 2 && swap(a).y == 1);
+	a = (P){ a.y, a.x };
+	T(a.x == 2 && a.y == 1);
+	a = b = add(a, (P){ 10, 20 });
+	T(a.x == 12 && a.y == 21 && b.x == 12 && (a = swap(b)).y == 12 && a.x == 21);
+	T(add(swap(a), swap(swap(a))).x == 33 && table[0](a).x == 12);
+	T((a.x > 1 ? a : b).x == 21 && (a.x < 1 ? a : b).x == 12 && (calls++, a).y == 12);
+	*next(q) = a;
+	T(calls == 2 && global.x == 21 && (*next(&list[1]) = swap(global)).y == 21 && list[1].x == 12 && list[0].y == 2 && list[2].x == 5);
+	q->x += 2, a.x++, a.y *= 2;
+	T(global.x == 23 && a.x++ == 22 && a.x == 23 && a.y == 24 && --a.y == 23);
+	change(&a);
+	T(taken(a).x == 9 && taken(a).y == a.y && a.x == 23);
+	list[0] = list[2], list[2] = *q;
+	T(list[0].y == 6 && list[2].x == 23);
+
+	M v = m(-3, 1ll << 40);
+	T(v.c == -3 && v.l == 1ll << 40 && m(300, 1).c == (char)300 && m(1, 2).l == 2);
+	v.c = 200;
+	T(v.c == (char)200 && (v.c += 100) == (char)(200 + 100));
+	Nest n = nest(one(130), 0.1);
+	T(n.a.c == (signed char)130 && n.b.f == 0.1f && nest(one(5), 2).b.f == 2 && nest(one(5), 2).a.c == 5 && one(7).c == 7);
+	One o = n.a;
+	n.a = one(9);
+	T(o.c == (signed char)130 && n.a.c == 9 && n.b.f == 0.1f);
+	Big g = big((P){ 4, 5 }, 6);
+	T(g.p.x == 4 && g.more == 6 && big(a, 1).p.y == a.y && swap(big(swap(a), 1).p).x == a.x);
+	g.p = swap(g.p);
+	P c = g.p;
+	T(c.x == 5 && c.y == 4 && g.more == 6);
+	Low l = low((Low){ 2, 0 });
+	T(l.b == 0 && l.u == 65535 && low(l).b == 1);
+	T(bits((Bits){ 7, 3 }).a == 0 && bits((Bits){ 7, 3 }).b == 3 && u((U){ 4 }).i == 5);
+	Wide w = wide((Wide){ 1, 2 });
+	T(w.a == 2 && w.b == 1 && sizeof(Wide) == 16);
+	T(sum((Span){ (int[]){ 1, 2, 3 }, 3 }) == 6 && sum((Span){ 0 }) == 0);
+
+	int k = 1;
+	Two tw = two((Two){ { 1, 2 } });
+	T(tw.f[0] == 2 && tw.f[k] == 1 && two(tw).f[k] == 2 && two(two(tw)).f[0] == 2 && (k ? two(tw) : tw).f[0] == 1);
+	T(!strcmp(str(0).s, "z") && str(1).s[k] == 'z' && str(1).s[0] == 'a' && ((Str){ "b" }).s[0] == 'b');
+	T(deep((Deep){ { { { 1 }, { 2 } } } }).o[0][k].c == 3 && deep((Deep){ 0 }).o[0][0].c == 0);
+
+	T(old((P){ 1, 2 }, 3.0f, one(4)) == 4321 && unknown((P){ 5, 0 }, (P){ 0, 3 }) == 2);
+	T(fact(5, (P){ 1, 0 }).x == 120 && fact(5, (P){ 1, 0 }).y == 5);
+	T(all(2, (P){ 1, 2 }, one(3), swap((P){ 4, 5 }), (One){ 1 }) == 79);
+	T(jumped((P){ 1, 2 }).x == 7 && jumped((P){ 1, 2 }).y == 3 && none(3).y == 3);
+	none(0);
+	T(pick(0, a).x == a.x && pick(1, a).x == a.y && pick(2, a).x == 0 && pick(2, a).y == 4 && pick(3, a).y == 0);
+	T(jump(4).x == 10 && jump(4).y == 2);
+	T(early(3).a == 3 && made(3).b == 1.5);
+
+	// a union is passed as its largest member
+	Half hf = half((Half){ .i = 0x40000000 });
+	T(hf.f == 3 && half(hf).f == 4 && half((Half){ .f = 1 }).i == 0x40000000 && half((Half){ .f = 1 }).c[3] == 0x40);
+	T(wider((Wider){ .d = 1 }, 1).d == -1 && wider((Wider){ .l = 5 }, 0).l == 5 && wider((Wider){ .d = 1 }, 0).p.b == 0x3ff00000);
+	Tagged tg = tagged(1, 2.5f), *tp = &tg;
+	T(tg.kind == 1 && tg.u.f == 2.5f && tagged(0, 7).u.i == 7 && tagged(1, 1).u.i == 0x3f800000 && tagged(1, 1).u.c[k + 2] == 0x3f);
+	tg = again(*tp);
+	T(tg.kind == 2 && tg.u.f == 2.5f && again(again(tg)).kind == 4 && (k ? again(tg) : tg).u.i == 0x40200000);
+	// one with a gap in its largest member isn't, as another can have something there
+	Gap gp = gap((Gap){ .l = { -2, 3 } });
+	T(gp.l[0] == -1 && gp.l[1] == 3 && gap(gp).l[0] == 0);
+	T(only((Only){ { 3, 4 } }).m.l == 7 && only((Only){ { 3, 4 } }).m.c == 3);
+	// each time round what isn't given is 0 again
+	for (int i = 0; i < 3; i++) {
+		Wider z = { 1 };
+		T(z.l == 1);
+		z.l = -1;
+	}
+	T(anyargs(2, (Half){ .i = 3 }, (Half){ .i = 4 }) == 34);
+
+	// each time round it's 0 again
+	for (int i = 0; i < 3; i++) {
+		P z = { 0 }, h = { .y = i };
+		T(z.x == 0 && z.y == 0 && h.x == 0 && h.y == i);
+		z.x = z.y = h.x = i + 1;
+	}
+	((P){ 1, 2 }).x = 3;
+	T((((P){ 1, 2 }).y += 3) == 5 && ((int){ 4 } += 2) == 6 && ((P){ 1, 2 } = a).x == a.x);
+	T(offsetof(Nest, b.f) == 4 && sizeof a == 16 && !memcmp(&a, &(P){ a.x, a.y }, sizeof a));
+	_Atomic P at = { 1, 2 };
+	P was = atomic_exchange(&at, a);
+	T(was.x == 1 && was.y == 2 && atomic_load(&at).y == a.y);
+	at = swap(at);
+	b = at;
+	T(b.x == a.y);
+	struct { _Atomic int n; int k; } t = { 1, 2 };
+	t.n += 4;
+	T(atomic_fetch_add(&t.n, 1) == 5 && t.n == 6 && t.k == 2);
+	volatile P vol = { 1, 2 };
+	vol;
+	vol.x++;
+	b = vol;
+	T(b.x == 2 && b.y == 2);
+	puts(bad ? "bad" : "all right");
+	return bad;
+}
+struct late made(int n) { return (struct late){ n, n / 2.0 }; }
+X
+ok 0 '' c17 -o small small.c
+ok 0 'all right\n' ./small

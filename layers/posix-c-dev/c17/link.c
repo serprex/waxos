@@ -72,6 +72,7 @@ Buf object(Unit *u) {
 	imps = NULL;
 	lastimp = &imps;
 	for (int i = 0; i < u->n; i++) {
+		if (u->s[i]->ty && !u->s[i]->sig) u->s[i]->sig = sigof(u->s[i]->ty, NULL);
 		if (u->s[i]->kind == S_FUNC) u->s[i]->idx = nfn++;
 		if (u->s[i]->kind == S_DATA && u->s[i]->tls) nbase = G_TLS + 1;
 	}
@@ -186,8 +187,9 @@ Buf object(Unit *u) {
 		put1(&b, 0x60);
 		uleb(&b, e - s);
 		for (; s < e; s++) put1(&b, valtype(*s));
-		put1(&b, e[1] != 'v');
-		if (e[1] != 'v') put1(&b, valtype(e[1]));
+		if (*++s == 'v') s++;
+		uleb(&b, strlen(s));
+		for (; *s; s++) put1(&b, valtype(*s));
 	}
 	section(&o, 1, &b);
 	uleb(&b, nimp + nbase + nundef + 3);

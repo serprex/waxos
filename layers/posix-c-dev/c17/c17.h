@@ -65,6 +65,8 @@ enum {
 };
 enum { Q_CONST = 1, Q_VOLATILE = 2, Q_RESTRICT = 4, Q_ATOMIC = 8 };
 
+enum { MAXLEAF = 2 };
+
 // What a struct or union has, shared by all copies of its type
 typedef struct {
 	Name *name;
@@ -73,6 +75,12 @@ typedef struct {
 	i64 bits;    // where the next member may start
 	bool done, flex;
 	Type *cx;    // of a complex number: the type of its two parts. Else NULL
+	// a small struct or union is passed & kept as the numbers & pointers in it: how many, or 0 when it isn't one, & where each is
+	int nleaf;
+	Type *leaf[MAXLEAF];
+	int leafat[MAXLEAF];
+	// it's a union of more than one, or has one in it. It's passed as its leaves, but kept in memory
+	bool mixed;
 } Body;
 
 struct Type {
@@ -111,11 +119,14 @@ struct Var {
 	int depth;   // its scope
 	Var *outer;  // what the name meant before
 	Var *snext, *pnext, *lnext; // next in the scope, the params, the locals
+	bool inner;  // a local of a { } in the function, in its vars by bnext
+	Var *bnext;
 	bool stat, addr, weak, defined, tls;
 	int align;
-	// locals: their wasm local, or with inmem their place in the frame. byref: the local has its address
+	// locals: their wasm local, one for each leaf of a small struct, or with inmem their place in the frame.
+	// byref: the local has its address
 	bool inmem, byref;
-	int idx, off;
+	int idx[MAXLEAF], off;
 	// the linker's side
 	Symb *symb;
 	Node *body;
@@ -153,11 +164,15 @@ struct Node {
 	bool cont, vla; // a loop with continue, or a variable length array
 	Node *cases; // of a switch, by cnext
 	Node *cnext;
+	Var *vars;   // S_BLOCK: its own locals, by bnext
 	// S_LABEL: how many gotos it has, & for gen.c those seen so far & where the first is.
-	// blk: it's the end of a block. at: that block's depth, else its piece. S_CASE has at too
+	// blk: it's the end of a block, for the gotos above it. loop: it starts one, for those below, that ends with its { }.
+	// at: that block's or loop's depth, else its piece. S_CASE has at & seq too
 	int uses, seen, first, at;
-	bool blk;
+	int seq, cuts; // its place among labels & cases, & how many pieces start before it
+	bool blk, loop, noloop;
 	Node *in, *after, *onext; // labels whose blocks open at the start of this, or after it, by onext
+	Node *loops, *lnext;      // S_BLOCK: labels in it that start a loop
 };
 
 // The output: what .o files hold
@@ -172,7 +187,8 @@ struct Symb {
 	char *name;
 	int kind;
 	bool local, weak, tls;
-	char *sig;   // of a function: its params > its result, of i l f d v
+	char *sig;   // of a function: its params > its results, of i l f d, or v for none
+	Type *ty;    // of a function from elsewhere: what gives sig once all structs are known
 	char *mod, *field; // of an import
 	Buf code;    // code with its locals, or data. Data past the end of this is 0
 	Rel *rel;

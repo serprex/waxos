@@ -4,22 +4,10 @@
 #include "cx.h"
 
 typedef double _Complex Cd;
-#define UNPACK(z) double x = z, y = cimag(z)
-
-// what c17 calls for * & /
-Cd __cxmul(double a, double b, double c, double d) {
-	double r[2];
-	cxmul(a, b, c, d, r);
-	return CMPLX(r[0], r[1]);
-}
-Cd __cxdiv(double a, double b, double c, double d) {
-	double r[2];
-	cxdiv(a, b, c, d, r);
-	return CMPLX(r[0], r[1]);
-}
+#define UNPACK(z) double x = z, y = __builtin_cimag(z)
 
 double creal(Cd z) { return z; }
-double cimag(Cd z) { return ((double *)&z)[1]; }
+double cimag(Cd z) { return __builtin_cimag(z); }
 double cabs(Cd z) { return hypot(z, cimag(z)); }
 double carg(Cd z) { return atan2(cimag(z), z); }
 Cd conj(Cd z) { return CMPLX(creal(z), -cimag(z)); }

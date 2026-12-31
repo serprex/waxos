@@ -38,6 +38,16 @@ int main(void) {
 	void (*fill)(char *, int) = (void (*)(char *, int))wasm_func("ii>", &b);
 	char s[] = "hello";
 	T(fill && (fill(s, 3), !strcmp(s, "xxxlo")));
+	// a struct as result: swaps its two
+	struct pair { int a; double b[1]; };
+	wasm_free(&b);
+	wasm_uint(&b, 0);
+	wasm_op(&b, 0x20); wasm_uint(&b, 1);
+	wasm_op(&b, 0x20); wasm_uint(&b, 0);
+	wasm_op(&b, 0x0b);
+	struct pair (*pair)(double, int) = (struct pair (*)(double, int))wasm_func("di>id >", &b);
+	T(pair && pair(2.5, 7).a == 7 && pair(2.5, 7).b[0] == 2.5 && wasm_is("di>id", (void *)pair) && !wasm_is("di>i", (void *)pair));
+	wasm_free(&b);
 	T(!wasm_func("i>i", &b) && *wasm_error() && !wasm_func("i", &b) && !wasm_func("i>q", &b) && !wasm_func("", &b));
 	wasm_free(&b);
 	T(!b.n && !b.p);

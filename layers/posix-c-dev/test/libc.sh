@@ -66,6 +66,13 @@ int main(int argc, char **argv) {
 	T(near(erfc(1), 0.15729920705028513) && near(erfc(5), 1.5374597944280349e-12) && near(erfc(26), 5.6631924088561432e-296));
 	errno = 0;
 	T(isnan(sqrt(-1)) && errno == EDOM && signbit(-0.0) && fpclassify(1e-310) == FP_SUBNORMAL && nextafter(1, 2) - 1 == 0x1p-52);
+	double odd[] = { NAN, -NAN, INFINITY, -INFINITY, 0, -0.0, 1e-310, -1.7e308 }, *o = odd;
+	for (int i = 0; i < 8; i++) {
+		float f = odd[i];
+		T(!!isnan(odd[i]) == (i < 2) && !!isinf(odd[i]) == (i == 2 || i == 3) && !!isfinite(odd[i]) == (i > 3));
+		T(!!isnan(f) == (i < 2) && !!isinf(f) == (i == 2 || i == 3 || i == 7) && !!isfinite(f) == (i > 3 && i < 7));
+	}
+	T(isnan(*o++) && !isinf(*o++) && !isfinite(*o++) && o == odd + 3);
 	signal(SIGTERM, handler);
 	T(!raise(SIGTERM) && got == SIGTERM);
 	time_t t = 1000000000;

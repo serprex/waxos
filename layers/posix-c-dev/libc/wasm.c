@@ -87,15 +87,16 @@ static void *make(const char *types, const wasm_buf *code) {
 	for (const char *s = types; ; s++) {
 		const char *e = s;
 		while (valtype(*e)) e++;
-		int has = *e == '>' && valtype(e[1]);
-		if (*e != '>' || (e[1 + has] && e[1 + has] != ' ')) { strcpy(why, "types is wrong"); goto end; }
+		const char *r = e + (*e == '>'), *z = r;
+		while (valtype(*z)) z++;
+		if (*e != '>' || (*z && *z != ' ')) { strcpy(why, "types is wrong"); goto end; }
 		put1(&t, 0x60);
 		wasm_uint(&t, e - s);
 		for (; s < e; s++) put1(&t, valtype(*s));
-		put1(&t, has);
-		if (has) put1(&t, valtype(*++s));
+		wasm_uint(&t, z - r);
+		for (; r < z; r++) put1(&t, valtype(*r));
 		ntypes++;
-		if (!*++s) break;
+		if (!*(s = z)) break;
 	}
 	wasm_put(&m, "\0asm\1\0\0\0", 8);
 	wasm_uint(&b, ntypes);

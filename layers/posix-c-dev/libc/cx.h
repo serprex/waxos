@@ -4,11 +4,15 @@
 static double boxed(double x) { return copysign(isinf(x) ? 1 : 0, x); }
 static double zeroed(double x) { return isnan(x) ? copysign(0, x) : x; }
 
-static void cxmul(double a, double b, double c, double d, double *r) {
+// Returned in registers, as a small struct is
+typedef struct { double re, im; } Parts;
+
+Parts __cxmul(double a, double b, double c, double d) {
+	Parts r;
 	double ac = a * c, bd = b * d, ad = a * d, bc = b * c;
-	r[0] = ac - bd;
-	r[1] = ad + bc;
-	if (!isnan(r[0]) || !isnan(r[1])) return;
+	r.re = ac - bd;
+	r.im = ad + bc;
+	if (r.re == r.re || r.im == r.im) return r; // not both NaN
 	int again = 0;
 	if (isinf(a) || isinf(b)) {
 		a = boxed(a);
@@ -31,13 +35,15 @@ static void cxmul(double a, double b, double c, double d, double *r) {
 		d = zeroed(d);
 		again = 1;
 	}
-	if (!again) return;
-	r[0] = HUGE_VAL * (a * c - b * d);
-	r[1] = HUGE_VAL * (a * d + b * c);
+	if (!again) return r;
+	r.re = HUGE_VAL * (a * c - b * d);
+	r.im = HUGE_VAL * (a * d + b * c);
+	return r;
 }
 
 // c & d are scaled first, so their squares fit
-static void cxdiv(double a, double b, double c, double d, double *r) {
+Parts __cxdiv(double a, double b, double c, double d) {
+	Parts r;
 	double big = fmax(fabs(c), fabs(d));
 	int n = 0;
 	if (isfinite(big) && big != 0) {
@@ -46,21 +52,22 @@ static void cxdiv(double a, double b, double c, double d, double *r) {
 		d = scalbn(d, -n);
 	}
 	double den = c * c + d * d;
-	r[0] = scalbn((a * c + b * d) / den, -n);
-	r[1] = scalbn((b * c - a * d) / den, -n);
-	if (!isnan(r[0]) || !isnan(r[1])) return;
+	r.re = scalbn((a * c + b * d) / den, -n);
+	r.im = scalbn((b * c - a * d) / den, -n);
+	if (r.re == r.re || r.im == r.im) return r; // not both NaN
 	if (den == 0 && (!isnan(a) || !isnan(b))) {
-		r[0] = copysign(HUGE_VAL, c) * a;
-		r[1] = copysign(HUGE_VAL, c) * b;
+		r.re = copysign(HUGE_VAL, c) * a;
+		r.im = copysign(HUGE_VAL, c) * b;
 	} else if ((isinf(a) || isinf(b)) && isfinite(c) && isfinite(d)) {
 		a = boxed(a);
 		b = boxed(b);
-		r[0] = HUGE_VAL * (a * c + b * d);
-		r[1] = HUGE_VAL * (b * c - a * d);
+		r.re = HUGE_VAL * (a * c + b * d);
+		r.im = HUGE_VAL * (b * c - a * d);
 	} else if (isinf(big) && isfinite(a) && isfinite(b)) {
 		c = boxed(c);
 		d = boxed(d);
-		r[0] = 0 * (a * c + b * d);
-		r[1] = 0 * (b * c - a * d);
+		r.re = 0 * (a * c + b * d);
+		r.im = 0 * (b * c - a * d);
 	}
+	return r;
 }

@@ -413,7 +413,7 @@ static int n, bad, freed, onces;
 static void once(void) { onces++; }
 static void drop(void *x) { mtx_lock(&m); freed += *(int *)x; mtx_unlock(&m); }
 static int f(void *x) {
-	int v = 3;
+	static int v = 3; // drop reads it after this ends
 	call_once(&o, once);
 	own += *(int *)x;
 	tss_set(k, &v);

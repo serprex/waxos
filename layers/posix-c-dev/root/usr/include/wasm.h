@@ -17,6 +17,9 @@ void wasm_f32(wasm_buf *, float), wasm_f64(wasm_buf *, double);
 void wasm_free(wasm_buf *);                     // empties it. It can be used again
 // Gives a function whose code is in the buffer as wasm has it: its locals, instructions & an end. NULL if it can't, & wasm_error says why.
 // types is words with a space between, as "ii>i d>d >": params, > & the result, of i for int & pointers, l for long long, f float, d double.
+// A struct or _Complex with no more than two of those in all, arrays included, is each of them, as param or result. A union is what its largest
+// member is, the first if there are more, unless that has gaps other members may use. Other structs & unions are an address: of a copy for a
+// param, & for a result it's the first param & there's none after >.
 // The first is the function's own. call_indirect has the others by number, from 0 for its own, to call what C has the address of.
 // Memory, the table & global 0, the stack pointer, are the program's.
 // It's there till the program ends. There's room for about 4000, which all programs share, so the same code & types give the same function again.
