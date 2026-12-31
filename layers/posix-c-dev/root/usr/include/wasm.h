@@ -19,8 +19,11 @@ void wasm_free(wasm_buf *);                     // empties it. It can be used ag
 // types is words with a space between, as "ii>i d>d >": params, > & the result, of i for int & pointers, l for long long, f float, d double.
 // The first is the function's own. call_indirect has the others by number, from 0 for its own, to call what C has the address of.
 // Memory, the table & global 0, the stack pointer, are the program's.
-// It's there till the program ends, & there's room for about 1000, so the same code & types give the same function again.
+// It's there till the program ends. There's room for about 4000, which all programs share, so the same code & types give the same function again.
 // All threads can call it
 void *wasm_func(const char *types, const wasm_buf *);
+// Whether f is a function of these types: "ii>i". 0 if it has others, is NULL, or is no function at all, & also when there's no room to find out.
+// A call with other types ends the program. This takes the place of one function for each list of types
+int wasm_is(const char *types, const void *f);
 const char *wasm_error(void);
 #endif

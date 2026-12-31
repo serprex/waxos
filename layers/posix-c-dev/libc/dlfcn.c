@@ -100,6 +100,7 @@ static int whole(Rd *r) {
 }
 // how many of something that takes a byte or more each
 static int count(Rd *r) {
+	if (!r->p) return 0; // a section that isn't there
 	unsigned n = number(r);
 	if (n > (unsigned)(r->end - r->p)) { r->bad = 1; r->p = r->end; return 0; }
 	return n;
@@ -120,7 +121,8 @@ typedef struct {
 	Rd sec[13], wax;   // its sections by id, & the one named waxlink
 	Rd *types;
 	int ntype, nimp, nimpg, nglob, nelem;
-	unsigned *imps;    // the place in the table of each function it imports, 0 for the system's
+	struct Imp { unsigned at; Text name; } *imps; // the place in the table of each function it imports, 0 for the system's
+	int now;           // whether their types are looked at
 	Glob *globs;
 	int *elems;        // the functions in its part of the table
 	wasm_buf m, glue, body;
@@ -152,10 +154,18 @@ static int sections(File *f, Rd r) {
 	return 0;
 }
 
+static int wrong; // which import has other types than the file wants, + 1. The glue sets it when it's made
+
+// Whether the file has the address of function i. Such an import can have any type, as `int f();` says nothing of params
+static int pointed(File *f, int i) {
+	int k = 0;
+	while (k < f->nelem && f->elems[k] != i) k++;
+	return k < f->nelem;
+}
 // The imports, & in f->glue the module they come from
 static int imports(File *f) {
 	Rd r = f->sec[2];
-	wasm_buf in = {0}, types = {0}, fn = {0}, glob = {0}, ex = {0}, code = {0}, own = {0}, *g = &f->glue;
+	wasm_buf in = {0}, types = {0}, fn = {0}, glob = {0}, ex = {0}, code = {0}, own = {0}, look = {0}, *g = &f->glue;
 	int n = count(&r), nfn = 0, ng = 0, e = -1;
 	f->imps = zeros(n, sizeof *f->imps);
 	int most = n + count(&(Rd){ f->sec[6].p, f->sec[6].end });
@@ -186,7 +196,17 @@ static int imports(File *f) {
 			if (kind == 0) {
 				unsigned t = number(&r);
 				if (t >= (unsigned)f->ntype) { r.bad = 1; break; }
-				f->imps[f->nimp++] = at;
+				if (f->now && !pointed(f, f->nimp)) {
+					// if (!(table[at] is a t)) { wrong = nimp + 1; return; }
+					wasm_op(&look, 0x41); wasm_int(&look, at);
+					wasm_op(&look, 0x25); wasm_uint(&look, 0);
+					wasm_op(&look, 0xfb14); wasm_int(&look, t);
+					wasm_put(&look, "\x45\x04\x40", 3);
+					wasm_op(&look, 0x41); wasm_int(&look, (int)&wrong);
+					wasm_op(&look, 0x41); wasm_int(&look, f->nimp + 1);
+					wasm_put(&look, "\x36\2\0\x0f\x0b", 5);
+				}
+				f->imps[f->nimp++] = (struct Imp){ at, name };
 				wasm_uint(&in, t);
 				wasm_uint(&fn, t);
 				wasm_uint(&ex, nfn++);
@@ -246,21 +266,23 @@ static int imports(File *f) {
 	f->nimpg = f->nglob;
 	__wasm_section(&f->m, 2, &in);
 
-	// the types are the file's, & one more for own
+	// the types are the file's, & two more, for own & look
 	wasm_put(g, "\0asm\1\0\0\0", 8);
 	Rd t = f->sec[1];
 	count(&t);
-	wasm_uint(&types, f->ntype + 1);
+	wasm_uint(&types, f->ntype + 2);
 	wasm_put(&types, t.p, t.end - t.p);
-	wasm_put(&types, "\x60\1\x7f\0", 4);
+	wasm_put(&types, "\x60\1\x7f\0\x60\0\0", 7);
 	__wasm_section(g, 1, &types);
-	wasm_uint(&types, 1 + SHARED);
+	wasm_uint(&types, 2 + SHARED);
+	__wasm_mem(&types);
 	wasm_put(&types, "\3env\x19__indirect_function_table\1\x70\0", 34);
 	if (SHARED) wasm_put(&types, "\3env\x0a__tls_base\3\x7f\0", 18);
 	__wasm_section(g, 2, &types);
-	wasm_uint(&types, nfn + 1);
+	wasm_uint(&types, nfn + 2);
 	wasm_put(&types, fn.p, fn.n);
 	wasm_uint(&types, f->ntype);
+	wasm_uint(&types, f->ntype + 1);
 	__wasm_section(g, 3, &types);
 	wasm_uint(&types, ng);
 	wasm_put(&types, glob.p, glob.n);
@@ -272,13 +294,19 @@ static int imports(File *f) {
 	wasm_uint(&types, nfn);
 	__wasm_section(g, 7, &types);
 	wasm_uint(&types, nfn + 1);
+	__wasm_section(g, 8, &types);
+	wasm_uint(&types, nfn + 2);
 	wasm_put(&types, code.p, code.n);
 	wasm_uint(&types, own.n + 2);
 	wasm_uint(&types, 0);
 	wasm_put(&types, own.p, own.n);
 	wasm_op(&types, 0x0b);
+	wasm_uint(&types, look.n + 2);
+	wasm_uint(&types, 0);
+	wasm_put(&types, look.p, look.n);
+	wasm_op(&types, 0x0b);
 	__wasm_section(g, 10, &types);
-	g->__full |= in.__full | fn.__full | glob.__full | ex.__full | code.__full | own.__full | f->body.__full;
+	g->__full |= in.__full | fn.__full | glob.__full | ex.__full | code.__full | own.__full | look.__full | f->body.__full;
 	e = 0;
 end:
 	wasm_free(&in);
@@ -288,6 +316,7 @@ end:
 	wasm_free(&ex);
 	wasm_free(&code);
 	wasm_free(&own);
+	wasm_free(&look);
 	return e;
 }
 
@@ -298,9 +327,9 @@ static void skipexpr(Rd *r) {
 		else if (c == 0x43 || c == 0x44)
 			for (int i = c == 0x43 ? 4 : 8; i; i--) byte(r);
 }
-// Its part of the table, & its globals. One with the address of a function from elsewhere gets what the rest of the program has for that
-static int globals(File *f) {
-	Rd r = f->sec[9], g = f->sec[6];
+// Its part of the table
+static int elems(File *f) {
+	Rd r = f->sec[9];
 	int n = count(&r);
 	if (!(f->elems = zeros(r.end - r.p, sizeof *f->elems))) return -1;
 	while (n--) {
@@ -313,8 +342,14 @@ static int globals(File *f) {
 			if (!c) f->elems[f->nelem++] = i;
 		}
 	}
+	if (r.bad) { fail("%s: this file is damaged%s", f->path, ""); return -1; }
+	return 0;
+}
+// Its globals. One with the address of a function from elsewhere gets what the rest of the program has for that
+static int globals(File *f) {
+	Rd g = f->sec[6];
 	wasm_buf b = {0};
-	n = count(&g);
+	int n = count(&g);
 	wasm_uint(&b, n);
 	while (n-- && !g.bad) {
 		const unsigned char *from = g.p;
@@ -329,7 +364,7 @@ static int globals(File *f) {
 			if (base < (unsigned)f->nimpg && byte(&x) == 0x41) v = (Glob){ f->globs[base].base, whole(&x) };
 		}
 		unsigned at = 0;
-		if (v.base == 2 && v.at < (unsigned)f->nelem && f->elems[v.at] < f->nimp) at = f->imps[f->elems[v.at]];
+		if (v.base == 2 && v.at < (unsigned)f->nelem && f->elems[v.at] < f->nimp) at = f->imps[f->elems[v.at]].at;
 		if (at) {
 			v = (Glob){ 0, at };
 			wasm_put(&b, from, 2);
@@ -339,7 +374,7 @@ static int globals(File *f) {
 		} else wasm_put(&b, from, g.p - from);
 		f->globs[f->nglob++] = v;
 	}
-	if (r.bad || g.bad) { fail("%s: this file is damaged%s", f->path, ""); return -1; }
+	if (g.bad) { fail("%s: this file is damaged%s", f->path, ""); return -1; }
 	__wasm_section(&f->m, 6, &b);
 	wasm_free(&b);
 	return 0;
@@ -406,7 +441,7 @@ static int names(File *f, Obj *o) {
 }
 
 static int load(File *f, Obj *o, Rd all) {
-	if (sections(f, all)) return -1;
+	if (sections(f, all) || elems(f)) return -1;
 	wasm_put(&f->m, "\0asm\1\0\0\0", 8);
 	static const char order[] = { 1, 2, 3, 6, 7, 9, 12, 10, 11 };
 	for (int i = 0; i < (int)sizeof order; i++) {
@@ -422,7 +457,15 @@ static int load(File *f, Obj *o, Rd all) {
 	}
 	char e[200];
 	if (room(f, o)) return -1;
+	wrong = 0;
 	int rt = __wasm_new(&f->glue, 0, 0, 0, e);
+	if (wrong) {
+		Text t = f->imps[wrong - 1].name;
+		snprintf(e, sizeof e, "%.*s", t.n, t.s);
+		fail("%s: %s has other types", f->path, e);
+		__wax_drop(rt);
+		return -1;
+	}
 	if (rt < 0 || (o->inst = __wasm_new(&f->m, rt, (int)o->data, o->tbase, e)) < 0) { fail("%s: %s", f->path, e); return -1; }
 	int own = __table_export(rt, "own", 3);
 	if (own < 0) return -1;
@@ -460,7 +503,7 @@ static void *opened(const char *path, int how) {
 			return o;
 		}
 	__threadown = mine;
-	File f = { .path = path };
+	File f = { .path = path, .now = how & RTLD_NOW };
 	Obj *o = calloc(1, sizeof *o);
 	unsigned char *p = st.st_size > 1 << 30 ? NULL : slurp(fd, st.st_size);
 	close(fd);

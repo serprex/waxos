@@ -1,6 +1,7 @@
 # <wasm.h>: functions made while the program runs
 cat >t.c <<'X'
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <wasm.h>
 static int bad;
@@ -40,6 +41,9 @@ int main(void) {
 	T(!wasm_func("i>i", &b) && *wasm_error() && !wasm_func("i", &b) && !wasm_func("i>q", &b) && !wasm_func("", &b));
 	wasm_free(&b);
 	T(!b.n && !b.p);
+	T(wasm_is("i>i", (void *)less) && wasm_is("i>i", (void *)saw) && wasm_is("ilfd>d", (void *)sum) && wasm_is("ii>", (void *)fill) && wasm_is("i>", (void *)free));
+	T(!wasm_is("i>", (void *)less) && !wasm_is("ii>i", (void *)saw) && !wasm_is("l>i", (void *)less) && !wasm_is("i>i", (void *)free));
+	T(!wasm_is("i>i", NULL) && !wasm_is("i>i", s) && !wasm_is("i>i", (void *)-1) && !wasm_is("i>q", (void *)less) && !wasm_is("", (void *)less));
 	for (int i = 0; i < 500; i++) {
 		wasm_uint(&b, 0);
 		num(i); wasm_op(&b, 0x0b);

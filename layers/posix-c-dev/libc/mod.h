@@ -4,6 +4,7 @@ int __table_more(int n), __table_export(int h, const char *name, int n), __table
 extern Lock __table_lock; // for who adds to the table: all threads have to see the same there
 extern char __memory_shared[];
 #define SHARED ((int)__memory_shared)
+static _Import("waxos", "drop") void __wax_drop(int);
 // adds what's in b as section id, & empties b. Adds text as a name
 void __wasm_section(wasm_buf *o, int id, wasm_buf *b);
 void __wasm_name(wasm_buf *b, const char *s, int n);

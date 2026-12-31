@@ -7,7 +7,6 @@
 WAX(module_new)(const void *, int);
 WAX(module_error)(int, char *, int);
 WAX(instantiate)(int, int, int, int);
-static _Import("waxos", "drop") void __wax_drop(int);
 
 static _Thread_local char why[200];
 
@@ -150,3 +149,19 @@ void *wasm_func(const char *types, const wasm_buf *b) {
 	return f;
 }
 const char *wasm_error(void) { return why; }
+int wasm_is(const char *types, const void *f) {
+	static const unsigned char code[] = {
+		0,
+		0x20, 0, 0xfc, 16, 0, 0x4f,           // local.get 0, table.size, i32.ge_u
+		0x04, 0x40, 0x41, 0, 0x0f, 0x0b,      // if i32.const 0, return, end
+		0x20, 0, 0x25, 0, 0xfb, 0x14, 1, 0x0b // local.get 0, table.get, ref.test 1, end
+	};
+	char all[strlen(types) + 5];
+	strcpy(all, "i>i ");
+	strcat(all, types);
+	wasm_buf b = {0};
+	wasm_put(&b, code, sizeof code);
+	int (*is)(const void *) = (int (*)(const void *))wasm_func(all, &b);
+	wasm_free(&b);
+	return is && is(f);
+}

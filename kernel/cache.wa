@@ -7,7 +7,7 @@
 #   code_fit m n    m's code has only n bytes, so gives back the rest
 #   code_free m     gives back all of it, if it has any
 #
-# A file's module has a number, mod.num, which no other gets till its place in cache_mods was used 4 million times. Who has the file keeps that. 0 is none
+# A file's module has a number, mod.num, which no other gets till its place in cache_mods was used 1 million times. Who has the file keeps that. 0 is none
 # To start a program whose file has number num:
 #   num cache_file :=m      it's there: wait while its state is BUSY. If it's BAD then, drop it
 #   0 0 cache_new =m        it isn't: call code_room, compile it for mod.at, put the code there, then call cache_ready or cache_failed.
@@ -42,22 +42,25 @@ layout mod {
 	hash:i32	# or why it's BAD, for the kernel
 	chain:*mod	# the next with the same place in cache_hash, or the next free one
 	info:i32	# for the kernel: what the compiler gave besides code
-	4
+	made:i32	# whether it's one of module_new's
 }
 const BUSY= READY= BAD=
 
-const NMODS=1024
+const NMODS=4096
+# places module_new's never get, so that there's always room to start programs. The ends of the 2 lists are in here too
+const FILEMODS=128
 # how many of module_new's are kept with no users
 const MAXTEXTS=32
 # Shared by all cores, so who includes this says where:
 #   cache_mods     NMODS * mod bytes
 #   cache_hash     1024
-#   cache_words    8:
+#   cache_words    12:
 const c_free=0	# modules not in use
 # the first 2 are ends of lists
 macro FILES { (cache_mods) as *mod }
 macro TEXTS { (cache_mods mod +) as *mod }
 const c_texts=4	# how many are in TEXTS
+const c_made=8	# how many of module_new's there are, with users or not
 
 func cache_init
 	cache_mods 0 (NMODS mod *) memory.fill
@@ -67,6 +70,7 @@ func cache_init
 	TEXTS TEXTS =.prev
 	TEXTS TEXTS =.next
 	cache_words 0 i32.store offset=(c_texts)
+	cache_words 0 i32.store offset=(c_made)
 	cache_words 0 i32.store offset=(c_free)
 	(cache_mods NMODS mod * +) as *mod let m
 	while m (mod) - as *mod :=m TEXTS >u do
@@ -97,6 +101,7 @@ end
 func cache_put m:*mod
 	m code_free
 	m cache_gone
+	cache_words cache_words i32.load offset=(c_made) m.made - i32.store offset=(c_made)
 	m cache_words i32.load offset=(c_free) as *mod =.chain
 	cache_words m i32.store offset=(c_free)
 end
@@ -194,6 +199,12 @@ end
 # A module that's BUSY, with one user & no code yet. It's of the n bytes at a, or with a 0 of a file.
 # Those have to stay until cache_gone. Gives 0 when there are too many: then nothing was made, & the bytes are still the caller's
 func cache_new:*mod a:i32 n:i32
+	a if:i32 cache_words i32.load offset=(c_made) (NMODS FILEMODS -) >=u else 0 end
+	if
+		# one of its own has to go
+		cache_words i32.load offset=(c_texts) ! if 0 return end
+		cache_evict drop
+	end
 	cache_words i32.load offset=(c_free) ! if cache_evict ! if 0 return end end
 	cache_words i32.load offset=(c_free) as *mod let m
 	cache_words m.chain i32.store offset=(c_free)
@@ -205,6 +216,8 @@ func cache_new:*mod a:i32 n:i32
 	else
 		a n cache_sum =h
 		m TEXTS =.list
+		m 1 =.made
+		cache_words cache_words i32.load offset=(c_made) 1 + i32.store offset=(c_made)
 		m a =.text
 		m n =.tlen
 		m h =.hash

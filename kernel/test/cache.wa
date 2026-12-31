@@ -1,15 +1,15 @@
 # Tests cache.wa, with the area code has on wasm, wasm/area.wa. See test.sh. Stops at the first check that fails, after saying which.
 # Then writes machine code that ends QEMU with 0
 import func fd_write:i32 "wasi_snapshot_preview1" "fd_write" fd:i32 iov:i32 n:i32 res:i32
-dataspan 0x1000 0x40000
-memory ram 4
+dataspan 0x1000 0x60000
+memory ram 6
 export ram "memory"
 export _start
 include "../cache.wa"
 include "../wasm/area.wa"
 reserve cache_mods (NMODS mod *)
 reserve cache_hash 1024
-reserve cache_words 8
+reserve cache_words 12
 # what ends it: test.sh has a file for each CPU, which sets this & includes us
 const? CPU=0	# 0 x86, 1 linux, 2 arm64, 3 riscv
 when (CPU 0 ==)
@@ -253,9 +253,30 @@ func collide
 	66 texts 128 + 8 cache_text ! texts 192 + 8 cache_text b == & check
 end
 
+# files & module_new's don't take each other's places
+func full
+	local i:i32 n:i32 m:*mod last:*mod
+	reset
+	# files with no users are in all places, & go for module_new's
+	for i (NMODS 2 -) do 0 0 cache_new :=m cache_drop end
+	70 cache_words i32.load offset=(c_free) ! check
+	while texts 4 cache_new :=m do
+		m =last
+		n 1 + =n
+	end
+	71 n (NMODS FILEMODS -) == check
+	# programs can still start
+	0 =i
+	for i (FILEMODS 2 -) do 72 0 0 cache_new 0 != check end
+	73 0 0 cache_new ! check
+	# one with no users makes room for another
+	last cache_drop
+	74 texts 4 cache_new 0 != texts 4 cache_new ! & check
+end
+
 # all lists & counts, against what we know
 func sound
-	local i:i32 n:i32 m:*mod p:*mod at:i32 total:i32 used:i32
+	local i:i32 n:i32 m:*mod p:*mod at:i32 total:i32 used:i32 mades:i32
 	# the area's are in order & apart
 	area =m
 	16 =at
@@ -265,6 +286,7 @@ func sound
 		101 at (UNITS 1 + 16 *) <=u check
 		total 1 + =total
 		m.users if used 1 + =used end
+		m.made mades + =mades
 	end
 	# those with no users
 	FILES =p
@@ -279,7 +301,7 @@ func sound
 		p FILES ==
 	do used n + =used TEXTS =p end
 	104 n cache_words i32.load offset=(c_texts) == n MAXTEXTS <=u & check
-	105 total used n + == check
+	105 total used n + == cache_words i32.load offset=(c_made) mades == & check
 	# free ones & those in use are all there are
 	cache_words i32.load offset=(c_free) as *mod =m
 	while m do total 1 + =total m.chain =m end
@@ -363,6 +385,7 @@ func _start
 	order
 	same_
 	collide
+	full
 	for i 5 do
 		i =seed
 		3000 random

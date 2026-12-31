@@ -89,6 +89,45 @@ ok 0 '' c17 -c lib.c more.c own.c miss.c
 ok 0 '' c17 -o t t.c -l dl
 ok 0 'all right\n' ./t
 
+# files with no address of a function, or nothing at all, & files that want other types than the program has
+echo 'int f(int x) { return x + 1; }' >plain.c
+echo 'int n = 5, *p = &n;' >data.c
+echo 'static int n;' >none.c
+cat >wrong.c <<'X'
+void hop(int, int);
+int ok(int);
+int three(void) { return ok(2); }
+void bad(void) { hop(1, 2); }
+X
+cat >points.c <<'X'
+int hop();
+int (*at(void))(int) { return hop; }
+X
+cat >w.c <<'X'
+#include <dlfcn.h>
+#include <stdio.h>
+#include <string.h>
+int hop(int x) { return x * 2; }
+int ok(int x) { return x + 1; }
+static int bad;
+#define T(e) do if (!(e)) printf("line %d: %s\n", __LINE__, #e), bad = 1; while (0)
+int main(void) {
+	void *h = dlopen("./plain.o", RTLD_NOW);
+	T(h && ((int (*)(int))dlsym(h, "f"))(1) == 2);
+	T((h = dlopen("./data.o", RTLD_NOW)) && **(int **)dlsym(h, "p") == 5 && *(int **)dlsym(h, "p") == dlsym(h, "n"));
+	T((h = dlopen("./none.o", RTLD_NOW)) && !dlsym(h, "n") && dlerror());
+	for (int i = 0; i < 3; i++) T(!dlopen("./wrong.o", RTLD_NOW) && strstr(dlerror(), "hop has other types"));
+	// one that is never called does no harm
+	T((h = dlopen("./wrong.o", RTLD_LAZY)) && ((int (*)(void))dlsym(h, "three"))() == 3);
+	T((h = dlopen("./points.o", RTLD_NOW)) && ((int (*(*)(void))(int))dlsym(h, "at"))() == hop);
+	puts(bad ? "bad" : "all right");
+	return bad;
+}
+X
+ok 0 '' c17 -c plain.c data.c none.c wrong.c points.c
+ok 0 '' c17 -o w w.c
+ok 0 'all right\n' ./w
+
 # a name the program has too stays the program's
 cat >u.c <<'X'
 #include <dlfcn.h>
