@@ -69,3 +69,7 @@ bad 1 '' sh -c '{ echo a >/dev/fd/7; }'
 ok 0 'b\n' sh -c 'printf "a\nb\n" >fa; { read x; awk 1 /dev/stdin; } <fa'
 ok 0 'b\n' sh -c 'printf "a\nb\n" >fa; { read x; awk "BEGIN { while ((getline l < \"/dev/stdin\") > 0) print l }"; } <fa'
 ok 0 'a\nb\nc\n' awk 'BEGIN { print "a"; print "b" >"/dev/stdout"; print "c" }'
+# it can be run too, a script by its #! or as text
+ok 7 '' sh -c 'printf "#!/bin/sh\nexit 7\n" >fa; chmod +x fa; exec 5<fa; /dev/fd/5'
+ok 0 'x\n' sh -c 'exec 5</bin/echo; /dev/fd/5 x'
+bad 127 '' sh -c '/dev/fd/9'

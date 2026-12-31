@@ -225,7 +225,7 @@ int main(int argc, char **argv) {
 	cf_sha256_init(&h);
 	cf_sha256_update(&h, body, len);
 	cf_sha256_digest_final(&h, sum);
-	for (int k = 0; k < 32; k++) sprintf(hex + 2 * k, "%02x", sum[k]);
+	for (int k = 0; k < 32; k++) snprintf(hex + 2 * k, 3, "%02x", sum[k]);
 	if (argc == 3 && strcmp(hex, argv[2])) die("it's another file, with SHA-256 %s", hex);
 	if (fwrite(body, 1, len, stdout) != len || fflush(stdout)) die("can't write it: %s", strerror(errno));
 	return 0;

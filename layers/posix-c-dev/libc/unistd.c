@@ -112,10 +112,11 @@ static void unlock1(int h) {
 	__wax_lock(h, 1, k);
 }
 int __lock(int fd, int h, int cmd, struct flock *l);
+enum { OWNER = 0x10100 }; // OPT_OWNER in layers/os/sock.wa
 int fcntl(int fd, int cmd, ...) {
 	va_list ap;
 	va_start(ap, cmd);
-	int v = cmd == F_GETFD || cmd == F_GETFL ? 0 : va_arg(ap, int);
+	int v = cmd == F_GETFD || cmd == F_GETFL || cmd == F_GETOWN ? 0 : va_arg(ap, int);
 	FD(h, fd);
 	short b[12];
 	switch (cmd) {
@@ -137,6 +138,20 @@ int fcntl(int fd, int cmd, ...) {
 		if (cmd != F_GETLK && cmd != F_OFD_GETLK && ((l->l_type == F_RDLCK && look(fd)->mode == O_WRONLY) || (l->l_type == F_WRLCK && look(fd)->mode == O_RDONLY))) { errno = EBADF; return -1; }
 		unlock = unlock1;
 		return __lock(fd, h, cmd, l);
+	case F_SETOWN: case F_SETOWN_EX: case F_GETOWN: case F_GETOWN_EX:;
+		struct f_owner_ex *o = (struct f_owner_ex *)v;
+		int to = v, r[2];
+		if (cmd == F_GETOWN || cmd == F_GETOWN_EX) {
+			if (__ret(__wax_sockget(h, OWNER, r))) return -1;
+			if (cmd == F_GETOWN) return *r;
+			*o = (struct f_owner_ex){ *r < 0 ? F_OWNER_PGRP : F_OWNER_PID, *r < 0 ? -*r : *r };
+			return 0;
+		}
+		if (cmd == F_SETOWN_EX) {
+			if (o->pid < 0 || (o->type != F_OWNER_PID && o->type != F_OWNER_PGRP)) break;
+			to = o->type == F_OWNER_PID ? o->pid : -o->pid;
+		} else if (v == -1) break;
+		return __ret(__wax_sockset(h, OWNER, to, 0));
 	}
 	errno = EINVAL;
 	return -1;
@@ -266,7 +281,7 @@ off_t lseek(int fd, off_t off, int wh) {
 	FD(h, fd);
 	long long r;
 	int e = __wasi_fd_seek(h, off, wh, &r);
-	if (e && wh != SEEK_END && __isdir(h)) {
+	if (e && (wh == SEEK_SET || wh == SEEK_CUR) && __isdir(h)) {
 		if (wh == SEEK_CUR) off += *__dirat(h);
 		if (off < 0) e = EINVAL;
 		else return *__dirat(h) = off;
@@ -500,9 +515,10 @@ static int locate(const char *dir, const char *path, int find, char **full) {
 	struct stat st;
 	if (strchr(path, '/') || !find) {
 		// the host looks for a name with no / in /bin
-		*full = malloc(strlen(path) + 3);
+		size_t n = strlen(path) + 3;
+		*full = malloc(n);
 		if (!*full) return ENOMEM;
-		sprintf(*full, "%s%s", strchr(path, '/') ? "" : "./", path);
+		snprintf(*full, n, "%s%s", strchr(path, '/') ? "" : "./", path);
 	} else {
 		const char *p = getenv("PATH");
 		if (!p) p = "/bin";
@@ -511,7 +527,7 @@ static int locate(const char *dir, const char *path, int find, char **full) {
 			size_t k = strcspn(p, ":");
 			char *t = malloc(k + n + 3);
 			if (!t) return ENOMEM;
-			sprintf(t, "%.*s/%s", (int)(k ? k : 1), k ? p : ".", path);
+			snprintf(t, k + n + 3, "%.*s/%s", (int)(k ? k : 1), k ? p : ".", path);
 			if (!statunder(dir, t, &st) && S_ISREG(st.st_mode)) *full = t;
 			else free(t);
 			p += k;
@@ -526,20 +542,22 @@ static int locate(const char *dir, const char *path, int find, char **full) {
 // Starts a program with what at says
 static int start(const posix_spawnattr_t *at, const char *argv, int al, const char *env, int el, const int *list, int n, pid_t *pid) {
 	int fl = at ? at->flags : 0, e;
-	int group = fl & POSIX_SPAWN_SETSID ? -3 : !(fl & POSIX_SPAWN_SETPGROUP) ? 0 : at->group ? at->group : -1, held = 0;
-	if (fl & POSIX_SPAWN_SETSIGDEF) __wax_hold(at->def, 2);
+	int group = fl & POSIX_SPAWN_SETSID ? -3 : !(fl & POSIX_SPAWN_SETPGROUP) ? 0 : at->group ? at->group : -1;
+	sigset_t held, was;
+	if (fl & POSIX_SPAWN_SETSIGDEF) __wax_hold(at->def, 2, &was);
 	if (group) __wax_group(group);
-	if (fl & POSIX_SPAWN_SETSIGMASK) held = __wax_hold(at->mask, 1);
+	if (fl & POSIX_SPAWN_SETSIGMASK) __wax_hold(at->mask, 1, &held);
 	e = __wax_spawn(argv, al, env, el, list, n, pid);
-	if (fl & POSIX_SPAWN_SETSIGMASK) __wax_hold(held, 0);
+	if (fl & POSIX_SPAWN_SETSIGMASK) __wax_hold(held, 0, &was);
 	if (group) __wax_group(0);
-	if (fl & POSIX_SPAWN_SETSIGDEF) __wax_hold(0, 2);
+	if (fl & POSIX_SPAWN_SETSIGDEF) __wax_hold(0, 2, &was);
 	return e;
 }
 // Whether the host would have sh run the file, as it's neither a program nor a script with #!
 static int forsh(const char *dir, const char *p) {
 	char b[4], *t = under(dir, p);
-	int fd = t ? open(t, O_RDONLY | O_NONBLOCK) : -1, n = fd < 0 ? -1 : read(fd, b, 4);
+	// one in /dev/fd shares its place with that fd
+	int fd = t ? open(t, O_RDONLY | O_NONBLOCK) : -1, n = fd < 0 ? -1 : pread(fd, b, 4, 0);
 	if (fd >= 0) __close(fd);
 	free(t);
 	return n >= 0 && !(n >= 2 && !memcmp(b, "#!", 2)) && !(n == 4 && !memcmp(b, "\0asm", 4));
@@ -610,16 +628,17 @@ static int run(pid_t *pid, const char *path, int find, const posix_spawn_file_ac
 	}
 	if (!err) {
 		int al, el = -1;
-		char *as, *es = NULL;
+		char *as, *es = NULL, b[16];
 		char *no[] = { full, NULL };
 		as = join(argv && argv[0] ? argv : no, &al);
 		// the host runs the first word, so it has to be the path
-		int skip = argv && argv[0] ? strlen(argv[0]) + 1 : al, fl = strlen(full) + 1;
+		const char *hp = hostfd(full, b);
+		int skip = argv && argv[0] ? strlen(argv[0]) + 1 : al, fl = strlen(hp) + 1;
 		char *full1 = malloc(fl + al);
 		if (env) es = join(env, &el);
 		if (!as || !full1 || (env && !es)) err = ENOMEM;
 		else {
-			memcpy(full1, full, fl);
+			memcpy(full1, hp, fl);
 			memcpy(full1 + fl, as + skip, al - skip);
 			__wax_arg0(as, skip - 1);
 			if (pid) err = start(at, full1, fl + al - skip, es, el, list, pairs, pid);
@@ -708,6 +727,12 @@ static int exec(const char *p, int find, char *const *argv, char *const *env) {
 int execve(const char *p, char *const *argv, char *const *env) { return exec(p, 0, argv, env); }
 int execv(const char *p, char *const *argv) { return exec(p, 0, argv, environ); }
 int execvp(const char *p, char *const *argv) { return exec(p, 1, argv, environ); }
+int fexecve(int fd, char *const *argv, char *const *env) {
+	char b[24];
+	if (__fd(fd) < 0) { errno = EBADF; return -1; }
+	snprintf(b, sizeof b, "/dev/fd/%d", fd);
+	return exec(b, 0, argv, env);
+}
 static int execlist(const char *p, int find, int env, const char *a, va_list ap) {
 	char *v[256];
 	int n = 0;

@@ -175,7 +175,7 @@ static char *stringize(Tok *arg) {
 	}
 	put1(&b, 0);
 	char *r = mk(b.n + 2);
-	sprintf(r, "\"%s\"", (char *)b.p);
+	snprintf(r, b.n + 2, "\"%s\"", (char *)b.p);
 	return r;
 }
 
@@ -657,7 +657,6 @@ void ppinit(void) {
 	cmdmacro("__STDC_UTF_16__");
 	cmdmacro("__STDC_UTF_32__");
 	cmdmacro("__STDC_ISO_10646__=201706L");
-	cmdmacro("__STDC_NO_COMPLEX__");
 	cmdmacro("__waxos__");
 	time_t now = time(NULL);
 	char b[64];

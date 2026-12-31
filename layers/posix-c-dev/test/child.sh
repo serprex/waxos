@@ -108,7 +108,7 @@ int main(int argc, char **argv) {
 
 	// who sent it
 	char b[20];
-	sprintf(b, "%d", (int)getpid());
+	snprintf(b, sizeof b, "%d", (int)getpid());
 	setenv("P", b, 1);
 	sigemptyset(&set);
 	sigaddset(&set, SIGUSR1);

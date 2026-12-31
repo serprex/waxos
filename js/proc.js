@@ -503,6 +503,7 @@ function run({ module, wasm, args, env, pid, exec }) {
     ...os.x,
     fork: () => ENOTSUP,
     thread_new: () => ENOTSUP,
+    table_share: () => 0,
     thread_wait32: () => ENOTSUP,
     thread_wait64: () => ENOTSUP,
     thread_exit: () => wasi.proc_exit(0),
@@ -590,6 +591,9 @@ function run({ module, wasm, args, env, pid, exec }) {
     let me;
     const i32 = (n) => new WebAssembly.Global({ value: "i32" }, n);
     const bases = { __memory_base: i32(base), __table_base: i32(tbase) };
+    // as a constant, though the program can change it
+    const tls = from?.exports.__tls_base;
+    if (tls) bases.__tls_base = i32(tls.value);
     const system = {
       wasi_snapshot_preview1: wasi,
       math,

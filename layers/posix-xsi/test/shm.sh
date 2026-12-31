@@ -90,7 +90,7 @@ int main(int argc, char **argv) {
 	// exec takes them away, but not one that fails
 	if (!fork()) {
 		char b[20];
-		sprintf(b, "%d", id);
+		snprintf(b, sizeof b, "%d", id);
 		T(execl("./none", "none", NULL) == -1 && errno == ENOENT && now().shm_nattch == 2);
 		execl("./t", "t", "left", b, NULL);
 		_exit(9);

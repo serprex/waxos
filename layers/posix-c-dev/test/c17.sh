@@ -520,7 +520,7 @@ ok 0 '123456612 13\n' ./guard
 csrc=/src/waxos/layers/posix-c-dev/c17
 mkdir c17src libc
 cp $csrc/*.[chly] c17src
-cp $csrc/../libc/hash.h libc
+cp $csrc/../libc/hash.h $csrc/../libc/cx.h libc
 cd c17src
 # the linker
 ok 0 '' wa $csrc/link.wa link.o

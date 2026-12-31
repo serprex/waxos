@@ -31,6 +31,11 @@
 #   __tls_size  __tls_align
 # In all other programs thread-local data is like any other.
 #
+# A program that calls instantiate exports its table, __stack_pointer & the longjmp tag, so what it makes can use them.
+#   __memory_shared  1 as an address when the memory is shared, else 0
+# One that has dlopen has all of the .a files after it too, & with __symtab all names there are. For each that's 3 numbers: where its text is,
+# its address, & 0 for a func, 1 for data or 2 for thread-local data, whose address is from __tls_base. Then come 3 zeros.
+#
 include "../../base/str.wa"
 
 const UNDEF= FUNC= DATA= IMPORT= GLOBAL=
@@ -130,6 +135,12 @@ data t_image "__tls_image"
 data t_filled "__tls_filled"
 data t_size "__tls_size"
 data t_align "__tls_align"
+data t_shared "__memory_shared"
+data t_symtab "__symtab"
+data t_dlopen "dlopen"
+data t_table "__indirect_function_table"
+data t_longjmp "__longjmp"
+data t_inst "\x05waxos\x0binstantiate"
 data t_memory "memory"
 data t_waxlink "waxlink"
 data t_name "name"
@@ -147,6 +158,8 @@ global TLSIMAGE:*symbol
 global TLSFILLED:*symbol
 global TLSSIZE:*symbol
 global TLSALIGN:*symbol
+global SHAREDSYM:*symbol
+global SYMTAB:*symbol
 global MORE:i32
 global MAP:i32
 data t_linker "the linker\0"
@@ -174,6 +187,8 @@ func linkinit
 	t_filled 12 fixed =TLSFILLED
 	t_size 10 fixed =TLSSIZE
 	t_align 11 fixed =TLSALIGN
+	t_shared 15 fixed =SHAREDSYM
+	t_symtab 8 fixed =SYMTAB
 end
 
 # reading
@@ -808,6 +823,8 @@ end
 
 # The program's parts
 
+# whether the unit is only there because all of its .a file is. Then what others define already stays as it is
+global extra:i32
 func addunit u:*objfile
 	local e:*named
 	u.syms let s
@@ -817,7 +834,7 @@ func addunit u:*objfile
 			e.sym let o
 			block $no
 				o if
-					s.kind ! br_if $no
+					s.kind ! extra o.kind 0 != & | br_if $no
 					o.kind if
 						# Of data with no value in either, the largest is it: char a[]; is one char
 						o.flags s.flags & WEAK & WEAK ==
@@ -898,11 +915,13 @@ func linkadd name:i32 p:i32 n:i32
 	end
 	loop $again
 		0 =again
+		t_dlopen 6 0 entry .sym let dl
 		0 let i
 		for i nu do
 			units i 2 << + i32.load as *objfile :=u
 			if
-				u wanted if
+				u wanted ! =extra
+				extra ! if:i32 1 else dl if:i32 dl.kind 0 != else 0 end end if
 					u addunit
 					units i 2 << + 0 i32.store
 					1 =again
@@ -911,6 +930,7 @@ func linkadd name:i32 p:i32 n:i32
 		end
 		again br_if $again
 	end
+	0 =extra
 end
 
 # Reads the code of s, a func or a global's first value: notes what to fill in, & if a func can go in its callers.
@@ -1076,6 +1096,7 @@ func scan s:*symbol
 			c 0xfc == if
 				ru let k
 				k 8 <u br_if $next
+				k 15 == k 16 == | if ru if t_old badfile end br $next end
 				k 10 - 2 <u ! br_if $bad
 				12 k - skip drop
 				br $next
@@ -1393,6 +1414,75 @@ func layout:i64 at:i64 zeros:i32 tls:i32
 	at
 end
 
+# has all that what's in the program refers to in it too, from number i on
+func closure:i32 i:i32
+	while i nall <u do
+		all i 2 << + i32.load as *symbol let s
+		s scan
+		s follow
+		inc i
+	end
+	i
+end
+# The next name of the program past e, from bucket *at on, or 0
+func nextname:*named e:*named at:i32
+	e if e.next =e end
+	loop $l
+		while e do
+			e.sym let s
+			e.len 30 >>u s ! | ! if s.kind 0 != s.flags FIXED & ! & if e return end end
+			e.next =e
+		end
+		at i32.load 4096 >=u if e return end
+		NAMES at i32.load 2 << + i32.load as *named =e
+		at at i32.load 1 + i32.store
+		br $l
+	end
+	e
+end
+# Has all names in the program, & makes room for __symtab, for what's number i on
+func allnames:i32 i:i32
+	local e:*named
+	4 alloc let at
+	0 let n
+	0 let len
+	SYMTAB SYMTAB.flags FIXED -1 ^ & =.flags
+	while e at nextname :=e do
+		e.sym let s
+		s.kind IMPORT == if s.addr if s.addr as *symbol =s end end
+		e s =.sym
+		s use
+		s.kind DATA != s.slot ! & if inc ntab s ntab =.slot end
+		n 1 + =n
+		len e.len + 1 + =len
+	end
+	SYMTAB 4 =.align
+	n 1 + 12 * len + =len
+	SYMTAB len =.size
+	SYMTAB len =.codelen
+	SYMTAB len alloc =.code
+	i closure
+end
+# writes it, once all has its place
+func filltab
+	local e:*named at:i32 n:i32 to:i32 text:i32
+	4 alloc =at
+	while e at nextname :=e do n 1 + =n end
+	at 0 i32.store
+	SYMTAB.code =to
+	to n 1 + 12 * + =text
+	0 as *named =e
+	while e at nextname :=e do
+		e.sym let s
+		to text SYMTAB.code - SYMTAB.addr + i32.store
+		to s.kind DATA == if:i32 s.addr else s.slot end i32.store offset=4
+		to s.kind DATA == if:i32 s.flags TLS & if:i32 2 else 1 end else 0 end i32.store offset=8
+		text e.text e.len memory.copy
+		text e.len + 1 + =text
+		to 12 + =to
+	end
+end
+
 # Makes the program of what was added. Gives where it is, & puts its length at len. With strip it has no names
 func linkall:i32 strip:i32 len:i32
 	local i:i32
@@ -1401,16 +1491,16 @@ func linkall:i32 strip:i32 len:i32
 	SPSYM (LIVE SCANNED |) =.flags
 	SPSYM GLOBAL =.kind
 	start use
-	while i nall <u do
-		all i 2 << + i32.load as *symbol let s
-		s scan
-		s follow
-		inc i
-	end
+	0 closure =i
+	missing ! SYMTAB.flags LIVE & 0 != & let named_
+	named_ if i allnames drop end
 	missing if stop end
 
 	t_thread 17 1 entry .sym let s
 	s if s.flags LIVE & 0 != =threads end
+	0 let insts
+	t_inst 18 1 entry .sym =s
+	s if s.flags LIVE & 0 != =insts end
 	IMPORT 0 eachidx let nimp
 	FUNC nimp eachidx let nfn
 	GLOBAL 1 eachidx let nglob
@@ -1437,6 +1527,8 @@ func linkall:i32 strip:i32 len:i32
 	TLSFILLED filled =.addr
 	TLSSIZE size =.addr
 	TLSALIGN tlsalign =.addr
+	SHAREDSYM threads =.addr
+	named_ if filltab end
 
 	t_tag 3 functype let tag
 	tag usetype
@@ -1505,12 +1597,14 @@ func linkall:i32 strip:i32 len:i32
 	threads if 0x7f o1 1 o1 0x41 o1 first os 0x0b o1 end
 	secend
 	7 secstart
-	threads if:i32 4 else 2 end o1
-	threads if
-		t_sp 15 ostr
-		3 o1 0 o1
-		t_tlsbase 10 ostr
-		3 o1 tlsidx ou
+	2 threads threads insts | + + insts 2 * + o1
+	threads insts | if t_sp 15 ostr 3 o1 0 o1 end
+	threads if t_tlsbase 10 ostr 3 o1 tlsidx ou end
+	insts if
+		t_table 25 ostr
+		1 o1 0 o1
+		t_longjmp 9 ostr
+		4 o1 0 o1
 	end
 	t_memory 6 ostr
 	2 o1 0 o1

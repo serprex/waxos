@@ -67,7 +67,7 @@ static int serve(const char *file, int port) {
 			socklen_t len = sizeof who;
 			int k = recvfrom(u, b, sizeof b, 0, (struct sockaddr *)&who, &len);
 			if (k == 4 && !memcmp(b, "quit", 4)) return bad;
-			if (k == 4 && !memcmp(b, "last", 4)) k = sprintf(b, "%d", last);
+			if (k == 4 && !memcmp(b, "last", 4)) k = snprintf(b, sizeof b, "%d", last);
 			else if (k > 0) b[0]++;
 			T(k >= 0 && sendto(u, b, k, 0, (struct sockaddr *)&who, len) == k);
 		}

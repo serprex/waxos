@@ -71,6 +71,25 @@ static int check(int fd, int n, int k) {
 	return 1;
 }
 
+// who SIGURG is for
+static void owner(void) {
+	int v[2];
+	struct f_owner_ex o = { F_OWNER_PID, 9 };
+	T(!socketpair(AF_UNIX, SOCK_STREAM, 0, v));
+	T(!fcntl(v[0], F_GETOWN) && !fcntl(v[0], F_GETOWN_EX, &o) && !o.pid);
+	T(!fcntl(v[0], F_SETOWN, getpid()) && fcntl(v[0], F_GETOWN) == getpid() && !fcntl(v[1], F_GETOWN));
+	T(!fcntl(v[0], F_GETOWN_EX, &o) && o.type == F_OWNER_PID && o.pid == getpid());
+	o = (struct f_owner_ex){ F_OWNER_PGRP, getpgrp() };
+	T(!fcntl(v[0], F_SETOWN_EX, &o));
+	o.pid = 0;
+	T(!fcntl(v[0], F_GETOWN_EX, &o) && o.type == F_OWNER_PGRP && o.pid == getpgrp());
+	FAILS(fcntl(v[0], F_SETOWN, 999999999), ESRCH);
+	o.type = 99;
+	FAILS(fcntl(v[0], F_SETOWN_EX, &o), EINVAL);
+	T(!fcntl(v[0], F_SETOWN, 0) && !fcntl(v[0], F_GETOWN));
+	close(v[0]);
+	close(v[1]);
+}
 static void pair(void) {
 	int v[2], st;
 	char b[64];
@@ -422,6 +441,7 @@ static void udp(void) {
 int main(void) {
 	T(inet_addr("127.1") == htonl(0x7f000001) && inet_addr("0x7f.0.0.010") == htonl(0x7f000008) && inet_addr("256.1.1.1") == (in_addr_t)-1 && inet_addr("1.2.3") == htonl(0x01020003) && inet_addr("x") == (in_addr_t)-1 && inet_addr("1.2.3.4.5") == (in_addr_t)-1);
 	T(sizeof(struct sockaddr_storage) == 128 && sizeof(struct sockaddr_in) == 16 && sizeof(struct sockaddr_in6) == 28 && sizeof(struct sockaddr) == 16);
+	owner();
 	pair();
 	named();
 	tcp();

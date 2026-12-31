@@ -192,5 +192,6 @@ char *strsignal(int s) {
 		"Killed", "User signal 1", "Segmentation fault", "User signal 2", "Broken pipe", "Alarm clock", "Terminated", "Unknown signal",
 		"Child ended", "Continued", "Stopped", "Stopped from terminal", "Stopped on terminal input", "Stopped on terminal output", "Urgent data", "CPU time limit exceeded", "File size limit exceeded", "", "", "Window changed"
 	};
+	if (s >= SIGRTMIN && s <= SIGRTMAX) return "Realtime signal";
 	return (char *)names[s > 0 && s < 29 && *names[s] ? s : 0];
 }

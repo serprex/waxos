@@ -948,11 +948,34 @@ func th_wait:i32 h:i32 at_:i32 same:i32 until:i64
 	h OP_TWAIT th_does
 end
 func th_sigwait:i32 h:i32 set_:i32 until:i64
-	set_ a
-	args nargs 3 << + until i64.store
-	nargs 1 + =nargs
+	set_ i64.extend_i32_u a8
+	until a8
 	res a
 	h OP_SIGWAIT th_does
+end
+# holds those in m, & gives what it held
+reserve heldat 8
+func th_hold:i64 h:i32 m:i64
+	m a8 0 a heldat a
+	h OP_HOLD th_does drop
+	heldat i64.load
+end
+func th_pend:i64 h:i32
+	heldat a
+	h OP_SIGPEND th_does drop
+	heldat i64.load
+end
+func th_queue:i32 h:i32 n:i32 v:i32
+	1 a n a WHY_QUEUE a v a
+	h OP_SIGQUEUE th_does
+end
+# which signal h takes, & its value << 8
+func th_take:i32 h:i32
+	h OP_SIGTAKE th_does let n
+	n ! if 0 return end
+	n a res a
+	h OP_SIGFROM th_does drop
+	n res i32.load offset=8 8 << |
 end
 func test_threads
 	local kid:i32 p:*proc
@@ -997,8 +1020,7 @@ func test_threads
 	714 1 OP_SIGTAKE th_does 12 == check
 
 	# one that holds it leaves it to another
-	(1 12 <<) a 0 a
-	720 1 OP_HOLD th_does ! check
+	720 1 12 sigbit th_hold i64.eqz check
 	1 0x100 1 i64.const 0 th_wait drop
 	0 =woke
 	1 a 12 a
@@ -1008,12 +1030,12 @@ func test_threads
 	0 =woke
 	1 a 12 a
 	723 901 OP_TKILL th_does ! woke ! & check
-	724 901 OP_SIGPEND th_does ! 900 OP_SIGTAKE th_does ! & check
+	724 901 th_pend i64.eqz 900 OP_SIGTAKE th_does ! & check
 	# -1 only ends a wait, or the next one
 	1 a -1 a
 	725 901 OP_TKILL th_does ! woke 1 == & woke_r EINTR == & check
-	726 1 OP_SIGPEND th_does 1 12 << == 1 OP_SIGTAKE th_does ! & check
-	727 1 (1 12 <<) i64.const 0 th_sigwait ! res i32.load 12 == & res i32.load offset=4 1 == & 1 OP_SIGPEND th_does ! & check
+	726 1 th_pend 12 sigbit == 1 OP_SIGTAKE th_does ! & check
+	727 1 (1 12 <<) i64.const 0 th_sigwait ! res i32.load 12 == & res i32.load offset=4 1 == & 1 th_pend i64.eqz & check
 	728 1 (1 12 <<) i64.const 1 th_sigwait EAGAIN == check
 	1 a -1 a
 	729 901 OP_TKILL th_does ! 1 0x100 1 i64.const 0 th_wait EINTR == & check
@@ -1026,18 +1048,34 @@ func test_threads
 	1 a 12 a
 	732 901 OP_KILL th_does ! woke 1 == & woke_r ! & res i32.load 12 == & 901 OP_SIGTAKE th_does ! & check
 	# all hold it, till one doesn't
-	(1 12 <<) a 0 a
-	900 OP_HOLD th_does drop
-	(1 12 <<) a 0 a
-	901 OP_HOLD th_does drop
+	900 12 sigbit th_hold drop
+	901 12 sigbit th_hold drop
 	1 a 12 a
 	733 901 OP_KILL th_does ! 901 OP_SIGTAKE th_does ! & check
-	0 a 0 a
-	734 901 OP_HOLD th_does 1 12 << == 901 OP_SIGTAKE th_does 12 == & check
-	0 a 0 a
-	900 OP_HOLD th_does drop
-	0 a 0 a
-	1 OP_HOLD th_does drop
+	734 901 i64.const 0 th_hold 12 sigbit == 901 OP_SIGTAKE th_does 12 == & check
+
+	# with values: all come, the lowest number first, & in the order they were sent
+	34 a 2 a 1 OP_SIGNAL th_does drop
+	39 a 2 a 1 OP_SIGNAL th_does drop
+	1 i64.const -1 th_hold drop
+	900 i64.const -1 th_hold drop
+	901 i64.const -1 th_hold drop
+	735 1 39 1 th_queue 1 34 2 th_queue | 1 34 3 th_queue | 1 12 4 th_queue | 1 12 5 th_queue | ! check
+	736 1 th_pend 34 sigbit 39 sigbit | 12 sigbit | == check
+	737 901 i64.const 0 th_hold drop 901 th_take 0x40c == 901 th_take 0x50c == & 901 th_take 0x222 == & 901 th_take 0x322 == & check
+	738 901 th_pend i64.eqz 901 th_take 0x127 == & 901 th_take ! & 1 pc_find .sent ! & check
+	# there's room for so many, & those that are ignored take none
+	901 i64.const -1 th_hold drop
+	local k:i32
+	for k QUEUED do 739 1 34 k th_queue ! check end
+	740 1 34 0 th_queue EAGAIN == 1 40 0 th_queue EINVAL == & 1 0 0 th_queue ! & check
+	34 a 1 a 1 OP_SIGNAL th_does drop
+	750 1 pc_find .sent ! 1 34 0 th_queue ! & 1 pc_find .sent ! & 1 pc_find .queue ! & check
+	34 a 0 a 1 OP_SIGNAL th_does drop
+	39 a 0 a 1 OP_SIGNAL th_does drop
+	901 i64.const 0 th_hold drop
+	900 i64.const 0 th_hold drop
+	1 i64.const 0 th_hold drop
 
 	900 0x100 1 i64.const 0 th_wait drop
 	# with 3 for what's the same, a signal doesn't end it

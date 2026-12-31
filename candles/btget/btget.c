@@ -402,8 +402,8 @@ static void tell(const byte *at) {
 	struct addr to;
 	memcpy(&to, at, 6);
 	sockaddr_of(&a, &to);
-	for (int i = 0; i < 20; i++) sprintf(hex + 2 * i, "%02x", hash[i]);
-	int n = sprintf(s, "BT-SEARCH * HTTP/1.1\r\nHost: 239.192.152.143:6771\r\nPort: %d\r\nInfohash: %s\r\n\r\n\r\n", port, hex);
+	for (int i = 0; i < 20; i++) snprintf(hex + 2 * i, 3, "%02x", hash[i]);
+	int n = snprintf(s, sizeof s, "BT-SEARCH * HTTP/1.1\r\nHost: 239.192.152.143:6771\r\nPort: %d\r\nInfohash: %s\r\n\r\n\r\n", port, hex);
 	told |= sendto(udp, s, n, 0, (struct sockaddr *)&a, sizeof a) == n;
 }
 static int from_hex(byte *out, const char *s) {

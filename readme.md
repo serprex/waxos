@@ -54,7 +54,7 @@ What you get at the prompt comes from a layer picked at build time: a dir in `la
 - posix: POSIX.1-2024 minus the optional groups
 - posix-upe: User Portability Utilities, as `vi`, `mailx`, `man`, & job control & history in sh
 - posix-sw-dev: `ar`, `make`, `nm`, & `strip`
-- posix-c-dev: `c17`, `yacc`, `lex`, `ctags`, & a C library
+- posix-c-dev: `c17`, `yacc`, `lex`, `ctags`, `xgettext`, & a C library
 - posix-xsi: XSI's utilities & C functions
 - posix-xsi-dev: SCCS, `cflow`, & `cxref`
 - waxwing: distro. `wick` builds & installs [candles](candles/readme.md), programs that aren't part of waxos, & `box` runs one apart from the rest. The default repository is [chandlery](https://github.com/serprex/chandlery).

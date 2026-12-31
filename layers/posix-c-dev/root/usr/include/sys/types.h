@@ -15,16 +15,16 @@ typedef struct { _Atomic int __state; } pthread_once_t;
 typedef _Atomic int pthread_spinlock_t;
 typedef struct __mutex {
 	_Atomic int __state; // 0 free, 1 taken, 2 taken & others may wait
-	int __type, __robust, __deep;
+	int __type, __robust, __shared, __deep;
 	_Atomic pthread_t __by;
 	struct __mutex *__next; // the next robust one its thread has
 } pthread_mutex_t;
-typedef struct { int __type, __robust; } pthread_mutexattr_t;
+typedef struct { int __type, __robust, __shared; } pthread_mutexattr_t;
 typedef struct { _Atomic int __turn, __waits; int __clock; } pthread_cond_t;
-typedef struct { int __clock; } pthread_condattr_t;
+typedef struct { int __clock, __shared; } pthread_condattr_t;
 typedef struct { _Atomic int __state, __waits; } pthread_rwlock_t; // -1 when it's locked to write, or how many read
-typedef struct { int __none; } pthread_rwlockattr_t;
+typedef struct { int __shared; } pthread_rwlockattr_t;
 typedef struct { pthread_mutex_t __lock; unsigned __all, __here; _Atomic int __turn, __waits; } pthread_barrier_t;
-typedef struct { int __none; } pthread_barrierattr_t;
+typedef struct { int __shared; } pthread_barrierattr_t;
 typedef struct { void *__stack; size_t __size, __guard; int __detached, __prio; } pthread_attr_t;
 #endif

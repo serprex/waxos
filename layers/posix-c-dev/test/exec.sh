@@ -34,6 +34,23 @@ int main(int argc, char **argv) {
 	T(!posix_spawnp(&p, "./text", NULL, NULL, (char *[]){ "text", "6", NULL }, environ) && ended(p) == 7);
 	if (!(p = fork())) { execlp("./text", "text", "7", (char *)NULL); _exit(99); }
 	T(ended(p) == 8);
+	// a file that's open, which may close on exec, or have no name any more. Its position doesn't matter
+	for (int k = 0; k < 4; k++) {
+		int fd = open(k & 1 ? "script" : "./t", O_CREAT | O_RDWR | (k & 2 ? O_CLOEXEC : 0), 0755), up = fcntl(fd, F_DUPFD, 20);
+		if (k & 1) T(write(fd, "#!/bin/sh\nexit $(($1 + 1))\n", 27) == 27 && !unlink("script"));
+		close(fd);
+		if (k & 2) fcntl(up, F_SETFD, FD_CLOEXEC);
+		lseek(up, 0, SEEK_END);
+		if (!(p = fork())) { fexecve(up, k & 1 ? (char *[]){ "script", "6", NULL } : (char *[]){ "a name", "x", NULL }, environ); _exit(9); }
+		// sh can't read a script that was closed
+		T(ended(p) == (k == 3 ? 126 : k & 1 ? 7 : 3));
+		close(up);
+	}
+	int fd = open("text", O_RDONLY);
+	errno = 0;
+	T(fexecve(fd, (char *[]){ "text", NULL }, environ) == -1 && errno == ENOEXEC && !lseek(fd, 0, SEEK_CUR));
+	T(fexecve(99, argv, environ) == -1 && errno == EBADF && !fchmod(fd, 0644) && fexecve(fd, argv, environ) == -1 && errno == EACCES);
+	close(fd);
 	T(!unlink("text") && !unlink("empty") && !unlink("bad"));
 	return bad;
 }

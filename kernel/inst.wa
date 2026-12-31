@@ -42,7 +42,11 @@ layout memx { flags:i32 max:i32 room:i32 shared:*shmem }
 layout shmem:extent {
 	x:void (memx)	# only flags & room are used
 	lock:i32	# for growing
-	users:i32 8	# how many programs have it. The last one frees it
+	users:i32	# how many programs have it. The last one frees it
+	first:*added	# what threads shared, see share.wa
+	last:*added
+	ids:i32	# how many instances got an id
+	8
 }
 # A program
 layout prog:ctx {
@@ -61,7 +65,9 @@ layout prog:ctx {
 	vglobals:void (vec)	# 12: slot, type, whether it can be set
 	vtags:void (vec)	# 8: type, the type of its exceptions
 	vhosts:void (vec)	# 16: one of HK_, & what goes with it
+	vorigins:void (vec)	# origin: what each instance was made from, see share.wa
 	vobjs:void (vec)	# 8: what module_new & instantiate gave: one of OB_, & a module, instance or text
+	had:*added	# the last that this thread added of what others shared, see share.wa
 	slots:i32	# the stack
 	nslots:i32
 	frames:i32
@@ -462,6 +468,7 @@ func mem_drop i:i32
 	r if r (shmem.users) + -1 add_at if return end end
 	i mem_at .at let a
 	a ! ! if a room_drop end
+	r if r shared_free end
 	r heap_drop
 end
 
@@ -739,6 +746,18 @@ func find_import:i32:i32 n:i32 p:*imported rt:i32 from:i32 mbase:i32 tbase:i32
 		case 3
 			(prog.vglobals) f 12 at_in =x
 			d.min map mapped let t
+			# each thread has its own, which doesn't change. So it can be had as a constant, for others to be worked out from
+			d.flags ! x i32.load offset=4 I32 == & t I32 == & p.name p.len n_tls 10 same_text &
+			if
+				(prog.vgslots) x i32.load 8 at_in i32.load let v
+				(prog.vgslots) many_in =f
+				(prog.vgslots) 8 add_to v i32.store
+				(prog.vglobals) 12 add_to =x
+				x f i32.store
+				x I32 i32.store offset=4
+				(prog.vglobals) many_in 1 -
+				0 return
+			end
 			x i32.load offset=8 d.flags != br_if $bad
 			x i32.load offset=8 if:i32 x i32.load offset=4 t == else x i32.load offset=4 t isa end ! br_if $bad
 			br $s
@@ -759,7 +778,8 @@ end
 
 global made:i32	# the number of the instance make_inst made
 # Makes an instance of module m. rt & from are those whose exports it can import, or -1. Gives 0, 1 when it exited, or why it can't
-func make_inst:i32 m:*mod rt:i32 from:i32 mbase:i32 tbase:i32
+# With again another thread has made one, so its memory is as it should be & what it puts in tables of others comes later
+func make_inst:i32 m:*mod rt:i32 from:i32 mbase:i32 tbase:i32 again:i32
 	local i:i32
 	m.info let info
 	info (out.types) many_ let nt
@@ -773,6 +793,11 @@ func make_inst:i32 m:*mod rt:i32 from:i32 mbase:i32 tbase:i32
 	(prog.vinsts) many_in let me_
 	nt nf + ntab + nm + ng 2 * + ntag + 2 << ne 3 << + nd + 16 + get_room let b
 	(prog.vinsts) (instance) add_to as *instance let a
+	(prog.vorigins) (origin) add_to as *origin let l
+	l rt =.rt
+	l from =.by
+	l mbase =.mbase
+	l tbase =.tbase
 	m mod_use
 	a me_ =.num
 	a m =.module
@@ -801,6 +826,7 @@ func make_inst:i32 m:*mod rt:i32 from:i32 mbase:i32 tbase:i32
 			m mod_drop
 			b heap_drop
 			pr me_ i32.store offset=(prog.vinsts 4 +)
+			pr me_ i32.store offset=(prog.vorigins 4 +)
 			moved
 			why return
 		end
@@ -878,7 +904,7 @@ func make_inst:i32 m:*mod rt:i32 from:i32 mbase:i32 tbase:i32
 	moved
 
 	prog_top =evp
-	me_ start_values let why
+	me_ again start_values let why
 	0 =evp
 	why if why return end
 	me_ =made
@@ -903,7 +929,7 @@ func tags_in:i32 info:i32
 end
 
 # Sets the globals, tables & memories of new instance n
-func start_values:i32 n:i32
+func start_values:i32 n:i32 again:i32
 	n inst let a
 	a.info let info
 	info i32.load offset=(out.nimp 12 +) let i
@@ -960,7 +986,8 @@ func start_values:i32 n:i32
 			n p.offset evalat let e
 			e if e return end
 			info (out.tables) list_ p.table 4 << + as *tabdef .flags ev_far if t_table return end
-			n i p.table ev_val i32.wrap_i64 0 p.count elem_in ! if t_table return end
+			again p.table info i32.load offset=(out.nimp 4 +) <u & !
+			if n i p.table ev_val i32.wrap_i64 0 p.count elem_in ! if t_table return end end
 			n i elem_drop
 		end
 		i 1 + =i
@@ -973,7 +1000,7 @@ func start_values:i32 n:i32
 			n p.offset evalat let e
 			e if e return end
 			info (out.mems) list_ p.mode 1 >>u (lims) * + as *lims .flags ev_far if t_memory return end
-			n i p.mode 1 >>u ev_val i32.wrap_i64 0 p.len data_in ! if t_memory return end
+			again ! if n i p.mode 1 >>u ev_val i32.wrap_i64 0 p.len data_in ! if t_memory return end end
 			a.gone i + 1 i32.store8
 		end
 		i 1 + =i

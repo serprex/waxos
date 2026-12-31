@@ -75,7 +75,7 @@ func pc_key k:i32
 	os_th n 1 + =.nkeys
 end
 # the caught signals t can take
-func pt_sigs:i32 t:*thread
+func pt_sigs:i64 t:*thread
 	t.pc.pend t.pend | t.pc.caught & t.held -1 ^ &
 end
 # Has me's call wait for its keys, or until a time that's not 0. It's done again then
@@ -297,6 +297,7 @@ func pc_end p:*proc status:i32 sig:i32 by:*thread
 	p.args heap_drop
 	p.arg0 heap_drop
 	p.env heap_drop
+	p i64.const -1 pc_unqueue
 	p.cwd in_drop
 	p.box box_drop
 	p 0 =.box
@@ -330,26 +331,88 @@ end
 
 # ---- signals
 
-# signals b no longer wait, for p or a thread of it
-func pc_unpend p:*proc b:i32
-	b -1 ^ =b
-	p p.pend b & =.pend
+func sigbit:i64 n:i32
+	i64.const 1 n i64.extend_i32_u <<
+end
+# where p's queue has its first signal n: the address of what points to it, or 0
+func sq_find:i32 p:*proc n:i32
+	local e:*sigq
+	p (proc.queue) + let at_
+	while at_ i32.load as *sigq :=e do
+		e.sig n == if at_ return end
+		e (sigq.next) + =at_
+	end
+	0
+end
+# takes that one out, & puts what it had in whys
+func sq_drop p:*proc at_:i32
+	at_ i32.load as *sigq let e
+	p (proc.whys) + e.sig 4 << + e (sigq.why) + 16 memory.copy
+	at_ e.next i32.store
+	# its sender may send one more
+	e i32.load offset=(sigq.why 4 +) WHY_TIMER != if:*proc e.why pc_find else 0 end let by
+	by if by.sent if by by.sent 1 - =.sent end end
+	e heap_drop
+end
+# one that op_sigqueue got room for
+global sq_spare:*sigq
+# Adds a signal to p's queue. A timer has only one there. Gives 0 when there's no room
+func sq_add:i32 p:*proc n:i32 pid:i32 code:i32 status:i32 over:i32
+	local e:*sigq
+	p (proc.queue) + let at_
+	while at_ i32.load as *sigq :=e do
+		code WHY_TIMER == e.sig n == & e i32.load offset=(sigq.why 4 +) code == & e i32.load offset=(sigq.why 8 +) status == &
+		if
+			e e i32.load offset=(sigq.why 12 +) 1 + over + i32.store offset=(sigq.why 12 +)
+			1 return
+		end
+		e (sigq.next) + =at_
+	end
+	sq_spare =e
+	0 as *sigq =sq_spare
+	e ! if (sigq) heap_new as *sigq =e end
+	e ! if 0 return end
+	e 0 as *sigq =.next
+	e n =.sig
+	e pid =.why
+	e code i32.store offset=(sigq.why 4 +)
+	e status i32.store offset=(sigq.why 8 +)
+	e over i32.store offset=(sigq.why 12 +)
+	at_ e i32.store
+	1
+end
+# signals b no longer wait for p
+func pc_unqueue p:*proc b:i64
+	local e:*sigq
+	p p.pend b -1 ^ & =.pend
+	p p.plain b -1 ^ & =.plain
+	p (proc.queue) + let at_
+	while at_ i32.load as *sigq :=e do
+		b e.sig sigbit & 0 != if p at_ sq_drop else e (sigq.next) + =at_ end
+	end
+end
+# nor for a thread of it
+func pc_unpend p:*proc b:i64
+	p b pc_unqueue
 	p.threads let t
-	while t do t t.pend b & =.pend t.next =t end
+	while t do t t.pend b -1 ^ & =.pend t.next =t end
 end
 func pc_signal p:*proc n:i32 pid:i32 code:i32 status:i32 over:i32
 	p.dead if return end
-	1 n << let b
-	n SIG_CONT == if p SIGS_STOP pc_unpend
-	else b SIGS_STOP & if p (1 SIG_CONT <<) pc_unpend end end
-	p.ign b &
+	n sigbit let b
+	n SIG_CONT == if p i64.const SIGS_STOP pc_unpend
+	else b i64.const SIGS_STOP & 0 != if p SIG_CONT sigbit pc_unpend end end
+	p.ign b & 0 !=
 	if
 		n SIG_CONT == if p pc_go end
 		return
 	end
 	p (proc.whys) + n 4 << + let y
-	p.pend b & !
+	code 0 <s if:i32 p n pid code status over sq_add else 0 end
 	if
+	else p.plain b & i64.eqz
+	then
+		p p.plain b | =.plain
 		y pid i32.store
 		y code i32.store offset=4
 		y status i32.store offset=8
@@ -396,8 +459,8 @@ end
 # Does what the signals that came to p do. Caught ones wait for sigtake, & end a call that waits
 func pc_act p:*proc
 	p.dead if return end
-	p.pend 1 SIG_KILL << & if p SIG_KILL pc_kill return end
-	-1 let held
+	p.pend SIG_KILL sigbit & 0 != if p SIG_KILL pc_kill return end
+	i64.const -1 let held
 	p.threads let t
 	while t do
 		# what isn't caught is for the whole process once the thread doesn't hold it
@@ -409,36 +472,36 @@ func pc_act p:*proc
 	end
 	# one that some thread doesn't hold does what it does by default
 	p.caught held | let keep_
-	p p.pend SIGS_NONE keep_ -1 ^ & -1 ^ & =.pend
-	p.pend SIGS_STOP & keep_ -1 ^ & let b
+	p i64.const SIGS_NONE keep_ -1 ^ & pc_unqueue
+	p.pend i64.const SIGS_STOP & keep_ -1 ^ & let b
 	# only STOP stops one in a group that nobody would have go on
-	b 1 SIG_STOP << -1 ^ & let term_
-	term_ if:i32 p.group pc_orphaned else 0 end
+	b SIG_STOP sigbit -1 ^ & let term_
+	term_ 0 != if:i32 p.group pc_orphaned else 0 end
 	if
-		p p.pend term_ -1 ^ & =.pend
+		p term_ pc_unqueue
 		b term_ ^ =b
 	end
-	b
+	b 0 !=
 	if
-		p b i32.ctz =.stopsig
-		p p.pend SIGS_STOP -1 ^ keep_ | & =.pend
+		p b i64.ctz i32.wrap_i64 =.stopsig
+		p i64.const SIGS_STOP keep_ -1 ^ & pc_unqueue
 		p.stopped !
 		if
 			p 1 pc_halt
 		end
-		p WHY_STOPPED b i32.ctz pc_moved
+		p WHY_STOPPED b i64.ctz i32.wrap_i64 pc_moved
 	end
 	p.stopped if return end
 	p.pend keep_ -1 ^ & =b
-	b if p b i32.ctz pc_kill return end
+	b 0 != if p b i64.ctz i32.wrap_i64 pc_kill return end
 	# those in sigwait come first
 	p.pend =b
 	p.threads =t
 	while t do
 		t.waits t.op OP_SIGWAIT == &
 		if
-			t.argp i32.load b t.pend | & =term_
-			term_ if t DO_RETRY pt_do b term_ -1 ^ & =b end
+			t.argp i64.load b t.pend | & =term_
+			term_ 0 != if t DO_RETRY pt_do b term_ -1 ^ & =b end
 		end
 		t.next =t
 	end
@@ -447,7 +510,7 @@ func pc_act p:*proc
 	p.threads =t
 	while t do
 		b t.pend | p.caught & t.held -1 ^ & =term_
-		term_
+		term_ 0 !=
 		if
 			t.host 1 host_sig
 			# what's shown on the console isn't cut short
@@ -462,10 +525,12 @@ end
 # The program file for a command name: its whole path is in cm_path, & has cm_n bytes
 reserve cm_path PATHMAX
 global cm_n:i32
+global cm_of:*ofile	# for a name as /dev/fd/N, what me has open there
 data t_bin "/bin/"
 func pc_command:*inode name:i32 n:i32 cwd:*inode
 	local k:i32 slash_:i32
 	0 =cm_n
+	0 as *ofile =cm_of
 	n ! n PATHMAX 512 - >u | if ENOENT fs_fail return end
 	while k n <u do name k + i32.load8_u '/' == slash_ | =slash_ k 1 + =k end
 	slash_ ! if cm_path t_bin 5 memory.copy 5 =cm_n
@@ -480,6 +545,11 @@ func pc_command:*inode name:i32 n:i32 cwd:*inode
 	cm_path cm_n + name n memory.copy
 	cm_n n + =cm_n
 	fs_top cm_path cm_n 1 fs_look let i
+	i fd_node ==
+	if
+		os_me fd_node.buf fd_get =cm_of
+		os_me cm_of of_in =i
+	end
 	i if:i32 i.kind S_REG == else 0 end if i return end
 	ENOENT fs_fail
 end
@@ -513,11 +583,34 @@ func pc_named:i32 p:*proc
 	1
 end
 data t_sh "#!/bin/sh"
+data t_devfd "/dev/fd/"
+reserve fd_path 16
+# A path for f that p can open, or 0 if it doesn't have it
+func pc_fdpath:i32 p:*proc f:*ofile
+	local n:i32
+	while n p.nfds <u if:i32 p.fds n 2 << + i32.load -2 & f != else 0 end do n 1 + =n end
+	n p.nfds == if 0 return end
+	fd_path t_devfd 8 memory.copy
+	fd_path 8 + let e
+	n let k
+	while k 9 >u do e 1 + =e k 10 /u =k end
+	e 0 i32.store8 offset=1
+	loop $digit
+		e n 10 %u '0' + i32.store8
+		e 1 - =e
+		n 10 /u =n
+		n br_if $digit
+	end
+	fd_path
+end
 # Sets p's program for its args, which a script changes to its interpreter's. Gives 0, or the status when it can't run
 # A file that's neither a program nor a script with #! is one for sh, if it can be run at all
 func pc_load:i32 p:*proc
 	local k:i32
-	p.args p.args text_n p.cwd pc_command let i
+	args_of let from
+	0 as *ofile =args_of
+	# its fd may be closed by now
+	from if:*inode p from of_in else p.args p.args text_n p.cwd pc_command end let i
 	i ! if 127 return end
 	i in_text =i
 	i ! if 126 return end
@@ -531,6 +624,13 @@ func pc_load:i32 p:*proc
 		# "#!interp arg" runs interp arg file args .. All after interp is one arg
 		# file is as it was given, or where its name was found
 		p.args let s
+		from
+		if
+			# sh can't read it if it closes on exec
+			p from pc_fdpath =s
+			s ! if i in_free 126 return end
+			from 0 =.pos
+		end
 		s text_n let m
 		while k m <u if:i32 s k + i32.load8_u '/' != else 0 end do k 1 + =k end
 		k m == if cm_path =s cm_n =m end
@@ -689,9 +789,10 @@ func fds_for:*inode p:*proc list:i32 n:i32
 	top =fds_n
 	t as *inode
 end
-# Whether args can be run from p. They are args_p & args_n
+# Whether args can be run from p. They are args_p & args_n, & args_of is what me has open if that's to be run. That has to stay open till pc_load
 global args_p:i32
 global args_n:i32
+global args_of:*ofile
 func args_for:i32 argv:i32 n:i32 cwd:*inode
 	argv n texts_of let a
 	a ! if ENOMEM fs_fail return end
@@ -699,6 +800,7 @@ func args_for:i32 argv:i32 n:i32 cwd:*inode
 	a n if:i32 a text_n else 0 end cwd pc_command ! if a heap_drop ENOENT fs_fail return end
 	a =args_p
 	n =args_n
+	cm_of =args_of
 	1
 end
 # the pid the next one gets
@@ -731,8 +833,45 @@ end
 func pc_limit:i64 p:*proc k:i32
 	p k 4 << + i64.load offset=(proc.limits)
 end
-# Sends p what's due for the CPU time it had: XCPU once at the limit, & KILL at the most it can be set to
+# Does what p's timers that are due by t0 say. cpu is 1 for those that go by its CPU time
+func tm_tick p:*proc t0:i64 cpu:i32
+	local t:*alarm over:i64
+	p (proc.timers) + let prev
+	while prev i32.load as *alarm :=t do
+		t =prev
+		t.cpu cpu != t.at t0 >u |
+		if t.cpu cpu | ! if t.at os_due end
+		else
+			t.id let id
+			t.sig let sig
+			0 =over
+			t.every !
+			if
+				p id tm_stop p (proc.timers) + =prev
+				cpu if p pc_limited end
+			else
+				t0 t.at - t.every /u =over
+				t t.at over 1 + t.every * + =.at
+				cpu ! if t.at os_due end
+			end
+			# 0 is alarm's
+			sig
+			if
+				id if p sig p.pid WHY_TIMER id over i32.wrap_i64 pc_signal
+				else p sig 0 0 0 0 pc_signal end
+			end
+		end
+	end
+end
+# whether p has any that go by its CPU time
+func tm_cpu:i32 p:*proc
+	p.timers let t
+	while t do t.cpu if 1 return end t.next =t end
+	0
+end
+# Sends p what's due for the CPU time it had: its timers' signals, XCPU once at the limit, & KILL at the most it can be set to
 func pc_spent p:*proc
+	p p.user p.sys + 1 tm_tick
 	p LM_CPU pc_limit let most
 	most -1 == p.stopped | if return end
 	p.user p.sys + 1000000000 /u let had
@@ -747,7 +886,7 @@ func pc_limited p:*proc
 	data_ mem <u if data_ =mem end
 	p.threads let t
 	while t do
-		t.host p.nice mem p LM_STACK pc_limit p LM_CPU pc_limit -1 != host_limit
+		t.host p.nice mem p LM_STACK pc_limit p tm_cpu if:i32 2 else p LM_CPU pc_limit -1 != end host_limit
 		t.next =t
 	end
 end

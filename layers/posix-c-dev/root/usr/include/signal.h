@@ -33,6 +33,8 @@ typedef unsigned long long sigset_t;
 #define SIGXCPU 24
 #define SIGXFSZ 25
 #define SIGWINCH 28
+#define SIGRTMIN 32
+#define SIGRTMAX 39
 #define SIG2STR_MAX 8
 #define SIG_BLOCK 0
 #define SIG_UNBLOCK 1
@@ -78,6 +80,11 @@ typedef unsigned long long sigset_t;
 #define CLD_CONTINUED 6
 union sigval { int sival_int; void *sival_ptr; };
 typedef struct { int si_signo, si_code, si_errno; pid_t si_pid; uid_t si_uid; void *si_addr; int si_status; union sigval si_value; } siginfo_t;
+typedef struct { void *ss_sp; size_t ss_size; int ss_flags; } stack_t;
+// wasm has no registers to look at
+typedef struct { int __none; } mcontext_t;
+// a handler's third argument, with SA_SIGINFO. Only uc_sigmask says something: the mask once the handler is done, which it can change
+typedef struct __ucontext { struct __ucontext *uc_link; sigset_t uc_sigmask; stack_t uc_stack; mcontext_t uc_mcontext; } ucontext_t;
 // SIGEV_THREAD: each time is a new thread, with all signals held
 #define SIGEV_SIGNAL 0
 #define SIGEV_NONE 1
@@ -91,7 +98,7 @@ struct sigaction {
 // Handlers run when a call that can wait ends, not in the middle of other code
 void (*signal(int, void (*)(int)))(int);
 int raise(int);
-int kill(pid_t, int);
+int kill(pid_t, int), sigqueue(pid_t, int, union sigval);
 int sigaction(int, const struct sigaction *restrict, struct sigaction *restrict);
 int sigemptyset(sigset_t *), sigfillset(sigset_t *), sigaddset(sigset_t *, int), sigdelset(sigset_t *, int), sigismember(const sigset_t *, int);
 int sigprocmask(int, const sigset_t *restrict, sigset_t *restrict);

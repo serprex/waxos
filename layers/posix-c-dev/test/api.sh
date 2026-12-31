@@ -32,7 +32,7 @@ static int m(const char *p, const char *s, int fl) { return !fnmatch(p, s, fl); 
 static char joined[500];
 static char *join(char **v, size_t n) {
 	*joined = 0;
-	for (size_t i = 0; i < n; i++) sprintf(joined + strlen(joined), "%s%s", i ? "|" : "", v[i]);
+	for (size_t i = 0; i < n; i++) snprintf(joined + strlen(joined), sizeof joined - strlen(joined), "%s%s", i ? "|" : "", v[i]);
 	return v[n] ? "no NULL" : joined;
 }
 static int g(const char *p, int fl, const char *want) {

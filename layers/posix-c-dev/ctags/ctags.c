@@ -43,10 +43,11 @@ static void tag(Id d) {
 		if (n > 2 && !strcmp(base + n - 2, ".c")) n -= 2;
 		snprintf(name, sizeof name, "M%.*s", n, base);
 	} else snprintf(name, sizeof name, "%.*s", d.n, d.s);
-	char *b = grow(NULL, strlen(name) + strlen(path) + 2 * len + 32), *o = b;
-	if (index_) o += sprintf(b, "%s %d %s %.*s", name, d.line, path, len, d.bol);
+	size_t room = strlen(name) + strlen(path) + 2 * len + 32;
+	char *b = grow(NULL, room), *o = b;
+	if (index_) o += snprintf(b, room, "%s %d %s %.*s", name, d.line, path, len, d.bol);
 	else {
-		o += sprintf(b, "%s\t%s\t/^", name, path);
+		o += snprintf(b, room, "%s\t%s\t/^", name, path);
 		for (int i = 0; i < len; i++) {
 			if (d.bol[i] == '/' || d.bol[i] == '\\') *o++ = '\\';
 			*o++ = d.bol[i];

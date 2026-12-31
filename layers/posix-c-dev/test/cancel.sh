@@ -393,8 +393,16 @@ int main(void) {
 	T(!timer_delete(t) && !timer_delete(u) && timer_delete(t) == -1 && errno == EINVAL);
 	e.sigev_notify = 9;
 	T(timer_create(CLOCK_MONOTONIC, &e, &t) == -1 && errno == EINVAL);
+	// by CPU time
+	e = (struct sigevent){ .sigev_notify = SIGEV_THREAD, .sigev_notify_function = tick };
+	T(!timer_create(CLOCK_PROCESS_CPUTIME_ID, &e, &t) && !timer_settime(t, 0, &(struct itimerspec){ .it_value.tv_nsec = 100000000 }, NULL));
+	k = n;
+	nap(150);
+	T(n == k);
+	clock_t c = clock();
+	while (n == k && clock() - c < 9000000) for (volatile int i = 0; i < 100000; i++) ;
+	T(n == k + 1 && clock() - c >= 50000 && !timer_delete(t));
 	// a timer alone doesn't keep the program
-	e.sigev_notify = SIGEV_THREAD;
 	T(!timer_create(CLOCK_MONOTONIC, &e, &t));
 	if (bad) return 1;
 	pthread_exit(NULL);

@@ -22,7 +22,7 @@ static int make(const char *path, mode_t mode, unsigned n) {
 	char new[64];
 	sem_t s;
 	int f, e = 0;
-	sprintf(new, "/dev/shm/.sem.%ld.%d", (long)getpid(), made++);
+	snprintf(new, sizeof new, "/dev/shm/.sem.%ld.%d", (long)getpid(), made++);
 	if ((f = open(new, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, mode & 0777)) < 0) return errno;
 	sem_init(&s, 1, n);
 	if (write(f, &s, sizeof s) != sizeof s || link(new, path)) e = errno;

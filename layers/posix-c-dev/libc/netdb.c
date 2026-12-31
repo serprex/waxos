@@ -559,9 +559,9 @@ static int reverse(const Host *h, char *name) {
 	int e = conf(&c);
 	if (!e && !c.n) e = EAI_NONAME;
 	if (!e) {
-		if (h->family == AF_INET) sprintf(s, "%d.%d.%d.%d.in-addr.arpa", h->a[3], h->a[2], h->a[1], h->a[0]);
+		if (h->family == AF_INET) snprintf(s, sizeof s, "%d.%d.%d.%d.in-addr.arpa", h->a[3], h->a[2], h->a[1], h->a[0]);
 		else {
-			for (int i = 15; i >= 0; i--) p += sprintf(p, "%x.%x.", h->a[i] & 15, h->a[i] >> 4);
+			for (int i = 15; i >= 0; i--) p += snprintf(p, s + sizeof s - p, "%x.%x.", h->a[i] & 15, h->a[i] >> 4);
 			strcpy(p, "ip6.arpa");
 		}
 		e = question(&k, s, PTR) ? ask(&c, &k, 1) : EAI_FAIL;
@@ -602,7 +602,7 @@ int getnameinfo(const struct sockaddr *restrict a, socklen_t n, char *restrict n
 		char *name = NULL;
 		char **w;
 		inet_ntop(h.family, h.a, b, sizeof b);
-		if (scope) sprintf(b + strlen(b), "%%%u", scope);
+		if (scope) snprintf(b + strlen(b), sizeof b - strlen(b), "%%%u", scope);
 		if (h.family == AF_INET6 && (IN6_IS_ADDR_V4MAPPED(six) || IN6_IS_ADDR_V4COMPAT(six))) {
 			look.family = AF_INET;
 			memcpy(look.a, h.a + 12, 4);
@@ -623,7 +623,7 @@ int getnameinfo(const struct sockaddr *restrict a, socklen_t n, char *restrict n
 	if (service && !e) {
 		Db d = { "/etc/services" };
 		struct servent s;
-		sprintf(b, "%d", ntohs(port));
+		snprintf(b, sizeof b, "%d", ntohs(port));
 		int named = !(fl & NI_NUMERICSERV) && serv1(&d, &s, NULL, port, fl & NI_DGRAM ? "udp" : "tcp");
 		e = text(service, servlen, named ? s.s_name : b);
 		quit(&d);

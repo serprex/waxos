@@ -22,7 +22,7 @@ c17 -o bench bench.c && ./bench
 [ -z "$2" ] || { cp "$2/os.wasm" . && ./bench start ./os.wasm; }
 i=0
 while [ $i -lt 60 ]; do
-	printf '#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\nint f%d(int x) { char b[99]; sprintf(b, "%%d", x); return atoi(b) + strlen(b); }\n' $i >f$i.c
+	printf '#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\nint f%d(int x) { char b[99]; snprintf(b, sizeof b, "%%d", x); return atoi(b) + strlen(b); }\n' $i >f$i.c
 	i=$((i + 1))
 done
 echo 'int main(void) { return 0; }' >main.c

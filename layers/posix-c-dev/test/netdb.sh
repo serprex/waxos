@@ -17,7 +17,7 @@ static const char *look(const char *node, const char *serv, int family, int type
 	struct addrinfo h = { .ai_flags = fl, .ai_family = family, .ai_socktype = type, .ai_protocol = proto }, *a;
 	int e = getaddrinfo(node, serv, &h, &a);
 	if (e) {
-		sprintf(b, "%s", e == EAI_NONAME ? "NONAME" : e == EAI_SERVICE ? "SERVICE" : e == EAI_FAMILY ? "FAMILY" : e == EAI_BADFLAGS ? "BADFLAGS" : e == EAI_SOCKTYPE ? "SOCKTYPE" : gai_strerror(e));
+		snprintf(b, sizeof b, "%s", e == EAI_NONAME ? "NONAME" : e == EAI_SERVICE ? "SERVICE" : e == EAI_FAMILY ? "FAMILY" : e == EAI_BADFLAGS ? "BADFLAGS" : e == EAI_SOCKTYPE ? "SOCKTYPE" : gai_strerror(e));
 		return b;
 	}
 	*b = 0;
@@ -25,9 +25,9 @@ static const char *look(const char *node, const char *serv, int family, int type
 		char n[60], s[10];
 		if (getnameinfo(i->ai_addr, i->ai_addrlen, n, sizeof n, s, sizeof s, NI_NUMERICHOST | NI_NUMERICSERV)) return "bad";
 		if (i->ai_addr->sa_family != i->ai_family) return "bad";
-		sprintf(b + strlen(b), "%s%s %s %s", i == a ? "" : ", ", n, s, i->ai_socktype == SOCK_STREAM && i->ai_protocol == IPPROTO_TCP ? "tcp" : i->ai_socktype == SOCK_DGRAM && i->ai_protocol == IPPROTO_UDP ? "udp" : "?");
+		snprintf(b + strlen(b), sizeof b - strlen(b), "%s%s %s %s", i == a ? "" : ", ", n, s, i->ai_socktype == SOCK_STREAM && i->ai_protocol == IPPROTO_TCP ? "tcp" : i->ai_socktype == SOCK_DGRAM && i->ai_protocol == IPPROTO_UDP ? "udp" : "?");
 		// it can be there unasked
-		if (fl & AI_CANONNAME && i->ai_canonname) sprintf(b + strlen(b), " (%s)", i->ai_canonname);
+		if (fl & AI_CANONNAME && i->ai_canonname) snprintf(b + strlen(b), sizeof b - strlen(b), " (%s)", i->ai_canonname);
 	}
 	// a part of the list can go by itself
 	struct addrinfo *rest = a->ai_next;
@@ -116,7 +116,7 @@ int main(void) {
 	freeaddrinfo(a);
 	socklen_t len = sizeof in;
 	T(!getsockname(l, (struct sockaddr *)&in, &len));
-	sprintf(s, "%d", ntohs(in.sin_port));
+	snprintf(s, sizeof s, "%d", ntohs(in.sin_port));
 	f.ai_flags = 0;
 	T(!getaddrinfo("localhost", s, &f, &a) && (c = socket(a->ai_family, a->ai_socktype, a->ai_protocol)) >= 0 && !connect(c, a->ai_addr, a->ai_addrlen));
 	freeaddrinfo(a);

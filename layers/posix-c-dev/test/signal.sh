@@ -19,13 +19,21 @@ extern char **environ;
 static volatile int got, many, from;
 static void handler(int s) { got = s; many++; }
 static void info(int s, siginfo_t *i, void *u) { (void)u; got = s; from = i->si_pid; }
+static sigset_t before;
+static void context(int s, siginfo_t *i, void *u) {
+	(void)s; (void)i;
+	sigset_t *m = &((ucontext_t *)u)->uc_sigmask;
+	before = *m;
+	sigaddset(m, SIGWINCH);
+	sigaddset(m, SIGKILL);
+}
 static sigjmp_buf env;
 static void jump(int s) { siglongjmp(env, s); }
 // has sh run cmd, with our pid in $P
 static pid_t sh(const char *cmd) {
 	pid_t p = 0;
 	char b[20];
-	sprintf(b, "%d", (int)getpid());
+	snprintf(b, sizeof b, "%d", (int)getpid());
 	setenv("P", b, 1);
 	T(!posix_spawnp(&p, "sh", NULL, NULL, (char *[]){ "sh", "-c", (char *)cmd, NULL }, environ));
 	return p;
@@ -130,6 +138,13 @@ int main(int argc, char **argv) {
 	raise(SIGUSR2);
 	sigaction(SIGUSR2, NULL, &a);
 	T(got == SIGUSR2 && from == getpid() && a.sa_handler == SIG_DFL);
+	// its third argument has the mask from before, which it can change
+	a = (struct sigaction){ .sa_sigaction = context, .sa_flags = SA_SIGINFO };
+	sigaction(SIGUSR2, &a, NULL);
+	sigprocmask(SIG_BLOCK, &set, NULL);
+	raise(SIGUSR2);
+	sigprocmask(SIG_SETMASK, &none, &old);
+	T(before == (set | none) && !sigismember(&old, SIGUSR2) && sigismember(&old, SIGWINCH) && !sigismember(&old, SIGKILL));
 	T(sigaction(SIGKILL, &a, NULL) == -1 && errno == EINVAL && signal(99, handler) == SIG_ERR);
 	many = 0;
 	T(!kill(getpid(), SIGUSR1) && many == 1 && !raise(SIGWINCH) && !raise(SIGCHLD));

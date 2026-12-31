@@ -12,7 +12,7 @@ void __re_free(void *mem);
 int __re_run(const regex_t *re, const char *s, int flags);
 int __re_start(int group), __re_end(int group);
 // re.wa's flags
-enum { ICASE = 1, NEWLINE = 2, BYTES = 4, TEST = 16 };
+enum { ICASE = 1, NEWLINE = 2, BYTES = 4, MINIMAL = 16, TEST = 16 };
 
 // where to go when there's no memory
 static _Thread_local jmp_buf full;
@@ -27,7 +27,7 @@ int regcomp(regex_t *restrict r, const char *restrict p, int fl) {
 	r->__flags = fl;
 	r->__mem = NULL;
 	memset(r->__lock, 0, sizeof r->__lock);
-	return __re_comp(r, p, (fl & REG_ICASE ? ICASE : 0) | (fl & REG_NEWLINE ? NEWLINE : 0) | (__mbmax() == 1 ? BYTES : 0), fl & REG_EXTENDED);
+	return __re_comp(r, p, (fl & REG_ICASE ? ICASE : 0) | (fl & REG_NEWLINE ? NEWLINE : 0) | (fl & REG_MINIMAL ? MINIMAL : 0) | (__mbmax() == 1 ? BYTES : 0), fl & REG_EXTENDED);
 }
 // It works in the regex's own memory, so one at a time
 int regexec(const regex_t *restrict r, const char *restrict s, size_t n, regmatch_t *restrict m, int fl) {

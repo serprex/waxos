@@ -17,7 +17,7 @@
 #   host_out h:i32 at_:i32 from:i32 n:i32   copies n bytes from `from` to what its call reads to, at_ bytes in
 #   host_stop h:i32 on:i32  it stopped, or goes on. os keeps its answers back meanwhile, so this can do nothing
 #   host_limit h:i32 nice:i32 mem:i64 stack:i64 cpu:i32     its nice value, & how many bytes of memory & of stack it can have, -1 for any. This can do nothing.
-#                           cpu: its CPU time is limited, so os should hear of that now & then, even if it makes no calls
+#                           cpu: 1 if its CPU time is limited, so os should hear of that now & then, even if it makes no calls. 2 if it should soon
 #   host_fork:i32 h:i32 pid:i32     its call is for a copy of it, which is process pid's from now on, or another thread of that if it's its own. Gives the copy's number, or 0 when there can't be one
 # & one for the computer's own files, which can give -ENOSYS for all it's asked. os only asks once os_real was called:
 #   host_real:i32 op:i32 h:i32 p:i32 n:i32 q:i32 r:i32 s:i32 at_:i64    see RL_ROOT in layout.wa, & real.wa
@@ -76,16 +76,16 @@ data os_names "wfd_read ir>1\0" "wfd_write iw>1\0" "wfd_pread irI>1\0" "wfd_pwri
 	"xpoll p>1\0" "xspawn sef>1\0" "xexec sef\0" "xwait iio3\0" "xtimes >8\0" "xpipe >2\0" "xtextfd s>1\0" "xchdir s\0"
 	"xgetcwd b>1\0" "xfdpath ib>1\0" "xgetppid \0" "xkill ii\0" "xgroup i\0" "xfront i\0" "xpgrp i>3\0" "xsetpgid ii\0"
 	"xsetsid \0" "xttymay i\0" "xttysize iii\0" "xttyget i>9\0" "xttyset i<9\0" "xsignal ii\0" "xsigtake \0" "xsigfrom i>4\0"
-	"xhold ii\0" "xtimer iiII>4\0" "xtitle s\0" "xproc ib>1\0" "xfiles ib>1\0" "xstat si>20\0" "xfstat i>20\0" "xchmod si\0"
+	"xhold Ii>2\0" "xtimer iiII>4\0" "xtitle s\0" "xproc ib>1\0" "xfiles ib>1\0" "xstat si>20\0" "xfstat i>20\0" "xchmod si\0"
 	"xchown siii\0" "xfdchmod ii\0" "xfdchown iii\0" "xlock ii=6\0" "xumask i\0" "xmkfifo si\0" "xmknod siI\0" "xstatvfs s>12\0"
 	"xgetpid \0" "xfork >1\0" "xsock iii>1\0" "xsockpair iii>2\0" "xbind is\0" "xconnect is\0" "xlisten ii\0" "xaccept ii>2>32\0"
 	"xsend iwie>1\0" "xrecv iri>32>3\0" "xshutdown ii\0" "xsockname ii>1>32\0" "xsockget ii>2\0" "xsockset iiii\0"
 	"xnameservers b>1\0" "xnice iiii>1\0" "xlimit ii=4\0" "xbox s\0"
 	"xscreen iii>1\0" "xscreen_put iwiiiii\0" "xscreen_info i>8\0" "xscreen_mouse ii\0" "xsound iiii>1\0" "xsound_info i>8\0" "xarg0 s\0"
 	"xthread_new Fiiii>1\0" "xthread_exit a\0" "xthread_self \0" "xthread_wait32 aiI\0" "ithread_wake ai\0"
-	"xopen isiiii>1\0" "xmkdir isi\0" "xthread_kill ii\0" "xsigwait iI>5\0" "xsigpending \0"
+	"xopen isiiii>1\0" "xmkdir isi\0" "xthread_kill ii\0" "xsigwait II>5\0" "xsigpending >2\0"
 	"xmmap iiiiI\0" "xmsync i\0" "xthread_wait64 AII\0"
-	"xpty i>2\0" "xttyinfo i>3\0" "xheadless >1\0" "xheadless_shot ibi>2\0" "xsound_go ii\0" "xfds \0" "imem_wait32 aiI\0" "imem_wait64 AII\0" "\0"
+	"xpty i>2\0" "xttyinfo i>3\0" "xheadless >1\0" "xheadless_shot ibi>2\0" "xsound_go ii\0" "xfds \0" "imem_wait32 aiI\0" "imem_wait64 AII\0" "xsigqueue iiii\0" "\0"
 
 # whose call it is, where its args are, 8 bytes each, & what became of it
 global os_me:*proc
@@ -336,10 +336,17 @@ end
 
 func op_seek:i32 f:*ofile to:i64 how:i32 res:i32
 	f ! if os_err return end
-	how 2 >u if EINVAL return end
+	how 4 >u if EINVAL return end
 	f.in.kind S_CHR == if res 0 i64.store 0 return end
 	how 1 == if to f.pos + =to end
 	how 2 == if f.in in_load to f.in in_size + =to end
+	# data & holes: a file is data up to its end
+	how 2 >u
+	if
+		f.in in_load
+		to f.in in_size >=u if ENXIO return end
+		how 4 == if f.in in_size =to end
+	end
 	to 0 <s if EINVAL return end
 	f to =.pos
 	res to i64.store
@@ -570,7 +577,8 @@ func op_open:i32 dir:*inode p:i32 n:i32 of:i32 rights:i32 flags_:i32 mode:i32 re
 	# one that's made or added to is to be written, unless it says it's only read
 	rights 64 & of 8 & | 0 != of 1 & made | rights 2 & ! & | let w
 	rights 2 & 0 != w ! | let r
-	made of 8 & 0 != & if EINVAL return end
+	# only WASI has no O_TRUNC with O_APPEND
+	made of 8 & 0 != & os_th.op OP_OPEN == & if EINVAL return end
 	0 =made
 	i !
 	if
@@ -1015,19 +1023,20 @@ func op_exec:i32 argv:i32 n:i32 env:i32 envz:i32 list:i32 pairs:i32
 			e if e os_me lk_free end
 		end
 	end
-	old nold pc_close
 	os_me 0 =.copy
 	os_me.args heap_drop
 	os_me args_p =.args
 	os_me args_n =.argz
 	os_me 0 =.caught
 	os_me 0 =.kidhow
-	os_me SIGS_NONE pc_unpend
+	os_me i64.const SIGS_NONE pc_unpend
 	os_me -2 tm_stop
 	os_th.host 0 host_sig
 	os_me.prog in_drop
 	os_me 0 =.prog
 	os_me pc_load let k
+	# not before, as the program may be in one of these
+	old nold pc_close
 	# one that was stopped as it asked isn't being answered, so its host has to know
 	k if os_me k 0 os_th 0 os_caller os_th == select pc_end OS_GONE =os_state 0 return end
 	os_me EV_EXEC pc_run
@@ -1081,6 +1090,8 @@ func op_fork:i32 res:i32
 	p os_me.kidhow =.kidhow
 	p pc_add
 	t h =.host
+	# it has none of me's timers
+	os_me tm_cpu if p pc_limited end
 	res p.pid i32.store
 	0
 end
@@ -1377,7 +1388,7 @@ end
 
 func op_kill:i32 pid:i32 n:i32
 	local top:i32 any_:i32
-	n 31 >u if EINVAL return end
+	n SIGMOST >=u if EINVAL return end
 	pid 0 <s if 0 pid - =top else os_me.group =top end
 	pc_first i32.load as *proc let o
 	while o do
@@ -1392,6 +1403,21 @@ func op_kill:i32 pid:i32 n:i32
 		o.next =o
 	end
 	any_ if:i32 0 else ESRCH end
+end
+# Sends n to a process with a value. code is WHY_QUEUE, or WHY_ASYNCIO for what libc does itself
+func op_sigqueue:i32 pid:i32 n:i32 code:i32 v:i32
+	n SIGMOST >=u code WHY_QUEUE != code WHY_ASYNCIO != & | if EINVAL return end
+	pid pc_find let p
+	p if:i32 p.dead ! p pc_seen & else 0 end ! if ESRCH return end
+	n ! if 0 return end
+	os_me.sent QUEUED QUEUEMOST code WHY_QUEUE == select >=u if EAGAIN return end
+	(sigq) heap_new as *sigq =sq_spare
+	sq_spare ! if EAGAIN return end
+	os_me os_me.sent 1 + =.sent
+	p n os_me.pid code v 0 pc_signal
+	# it was ignored
+	sq_spare if sq_spare heap_drop 0 as *sigq =sq_spare os_me os_me.sent 1 - =.sent end
+	0
 end
 # Puts me, or a child that hasn't called exec yet, in group g
 # The nice value of process, group or user who, as which is 0, 1 or 2. who 0 is me's. how 1 sets it to v & 2 adds v.
@@ -1550,47 +1576,56 @@ end
 # Gives what it did, without that 4, or -1
 func op_signal:i32 n:i32 how:i32
 	local old:i32 gone:i32
-	n 1 - 31 >=u how 7 >u | if -1 return end
+	n 1 - (SIGMOST 1 -) >=u how 7 >u | if -1 return end
 	how 4 & if KIDS_NOWAIT =gone end
 	how 3 & =how
-	1 n << let b
+	n sigbit let b
 	os_me.caught let c
-	os_me.ign b & if 1 =old
-	else c b & then 2 =old n SIG_CHLD == os_me.kidhow KIDS_NOSTOP & & if 3 =old end end
+	os_me.ign b & i64.eqz ! if 1 =old
+	else c b & i64.eqz ! then 2 =old n SIG_CHLD == os_me.kidhow KIDS_NOSTOP & & if 3 =old end end
 	n SIG_KILL == n SIG_STOP == | if old return end
-	os_me os_me.ign b -1 ^ & b 0 how 1 == select | =.ign
-	os_me c b -1 ^ & b 0 how 2 >=u select | =.caught
+	os_me os_me.ign b -1 ^ & b i64.const 0 how 1 == select | =.ign
+	os_me c b -1 ^ & b i64.const 0 how 2 >=u select | =.caught
 	n SIG_CHLD == if os_me KIDS_NOSTOP 0 how 3 == select gone | =.kidhow end
-	how 1 == how ! b SIGS_NONE & 0 != & | if os_me b pc_unpend end
+	how 1 == how ! b i64.const SIGS_NONE & 0 != & | if os_me b pc_unpend end
 	os_me pc_act
 	old
 end
 # me's thread takes the first of signals b, its own before the process's. Gives which
-func pt_take:i32 b:i32
-	b os_th.pend &
+func pt_take:i32 b:i64
+	b os_th.pend & 0 !=
 	if
-		b os_th.pend & i32.ctz let n
-		os_th os_th.pend 1 n << ^ =.pend
+		b os_th.pend & i64.ctz i32.wrap_i64 let n
+		os_th os_th.pend n sigbit ^ =.pend
 		os_th (thread.why) + 0 16 memory.fill
 		os_th os_me.pid =.why
 		n return
 	end
-	b i32.ctz let n
-	os_me os_me.pend 1 n << ^ =.pend
-	os_th (thread.why) + os_me (proc.whys) + n 4 << + 16 memory.copy
+	b i64.ctz i32.wrap_i64 let n
+	n sigbit =b
+	os_me (proc.whys) + n 4 << + let y
+	os_me.plain b & 0 !=
+	if os_me os_me.plain b ^ =.plain
+	else
+		os_me n sq_find let at_
+		at_ if os_me at_ sq_drop end
+	end
+	os_me n sq_find ! if os_me os_me.pend b ^ =.pend end
+	os_th (thread.why) + y 16 memory.copy
 	n
 end
 # One of the caught signals this thread doesn't hold, or 0
 func op_sigtake:i32
+	local n:i32
 	os_th pt_sigs let b
-	b if b pt_take =b end
-	os_th pt_sigs ! if os_th.host 0 host_sig end
-	b
+	b 0 != if b pt_take =n end
+	os_th pt_sigs i64.eqz if os_th.host 0 host_sig end
+	n
 end
 # Waits for one of the signals in set, till a time or for good with 0. Puts which & why at res
-func op_sigwait:i32 set_:i32 until:i64 res:i32
-	set_ NOHOLD -1 ^ & os_me.pend os_th.pend | & let b
-	b
+func op_sigwait:i32 set_:i64 until:i64 res:i32
+	set_ i64.const NOHOLD -1 ^ & os_me.pend os_th.pend | & let b
+	b 0 !=
 	if
 		res b pt_take i32.store
 		res 4 + os_th (thread.why) + 16 memory.copy
@@ -1609,41 +1644,43 @@ func op_tkill:i32 id:i32 n:i32
 		t.waits t.keys K_OUT != & if t DO_INTR pt_do else t 1 =.poke end
 		0 return
 	end
-	n 31 >u if EINVAL return end
+	n SIGMOST >=u if EINVAL return end
 	n ! if 0 return end
-	1 n << let b
-	n SIG_CONT == os_me.caught t.held | b & ! | os_me.ign b & |
+	n sigbit let b
+	n SIG_CONT == os_me.caught t.held | b & i64.eqz | os_me.ign b & 0 != |
 	if os_me n os_me.pid 0 0 0 pc_signal 0 return end
-	b SIGS_STOP & if os_me (1 SIG_CONT <<) pc_unpend end
+	b i64.const SIGS_STOP & 0 != if os_me SIG_CONT sigbit pc_unpend end
 	t t.pend b | =.pend
 	os_me pc_act
 	0
 end
 # Holds the signals in mask_, for this thread & the processes it starts. what 1 is only for those, 2 says what the next one doesn't ignore, & 3 changes nothing.
-# Gives what it held
-func op_hold:i32 mask_:i32 what:i32
-	os_th.held let old
-	what 2 == if os_th mask_ =.kiddef old return end
-	what 2 >u if old return end
-	os_th mask_ NOHOLD -1 ^ & =.kidheld
+# Puts what it held at res
+func op_hold:i32 mask_:i64 what:i32 res:i32
+	res os_th.held i64.store
+	what 2 == if os_th mask_ =.kiddef 0 return end
+	what 2 >u if 0 return end
+	os_th mask_ i64.const NOHOLD -1 ^ & =.kidheld
 	what ! if os_th os_th.kidheld =.held os_me pc_act end
-	old
+	0
 end
 # Timer id sends signal sig at a time, 0 to stop it & less to change nothing, & then after each every ns, or once with 0. Puts how
-# long it had left & its every at res. With -2 for the time it puts how often its last signal came too late there, or -1 if that isn't known
+# long it had left & its every at res. An id with 64 more goes by the process's CPU time. With -2 for the time it puts how often its last signal came too late there, or -1 if that isn't known
 func op_timer:i32 id:i32 sig:i32 at_:i64 every_:i64 res:i32
-	id 63 >u sig 31 >u | every_ 0 <s | if EINVAL return end
+	id 127 >u sig SIGMOST >=u | every_ 0 <s | if EINVAL return end
+	id 64 & 0 != let cpu
+	id 63 & =id
 	os_me.timers let t
 	while t if:i32 t.id id != else 0 end do t.next =t end
 	res 0 i64.store
 	res 0 i64.store offset=8
 	# sig's, if it was this timer's & nobody waits for it any more
 	os_me (proc.whys) + sig 4 << + let y
-	y i32.load offset=4 WHY_TIMER == y i32.load offset=8 id == & os_me.pend 1 sig << & ! & ! if 0 =y end
+	y i32.load offset=4 WHY_TIMER == y i32.load offset=8 id == & os_me.pend sig sigbit & i64.eqz & ! if 0 =y end
 	at_ -2 == if res y if:i64 y i64.load32_u offset=12 else -1 end i64.store 0 return end
 	t
 	if
-		t.at os_mono - let left
+		t.at cpu if:i64 os_me.user os_me.sys + else os_mono end - let left
 		left 1 <s if 1 =left end
 		res left i64.store
 		res t.every i64.store offset=8
@@ -1651,17 +1688,18 @@ func op_timer:i32 id:i32 sig:i32 at_:i64 every_:i64 res:i32
 	at_ 0 <s if 0 return end
 	os_me id tm_stop
 	# the next timer with this number starts at 0
-	at_ ! if y if y 0 i32.store offset=4 end 0 return end
+	at_ ! if y if y 0 i32.store offset=4 end cpu if os_me pc_limited end 0 return end
 	(alarm) heap_new as *alarm =t
 	t ! if ENOMEM return end
 	t id =.id
 	t sig =.sig
+	t cpu =.cpu
 	t at_ =.at
 	every_ ! ! every_ 1000000 <u & if 1000000 =every_ end
 	t every_ =.every
 	t os_me.timers =.next
 	os_me t =.timers
-	at_ os_due
+	cpu if os_me pc_limited os_me pc_spent else at_ os_due end
 	0
 end
 
@@ -1870,13 +1908,14 @@ func os_do:i32 op:i32
 	case OP_SIGNAL 0 os_a 1 os_a op_signal return
 	case OP_SIGTAKE op_sigtake return
 	case OP_SIGFROM
-		0 os_a 1 - 31 >=u if EINVAL return end
+		0 os_a 1 - (SIGMOST 1 -) >=u if EINVAL return end
 		1 os_a os_th (thread.why) + 16 memory.copy
 		0 return
-	case OP_HOLD 0 os_a 1 os_a op_hold return
-	case OP_SIGWAIT 0 os_a 1 os_a8 2 os_a op_sigwait return
+	case OP_HOLD 0 os_a8 1 os_a 2 os_a op_hold return
+	case OP_SIGQUEUE 0 os_a 1 os_a 2 os_a 3 os_a op_sigqueue return
+	case OP_SIGWAIT 0 os_a8 1 os_a8 2 os_a op_sigwait return
 	case OP_TKILL 0 os_a 1 os_a op_tkill return
-	case OP_SIGPEND p.pend os_th.pend | os_th.held & return
+	case OP_SIGPEND 0 os_a p.pend os_th.pend | os_th.held & i64.store 0 return
 	case OP_TIMER 0 os_a 1 os_a 2 os_a8 3 os_a8 4 os_a op_timer return
 	case OP_TITLE
 		0 os_a 1 os_a texts_of let r
@@ -2209,6 +2248,7 @@ func start_first:i32 args:i32 n:i32 cwd:*inode
 			i in_free
 		end
 	end
+	0 as *ofile =args_of
 	n if args n cwd args_for =a end
 	a !
 	if
@@ -2365,7 +2405,6 @@ func start_again
 end
 # Looks at timers. Gives when to call it next
 func os_tick:i64
-	local t:*alarm over:i64
 	os_mono let t0
 	1 =os_ticking
 	os_next i64.const 0x7fffffffffffffff i64.store
@@ -2382,29 +2421,7 @@ func os_tick:i64
 			if next_ t0 <=u if h DO_RETRY pt_do else next_ os_due end end
 			h.next =h
 		end
-		p (proc.timers) + let prev
-		while prev i32.load as *alarm :=t do
-			t =prev
-			t.at t0 <=u
-			if
-				t.id let id
-				t.sig let sig
-				0 =over
-				t.every !
-				if p id tm_stop p (proc.timers) + =prev
-				else
-					t0 t.at - t.every /u =over
-					t t.at over 1 + t.every * + =.at
-					t.at os_due
-				end
-				# 0 is alarm's
-				sig
-				if
-					id if p sig p.pid WHY_TIMER id over i32.wrap_i64 pc_signal
-					else p sig 0 0 0 0 pc_signal end
-				end
-			else t.at os_due end
-		end
+		p t0 0 tm_tick
 		p.next =p
 	end
 	t0 vol_tick

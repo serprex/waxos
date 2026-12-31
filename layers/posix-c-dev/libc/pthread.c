@@ -106,6 +106,7 @@ _Noreturn void pthread_exit(void *result) {
 		m->__robust = DIED;
 		unlock(m);
 	}
+	if (__ending) __ending();
 	if (--__threads == 0) exit(0);
 	TAKE(&listlock);
 	t->result = result;
@@ -425,7 +426,7 @@ int pthread_cond_destroy(pthread_cond_t *c) {
 	while (c->__waits) __wasi_sched_yield();
 	return 0;
 }
-int pthread_condattr_init(pthread_condattr_t *a) { a->__clock = CLOCK_REALTIME; return 0; }
+int pthread_condattr_init(pthread_condattr_t *a) { *a = (pthread_condattr_t){ .__clock = CLOCK_REALTIME }; return 0; }
 int pthread_condattr_destroy(pthread_condattr_t *a) { return 0; }
 int pthread_condattr_getclock(const pthread_condattr_t *restrict a, clockid_t *restrict c) { *c = a->__clock; return 0; }
 int pthread_condattr_setclock(pthread_condattr_t *a, clockid_t c) {

@@ -27,6 +27,8 @@ int main(void) {
 	// other tests share the dir we start in
 	mkdir("files.d", 0755);
 	chdir("files.d");
+	st = open("ta", O_RDWR | O_CREAT | O_TRUNC | O_APPEND, 0600);
+	T(st >= 0 && write(st, "ab", 2) == 2 && !close(st) && (st = open("ta", O_WRONLY | O_TRUNC | O_APPEND)) >= 0 && !fstat(st, &s) && !s.st_size && !close(st) && !unlink("ta"));
 	// /dev/fd has our numbers, not the host's
 	T((fd[0] = open("dev", O_RDWR | O_CREAT, 0644)) > 2 && write(fd[0], "ab", 2) == 2 && !lseek(fd[0], 0, SEEK_SET));
 	T((st = dup(0)) > 2 && dup2(fd[0], 0) == 0 && dup2(fd[0], 40) == 40 && !close(fd[0]));
@@ -57,6 +59,13 @@ int main(void) {
 	T(f >= 0 && ftruncate(f, 9) == -1 && errno == EINVAL && write(f, "a", 1) == -1 && errno == EBADF && !close(f) && !unlink("ro"));
 	f = open("x", O_RDWR | O_CREAT | O_NONBLOCK, 0640);
 	T(f >= 0 && write(f, big, sizeof big) == sizeof big && lseek(f, 0, SEEK_SET) == 0 && read(f, big, 10) == 10 && mode("x") == 0640);
+
+	// a file is all data
+	T(lseek(f, 5, SEEK_DATA) == 5 && lseek(f, 5, SEEK_HOLE) == sizeof big && lseek(f, 0, SEEK_CUR) == sizeof big && lseek(f, sizeof big, SEEK_DATA) == -1 && errno == ENXIO);
+	errno = 0;
+	T(lseek(f, sizeof big, SEEK_HOLE) == -1 && errno == ENXIO && lseek(f, 0, 9) == -1 && errno == EINVAL && lseek(f, 0, SEEK_CUR) == sizeof big);
+	struct stat sb;
+	T(!fstat(f, &sb) && !S_TYPEISMQ(&sb) && !S_TYPEISSEM(&sb) && !S_TYPEISSHM(&sb));
 
 	// modes & what open won't do
 	T((f = open("run", O_WRONLY | O_CREAT, 0755)) >= 0 && mode("run") == 0755 && (f = creat("run", 0600)) >= 0 && mode("run") == 0755);

@@ -4,6 +4,8 @@
 // setjmp's side is in the compiler, see gen.c.
 // L_SIGNALS is for all that threads share here. It's never held while a handler runs
 #include "wax.h"
+#include "event.h"
+#include <limits.h>
 #include <signal.h>
 #include <setjmp.h>
 #include <stdio.h>
@@ -12,12 +14,12 @@
 #include <time.h>
 #include <unistd.h>
 
-enum { NSIG = 32 };
+enum { NSIG = NSIG_MAX };
 #define BIT(s) (1ull << (s))
 #define NEVER (BIT(SIGKILL) | BIT(SIGSTOP)) // can't be caught or held
-typedef struct { int pid, code, status, over; } Why; // as the host gives it
+typedef struct { int pid, code, status, over; } Why; // as the host gives it. status is sigqueue's value
 static struct sigaction acts[NSIG];
-static unsigned known;              // those we asked the host about
+static sigset_t known;              // those we asked the host about
 static unsigned char told[NSIG];    // what the host does with each: op_signal's how in layers/os/os.wa
 int __over[TIMERS];
 unsigned char __timer[TIMERS];
@@ -40,9 +42,9 @@ void __watch(void) { __came = came; }
 static void tell(int s) {
 	if (NEVER & BIT(s)) return;
 	LOCK(L_SIGNALS);
-	if (!(known & 1u << s)) {
+	if (!(known & BIT(s))) {
 		// a program can be started with some ignored. Asking changes it, so that's put back
-		known |= 1u << s;
+		known |= BIT(s);
 		told[s] = __wax_signal(s, 2);
 		if (told[s] < 2) __wax_signal(s, told[s]);
 		if (told[s] == 1) acts[s].sa_handler = SIG_IGN;
@@ -58,15 +60,17 @@ static siginfo_t info(int s, const Why *w) {
 	if (w->code == SI_TIMER) {
 		i.si_value = __sigval[w->status];
 		__over[w->status] = w->over;
-	} else if (s == SIGCHLD) i.si_status = w->status;
+	} else if (w->code < 0) i.si_value.sival_int = w->status;
+	else if (s == SIGCHLD) i.si_status = w->status;
 	return i;
 }
 
 static void setmask(sigset_t m) {
-	if (m != mask) __wax_hold((unsigned)(mask = m), 0);
+	sigset_t was;
+	if (m != mask) __wax_hold(mask = m, 0, &was);
 }
 static void getmask(void) {
-	if (!hasmask) { hasmask = 1; mask = (unsigned)__wax_hold(0, 3); }
+	if (!hasmask) { hasmask = 1; __wax_hold(0, 3, &mask); }
 }
 // Handles s, which the host just gave us. Gives 0 when no handler ran, 1 when one did, & 2 when it isn't one to go on waiting after
 static int deliver(int s) {
@@ -85,10 +89,11 @@ static int deliver(int s) {
 	getmask();
 	sigset_t was = mask;
 	setmask((was | a.sa_mask | (a.sa_flags & SA_NODEFER ? 0 : BIT(s))) & ~NEVER);
-	if (a.sa_flags & SA_SIGINFO) a.sa_sigaction(s, &i, NULL);
+	ucontext_t u = { .uc_sigmask = was };
+	if (a.sa_flags & SA_SIGINFO) a.sa_sigaction(s, &i, &u);
 	else a.sa_handler(s);
 	// check goes on with those that came meanwhile
-	setmask(was);
+	setmask(u.uc_sigmask & ~NEVER);
 	return a.sa_flags & SA_RESTART ? 1 : 2;
 }
 static int check(void) {
@@ -118,6 +123,12 @@ int kill(pid_t p, int s) {
 	check();
 	return __ret(e);
 }
+int __queue(pid_t p, int s, int code, union sigval v) {
+	int e = p > 0 ? __wax_sigqueue(p, s, code, v.sival_int) : ESRCH;
+	check();
+	return __ret(e);
+}
+int sigqueue(pid_t p, int s, union sigval v) { return __queue(p, s, SI_QUEUE, v); }
 int sigaction(int s, const struct sigaction *restrict a, struct sigaction *restrict old) {
 	if (bad(s)) return -1;
 	if (a && NEVER & BIT(s)) { errno = EINVAL; return -1; }
@@ -155,7 +166,7 @@ int pthread_sigmask(int how, const sigset_t *restrict m, sigset_t *restrict old)
 	return 0;
 }
 int sigprocmask(int how, const sigset_t *restrict m, sigset_t *restrict old) { return __ret(pthread_sigmask(how, m, old)); }
-int sigpending(sigset_t *m) { check(); *m = (unsigned)__wax_sigpending(); return 0; }
+int sigpending(sigset_t *m) { check(); __wax_sigpending(m); return 0; }
 
 int __sigmasked(const sigset_t *m, sigset_t *old) {
 	unsigned was = ran;
@@ -186,7 +197,7 @@ int sigtimedwait(const sigset_t *restrict set, siginfo_t *restrict i, const stru
 		if (t->tv_nsec < 0 || t->tv_nsec > 999999999) { errno = EINVAL; return -1; }
 		until = __now(CLOCK_MONOTONIC) + (t->tv_sec > 4000000000 ? 4000000000 : t->tv_sec) * 1000000000 + t->tv_nsec;
 	}
-	POINT(e, 0, __wax_sigwait((unsigned)*set, until, &r));
+	POINT(e, 0, __wax_sigwait(*set, until, &r));
 	if (e) return __ret(e);
 	siginfo_t got = info(r.s, &r.why);
 	if (i) *i = got;
@@ -200,7 +211,8 @@ int sigwait(const sigset_t *restrict set, int *restrict s) {
 
 static const char names[NSIG][8] = {
 	"", "HUP", "INT", "QUIT", "ILL", "TRAP", "ABRT", "BUS", "FPE", "KILL", "USR1", "SEGV", "USR2", "PIPE", "ALRM", "TERM",
-	"", "CHLD", "CONT", "STOP", "TSTP", "TTIN", "TTOU", "URG", "XCPU", "XFSZ", "", "", "WINCH"
+	"", "CHLD", "CONT", "STOP", "TSTP", "TTIN", "TTOU", "URG", "XCPU", "XFSZ", "", "", "WINCH",
+	[SIGRTMIN] = "RTMIN", "RTMIN+1", "RTMIN+2", "RTMIN+3", "RTMAX-3", "RTMAX-2", "RTMAX-1", "RTMAX"
 };
 int sig2str(int s, char *b) {
 	if (s <= 0 || s >= NSIG || !*names[s]) return -1;
@@ -211,6 +223,7 @@ int str2sig(const char *restrict b, int *restrict n) {
 	char *e;
 	long v = *b >= '0' && *b <= '9' ? strtol(b, &e, 10) : 0;
 	if (v) { if (*e) return -1; }
+	else if (strlen(b) == 7 && b[6] > '0' && b[6] < '7' && (!memcmp(b, "RTMIN+", 6) || !memcmp(b, "RTMAX-", 6))) v = b[5] == '+' ? SIGRTMIN + b[6] - '0' : SIGRTMAX - b[6] + '0';
 	else while (++v < NSIG && strcmp(names[v], b)) ;
 	if (v <= 0 || v >= NSIG || !*names[v]) return -1;
 	*n = v;

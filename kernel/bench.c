@@ -140,7 +140,7 @@ int main(int c, char **v) {
 	}
 	must((f = open("file", O_CREAT | O_RDWR, 0666)) >= 0 && write(f, b, 65536) == 65536, "file");
 	strcpy(b, "a");
-	for (char *s = "bcdefg"; mkdir(b, 0777), *s; s++) sprintf(b + strlen(b), "/%c", *s);
+	for (char *s = "bcdefg"; mkdir(b, 0777), *s; s++) snprintf(b + strlen(b), sizeof b - strlen(b), "/%c", *s);
 	strcat(b, "/file");
 	close(open(b, O_CREAT, 0666));
 	must(!pipe(p), "pipe");

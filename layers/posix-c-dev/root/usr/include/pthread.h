@@ -1,4 +1,4 @@
-// Threads are only cancelled at calls that can wait, also with PTHREAD_CANCEL_ASYNCHRONOUS. Nothing can be shared by processes
+// Threads are only cancelled at calls that can wait, also with PTHREAD_CANCEL_ASYNCHRONOUS. Processes can only share locks with posix-xsi
 #ifndef _PTHREAD_H
 #define _PTHREAD_H
 #include <sys/types.h>

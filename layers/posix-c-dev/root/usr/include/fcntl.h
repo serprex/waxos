@@ -28,6 +28,13 @@
 #define F_GETLK 5
 #define F_SETLK 6
 #define F_SETLKW 7
+// who gets SIGURG for a socket: a pid, or a group as less than 0. It's only kept, as there's no urgent data
+#define F_SETOWN 8
+#define F_GETOWN 9
+#define F_SETOWN_EX 15
+#define F_GETOWN_EX 16
+#define F_OWNER_PID 1
+#define F_OWNER_PGRP 2
 // these belong to the open file, not the program
 #define F_OFD_GETLK 36
 #define F_OFD_SETLK 37
@@ -47,6 +54,7 @@
 #define AT_REMOVEDIR 0x200
 #define AT_EACCESS 0x200
 #define AT_SYMLINK_FOLLOW 0x400
+struct f_owner_ex { int type; pid_t pid; };
 struct flock { short l_type, l_whence; off_t l_start, l_len; pid_t l_pid; };
 int open(const char *, int, ...), openat(int, const char *, int, ...), creat(const char *, mode_t), fcntl(int, int, ...);
 #endif

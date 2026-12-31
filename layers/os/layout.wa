@@ -255,7 +255,7 @@ layout socket {
 	h:i32	# the host's, for what's outside, + 1. 0 for none
 	hb:i32	# it's bound as this is, or needn't be
 	far:i32	# who it's connected to is outside
-	4
+	owner:i32	# who SIGURG is for: a pid, a group as less than 0, or 0
 }
 const UNSZ=110	# of a sockaddr_un
 # socket.state: new, waits for room in a queue, connected, or listens
@@ -299,6 +299,7 @@ const SIG_TTOU=22
 const SIG_XCPU=24
 const SIG_XFSZ=25
 const SIG_WINCH=28
+const SIGMOST=40	# signals are less than this. From 32 on they do nothing of their own but end a process
 const SIGS_STOP=0x780000	# those that stop a process
 const SIGS_NONE=0x10860000	# those that do nothing if they aren't caught: CHLD, CONT, URG & WINCH
 const NOHOLD=(1 9 << 1 19 << |)	# KILL & STOP, which can't be held
@@ -308,7 +309,11 @@ const WHY_EXITED=1
 const WHY_KILLED=2
 const WHY_STOPPED=5
 const WHY_CONTINUED=6
+const WHY_QUEUE=-1	# another process gave it with a value, which is where status is
 const WHY_TIMER=-2
+const WHY_ASYNCIO=-4
+const QUEUED=32	# how many a process can have in queues with WHY_QUEUE,
+const QUEUEMOST=64	# & in all
 # proc.kidhow
 const KIDS_NOSTOP=1	# it needn't hear of one that stops
 const KIDS_NOWAIT=2	# one that ends is gone at once, so it can't be waited for
@@ -340,9 +345,10 @@ layout proc {
 	prog:*inode	# its program's inode
 	starts:i32	# how many of its STARTs & EXECs the host hasn't taken yet
 	# signals: masks of those it ignores, as its parent does, catches & has to deal with. The last are for any thread that does not hold them
-	ign:i32
-	caught:i32
-	pend:i32
+	ign:i64
+	caught:i64
+	pend:i64
+	plain:i64	# those in pend that have something in whys, not only in the queue
 	xcpu:i32	# it was told that its CPU time is up
 	kidhow:i32	# what it wants of those it started, see KIDS_
 	stopped:i32
@@ -350,13 +356,16 @@ layout proc {
 	mark:i32
 	timers:*alarm
 	copy:i32	# fork made it, & it hasn't called exec since
+	queue:*sigq	# signals that came with a value, the oldest first
+	sent:i32	# how many it sent that still wait in others' queues, or its own
+	4
 	start:i64
 	# CPU time in ns, of itself & of those it waited for
 	user:i64
 	sys:i64
 	kuser:i64
 	ksys:i64
-	whys:i32 (32 16 * 4 -)	# for each signal, the last one's: pid, code, status & how often it came too late
+	whys:i32 (SIGMOST 16 * 4 -)	# for each signal, the last one's that wasn't queued, or was taken: pid, code, status & how often it came too late
 	arg0:i32	# argv[0] for the next program it starts, or 0. Then that has it till it is loaded
 	nice:i32	# -20 to 19
 	limits:i32 (NLIMITS 16 * 4 -)	# for each of LM_, i64s: what it is now, & the most it can be set to. -1 is no limit
@@ -364,12 +373,19 @@ layout proc {
 	av:*avdev	# its screen & sound, if they aren't the host's
 }
 
+# A signal of proc.queue
+layout sigq {
+	next:*sigq
+	sig:i32
+	why:i32 12	# as in proc.whys
+}
+
 # A thread of a process, & its call
 layout thread {
 	next:*thread	# the process's next one
 	pc:*proc	# the process
 	host:i32	# the host's number for its program, see os_bind
-	held:i32	# signals that wait
+	poke:i32	# the next wait ends at once
 	resume:i32	# what's left to do once the process goes on
 	argp:i32	# where its call's args are
 	op:i32
@@ -386,10 +402,11 @@ layout thread {
 	want:*filelock	# the lock it waits for
 	todo:i32	# see os_settle
 	tnext:*thread
-	pend:i32	# those only for this thread, which it holds or catches
-	kidheld:i32	# `held` of the next process it starts
-	kiddef:i32	# what that one doesn't ignore, though we do
-	poke:i32	# the next wait ends at once
+	4
+	held:i64	# signals that wait
+	pend:i64	# those only for this thread, which it holds or catches
+	kidheld:i64	# `held` of the next process it starts
+	kiddef:i64	# what that one doesn't ignore, though we do
 	why:i32 12	# of the last signal it took, as in proc.whys
 }
 
@@ -445,7 +462,7 @@ layout alarm {
 	next:*alarm
 	id:i32
 	sig:i32
-	4
+	cpu:i32	# it goes by the process's CPU time
 	at:i64
 	every:i64
 }
@@ -570,7 +587,7 @@ const OP_READ= OP_WRITE= OP_PREAD= OP_PWRITE= OP_SEEK= OP_TELL=
 	OP_SEND= OP_RECV= OP_SHUTDOWN= OP_SOCKNAME= OP_SOCKGET= OP_SOCKSET= OP_NAMES=
 	OP_NICE= OP_LIMIT= OP_BOX= OP_SCREEN= OP_SCRPUT= OP_SCRINFO= OP_SCRMOUSE= OP_SOUND= OP_SNDINFO= OP_ARG0=
 	OP_THREAD= OP_TEXIT= OP_TSELF= OP_TWAIT= OP_TWAKE= OP_XOPEN= OP_XMKDIR= OP_TKILL= OP_SIGWAIT= OP_SIGPEND= OP_MMAP= OP_MSYNC= OP_TWAIT64=
-	OP_PTY= OP_TTYINFO= OP_HEADLESS= OP_SHOT= OP_SNDGO= OP_FDS= OP_MWAIT= OP_MWAIT64=
+	OP_PTY= OP_TTYINFO= OP_HEADLESS= OP_SHOT= OP_SNDGO= OP_FDS= OP_MWAIT= OP_MWAIT64= OP_SIGQUEUE=
 # in what the host gives OP_TWAIT for whether the word is the same: signals don't end the wait
 const TW_DEAF=2
 

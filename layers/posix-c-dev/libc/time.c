@@ -10,7 +10,8 @@ int daylight;
 void tzset(void) {}
 
 long long __now(int c) {
-	unsigned long long t;
+	unsigned long long t, v[4];
+	if (c == CLOCK_PROCESS_CPUTIME_ID) return __wax_times(v) ? -1 : (long long)(v[0] + v[1]);
 	return __wasi_clock_time_get(c, 1, &t) ? -1 : (long long)t;
 }
 time_t time(time_t *p) {
@@ -19,12 +20,13 @@ time_t time(time_t *p) {
 	return t;
 }
 clock_t clock(void) {
-	unsigned long long v[4];
-	return __wax_times(v) ? -1 : (clock_t)((v[0] + v[1]) / 1000);
+	long long n = __now(CLOCK_PROCESS_CPUTIME_ID);
+	return n < 0 ? -1 : n / 1000;
 }
 int clock_gettime(clockid_t c, struct timespec *t) {
 	unsigned long long n;
-	if (__ret(__wasi_clock_time_get(c, 1, &n))) return -1;
+	if (c == CLOCK_PROCESS_CPUTIME_ID) n = __now(c);
+	else if (__ret(__wasi_clock_time_get(c, 1, &n))) return -1;
 	*t = (struct timespec){ n / 1000000000, n % 1000000000 };
 	return 0;
 }
@@ -98,11 +100,11 @@ time_t timegm(struct tm *t) { return mktime(t); }
 static const char dn[7][10] = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
 static const char mn[12][10] = { "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December" };
 char *asctime_r(const struct tm *restrict t, char *restrict b) {
-	sprintf(b, "%.3s %.3s%3d %.2d:%.2d:%.2d %d\n", t->tm_wday >= 0 && t->tm_wday < 7 ? dn[t->tm_wday] : "???",
+	snprintf(b, 26, "%.3s %.3s%3d %.2d:%.2d:%.2d %d\n", t->tm_wday >= 0 && t->tm_wday < 7 ? dn[t->tm_wday] : "???",
 		t->tm_mon >= 0 && t->tm_mon < 12 ? mn[t->tm_mon] : "???", t->tm_mday, t->tm_hour, t->tm_min, t->tm_sec, 1900 + t->tm_year);
 	return b;
 }
-static char ascbuf[64];
+static char ascbuf[26];
 char *asctime(const struct tm *t) { return asctime_r(t, ascbuf); }
 char *ctime_r(const time_t *p, char *b) { struct tm t; return gmtime_r(p, &t) ? asctime_r(&t, b) : NULL; }
 char *ctime(const time_t *p) { return ctime_r(p, ascbuf); }

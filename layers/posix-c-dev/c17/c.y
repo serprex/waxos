@@ -3,6 +3,7 @@
 // Things at file scope go straight to the unit
 #include "c17.h"
 #include "y.tab.h"
+#include "../libc/cx.h"
 
 Type tvoid = { TY_VOID }, tbool = { TY_BOOL, .uns = true }, tchar = { TY_CHAR, .plain = true }, tschar = { TY_CHAR },
 	tuchar = { TY_CHAR, .uns = true }, tshort = { TY_SHORT }, tushort = { TY_SHORT, .uns = true }, tint = { TY_INT },
@@ -37,6 +38,10 @@ static bool isnum(Type *t) { return t->kind >= TY_BOOL && t->kind <= TY_LDOUBLE;
 static bool isarr(Type *t) { return t->kind == TY_ARRAY || t->kind == TY_VLA; }
 static bool isptr(Type *t) { return t->kind == TY_PTR; }
 bool isscalar(Type *t) { return isnum(t) || isptr(t); }
+// A complex number is a struct of its two parts
+static bool iscx(Type *t) { return isagg(t) && t->body->cx; }
+static bool isarith(Type *t) { return isnum(t) || iscx(t); }
+static Type *part(Type *t) { return iscx(t) ? t->body->cx : t; }
 
 static Type *newtype(int kind, Type *base) {
 	Type *t = mk(sizeof *t);
@@ -119,7 +124,26 @@ static Type *promote(Type *t) {
 	return qual(t, 0);
 }
 
+// The complex type with parts of type p
+static Type *cxof(Type *p) {
+	static Type types[3];
+	Type *t = &types[p->kind - TY_FLOAT];
+	if (t->body) return t;
+	Body *b = mk(sizeof *b);
+	Mem *re = mk(sizeof *re), *im = mk(sizeof *im);
+	re->ty = im->ty = b->cx = p;
+	re->align = im->align = im->off = b->align = size(p);
+	re->next = im;
+	b->mem = re;
+	b->size = size(p) * 2;
+	b->done = true;
+	t->kind = TY_STRUCT;
+	t->body = b;
+	return t;
+}
+
 static Type *common(Type *a, Type *b) {
+	if (iscx(a) || iscx(b)) return cxof(common(part(a), part(b)));
 	if (isflo(a) || isflo(b)) {
 		int k = a->kind > b->kind ? a->kind : b->kind;
 		return k == TY_LDOUBLE ? &tldouble : k == TY_DOUBLE ? &tdouble : &tfloat;
@@ -167,8 +191,10 @@ static bool isk(Node *n) { return n->k == N_NUM; }
 static bool truth(Node *n) { return isflo(n->ty) ? n->f != 0 : n->v != 0; }
 static bool isnull(Node *n) { return isk(n) && n->v == 0 && (isint(n->ty) || (isptr(n->ty) && n->ty->base->kind == TY_VOID && !n->ty->base->q)); }
 
+static Node *cxcast(Node *n, Type *ty);
 static Node *cast(Node *n, Type *ty) {
 	Type *f = n->ty;
+	if (iscx(f) || iscx(ty)) return cxcast(n, ty);
 	if (isk(n) && isscalar(ty)) {
 		if (isflo(ty)) return flo(isflo(f) ? n->f : f->kind == TY_LLONG && f->uns ? (double)(u64)n->v : (double)n->v, ty, n->tok);
 		if (!isflo(f)) return num(n->v, ty, n->tok);
@@ -346,9 +372,11 @@ static Node *ptradd(Node *p, Node *i, int k) {
 
 static void badop(Tok *t) { die(t, "'%s' can't take values of these types", t->s); }
 
+static Node *cxbinary(int k, Node *a, Node *b, Tok *t);
 static Node *binary(int k, Node *a, Node *b, Tok *t) {
 	a = rval(a);
 	b = rval(b);
+	if (iscx(a->ty) || iscx(b->ty)) return cxbinary(k, a, b, t);
 	if (k >= N_EQ && k <= N_GE) {
 		if (isptr(a->ty) || isptr(b->ty)) {
 			if (!isscalar(a->ty) || !isscalar(b->ty) || isflo(a->ty) || isflo(b->ty)) badop(t);
@@ -389,6 +417,7 @@ static Node *binary(int k, Node *a, Node *b, Tok *t) {
 static Node *convert(Node *n, Type *ty, Tok *at) {
 	n = rval(n);
 	Type *f = n->ty;
+	if ((iscx(ty) && isarith(f)) || (iscx(f) && isarith(ty))) return cast(n, qual(ty, 0));
 	if (isagg(ty) || isagg(f)) {
 		if (!isagg(ty) || !isagg(f) || ty->body != f->body) die(at, "can't convert between these types");
 		return n;
@@ -418,6 +447,12 @@ static Node *scalar(Node *n) {
 	return n;
 }
 
+// n as what's true or not
+static Node *test(Node *n) {
+	n = rval(n);
+	return iscx(n->ty) ? cast(n, &tbool) : scalar(n);
+}
+
 static Node *plainassign(Node *l, Node *r, Tok *t) {
 	Node *n = node(N_ASSIGN, qual(l->ty, 0), t);
 	n->a = l;
@@ -425,24 +460,28 @@ static Node *plainassign(Node *l, Node *r, Tok *t) {
 	return n;
 }
 
+// A function of libc's that code needs without naming it. It takes n args: a first & then rest
+static Var *libfuncs;
+static Var *libfunc(char *func, Type *ret, Type *first, Type *rest, int n) {
+	Var *f = libfuncs;
+	while (f && strcmp(f->sym, func)) f = f->lnext;
+	if (f) return f;
+	Type *ty = newtype(TY_FUNC, ret);
+	while (n--) {
+		Var *p = newvar(NULL, n ? rest : first, V_LOCAL);
+		p->pnext = ty->params;
+		ty->params = p;
+	}
+	f = newvar(NULL, ty, V_FUNC);
+	f->sym = func;
+	f->lnext = libfuncs;
+	return libfuncs = f;
+}
+
 // What's done to an atomic struct or union is done by libc's atomic.c, with a lock. a, b & c are what its func gets the
 // addresses of. c can be NULL
-static Var *lockedfuncs;
 static Node *locked(char *func, Type *ret, Node *a, Node *b, Node *c, Tok *t) {
-	Var *f = lockedfuncs;
-	while (f && strcmp(f->sym, func)) f = f->lnext;
-	if (!f) {
-		Type *ty = newtype(TY_FUNC, ret);
-		for (int i = c ? 4 : 3; i--;) {
-			Var *p = newvar(NULL, i ? ptrto(&tvoid) : &tint, V_LOCAL);
-			p->pnext = ty->params;
-			ty->params = p;
-		}
-		f = newvar(NULL, ty, V_FUNC);
-		f->sym = func;
-		f->lnext = lockedfuncs;
-		lockedfuncs = f;
-	}
+	Var *f = libfunc(func, ret, &tint, ptrto(&tvoid), c ? 4 : 3);
 	Node *n = node(N_CALL, ret, t), **end = &n->b;
 	n->a = rval(varnode(f, t));
 	Node *args[] = { num(size(a->ty), &tint, t), addrof(a, ptrto(&tvoid)), addrof(b, ptrto(&tvoid)), c ? addrof(c, ptrto(&tvoid)) : NULL };
@@ -485,9 +524,11 @@ static void canset(Node *l, Tok *t) {
 	if (hasconst(l->ty)) die(t, "assigning to something const");
 }
 
+static Node *cxassign(int k, Node *l, Node *r, Tok *t);
 static Node *opassign(int k, Node *l, Node *r, Tok *t, bool post) {
 	canset(l, t);
 	r = rval(r);
+	if (k != N_ASSIGN && (iscx(l->ty) || iscx(r->ty))) return cxassign(k, l, r, t);
 	Node *n = node(N_OPASSIGN, qual(l->ty, 0), t);
 	n->op = k;
 	n->a = l;
@@ -732,6 +773,121 @@ static Node *atomic(char *s, Node *args, Tok *t) {
 	die(t, "%s isn't there", t->s);
 }
 
+// Complex numbers
+
+// One that was worked out: pre goes first, & im is NULL when it's real
+typedef struct { Node *pre, *re, *im; } Cx;
+
+// v as something that can be used more than once. What sets it goes on *pre
+static Node *held(Node *v, Node **pre) {
+	if (isk(v)) return v;
+	Node *set;
+	Var *l = kept(v, &set);
+	*pre = comma(*pre, set);
+	return varnode(l, v->tok);
+}
+static Node *cxnode(Node *pre, Node *re, Node *im, Type *ty) {
+	Node *n = wrap(N_CX, ty, re, re->tok);
+	n->b = im;
+	return comma(pre, n);
+}
+static Cx split(Node *n) {
+	Cx c = {0};
+	for (; n->k == N_COMMA && !n->v; n = n->b) c.pre = comma(c.pre, n->a);
+	if (!iscx(n->ty)) { c.re = held(n, &c.pre); return c; }
+	Node *re = n->a, *im = n->b;
+	if (n->k != N_CX) {
+		if (n->k != N_VAR) n = held(n, &c.pre);
+		Mem *m = n->ty->body->mem;
+		re = wrap(N_MEMBER, qual(m->ty, n->ty->q), n, n->tok);
+		im = wrap(N_MEMBER, re->ty, n, n->tok);
+		re->mem = m;
+		im->mem = m->next;
+	}
+	c.re = held(re, &c.pre);
+	c.im = held(im, &c.pre);
+	return c;
+}
+static Node *negated(Node *n) { return isk(n) ? flo(-n->f, n->ty, n->tok) : wrap(N_NEG, n->ty, n, n->tok); }
+
+static Node *logic(int k, Node *a, Node *b, Tok *t);
+static Node *cxcast(Node *n, Type *ty) {
+	if (iscx(ty) && iscx(n->ty) && ty->body == n->ty->body) return n;
+	Type *p = part(ty);
+	if (!iscx(n->ty)) return cxnode(NULL, cast(n, p), flo(0, p, n->tok), ty);
+	Cx c = split(n);
+	if (iscx(ty)) return cxnode(c.pre, cast(c.re, p), cast(c.im, p), ty);
+	return comma(c.pre, cast(ty->kind == TY_BOOL ? logic(N_LOR, c.re, c.im, n->tok) : c.re, ty));
+}
+
+static Node *cxbinary(int k, Node *a, Node *b, Tok *t) {
+	if (!isarith(a->ty) || !isarith(b->ty)) badop(t);
+	Type *ty = common(a->ty, b->ty), *p = part(ty);
+	Cx x = split(a), y = split(b);
+	Node *pre = y.pre ? comma(x.pre, y.pre) : x.pre;
+	Node *xr = cast(x.re, p), *xi = x.im ? cast(x.im, p) : NULL, *yr = cast(y.re, p), *yi = y.im ? cast(y.im, p) : NULL;
+	switch (k) {
+	case N_EQ: case N_NE: {
+		Node *no = flo(0, p, t);
+		return comma(pre, logic(k == N_EQ ? N_LAND : N_LOR, bin(k, &tint, xr, yr), bin(k, &tint, xi ? xi : no, yi ? yi : no), t));
+	}
+	case N_ADD: case N_SUB:
+		return cxnode(pre, bin(k, p, xr, yr), !yi ? xi : xi ? bin(k, p, xi, yi) : k == N_ADD ? yi : negated(yi), ty);
+	case N_MUL: case N_DIV: break;
+	default: badop(t);
+	}
+	if (!yi) return cxnode(pre, bin(k, p, xr, yr), bin(k, p, xi, yr), ty);
+	if (!xi) {
+		if (k == N_MUL) return cxnode(pre, bin(k, p, xr, yr), bin(k, p, xr, yi), ty);
+		xi = flo(0, p, t);
+	}
+	if (isk(xr) && isk(xi) && isk(yr) && isk(yi)) {
+		double r[2];
+		if (k == N_MUL) cxmul(xr->f, xi->f, yr->f, yi->f, r);
+		else cxdiv(xr->f, xi->f, yr->f, yi->f, r);
+		return cxnode(pre, flo(r[0], p, t), flo(r[1], p, t), ty);
+	}
+	Var *f = libfunc(k == N_MUL ? "__cxmul" : "__cxdiv", cxof(&tdouble), &tdouble, &tdouble, 4);
+	Node *args = add(NULL, wrap(N_CAST, NULL, xr, t));
+	args = add(args, wrap(N_CAST, NULL, xi, t));
+	args = add(args, wrap(N_CAST, NULL, yr, t));
+	args = add(args, wrap(N_CAST, NULL, yi, t));
+	return comma(pre, cast(call(varnode(f, t), args, t), ty));
+}
+
+// l so that it can be read & set, with what it needs worked out once
+static Node *once(Node *l, Node **pre) {
+	if (l->k == N_VAR) return l;
+	if (l->k == N_MEMBER) {
+		Node *n = wrap(N_MEMBER, l->ty, once(l->a, pre), l->tok);
+		n->mem = l->mem;
+		return n;
+	}
+	return deref(held(addrof(l, ptrto(l->ty)), pre), l->tok);
+}
+
+static Node *atomic(char *s, Node *args, Tok *t);
+static Node *cxassign(int k, Node *l, Node *r, Tok *t) {
+	Node *pre = NULL, *set;
+	if (t->op == INCDEC) badop(t);
+	if (!(l->ty->q & Q_ATOMIC)) {
+		l = once(l, &pre);
+		return comma(pre, plainassign(l, convert(cxbinary(k, l, r, t), l->ty, t), t));
+	}
+	// again until nothing else came in between
+	if (!isarith(l->ty) || !isarith(r->ty)) badop(t);
+	Node *p = held(addrof(l, ptrto(l->ty)), &pre);
+	r = held(r, &pre);
+	Var *old = kept(rval(deref(p, t)), &set), *new = newlocal(NULL, old->ty);
+	pre = comma(pre, set);
+	set = plainassign(varnode(new, t), convert(cxbinary(k, varnode(old, t), r, t), old->ty, t), t);
+	Node *args = add(NULL, wrap(N_CAST, NULL, p, t));
+	args = add(args, wrap(N_CAST, NULL, addrof(varnode(old, t), ptrto(old->ty)), t));
+	args = add(args, wrap(N_CAST, NULL, varnode(new, t), t));
+	pre = comma(pre, wrap(N_REPEAT, &tvoid, comma(tovoid(set), atomic("cas", done(args), t)), t));
+	return comma(pre, varnode(new, t));
+}
+
 static Node *builtin(Tok *t, Node *args) {
 	char *s = t->s + 10;
 	Node *a = done(args), *n;
@@ -746,6 +902,13 @@ static Node *builtin(Tok *t, Node *args) {
 		if (!curfn || !curfn->ty->va) die(t, "va_start needs a function with ...");
 		canset(a->a, t);
 		return assign(a->a, node(N_VAPTR, a->a->ty, t), t);
+	}
+	if (!strcmp(s, "complex")) {
+		if (!a->next) die(t, "too few args");
+		Node *re = rval(a->a), *im = rval(a->next->a);
+		if (!isflo(re->ty) || !isflo(im->ty)) die(t, "a complex number is made of two floats");
+		Type *p = common(re->ty, im->ty);
+		return cxnode(NULL, cast(re, p), cast(im, p), cxof(p));
 	}
 	if (!strcmp(s, "alloca")) return wrap(N_ALLOCA, ptrto(&tvoid), convert(a->a, &tint, t), t);
 	n = wrap(N_SETJMP, &tint, convert(a->a, ptrto(&tint), t), t);
@@ -790,8 +953,8 @@ static Node *casted(Type *ty, Node *n, Tok *t) {
 	Node *vs = vlasizes(ty);
 	n = rval(n);
 	if (ty->kind == TY_VOID) return tovoid(n);
-	if (!isscalar(ty) || !isscalar(n->ty)) die(t, "only numbers & pointers can be cast");
-	if ((isptr(ty) && isflo(n->ty)) || (isptr(n->ty) && isflo(ty))) die(t, "a pointer & a float can't be cast");
+	if (!isscalar(part(ty)) || !isscalar(part(n->ty))) die(t, "only numbers & pointers can be cast");
+	if ((isptr(ty) && isflo(part(n->ty))) || (isptr(n->ty) && isflo(part(ty)))) die(t, "a pointer & a float can't be cast");
 	return comma(vs, cast(n, qual(ty, 0)));
 }
 
@@ -805,6 +968,11 @@ static Node *unary(Tok *t, Node *n) {
 	if (t->op == '*') {
 		n = rval(n);
 		return isptr(n->ty) && n->ty->base->kind == TY_FUNC ? n : pointed(n, t);
+	}
+	n = t->op == '!' ? test(n) : rval(n);
+	if (iscx(n->ty) && t->op != '~') {
+		Cx c = split(n);
+		return cxnode(c.pre, t->op == '-' ? negated(c.re) : c.re, t->op == '-' ? negated(c.im) : c.im, qual(n->ty, 0));
 	}
 	n = scalar(n);
 	if (t->op == '!') return isk(n) ? num(!truth(n), &tint, t) : wrap(N_NOT, &tint, n, t);
@@ -823,8 +991,8 @@ static Node *sizeofnode(Tok *t, Type *ty) {
 }
 
 static Node *logic(int k, Node *a, Node *b, Tok *t) {
-	a = scalar(a);
-	b = scalar(b);
+	a = test(a);
+	b = test(b);
 	if (isk(a)) {
 		if (truth(a) == (k == N_LOR)) return num(k == N_LOR, &tint, t);
 		if (isk(b)) return num(truth(b), &tint, t);
@@ -835,11 +1003,11 @@ static Node *logic(int k, Node *a, Node *b, Tok *t) {
 }
 
 static Node *choose(Node *c, Node *a, Node *b, Tok *t) {
-	c = scalar(c);
+	c = test(c);
 	a = rval(a);
 	b = rval(b);
 	Type *ty;
-	if (isnum(a->ty) && isnum(b->ty)) ty = common(a->ty, b->ty);
+	if (isarith(a->ty) && isarith(b->ty)) ty = common(a->ty, b->ty);
 	else if (a->ty->kind == TY_VOID || b->ty->kind == TY_VOID) ty = &tvoid;
 	else if (isagg(a->ty)) {
 		if (!isagg(b->ty) || a->ty->body != b->ty->body) badop(t);
@@ -861,7 +1029,7 @@ static Node *choose(Node *c, Node *a, Node *b, Tok *t) {
 		ty = b->ty;
 	} else badop(t), ty = NULL;
 	ty = qual(ty, 0);
-	if (isscalar(ty)) { a = cast(a, ty); b = cast(b, ty); }
+	if (isscalar(ty) || iscx(ty)) { a = cast(a, ty); b = cast(b, ty); }
 	if (isk(c)) {
 		Node *r = truth(c) ? a : b;
 		if (ty->kind == TY_VOID) return tovoid(r);
@@ -887,6 +1055,7 @@ struct Spec {
 };
 
 static Type *base(Spec *sp) {
+	if (!sp->ty) die(tok, "these don't make a type");
 	if (sp->q & Q_ATOMIC && (isarr(sp->ty) || sp->ty->kind == TY_FUNC)) die(tok, "an array or function can't be _Atomic");
 	return sp->q ? qual(sp->ty, sp->ty->q | sp->q) : sp->ty;
 }
@@ -896,7 +1065,7 @@ static Type *atomictype(Type *ty, Tok *t) {
 	return qual(ty, Q_ATOMIC);
 }
 
-enum { VOID = 1, BOOL = 4, CHAR = 16, SHORT = 64, INT = 256, LONG = 1024, FLOAT = 4096, DOUBLE = 1 << 14, SIGNED = 1 << 16, UNSIGNED = 1 << 18, OTHER = 1 << 20 };
+enum { VOID = 1, BOOL = 4, CHAR = 16, SHORT = 64, INT = 256, LONG = 1024, FLOAT = 4096, DOUBLE = 1 << 14, SIGNED = 1 << 16, UNSIGNED = 1 << 18, COMPLEX = 1 << 20, OTHER = 1 << 22 };
 
 // Adds a word of a type, or with ty all of one
 static Spec *addtype(Spec *sp, Tok *t, Type *ty) {
@@ -920,6 +1089,10 @@ static Spec *addtype(Spec *sp, Tok *t, Type *ty) {
 	case FLOAT: ty = &tfloat; break;
 	case DOUBLE: ty = &tdouble; break;
 	case LONG + DOUBLE: ty = &tldouble; break;
+	case COMPLEX: case COMPLEX + LONG: break; // more has to come
+	case COMPLEX + FLOAT: ty = cxof(&tfloat); break;
+	case COMPLEX + DOUBLE: ty = cxof(&tdouble); break;
+	case COMPLEX + LONG + DOUBLE: ty = cxof(&tldouble); break;
 	default: die(t, "these don't make a type");
 	}
 	sp->ty = ty;
@@ -1059,7 +1232,7 @@ static void addmem(Spec *sp, Var *v, Node *width) {
 	m->ty = fill(v ? v->ty : NULL, base(sp));
 	m->name = v ? v->name : NULL;
 	Tok *t = v ? v->tok : tok;
-	if (!m->name && !width && !isagg(m->ty)) die(t, "member name expected");
+	if (!m->name && !width && (!isagg(m->ty) || iscx(m->ty))) die(t, "member name expected");
 	if (sp->tls) die(t, "a member can't be _Thread_local");
 	if (m->name && findmem(sp->in, m->name)) die(t, "there are two members %s", m->name->s);
 	if (b->flex) die(t, "an array with no length must be last");
@@ -1234,7 +1407,7 @@ static void init(Init *in) {
 		in->e = s;
 		return;
 	}
-	if (ty->kind == TY_ARRAY || isagg(ty)) {
+	if (ty->kind == TY_ARRAY || (isagg(ty) && !iscx(ty))) {
 		if (isagg(ty)) size(ty);
 		if (!v->a) {
 			vals = v->b;
@@ -1343,6 +1516,16 @@ static bool address(Node *n, Var **v, i64 *add) {
 	return false;
 }
 
+// The bits of f, in n bytes
+static u64 bitsof(double f, int n) {
+	u64 v;
+	if (n == 8) { memcpy(&v, &f, 8); return f != f ? 0x7ff8000000000000ull : v; }
+	float g = f;
+	unsigned u;
+	memcpy(&u, &g, 4);
+	return f != f ? 0x7fc00000 : u;
+}
+
 static void initdata(Init *in, Symb *s, int at, Tok *t) {
 	if (!in->e) {
 		for (int i = 0; i < in->n; i++)
@@ -1359,6 +1542,14 @@ static void initdata(Init *in, Symb *s, int at, Tok *t) {
 		memcpy(p, e->var->symb->code.p, m < n ? m : n);
 		return;
 	}
+	if (iscx(ty) && e->k == N_CX && isk(e->a) && isk(e->b)) {
+		n /= 2;
+		for (int i = 0; i < 2; i++) {
+			u64 v = bitsof(i ? e->b->f : e->a->f, n);
+			memcpy(p + i * n, &v, n);
+		}
+		return;
+	}
 	if (isagg(ty)) {
 		// a struct from a compound literal
 		while (e->k == N_COMMA) e = e->b;
@@ -1371,8 +1562,7 @@ static void initdata(Init *in, Symb *s, int at, Tok *t) {
 	u64 v;
 	if (isflo(ty)) {
 		if (!isk(e)) die(e->tok, "constant expected");
-		if (n == 4) { float f = e->f; unsigned u; memcpy(&u, &f, 4); if (f != f) u = 0x7fc00000; v = u; }
-		else { memcpy(&v, &e->f, 8); if (e->f != e->f) v = 0x7ff8000000000000ull; }
+		v = bitsof(e->f, n);
 	} else {
 		Var *o;
 		i64 add;
@@ -1576,7 +1766,7 @@ static Node *endfor(Node *n, Node *cond, Node *step, Node *body) {
 }
 
 static Node *condition(Node *c) {
-	c = scalar(c);
+	c = test(c);
 	c->sj = sawsj;
 	sawsj = false;
 	return c;
@@ -1584,6 +1774,7 @@ static Node *condition(Node *c) {
 
 static Node *startswitch(Node *c, Tok *t) {
 	if (!isint(c->ty)) die(t, "switch needs a whole number");
+	c = condition(c);
 	Node *n = wrap(S_SWITCH, NULL, cast(c, promote(c->ty)), t);
 	n->sj = c->sj;
 	n->cnext = curswitch;
@@ -1893,7 +2084,7 @@ stmt: '{' enter body { leave(); $$ = block($3, $1); }
 	| WHILE loop '(' cond ')' block { $$ = endloop($2, $4, $6); }
 	| DO loop block WHILE '(' cond ')' ';' { $$ = endloop($2, $6, $3); $$->post = true; }
 	| for cond0 ';' step ')' block { $$ = endfor($1, $2, $4, $6); }
-	| SWITCH '(' cond ')' { $<n>$ = startswitch($3, $1); } block { $$ = endswitch($<n>5, $6); }
+	| SWITCH '(' expr ')' { $<n>$ = startswitch($3, $1); } block { $$ = endswitch($<n>5, $6); }
 	| BREAK ';' { $$ = jump(S_BREAK, $1); }
 	| CONTINUE ';' { $$ = jump(S_CONTINUE, $1); }
 	| GOTO name ';' { $$ = jump(S_GOTO, $2); }
@@ -1907,6 +2098,7 @@ static const struct { char *s; int op, v; } words[] = {
 	{ "sizeof", SIZEOF }, { "_Alignof", SIZEOF, 1 }, { "_Generic", GENERIC }, { "__asm__", ASM },
 	{ "__builtin_va_arg", VA_ARG }, { "__builtin_offsetof", OFFSETOF }, { "__builtin_va_start", BUILTIN },
 	{ "__builtin_setjmp", BUILTIN }, { "__builtin_alloca", BUILTIN }, { "__builtin_nan", BUILTIN }, { "__builtin_inf", BUILTIN },
+	{ "__builtin_complex", BUILTIN }, { "_Complex", WORD, COMPLEX },
 	{ "void", WORD, VOID }, { "_Bool", WORD, BOOL }, { "char", WORD, CHAR }, { "short", WORD, SHORT }, { "int", WORD, INT },
 	{ "long", WORD, LONG }, { "float", WORD, FLOAT }, { "double", WORD, DOUBLE }, { "signed", WORD, SIGNED }, { "unsigned", WORD, UNSIGNED },
 	{ "struct", SU }, { "union", SU }, { "enum", ENUM }, { "typedef", SPEC }, { "static", SPEC }, { "extern", SPEC }, { "register", SPEC },
@@ -1973,5 +2165,5 @@ void parse(Tok *t, Unit *u) {
 	// the next file starts clean
 	for (; scope; scope = scope->snext) scope->name->var = NULL;
 	for (; tags; tags = tags->next) tags->name->tag = NULL;
-	tentative = strings = lockedfuncs = NULL;
+	tentative = strings = libfuncs = NULL;
 }

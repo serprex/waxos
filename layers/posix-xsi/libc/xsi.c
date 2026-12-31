@@ -117,6 +117,12 @@ long gethostid(void) { return 0x7761786f; }
 // there's only root
 int getresuid(uid_t *restrict a, uid_t *restrict b, uid_t *restrict c) { *a = *b = *c = 0; return 0; }
 int getresgid(gid_t *restrict a, gid_t *restrict b, gid_t *restrict c) { *a = *b = *c = 0; return 0; }
+// -1 leaves one as it is
+static int stays(uid_t a, uid_t b, uid_t c) { return __ret((a && a != (uid_t)-1) || (b && b != (uid_t)-1) || (c && c != (uid_t)-1) ? EINVAL : 0); }
+int setreuid(uid_t a, uid_t b) { return stays(a, b, 0); }
+int setregid(gid_t a, gid_t b) { return stays(a, b, 0); }
+int setresuid(uid_t a, uid_t b, uid_t c) { return stays(a, b, c); }
+int setresgid(gid_t a, gid_t b, gid_t c) { return stays(a, b, c); }
 
 // Ptys: the system makes the other end with the master, & it can be opened at once
 int posix_openpt(int fl) {

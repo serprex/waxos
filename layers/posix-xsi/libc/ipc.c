@@ -29,7 +29,7 @@ int __ipc_alive(int pid) {
 
 static const char *const kinds[] = { "sem", "msg", "shm" };
 char *__ipc_path(char *b, int kind, int id, const char *what) {
-	sprintf(b, "/dev/shm/sysv.%s.%d%s", kinds[kind], id, what);
+	snprintf(b, PATH, "/dev/shm/sysv.%s.%d%s", kinds[kind], id, what);
 	return b;
 }
 // Opens the file at path & locks it
@@ -54,7 +54,7 @@ int __ipc_put(int f, const void *p, size_t n, long long at) {
 
 int __ipc_list(int kind, int flags, List *l, int *f) {
 	char b[PATH];
-	sprintf(b, "/dev/shm/sysv.%s", kinds[kind]);
+	snprintf(b, sizeof b, "/dev/shm/sysv.%s", kinds[kind]);
 	int e = take(b, flags, f);
 	if (e) return e;
 	memset(l, 0, sizeof *l);
@@ -123,9 +123,9 @@ int __ipc_nap(int w, int ms, const sigset_t *old, int can) {
 	sigprocmask(SIG_BLOCK, NULL, &held);
 	__nocancel -= can;
 	if (!can || !__cancel || !__cancel(0)) {
-		__wax_hold(*old, 0);
+		__wax_hold(*old, 0, &came);
 		__wasi_poll_oneoff(s, got, ms ? 2 : 1, &n);
-		__wax_hold(held, 0);
+		__wax_hold(held, 0, &came);
 	}
 	if (can && __cancel && __cancel(0)) e = ECANCELED;
 	__nocancel += can;

@@ -24,7 +24,7 @@ static const char *who(int fd, int cmd, int type, long at, long n) {
 	static char b[80];
 	struct flock l = { type, SEEK_SET, at, n };
 	if (fcntl(fd, cmd, &l)) return "error";
-	sprintf(b, "%d %d %d %d", l.l_type, (int)l.l_start, (int)l.l_len, l.l_pid == -1 ? -1 : l.l_pid == getppid());
+	snprintf(b, sizeof b, "%d %d %d %d", l.l_type, (int)l.l_start, (int)l.l_len, l.l_pid == -1 ? -1 : l.l_pid == getppid());
 	return b;
 }
 static int run(char *a, char *b) {

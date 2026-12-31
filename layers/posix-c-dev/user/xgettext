@@ -1,0 +1,188 @@
+#!/bin/awk -f
+# xgettext [-ajn] [-d domain] [-K keyword].. [-p dir] [-x file] file.c ..: writes the strings that C source gives to gettext & the like
+# to messages.po, for msgfmt
+#   -a         has all strings             -d domain  writes domain.po
+#   -j         adds to a file that's there  -p dir     writes it in dir
+#   -n         has where each string is    -x file    leaves out what has a msgid in this .po file
+#   -K name, -K name:N, -K name:N,M  also looks for calls of name. Arg N, or else 1, is the msgid & M the plural. -K "" forgets the usual names
+# The strings for dgettext & such go in the same file, whatever their domain. It reads the source as it is, without what macros stand for.
+# An empty string is left out, as in a .po file that's the header
+@include "../lib/opt.awk"
+@include "../lib/cstr.awk"
+function utf8(v) {
+	if (v < 128) return sprintf("%c", v)
+	if (v < 2048) return sprintf("%c%c", 192 + int(v / 64), 128 + v % 64)
+	if (v < 65536) return sprintf("%c%c%c", 224 + int(v / 4096), 128 + int(v / 64) % 64, 128 + v % 64)
+	return sprintf("%c%c%c%c", 240 + int(v / 262144), 128 + int(v / 4096) % 64, 128 + int(v / 64) % 64, 128 + v % 64)
+}
+# what the literal s stands for
+function decode(s,   out, n, v, i) {
+	while (match(s, /^([^\\]|\\[^uU])*\\[uU]/)) {
+		out = out cstr(substr(s, 1, RLENGTH - 2))
+		n = substr(s, RLENGTH, 1) == "u" ? 4 : 8
+		s = substr(s, RLENGTH + 1)
+		v = 0
+		for (i = 1; i <= n; i++) v = v * 16 + index("0123456789abcdef", tolower(substr(s, i, 1))) - 1
+		out = out utf8(v)
+		s = substr(s, n + 1)
+	}
+	return out cstr(s)
+}
+# s as a .po file has it
+function po(s,   i) {
+	gsub(/[\\"]/, "\\\\&", s)
+	gsub(/\n/, "\\\\n", s)
+	gsub(/\t/, "\\\\t", s)
+	if (s ~ /[\001-\037]/) for (i = 1; i < 32; i++) gsub(sprintf("%c", i), sprintf("\\\\%03o", i), s)
+	return "\"" s "\""
+}
+# puts the msgids of a .po file in set. Gives 0 if there's no such file
+function known(f, set,   l, r, on, id) {
+	while ((r = (getline l < f)) > 0) {
+		if (on && l ~ /^[ \t]*"/) { id = id quoted(l); continue }
+		if (on) set[id]
+		on = l ~ /^[ \t]*msgid[ \t"]/
+		if (on) id = quoted(l)
+	}
+	if (on) set[id]
+	if (r < 0) return 0
+	close(f)
+	return 1
+}
+function quoted(l) { sub(/^[^"]*"/, "", l); sub(/"[ \t\r]*$/, "", l); return cstr(l) }
+
+function getl() {
+	if ((got = (getline l < file)) <= 0) return 0
+	line++
+	sub(/\r$/, "", l)
+	return 1
+}
+# Strings are numbered as they come: TEXT, AT the line, PLURAL, & WANT if it's to be written.
+# Each ( [ or { opens a level: OPEN has which, CALL the name before it, ARG the number of the arg, LEN how many tokens that has,
+# & STR[level, arg] the string that's all of an arg
+function endstr() {
+	if (!instr) return
+	instr = 0
+	if (!LEN[lev]++) STR[lev, ARG[lev]] = ns
+	else delete STR[lev, ARG[lev]]
+}
+function token(t,   k, a, i, o) {
+	endstr()
+	if (t == ",") { ARG[lev]++; LEN[lev] = 0; delete STR[lev, ARG[lev]] }
+	else if (t ~ /^[])}]$/) {
+		# with #if & #else more may be opened than closed
+		o = t == ")" ? "(" : t == "]" ? "[" : "{"
+		for (i = lev; i && OPEN[i] != o; i--) ;
+		if (i) {
+			lev = i
+			k = CALL[lev]
+			if (o == "(" && (k in KEY)) {
+				split(KEY[k], a, ",")
+				if (((lev, a[1]) in STR) && (a[2] == "" || ((lev, a[2]) in STR))) {
+					i = STR[lev, a[1]]
+					WANT[i] = 1
+					if (a[2] != "") {
+						PLURAL[i] = TEXT[STR[lev, a[2]]]
+						WANT[STR[lev, a[2]]] = 0
+					}
+				}
+			}
+			lev--
+		}
+	} else {
+		LEN[lev]++
+		delete STR[lev, ARG[lev]]
+		if (t ~ /^[[({]$/) {
+			OPEN[++lev] = t
+			CALL[lev] = prev
+			ARG[lev] = 1
+			LEN[lev] = 0
+			delete STR[lev, 1]
+		}
+	}
+	prev = t
+}
+function literal(   s) {
+	if (!instr) { TEXT[++ns] = ""; AT[ns] = line; WANT[ns] = all }
+	instr = 1
+	while (1) {
+		match(l, /^([^"\\]|\\.)*/)
+		s = s substr(l, 1, RLENGTH)
+		l = substr(l, RLENGTH + 1)
+		if (l != "\\" || !getl()) break
+	}
+	l = substr(l, 2)
+	TEXT[ns] = TEXT[ns] decode(s)
+}
+function scan(   i) {
+	line = lev = ns = instr = 0
+	ARG[0] = 1; LEN[0] = 0; prev = ""
+	split("", STR); split("", PLURAL)
+	while (getl()) {
+		if (l ~ /^[ \t]*#[ \t]*(include|line)/) continue
+		while (l != "") {
+			if (match(l, /^[ \t\f\v]+/)) ;
+			else if (l ~ /^\/\*/) {
+				l = substr(l, 3)
+				while (!(i = index(l, "*/"))) if (!getl()) break
+				RLENGTH = i + 1
+			} else if (l ~ /^\/\//) {
+				while (l ~ /\\$/ && getl()) ;
+				break
+			} else if (match(l, /^(u8|[uUL])?"/)) { l = substr(l, RLENGTH + 1); literal(); continue }
+			else if (l == "\\") break
+			else {
+				if (!match(l, /^(u8|[uUL])?'([^'\\]|\\.)*'/) && !match(l, /^[A-Za-z_][A-Za-z_0-9]*/) && !match(l, /^\.?[0-9]([eEpP][-+]|[A-Za-z_0-9.])*/)) RLENGTH = 1
+				token(substr(l, 1, RLENGTH))
+			}
+			l = substr(l, RLENGTH + 1)
+		}
+	}
+	token(";")
+	if (got < 0) { warn(file ": can't read it"); return }
+	close(file)
+}
+function write(i,   c) {
+	c = (TEXT[i] in seen) ? "# " : ""
+	seen[TEXT[i]]
+	if (places) print "#: " name ":" AT[i] >>out
+	print c "msgid " po(TEXT[i]) >>out
+	if (i in PLURAL) print c "msgid_plural " po(PLURAL[i]) "\n" c "msgstr[0] \"\"\n" c "msgstr[1] \"\"" >>out
+	else print c "msgstr \"\"" >>out
+}
+BEGIN {
+	TOOL = "xgettext"; optind = 1
+	domain = "messages"
+	split("gettext:1 dgettext:2 dcgettext:2 ngettext:1,2 dngettext:2,3 dcngettext:2,3", K, " ")
+	for (i in K) { split(K[i], k, ":"); KEY[k[1]] = KEY[k[1] "_l"] = k[2] }
+	while ((c = opt("ad:jK:np:x:")) != "") {
+		if (c == "a") all = 1
+		else if (c == "d") domain = optarg
+		else if (c == "j") join = 1
+		else if (c == "n") places = 1
+		else if (c == "p") dir = optarg "/"
+		else if (c == "x") { if (!known(optarg, without)) { warn(optarg ": can't read it"); exit 1 } }
+		else if (optarg == "") split("", KEY)
+		else if (optarg ~ /^[A-Za-z_][A-Za-z_0-9]*(:0*[1-9][0-9]*(,0*[1-9][0-9]*)?)?$/) {
+			split(optarg, k, ":")
+			split(k[2] == "" ? 1 : k[2], a, ",")
+			KEY[k[1]] = a[1] + 0 (a[2] == "" ? "" : "," a[2] + 0)
+		} else usage(optarg ": not a keyword")
+	}
+	if (optind >= ARGC) usage("a file is wanted")
+	out = dir domain ".po"
+	# a string is left out if it's in without, & a comment if in seen
+	without[""]
+	if (!join || !known(out, seen)) {
+		print "domain " po(domain) "\nmsgid \"\"\nmsgstr " po("Content-Type: text/plain; charset=UTF-8\nPlural-Forms: nplurals=2; plural=n != 1;\n") >out
+		if (close(out)) { warn(out ": can't write it"); exit 1 }
+	}
+	for (f = optind; f < ARGC; f++) {
+		name = ARGV[f]
+		file = fname(name)
+		scan()
+		for (i = 1; i <= ns; i++) if (WANT[i] && !(TEXT[i] in without)) write(i)
+	}
+	if (close(out)) warn(out ": can't write it")
+	exit st
+}

@@ -1,4 +1,6 @@
 // What waxos gives programs, see os_names in layers/os/os.wa, & what libc's files share
+#ifndef _WAX_H
+#define _WAX_H
 #include <stdint.h>
 #include <stddef.h>
 #include <stdarg.h>
@@ -52,9 +54,10 @@ WAX(kill)(int, int);
 WAX(signal)(int, int);
 WAX(sigtake)(void);
 WAX(sigfrom)(int, int *);
-WAX(hold)(int, int);
-WAX(sigpending)(void);
-WAX(sigwait)(int, long long, void *);
+WAX(hold)(unsigned long long, int, unsigned long long *);
+WAX(sigpending)(unsigned long long *);
+WAX(sigwait)(unsigned long long, long long, void *);
+WAX(sigqueue)(int, int, int, int);
 WAX(thread_kill)(int, int);
 WAX(thread_wait32)(_Atomic int *, int, long long);
 // Wakes up to n threads that wait for the int at a, or all with -1. Gives how many
@@ -132,6 +135,8 @@ extern void (*__atexits)(void);
 extern void (*__atfork)(int when);  // pthread_atfork's: 0 before, 1 after in the parent, 2 in the child
 // posix-xsi's, once shmat was called. As __atfork, but also 3 before exec, & 4 once that failed
 extern void (*__attached)(int when);
+// & this once a robust mutex that processes share was locked: a thread is about to end
+extern void (*__ending)(void);
 // Runs the handlers of signals that came, once there are any. e is what a call that can wait gave. Gives whether to make
 // it again. again: SA_RESTART counts for this call
 extern int (*__came)(int e, int again);
@@ -194,3 +199,4 @@ extern _Thread_local int __mbmine; // uselocale's, or 0
 #define WIDE(c) ((c) < 128 ? (c) : 0xdf00 | (c))
 int __putwc(char *s, unsigned c);  // c as the locale has it, or -1
 size_t __getutf8(wchar_t *w, const char *s, size_t n, void *st); // mbrtowc, always from UTF-8
+#endif

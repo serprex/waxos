@@ -36,8 +36,8 @@ const char *inet_ntop(int af, const void *restrict a, char *restrict out, sockle
 		int v4 = !best && len == 5 && w[5] == 0xffff;
 		for (int i = 0; i < 8; i++) {
 			if (i == best) { s = stpcpy(s, "::"); i += len - 1; continue; }
-			if (i == 6 && v4) { sprintf(s, ":%d.%d.%d.%d", p[12], p[13], p[14], p[15]); break; }
-			s += sprintf(s, "%s%x", i && i != best + len ? ":" : "", w[i]);
+			if (i == 6 && v4) { snprintf(s, b + sizeof b - s, ":%d.%d.%d.%d", p[12], p[13], p[14], p[15]); break; }
+			s += snprintf(s, b + sizeof b - s, "%s%x", i && i != best + len ? ":" : "", w[i]);
 		}
 	} else { errno = EAFNOSUPPORT; return NULL; }
 	if (strlcpy(out, b, n) >= n) { errno = ENOSPC; return NULL; }

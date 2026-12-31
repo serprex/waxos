@@ -589,7 +589,7 @@ static void gencall(Node *n, bool want) {
 	for (Node *a = n->b; a; a = a->next) {
 		if (!p && f->va) { va = a; break; }
 		if (p) p = p->pnext;
-		if (isagg(a->ty) && a->a->k != N_CALL) {
+		if (isagg(a->ty) && a->a->k != N_CALL && a->a->k != N_CX) {
 			// its own copy
 			int at = frame(size(a->ty), 16);
 			frameaddr(at);
@@ -760,6 +760,26 @@ static void gen(Node *n, bool want) {
 		if (want) get(sjval);
 		return;
 	}
+	case N_CX: {
+		if (!want) { gen(n->a, false); gen(n->b, false); return; }
+		Type *p = ty->body->cx;
+		int at = frame(size(ty), 8);
+		get(fp);
+		gen(n->a, true);
+		store(p, at);
+		get(fp);
+		gen(n->b, true);
+		store(p, at + size(p));
+		frameaddr(at);
+		return;
+	}
+	case N_REPEAT:
+		open(0x03, 0x40);
+		cond(n->a);
+		op(0x45);
+		op2(0x0d, 0);
+		close();
+		return;
 	case N_ZERO:
 		fulladdr(n->a);
 		iconst(0);

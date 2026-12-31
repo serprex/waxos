@@ -30,7 +30,11 @@ ok 143 '' sh -c 'kill $$; echo no'
 # CHLD, URG & WINCH do nothing
 ok 0 'ok\n' sh -c 'kill -CHLD $$; kill -URG $$; kill -WINCH $$; echo ok'
 ok 0 'TERM\nHUP\nKILL\n' sh -c 'kill -l 143; kill -l 1; kill -l 9'
-ok 0 '31\nHUP\n' sh -c 'kill -l | wc -l | tr -d " "; kill -l | head -n 1'
+ok 0 '39\nHUP\n' sh -c 'kill -l | wc -l | tr -d " "; kill -l | head -n 1'
+# realtime ones, which are counted from both ends
+ok 0 'RTMIN+1\nRTMAX-1\n166\n166\n' sh -c 'kill -l 33; kill -l 166; for s in RTMAX-1 SIGRTMIN+6; do sh -c "kill -s $s \$\$"; echo $?; done'
+ok 0 'two\none\n' sh -c 'trap "echo two" RTMAX; trap "echo one" RTMIN+3; kill -RTMAX $$; kill -35 $$'
+bad 2 '' sh -c 'kill -s RTMIN+7 $$'
 bad 1 '' kill 999999
 bad 2 '' kill
 bad 2 '' kill -NOSUCH 1

@@ -15,6 +15,7 @@ cat >x.c <<'X'
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <termios.h>
 #include <time.h>
 #include <unistd.h>
 #include <wchar.h>
@@ -42,7 +43,7 @@ static void visit(const void *n, VISIT v, int level) {
 }
 static char log1[400];
 static int file(const char *p, const struct stat *s, int type, struct FTW *w) {
-	sprintf(log1 + strlen(log1), "%s:%d%d%d ", p, type, w->base, w->level);
+	snprintf(log1 + strlen(log1), sizeof log1 - strlen(log1), "%s:%d%d%d ", p, type, w->base, w->level);
 	return !strcmp(p + w->base, "stop") ? 7 : 0;
 }
 static int here(const char *p, const struct stat *s, int type, struct FTW *w) {
@@ -69,7 +70,7 @@ static void sorting(void) {
 
 	static char names[500][8];
 	T(hcreate(10));
-	for (int i = 0; i < 500; i++) { sprintf(names[i], "k%d", i); T(hsearch((ENTRY){ names[i], &n[i] }, ENTER)); }
+	for (int i = 0; i < 500; i++) { snprintf(names[i], sizeof names[i], "k%d", i); T(hsearch((ENTRY){ names[i], &n[i] }, ENTER)); }
 	ENTRY *e = hsearch((ENTRY){ "k77" }, FIND);
 	T(e && e->data == &n[77] && !hsearch((ENTRY){ "x" }, FIND));
 	hdestroy();
@@ -238,8 +239,8 @@ static void dbm(void) {
 	T(b && !access("base.pag", 0) && !access("base.dir", 0));
 	char k[20], v[40];
 	for (int i = 0; b && i < 3000; i++) {
-		sprintf(k, "key%d", i);
-		sprintf(v, "value %d", i * 3);
+		snprintf(k, sizeof k, "key%d", i);
+		snprintf(v, sizeof v, "value %d", i * 3);
 		T(!dbm_store(b, (datum){ k, strlen(k) }, (datum){ v, strlen(v) + 1 }, DBM_INSERT));
 	}
 	T(dbm_store(b, (datum){ "key7", 4 }, (datum){ "new", 4 }, DBM_INSERT) == 1);
@@ -251,8 +252,8 @@ static void dbm(void) {
 	b = dbm_open("base", O_RDONLY, 0);
 	int bad1 = 0, n = 0;
 	for (int i = 0; i < 3000; i++) {
-		sprintf(k, "key%d", i);
-		sprintf(v, "value %d", i * 3);
+		snprintf(k, sizeof k, "key%d", i);
+		snprintf(v, sizeof v, "value %d", i * 3);
 		datum d = dbm_fetch(b, (datum){ k, strlen(k) });
 		bad1 += i == 9 ? d.dptr != NULL : !d.dptr || strcmp(d.dptr, i == 8 ? "new" : v);
 	}
@@ -285,6 +286,11 @@ static void procs(void) {
 	struct rusage r;
 	T(!getrusage(RUSAGE_SELF, &r) && r.ru_utime.tv_sec * 1000000 + r.ru_utime.tv_usec > 0 && !getrusage(RUSAGE_CHILDREN, &r) && getrusage(9, &r) == -1 && errno == EINVAL);
 	T(gethostid() == gethostid());
+	T(!setreuid(-1, 0) && !setregid(0, -1) && !setresuid(-1, -1, -1) && !setresgid(0, 0, 0) && setreuid(0, 5) == -1 && errno == EINVAL && setresgid(-1, 5, 0) == -1 && errno == EINVAL);
+	T(near(M_SQRT3 * M_SQRT1_3, 1) && near(M_1_SQRTPI * M_1_SQRTPI * M_PI, 1) && near(M_PHI * M_PHI, M_PHI + 1) && M_EGAMMA > .5772 && M_EGAMMA < .5773);
+	struct sigaction sa = { .sa_handler = SIG_IGN };
+	T(!sigaction(SIGSYS, &sa, NULL) && !raise(SIGSYS) && !sigaction(SIGVTALRM, &sa, NULL) && !raise(SIGVTALRM) && TRAP_BRKPT != TRAP_TRACE);
+	T(!((ONLCR | OCRNL | ONOCR | ONLRET | OFILL | OFDEL | NLDLY | CRDLY | TABDLY | BSDLY | VTDLY | FFDLY) & OPOST) && TAB3 == TABDLY);
 	int kid, ks;
 	T(NZERO == 20 && !setpriority(PRIO_PROCESS, 0, 3) && getpriority(PRIO_PROCESS, 0) == 3 && getpriority(PRIO_PROCESS, getpid()) == 3 && nice(2) == 5);
 	errno = 0;

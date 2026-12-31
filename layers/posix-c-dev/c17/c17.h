@@ -7,7 +7,6 @@
 //   link.c   writes objects
 //   link.wa  joins them into a program. ../ld/link.wa has the code
 // Types: char is signed, int & long & pointers have 32 bits, long double is double.
-// Left out, as C17 allows: complex numbers & <threads.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -73,6 +72,7 @@ typedef struct {
 	int size, align;
 	i64 bits;    // where the next member may start
 	bool done, flex;
+	Type *cx;    // of a complex number: the type of its two parts. Else NULL
 } Body;
 
 struct Type {
@@ -127,6 +127,8 @@ enum {
 	N_EQ, N_NE, N_LT, N_LE, N_GT, N_GE, // keep these 16 in this order
 	N_NEG, N_BITNOT, N_NOT, N_LAND, N_LOR, N_COND, N_COMMA,
 	N_ASSIGN, N_OPASSIGN, N_CAS, N_CALL, N_ASM, N_VAPTR, N_ALLOCA, N_SETJMP,
+	N_CX,        // a complex number, with parts a & b
+	N_REPEAT,    // does a until that's true
 	N_ZERO, N_COPY, // fill a with zeros, copy b's bytes to a: v bytes
 	S_EXPR, S_BLOCK, S_IF, S_LOOP, S_SWITCH, S_CASE, S_LABEL, S_GOTO, S_BREAK, S_CONTINUE, S_RETURN
 };

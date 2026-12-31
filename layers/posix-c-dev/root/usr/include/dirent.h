@@ -12,6 +12,10 @@ typedef unsigned short reclen_t;
 #define DT_SOCK 6
 #define DT_LNK 7
 #define DT_FIFO 8
+// no file has these
+#define DT_MQ 9
+#define DT_SEM 10
+#define DT_SHM 11
 #define DT_FORCE_TYPE 1
 struct dirent { ino_t d_ino; unsigned char d_type; char d_name[256]; };
 struct posix_dent { ino_t d_ino; reclen_t d_reclen; unsigned char d_type; char d_name[]; };

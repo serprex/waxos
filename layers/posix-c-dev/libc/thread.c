@@ -33,6 +33,15 @@ static void give(Lock *l) {
 	if (atomic_exchange(&l->state, 0) == 2) WAKE(&l->state, 1);
 }
 
+// What each new thread does first, once dlopen was called. That can be while it starts, so it looks for itself
+void (*__threadown)(void);
+typedef struct { void (*f)(void *); void *x; } Start;
+static void started(void *p) {
+	Start s = *(Start *)p;
+	if (__threadown) __threadown();
+	s.f(s.x);
+}
+
 // The stack goes from sp down to low
 int __thread_new(void (*f)(void *), void *x, void *sp, void *low, void *tls, int *id) {
 	if (!__take) {
@@ -41,7 +50,9 @@ int __thread_new(void (*f)(void *), void *x, void *sp, void *low, void *tls, int
 		__take = take;
 		__give = give;
 	}
-	return __thread_start(f, x, sp, low, tls, id);
+	Start *s = (Start *)((char *)sp - 16);
+	*s = (Start){ f, x };
+	return __thread_start(started, s, s, low, tls, id);
 }
 
 // A program with one thread can have these before it makes others. A FILE starts with its lock

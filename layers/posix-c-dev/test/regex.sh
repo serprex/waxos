@@ -27,6 +27,8 @@ int main(void) {
 	T(r("[a", "", 0, 0) == -REG_EBRACK && r("\\(a", "", 0, 0) == -REG_EPAREN && r("a\\{2,1\\}", "", 0, 0) == -REG_BADBR && r("[b-a]", "", 0, 0) == -REG_ERANGE);
 	T(r("[[:no:]]", "", 0, 0) == -REG_ECTYPE && r("a\\", "", 0, 0) == -REG_EESCAPE && r("\\1", "", 0, 0) == -REG_ESUBREG && r("[[.ab.]]", "", 0, 0) == -REG_ECOLLATE);
 	T(r("((((a{100}){100}){100}){100})", "", REG_EXTENDED, 0) == -REG_ESPACE);
+	T(r("a*", "aaa", REG_EXTENDED | REG_MINIMAL, 0) == 1 && M(0, 0, 0) && r("a*?", "aaa", REG_EXTENDED | REG_MINIMAL, 0) == 1 && M(0, 0, 3) && r("<.+>", "<a><b>", REG_EXTENDED | REG_MINIMAL, 0) == 1 && M(0, 0, 3));
+	T(r("(a{1,3})(a?)", "aaa", REG_EXTENDED | REG_MINIMAL, 0) == 1 && M(1, 0, 1) && M(2, 1, 1) && r("<.*>", "<a><b>", REG_MINIMAL, 0) == 1 && M(0, 0, 6));
 	// bytes, then characters
 	T(r("^.$", "é", 0, 0) == 0 && r("^..$", "é", 0, 0) == 1);
 	setlocale(LC_ALL, "C.UTF-8");

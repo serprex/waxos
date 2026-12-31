@@ -39,6 +39,10 @@ struct stat {
 #define S_ISFIFO(m) (((m) & S_IFMT) == S_IFIFO)
 #define S_ISLNK(m) (((m) & S_IFMT) == S_IFLNK)
 #define S_ISSOCK(m) (((m) & S_IFMT) == S_IFSOCK)
+// these have no file type of their own
+#define S_TYPEISMQ(s) ((void)(s), 0)
+#define S_TYPEISSEM(s) ((void)(s), 0)
+#define S_TYPEISSHM(s) ((void)(s), 0)
 #define UTIME_NOW (-1L)
 #define UTIME_OMIT (-2L)
 int stat(const char *restrict, struct stat *restrict), lstat(const char *restrict, struct stat *restrict), fstat(int, struct stat *);

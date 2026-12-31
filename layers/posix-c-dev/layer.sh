@@ -16,20 +16,20 @@ for f in $d/libc/*.wa; do n=${f##*/}; set -- "$@" "$f" "$t/wa/$n.o"; done
 while [ $# -gt 0 ]; do wa "$1" "$2"; shift 2; done & wa=$!
 
 # c makes yacc & lex, which make c17's parser & scanner. All three run at once
-# c OUT FILE.c ..   c.awk has no setjmp, for regex.c, or atomics & threads, for the others
+# c OUT FILE.c ..   c.awk has not got all of C, which these want
 c() {
 	o=$1
 	shift
-	for f in $d/libc/*.c; do case $f in */regex.c | */atomic.c | */thread.c | */pthread.c | */sem.c | */semopen.c | */timer.c) ;; *) set -- "$@" "$f" ;; esac; done
+	for f in $d/libc/*.c; do case $f in */complex.c | */dlfcn.c | */wasm.c | */regex.c | */atomic.c | */thread.c | */pthread.c | */sem.c | */semopen.c | */timer.c | */aio.c) ;; *) set -- "$@" "$f" ;; esac; done
 	awk -f $d/c17/c.awk $d/root/usr/include "$@" >"$o.wa"
 	wa "$o.wa" "$o"
 }
 c "$t/bin/yacc" $d/yacc/yacc.c & y=$!
 c "$t/bin/lex" $d/lex/lex.c
 wait $y
-# c17's source, with what yacc & lex write. pp.c wants ../libc/hash.h
+# c17's source, with what yacc & lex write. pp.c & c.y want these of ../libc
 mkdir "$t/libc"
-cp $d/libc/hash.h "$t/libc/"
+cp $d/libc/hash.h $d/libc/cx.h "$t/libc/"
 gen() {
 	mkdir "$1"
 	cp $d/c17/*.[chly] "$1"

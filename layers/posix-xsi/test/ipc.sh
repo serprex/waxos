@@ -127,7 +127,7 @@ int main(int argc, char **argv) {
 	T(!set(0, 1));
 	if (!fork()) {
 		char b[20];
-		sprintf(b, "%d", id);
+		snprintf(b, sizeof b, "%d", id);
 		T(!OPS({ 0, -1, SEM_UNDO }));
 		execl("./t", "t", "left", b, NULL);
 		_exit(9);

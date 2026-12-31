@@ -32,18 +32,18 @@ static void node(int s, int first) {
 		while (t < n - 9 && memcmp(q + t, "1:t4:", 5)) t++;
 		if (memcmp(q, "d1:ad2:id20:", 12) || t >= n - 9) die("a query that's wrong");
 		char r[256];
-		int k = sprintf(r, "d1:rd2:id20:aaaaaaaaaaaaaaaaaaaa%s", first ? "5:nodes26:bbbbbbbbbbbbbbbbbbbb" : "6:valuesl");
+		int k = snprintf(r, sizeof r, "d1:rd2:id20:aaaaaaaaaaaaaaaaaaaa%s", first ? "5:nodes26:bbbbbbbbbbbbbbbbbbbb" : "6:valuesl");
 		for (int port = first ? 7004 : 7001; port <= (first ? 7004 : 7003); port++) {
-			if (!first) k += sprintf(r + k, "6:");
+			if (!first) k += snprintf(r + k, sizeof r - k, "6:");
 			memcpy(r + k, "\177\0\0\1", 4);
 			r[k + 4] = port >> 8;
 			r[k + 5] = port;
 			k += 6;
 		}
-		k += sprintf(r + k, first ? "e1:t4:" : "ee1:t4:");
+		k += snprintf(r + k, sizeof r - k, first ? "e1:t4:" : "ee1:t4:");
 		memcpy(r + k, q + t + 5, 4);
 		k += 4;
-		k += sprintf(r + k, "1:y1:re");
+		k += snprintf(r + k, sizeof r - k, "1:y1:re");
 		sendto(s, r, k, 0, (struct sockaddr *)&a, len);
 	}
 }

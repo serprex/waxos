@@ -26,7 +26,12 @@ int main(int argc, char **argv) {
 		timer_settime(t, 0, &(struct itimerspec){ .it_value = MS(500) }, NULL);
 		alarm(1);
 		// a loop with no calls ends too
-		if (*argv[1] == 'l') for (volatile int i = 0;; i++) ;
+		if (*argv[1] == 'c') {
+			alarm(0);
+			timer_create(CLOCK_PROCESS_CPUTIME_ID, &(struct sigevent){ .sigev_notify = SIGEV_SIGNAL, .sigev_signo = SIGKILL - 2 }, &t);
+			timer_settime(t, 0, &(struct itimerspec){ .it_value = MS(100) }, NULL);
+		}
+		if (*argv[1] == 'l' || *argv[1] == 'c') for (volatile int i = 0;; i++) ;
 		execl("./t", "t", "x", NULL);
 	}
 	T(!alarm(100) && alarm(5) == 100 && alarm(0) == 5 && !alarm(0));
@@ -44,6 +49,18 @@ int main(int argc, char **argv) {
 	T(!timer_settime(t, 0, &i, NULL) && !timer_gettime(t, &o) && o.it_value.tv_nsec > 0 && o.it_value.tv_nsec <= 50000000 && !o.it_interval.tv_nsec);
 	pause();
 	T(got == SIGUSR1 && ms() - t0 >= 50 && last.si_code == SI_TIMER && last.si_value.sival_int == 42 && !timer_getoverrun(t) && !timer_gettime(t, &o) && !o.it_value.tv_nsec);
+	// by CPU time, of which there's none while it waits
+	timer_t c;
+	struct timespec w = MS(200);
+	T(!timer_create(CLOCK_PROCESS_CPUTIME_ID, &e, &c) && !timer_settime(c, 0, &(struct itimerspec){ .it_value = MS(100), .it_interval = MS(50) }, NULL));
+	many = 0;
+	T(!nanosleep(&w, NULL) && !many && !timer_gettime(c, &o) && o.it_value.tv_nsec > 50000000 && o.it_value.tv_nsec <= 100000000);
+	clock_t c0 = clock();
+	while (many < 3) for (volatile int k = 0; k < 100000; k++) if (!(k & 0xffff)) raise(SIGCONT);
+	T(clock() - c0 >= 150000 && !timer_delete(c));
+	T(!clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &w) && w.tv_sec * 1000 + w.tv_nsec / 1000000 >= 200 && w.tv_sec * 1000 + w.tv_nsec / 1000000 < ms());
+	w.tv_sec += 60;
+	T(!timer_create(CLOCK_PROCESS_CPUTIME_ID, &e, &c) && !timer_settime(c, TIMER_ABSTIME, &(struct itimerspec){ .it_value = w }, NULL) && !timer_gettime(c, &o) && o.it_value.tv_sec == 59 && !timer_delete(c));
 	// again & again
 	many = 0;
 	i.it_interval = (struct timespec)MS(20);
@@ -101,7 +118,7 @@ int main(int argc, char **argv) {
 	T(i.it_value.tv_sec > now.tv_sec || (i.it_value.tv_sec == now.tv_sec && i.it_value.tv_nsec >= now.tv_nsec));
 	T(!timer_delete(t) && timer_delete(t) == -1 && errno == EINVAL && timer_gettime(t, &o) == -1 && errno == EINVAL && timer_settime(99, 0, &i, NULL) == -1 && errno == EINVAL);
 	i.it_value.tv_nsec = -1;
-	T(timer_settime(u, 0, &i, NULL) == -1 && errno == EINVAL && timer_create(CLOCK_PROCESS_CPUTIME_ID, NULL, &t) == -1 && errno == ENOTSUP && timer_create(77, NULL, &t) == -1 && errno == EINVAL);
+	T(timer_settime(u, 0, &i, NULL) == -1 && errno == EINVAL && timer_create(CLOCK_THREAD_CPUTIME_ID, NULL, &t) == -1 && errno == ENOTSUP && timer_create(77, NULL, &t) == -1 && errno == EINVAL);
 	e.sigev_notify = 9;
 	T(timer_create(CLOCK_MONOTONIC, &e, &t) == -1 && errno == EINVAL);
 	int n = 0;
@@ -115,3 +132,4 @@ ok 0 '' c17 -o t t.c
 ok 0 'all right\n' ./t
 ok 142 '' ./t e
 ok 136 '' ./t l
+ok 135 '' ./t c

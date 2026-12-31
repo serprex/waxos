@@ -152,6 +152,7 @@ func after:i32 p:*line   p.next.len end
   A number after it is what takes space: `items:void 64` is 64 bytes with a name, & `at:void (line)` is as many as a `line` has
 - To wasm a `*line` is an i32, & it can be used as one: `p 8 +` is an i32 again. An i32, or another layout's `*`, is only a `*line` after
   `as *line`: `i (line) * lines + as *line`. The number `0` is one too, for none
+- `as i32` forgets the layout, for where the `*` would stick: `p as i32 let a` has `a` an i32, & `p as i32 q as i32 ==` compares two of different layouts
 - Fields are read & written in the first memory, which needs i32 addresses
 - `layout bold:line { .. }` starts with the fields of `line`, & its `*` can be used as a `*line`
 - `reserve NAME LAYOUT` is room for one, & then `NAME.field` works too
@@ -179,6 +180,7 @@ Ops with no `$label` use numbers for depth. On top of those:
   `.f` gets it from the ref on the stack: `v ref.cast &str .s`. `=.f` sets it, `n v =.next` being `n v struct.set node next`.
   With x a `*line` these load & store field f of the layout
 - `as *line` takes the i32 on the stack as the address of a `line`
+- `as i32` makes a `*` on the stack a plain i32, with no layout. An i32 stays as it is
 - `=x` sets local or global x, `:=x` tees local x
 - `local x:i32 y:?node` declares locals, anywhere in a function. One of type `&T` has to be set before it's read, & what's set in a block isn't after it
 - `let x` declares local x with the type of what's on the stack, & sets it to that: `v ref.cast &str let s`

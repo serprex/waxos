@@ -522,7 +522,7 @@ char *tmpnam(char *s) {
 	for (int i = 0; i < 100; i++) {
 		unsigned r;
 		getentropy(&r, sizeof r);
-		sprintf(s, "/tmp/t%08x", r);
+		snprintf(s, L_tmpnam, "/tmp/t%08x", r);
 		if (access(s, F_OK)) return s;
 	}
 	return NULL;

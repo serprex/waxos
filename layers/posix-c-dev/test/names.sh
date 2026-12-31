@@ -83,10 +83,10 @@ int main(void) {
 	T(!strcmp(v6("1:2"), "no") && !strcmp(v6(":1::"), "no") && !strcmp(v6("1::2::3"), "no") && !strcmp(v6("1:2:3:4:5:6:7:8:9"), "no") && !strcmp(v6("1:"), "no") && !strcmp(v6(":::"), "no") && !strcmp(v6("12345::"), "no") && !strcmp(v6(""), "no") && !strcmp(v6("1:2:3:4:5:6:7::8"), "no"));
 
 	errno = 0;
-	T(sysconf(_SC_ASYNCHRONOUS_IO) == -1 && !errno && sysconf(9999) == -1 && errno == EINVAL && sysconf(_SC_VERSION) == _POSIX_VERSION && sysconf(_SC_NSIG) == NSIG_MAX);
+	T(sysconf(_SC_MESSAGE_PASSING) == -1 && !errno && sysconf(9999) == -1 && errno == EINVAL && sysconf(_SC_VERSION) == _POSIX_VERSION && sysconf(_SC_NSIG) == NSIG_MAX);
 	T(confstr(_CS_PATH, b, 99) == 5 && !strcmp(b, "/bin") && confstr(_CS_PATH, b, 3) == 5 && !strcmp(b, "/b") && !confstr(9999, NULL, 0) && errno == EINVAL);
 	errno = 0;
-	T(pathconf("/", _PC_ASYNC_IO) == -1 && !errno && pathconf("/", 999) == -1 && errno == EINVAL && pathconf("nosuch", _PC_NAME_MAX) == -1 && errno == ENOENT && fpathconf(99, _PC_NAME_MAX) == -1 && errno == EBADF);
+	T(pathconf("/", _PC_SYNC_IO) == -1 && !errno && pathconf("/", 999) == -1 && errno == EINVAL && pathconf("nosuch", _PC_NAME_MAX) == -1 && errno == ENOENT && fpathconf(99, _PC_NAME_MAX) == -1 && errno == EBADF);
 	T(!gethostname(b, 99) && !strcmp(b, "waxos") && gethostname(b, 3) == -1 && !strcmp(getlogin(), "root") && !getlogin_r(b, 99) && getlogin_r(b, 4) == ERANGE);
 	gid_t g[4];
 	T(getgroups(0, NULL) == 1 && getgroups(4, g) == 1 && !g[0] && getgroups(-1, g) == -1 && !setuid(0) && setuid(5) == -1 && errno == EINVAL && !setegid(0));

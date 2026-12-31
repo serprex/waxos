@@ -30,7 +30,7 @@ static void show(const struct utmpx *u) {
 	if (t == USER_PROCESS || t == LOGIN_PROCESS) {
 		char p[sizeof u->ut_line + 6];
 		struct stat st;
-		sprintf(p, "/dev/%.*s", TEXT(u->ut_line));
+		snprintf(p, sizeof p, "/dev/%.*s", TEXT(u->ut_line));
 		s = stat(p, &st) ? '?' : st.st_mode & S_IWGRP ? '+' : '-';
 	}
 	if (state) printf("%c ", s);

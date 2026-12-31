@@ -128,7 +128,7 @@ local OPERANDS = {
 	F64 = "number", M = "[offset=N] [align=N] [mem=M]", ML = "[offset=N] [align=N] [mem=M] lane", MA = "[offset=N] [mem=M]", LN = "lane", SHUF = "lane x16",
 	V128 = "shape numbers..", H = "heaptype", R = "&type or ?type", BC = "$label reftype reftype",
 	ME = "[mem=M]", MM = "[mem=TO,FROM]", DA = "data", DM = "data [mem=M]", TB = "table", TBB = "table table", TBT = "table type",
-	TBE = "table elem", E = "elem", TE = "type elem", AS = "*layout",
+	TBE = "table elem", E = "elem", TE = "type elem", AS = "*layout or i32",
 }
 local WORDS = {
 	["while"] = "while [$label] cond do .. end\nRuns the body while cond is true",
@@ -149,7 +149,7 @@ local WORDS = {
 	["header"] = "header NAME { funcs.. }\nMakes data NAME_types & NAME_imports, & consts NAME_count & NAME_func",
 	["type"] = "type NAME func:results.. [open] [sub=SUPER] params\ntype NAME struct [open] [sub=SUPER] { [mut] name:type .. }\ntype NAME array [open] [sub=SUPER] [mut] type",
 	["layout"] = "layout NAME[:LAYOUT] { name:type, name:void or bytes to skip .. }\nA record in memory. *NAME is the type of its address, NAME in ( ) its size, & NAME.field where a field is",
-	["as"] = "as *LAYOUT\nTakes the i32 on the stack as the address of one",
+	["as"] = "as *LAYOUT or i32\nTakes the i32 on the stack as the address of one, or a *LAYOUT as a plain i32",
 	["rec"] = "rec { types.. }\nA group of types of their own",
 	["func"] = "func NAME:results.. params code.. end\nfunc NAME:FUNCTYPE names.. code.. end",
 	["import"] = 'import func NAME:results.. "mod" "field" params\nimport global NAME:type "mod" "field" [fixed]\nimport memory NAME[:i64] "mod" "field" min [max] [shared]\nimport table NAME:[i64:]type "mod" "field" min [max]\nimport tag NAME "mod" "field" params',

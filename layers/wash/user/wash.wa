@@ -425,13 +425,13 @@ global leaving:i32
 # this is a -c, which ends after its text
 global oneshot:i32
 # signals that came & whose traps haven't run yet: signal n is bit n
-global sigs:i32
+global sigs:i64
 # $? as it was before the trap that's running, or -1. An exit or return with no number gives it
 global trapst:i32
 # signals that were ignored when this shell began, but that it may still trap: those a shell above it ignored itself
-global canset:i32
+global canset:i64
 # signals an interactive shell was started to ignore, & so ignores for its commands
-global wasign:i32
+global wasign:i64
 # whether a command ran, for eval & . which give 0 when none did
 global didrun:i32
 # a variable that's read only was to be set
@@ -1234,11 +1234,11 @@ end
 global cbuf:i32
 
 # the signals a subshell may trap even if they're ignored when it begins: all but those we can't trap
-func setmask:i32
+func setmask:i64
 	local k:i32
-	inter if -1 return end
+	inter if i64.const -1 return end
 	canset let m
-	for k NSIG do k trapat if m 1 k << | =m end end
+	for k NSIG do k trapat if m k sigbit | =m end end
 	m
 end
 
@@ -1307,8 +1307,8 @@ end
 # the signals in wasign do how
 func passign how:i32
 	local k:i32
-	wasign ! if return end
-	for k NSIG do wasign k >>u 1 & if k how signal drop end end
+	wasign i64.eqz if return end
+	for k NSIG do wasign k sigbit & 0 != if k how signal drop end end
 end
 
 func launch1:i32 argv:i32 len:i32 env:i32 envlen:i32
@@ -4239,7 +4239,7 @@ func fgwaits:i32 m:i32 n:i32
 		end
 		opts O_PF & 0 != st ! & if k =st end
 		# ^C is for us too: it drops the line
-		g 0 != inter & st (128 SIGINT +) == & if sigs (1 SIGINT <<) | =sigs end
+		g 0 != inter & st (128 SIGINT +) == & if sigs SIGINT sigbit | =sigs end
 	end
 	infront
 	st
@@ -4311,7 +4311,7 @@ func lastcmd:i32
 	end
 	# a trap would be lost
 	for k NSIG do k trapat if 0 return end end
-	sigs !
+	sigs i64.eqz
 end
 
 # runs the command in avs, giving its status. With last 1 nothing's done with that, but to exit with it
@@ -4706,8 +4706,8 @@ func andor
 				SIGINT SIG_IGN signal =i0
 				SIGQUIT SIG_IGN signal =q0
 				# it may trap them all the same
-				i0 SIG_IGN != if canset (1 SIGINT <<) | =canset end
-				q0 SIG_IGN != if canset (1 SIGQUIT <<) | =canset end
+				i0 SIG_IGN != if canset SIGINT sigbit | =canset end
+				q0 SIG_IGN != if canset SIGQUIT sigbit | =canset end
 				# & it has nothing to read
 				M_DEVNULL 0 open :=nf
 				-1 != if FDS nf i32.store offset=4 end
@@ -5237,18 +5237,18 @@ func gotsig:i32
 	while sigtake :=k do
 		# without a trap QUIT & TERM do nothing. sigdef says who gets here without one
 		k trapat 0 != k SIGINT == | if
-			inchld k SIGCHLD == & ! if sigs 1 k << | =sigs end
+			inchld k SIGCHLD == & ! if sigs k sigbit | =sigs end
 		end
 	end
-	sigs if:i32 sigs i32.ctz 128 + else 0 end
+	sigs 0 != if:i32 sigs i64.ctz i32.wrap_i64 128 + else 0 end
 end
 
 # runs the traps of the signals that came. Between commands, with none being read
 func dotraps
 	gotsig ! skip | bad | if return end
 	while sigs 0 != bad ! & do
-		sigs i32.ctz let k
-		sigs 1 k << ^ =sigs
+		sigs i64.ctz i32.wrap_i64 let k
+		sigs k sigbit ^ =sigs
 		k trapat let s
 		s if
 			status let st
@@ -5551,11 +5551,11 @@ end
 # that isn't interactive leaves those it was started to ignore. One in ( ) or the like isn't started, so it can
 func setsig:i32 k:i32 s:i32 old:i32
 	s if:i32 s i32.load8_u offset=1 if:i32 SIG_CATCH else SIG_IGN end else k sigdef end let how
-	k how signal SIG_IGN == old ! & inter ! & canset k >>u 1 & ! & if
+	k how signal SIG_IGN == old ! & inter ! & canset k sigbit & i64.eqz & if
 		k SIG_IGN signal drop
 		0 return
 	end
-	wasign 1 k << -1 ^ & =wasign
+	wasign k sigbit -1 ^ & =wasign
 	1
 end
 
@@ -6338,7 +6338,7 @@ func dowait:i32
 			i ba jobof :=p
 			! if 127 =st br $i end
 			p as *job 1 waitjob =st
-			sigs if st return end
+			sigs 0 != if st return end
 			br $i
 		end
 		i ba isnum ! if i ba M_BADNUM badarg return end
@@ -6761,7 +6761,7 @@ end
 
 # has signal k come to an interactive shell
 func catch k:i32
-	k SIG_CATCH signal SIG_IGN == if wasign 1 k << | =wasign end
+	k SIG_CATCH signal SIG_IGN == if wasign k sigbit | =wasign end
 end
 
 func main

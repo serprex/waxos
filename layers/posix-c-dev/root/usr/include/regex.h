@@ -9,6 +9,7 @@ typedef struct { regoff_t rm_so, rm_eo; } regmatch_t;
 #define REG_ICASE 2
 #define REG_NOSUB 4
 #define REG_NEWLINE 8
+#define REG_MINIMAL 16
 // regexec's
 #define REG_NOTBOL 1
 #define REG_NOTEOL 2

@@ -7,7 +7,10 @@
 #define _POSIX2_C_BIND 202405L
 #define _POSIX2_C_DEV 202405L
 #define _POSIX2_SW_DEV 202405L
+#define _POSIX2_SYMLINKS 1
 // An option that isn't here isn't there
+#define _POSIX_ASYNCHRONOUS_IO 202405L
+#define _POSIX_ASYNC_IO 1
 #define _POSIX_BARRIERS 202405L
 #define _POSIX_CHOWN_RESTRICTED 1
 #define _POSIX_CLOCK_SELECTION 202405L
@@ -19,6 +22,7 @@
 #define _POSIX_MONOTONIC_CLOCK 202405L
 #define _POSIX_NO_TRUNC 1
 #define _POSIX_READER_WRITER_LOCKS 202405L
+#define _POSIX_REALTIME_SIGNALS 202405L
 #define _POSIX_REGEXP 1
 #define _POSIX_SAVED_IDS 1
 #define _POSIX_SEMAPHORES 202405L
@@ -46,6 +50,8 @@
 #define SEEK_SET 0
 #define SEEK_CUR 1
 #define SEEK_END 2
+#define SEEK_DATA 3
+#define SEEK_HOLE 4
 #define POSIX_CLOSE_RESTART 1
 #define _SC_ARG_MAX 1
 #define _SC_CLK_TCK 2
@@ -222,7 +228,7 @@ int access(const char *, int), faccessat(int, const char *, int, int), chdir(con
 int fchown(int, uid_t, gid_t), fchownat(int, const char *, uid_t, gid_t, int);
 int dup(int), dup2(int, int), dup3(int, int, int), pipe(int *), pipe2(int *, int);
 int execl(const char *, const char *, ...), execle(const char *, const char *, ...), execlp(const char *, const char *, ...), execv(const char *, char *const *);
-int execve(const char *, char *const *, char *const *), execvp(const char *, char *const *);
+int execve(const char *, char *const *, char *const *), execvp(const char *, char *const *), fexecve(int, char *const *, char *const *);
 _Noreturn void _exit(int);
 int ftruncate(int, off_t), truncate(const char *, off_t), fsync(int), fdatasync(int), isatty(int), getopt(int, char *const *, const char *);
 int link(const char *, const char *), rmdir(const char *), symlink(const char *, const char *), unlink(const char *);

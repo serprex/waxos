@@ -99,7 +99,7 @@ static void put(int me) {
 			funlockfile(out);
 		} else if (i % 5 == 1) {
 			char b[40];
-			fwrite(b, 1, sprintf(b, "%d line of text\n", n), out);
+			fwrite(b, 1, snprintf(b, sizeof b, "%d line of text\n", n), out);
 		} else if (i % 5 == 2) fwprintf(out, L"%d %ls of text\n", n, L"line");
 		else fprintf(out, "%d line of %s\n", n, "text");
 		if (i % 400 == 0) T(!fflush(i % 800 ? out : NULL));
@@ -113,7 +113,7 @@ static void get(int me) {
 		else if (getline(&s, &cap, in) < 0) break;
 		else strcpy(b, s);
 		int n = atoi(b);
-		sprintf(t, "%d line of text\n", n);
+		snprintf(t, sizeof t, "%d line of text\n", n);
 		T(n >= 0 && n < N * LINES && !strcmp(b, t));
 		if (n >= 0 && n < N * LINES) seen[n]++;
 	}
@@ -123,7 +123,7 @@ static void get(int me) {
 // fopen & fclose while a stream is locked & another thread flushes them all
 static void many(int me) {
 	char name[20], b[20];
-	sprintf(name, "own%d", me);
+	snprintf(name, sizeof name, "own%d", me);
 	for (int i = 0; i < OPENS; i++) {
 		if (me == 0) { T(!fflush(NULL)); continue; }
 		if (me == 1) flockfile(out);
@@ -178,7 +178,7 @@ static void job1(int me) {
 	static const int modes[N] = { 0600, 0644, 0755, 0400 };
 	char name[20], dir[20], b[20];
 	struct stat s;
-	sprintf(name, "f%d", me);
+	snprintf(name, sizeof name, "f%d", me);
 	for (int i = 0; i < 300; i++) {
 		unlink(name);
 		int f = open(name, O_RDWR | O_CREAT | O_EXCL, modes[me]), g = dup(f), p[2];
@@ -189,7 +189,7 @@ static void job1(int me) {
 		T(!close(p[0]) && !close(g) && inode(500 + me) == n);
 	}
 	T(!close(500 + me));
-	sprintf(dir, "d%d", me);
+	snprintf(dir, sizeof dir, "d%d", me);
 	T(!mkdir(dir, 0700) && !stat(dir, &s) && (s.st_mode & 0777) == 0700);
 	for (int i = 0; i < 5; i++) {
 		// it starts in a dir of its own, & we stay where we are
@@ -203,8 +203,8 @@ static void job1(int me) {
 		T(!posix_spawnp(&pid, "sh", &a, NULL, v, environ) && waitpid(pid, &st, 0) == pid && !st);
 		posix_spawn_file_actions_destroy(&a);
 		char out[20], want[40], got[40] = "";
-		sprintf(out, "%s/out", dir);
-		sprintf(want, "%s\n#include <errno.h>\n", dir);
+		snprintf(out, sizeof out, "%s/out", dir);
+		snprintf(want, sizeof want, "%s\n#include <errno.h>\n", dir);
 		T((f = open(out, O_RDONLY)) >= 0 && read(f, got, 39) > 0 && !strcmp(got, want) && !close(f) && !access("start.h", F_OK));
 	}
 }
@@ -245,19 +245,19 @@ static void job1(int me) {
 	for (int i = 0; i < 400; i++) {
 		double d = 1 / (me * 400 + i + 3.), e;
 		T(sprintf(b, "%.30e", d) == 36 && (e = strtod(b, NULL)) == d);
-		sprintf(t, "Unknown error %d", 1000 + i * N + me);
+		snprintf(t, sizeof t, "Unknown error %d", 1000 + i * N + me);
 		T(!strcmp(strerror(1000 + i * N + me), t));
 		T(MB_CUR_MAX == (me & 1 ? 4 : 1));
 
 		regmatch_t m[3];
 		regex_t r;
-		sprintf(b, "%*sab%dab%d", i % 7, "", me, me);
+		snprintf(b, sizeof b, "%*sab%dab%d", i % 7, "", me, me);
 		T(!regexec(&shared, b, 3, m, 0) && m[0].rm_so == i % 7 && m[1].rm_eo == i % 7 + 3);
 		T(regexec(&shared, "ab1ab2", 0, NULL, 0) == REG_NOMATCH);
 		if (i % 8 == 0) {
-			sprintf(t, "(%d|x)[e-g]{2}\\1", me);
+			snprintf(t, sizeof t, "(%d|x)[e-g]{2}\\1", me);
 			T(!regcomp(&r, t, REG_EXTENDED) && regexec(&r, b, 0, NULL, 0) == REG_NOMATCH);
-			sprintf(b, "%dfe%d", me, me);
+			snprintf(b, sizeof b, "%dfe%d", me, me);
 			T(!regexec(&r, b, 0, NULL, 0));
 			regfree(&r);
 		}
@@ -274,7 +274,7 @@ static void job1(int me) {
 	for (int i = 0; i < 20; i++) {
 		struct passwd p, *q;
 		T(!getpwnam_r("root", &p, b, 100, &q) && q == &p && !strcmp(p.pw_name, "root") && !p.pw_uid);
-		sprintf(t, "domain%d", me);
+		snprintf(t, sizeof t, "domain%d", me);
 		T(!strcmp(bindtextdomain(t, "/tmp"), "/tmp") && !strcmp(bindtextdomain(t, NULL), "/tmp"));
 		T(!strcmp(dgettext(t, "none"), "none"));
 	}

@@ -14,7 +14,7 @@ rm "$out/edited"
 t=$out/xsi
 rm -rf "$t"
 mkdir "$t"
-# a file with the name of one in libc takes its place: only random.c should, & conf.c, compiled again with what unistd.h has here.
+# a file with the name of one in libc takes its place: only random.c & pthread.c should, & conf.c, compiled again with what unistd.h has here.
 # The times are as posix-c-dev has them
 export C17ROOT="$root" SOURCE_DATE_EPOCH=315532800
 (cd "$t" && WAXBIN="$root/bin" "$host" c17 -D _XOPEN_SOURCE=800 -c $d/libc/*.c $d/../posix-c-dev/libc/conf.c && WAXBIN="$root/bin" "$host" ar -r "$root/usr/lib/libc.a" *.o)

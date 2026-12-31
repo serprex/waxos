@@ -252,3 +252,54 @@ int main(int argc, char **argv) {
 X
 ok 0 '' c17 -o t t.c
 ok 0 'all right\n' ./t
+# memory that grows after a shared page isn't what comes after that page in RAM, wherever in 2 MiB it is
+cat >g.c <<'X'
+#include <stdio.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
+#include <unistd.h>
+enum { P = 65536, FEW = 16, MANY = 20 };
+static int grow(int n) { return __asm__(int, "memory.grow", n); }
+static char *map(int c) {
+	char *p = mmap(NULL, FEW * P, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
+	if (p == MAP_FAILED) _exit(9);
+	memset(p, c, FEW * P);
+	return p;
+}
+static int all(const char *p, int n, int c) {
+	for (int i = 0; i < n * P; i += 64) if (p[i] != c) return 0;
+	return 1;
+}
+int main(void) {
+	int st, bad = 0, go[2], done[2];
+	char *had[MANY], b;
+	// what else is in RAM: before it, & after it by another process
+	for (int i = 0; i < MANY; i++) had[i] = map(1);
+	for (int i = 0; i < 32; i++) {
+		pipe(go), pipe(done);
+		if (!fork()) {
+			close(go[1]);
+			grow(i);
+			char *a = map(2);
+			write(done[1], "", 1);
+			read(go[0], &b, 1);
+			char *own = (char *)(grow(31) * P);
+			memset(own, 3, 31 * P);
+			_exit(!(all(a, FEW, 2) && all(own, 31, 3)));
+		}
+		read(done[0], &b, 1);
+		char *after = map(4);
+		write(go[1], "", 1);
+		wait(&st);
+		bad += st != 0 || !all(after, FEW, 4);
+		munmap(after, FEW * P);
+		close(go[0]), close(go[1]), close(done[0]), close(done[1]);
+	}
+	for (int i = 0; i < MANY; i++) bad += !all(had[i], FEW, 1);
+	printf("%d bad\n", bad);
+	return 0;
+}
+X
+ok 0 '' c17 -o g g.c
+ok 0 '0 bad\n' ./g
