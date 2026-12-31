@@ -303,3 +303,15 @@ int main(void) {
 X
 ok 0 '' c17 -o g g.c
 ok 0 '0 bad\n' ./g
+
+# once there was an mmap, a bad address is SIGSEGV, & sh has that as the status. So is a stack that's too deep
+cat >s.c <<'Y'
+#include <sys/mman.h>
+static int deep(int n) { volatile char b[70000]; b[n % 100] = b[69999] = n; return deep(n + 1) + b[3]; }
+int main(void) {
+	mmap(0, 1, PROT_READ, MAP_PRIVATE | MAP_ANON, -1, 0);
+	return deep(0) & 0;
+}
+Y
+ok 0 '' c17 -o s s.c
+ok 139 '' ./s

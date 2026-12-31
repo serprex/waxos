@@ -62,6 +62,8 @@ int main(int argc, char **argv) {
 	T(near(sin(1), 0.8414709848078965) && near(pow(2, 0.5), sqrt(2)) && log10(1000) == 3 && near(tgamma(5.5), 52.34277778455352));
 	T(near(erf(0.5), 0.5204998778130465) && near(cbrt(27), 3) && fmod(-7, 3) == -1 && round(-2.5) == -3 && rint(2.5) == 2);
 	T(frexp(10, &a) == 0.625 && a == 4 && ldexp(0.625, 4) == 10 && fma(0.1, 10, -1) == 5.551115123125783e-17 && near(hypot(3e200, 4e200), 5e200));
+	T(fma(1e300, 1e300, -INFINITY) == -INFINITY && fma(-1e300, 1e300, INFINITY) == INFINITY && isnan(fma(INFINITY, 1, -INFINITY)) && fmaf(1, 1, -INFINITY) == -INFINITY);
+	T(near(erfc(1), 0.15729920705028513) && near(erfc(5), 1.5374597944280349e-12) && near(erfc(26), 5.6631924088561432e-296));
 	errno = 0;
 	T(isnan(sqrt(-1)) && errno == EDOM && signbit(-0.0) && fpclassify(1e-310) == FP_SUBNORMAL && nextafter(1, 2) - 1 == 0x1p-52);
 	signal(SIGTERM, handler);

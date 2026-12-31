@@ -191,9 +191,14 @@ func fs_slot:*inode dir:*inode p:i32 n:i32
 	last_n NAMEMAX >u if ENAMETOOLONG fs_fail return end
 	dir
 end
+# whether a path ends in a /, so only a dir can have it
+func fs_isdirs:i32 p:i32 n:i32
+	p n + 1 - i32.load8_u '/' ==
+end
 func fs_make:*inode dir:*inode p:i32 n:i32 kind:i32 mode:i32
 	dir p n fs_slot =dir
 	dir ! if 0 return end
+	kind S_DIR != p n fs_isdirs & if ENOTDIR fs_fail return end
 	dir.h
 	if
 		RL_MAKE dir real_h last last_n kind mode | 0 0 0 host_real real_e let i
@@ -222,7 +227,8 @@ func fs_remove:i32 dir:*inode p:i32 n:i32 isdir:i32
 	dir last last_n dev_over if EBUSY return end
 	dir fs_ro if dir last last_n fs_step if:i32 EROFS else os_err end return end
 	dir last last_n fs_held if EBUSY return end
-	dir.h if RL_REMOVE dir real_h last last_n isdir 0 0 0 host_real real_e return end
+	# with any / at its end, so the host sees that it has to be a dir
+	dir.h if RL_REMOVE dir real_h last p n + last - isdir 0 0 0 host_real real_e return end
 	dir last last_n dir_find let e
 	e ! if ENOENT return end
 	e.in let i
@@ -231,7 +237,7 @@ func fs_remove:i32 dir:*inode p:i32 n:i32 isdir:i32
 	if
 		isdir ! if EISDIR return end
 		i.size if ENOTEMPTY return end
-	else isdir if ENOTDIR return end end
+	else isdir p n fs_isdirs | if ENOTDIR return end end
 	dir last last_n dir_del
 	i in_unlink
 	0
@@ -245,6 +251,7 @@ func fs_link:i32 i:*inode dir:*inode p:i32 n:i32
 	i found_ro if EXDEV return end
 	dir p n fs_slot =dir
 	dir ! if os_err return end
+	p n fs_isdirs if ENOTDIR return end
 	dir.h 0 != i.h 0 != != dir.tmp 0 != i.tmp 0 != != | if EXDEV return end
 	dir.h if RL_LINK dir real_h last last_n i real_h 0 0 0 host_real real_e return end
 	dir last last_n i dir_add ! if os_err return end
@@ -256,6 +263,9 @@ func fs_rename:i32 d1:*inode p1:i32 n1:i32 d2:*inode p2:i32 n2:i32
 	local i:*inode
 	d1 p1 n1 fs_parent =d1
 	d1 ! if os_err return end
+	p1 n1 fs_isdirs let isdir
+	# each last name with any / at its end, so the host sees that it has to be a dir
+	p1 n1 + last - let all1
 	last =p1
 	last_n =n1
 	n1 ! last_dots | if EINVAL return end
@@ -275,12 +285,14 @@ func fs_rename:i32 d1:*inode p1:i32 n1:i32 d2:*inode p2:i32 n2:i32
 	d2 last last_n dev_over if EBUSY return end
 	d2 fs_ro if EROFS return end
 	d2 last last_n fs_held if EBUSY return end
+	p2 n2 + last - let all2
 	d1.h d2.h |
 	if
 		d1.h ! d2.h ! | if EXDEV return end
-		RL_MOVE d1 real_h p1 n1 d2 real_h last last_n 0 host_real real_e return
+		RL_MOVE d1 real_h p1 all1 d2 real_h last all2 0 host_real real_e return
 	end
 	i.h i.tmp 1 == | if EBUSY return end
+	isdir p2 n2 fs_isdirs | i.kind S_DIR != & if ENOTDIR return end
 	d2.tmp 0 != i.tmp 0 != != if EXDEV return end
 	i.kind S_DIR ==
 	if

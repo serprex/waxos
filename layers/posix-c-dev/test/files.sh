@@ -69,6 +69,15 @@ int main(void) {
 
 	// modes & what open won't do
 	T((f = open("run", O_WRONLY | O_CREAT, 0755)) >= 0 && mode("run") == 0755 && (f = creat("run", 0600)) >= 0 && mode("run") == 0755);
+	T(open("new/", O_WRONLY | O_CREAT, 0600) == -1 && errno == ENOTDIR && mkfifo("new/", 0600) == -1 && errno == ENOTDIR && symlink("run", "new/") == -1 && errno == ENOTDIR);
+	T(link("run", "new/") == -1 && errno == ENOTDIR && open("run/", O_WRONLY | O_CREAT, 0600) == -1 && errno == ENOTDIR && access("new", F_OK) && !mkdir("new/", 0700) && !rmdir("new/"));
+	T(!isatty(99) && errno == EBADF && !isatty(f) && errno == ENOTTY);
+	// what's named with a / after it has to be a dir
+	T(!close(creat("reg", 0600)) && unlink("reg/") == -1 && errno == ENOTDIR && rmdir("reg/") == -1 && errno == ENOTDIR);
+	T(rename("reg/", "new") == -1 && errno == ENOTDIR && rename("reg", "new/") == -1 && errno == ENOTDIR && rename("reg", "reg/") == -1 && errno == ENOTDIR);
+	T(!access("reg", F_OK) && access("new", F_OK) && !unlink("reg") && unlink("reg/") == -1 && errno == ENOENT);
+	T(!mkdir("dir1", 0700) && !symlink("dir1", "ld") && unlink("ld/") == -1 && !access("ld", F_OK) && !unlink("ld"));
+	T(unlink("dir1/") == -1 && !rename("dir1/", "dir2//") && !access("dir2", F_OK) && access("dir1", F_OK) && !rmdir("dir2/"));
 	T(!mkdir("d", 0700) && mode("d") == 0700 && open("d", O_WRONLY) == -1 && errno == EISDIR && open("", O_RDONLY) == -1 && errno == ENOENT);
 	umask(077);
 	T((f = open("priv", O_WRONLY | O_CREAT, 0666)) >= 0 && mode("priv") == 0600 && umask(022) == 077);

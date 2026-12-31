@@ -205,8 +205,11 @@ static double erfs(double x) {
 }
 static double erfcc(double x) {
 	double f = x;
-	for (int i = 120; i; i--) f = x + i / 2.0 / f;
-	return exp(-x * x) / f * (M_2_SQRTPI / 2);
+	// the smaller x is, the more it takes
+	for (int i = 10 + 200 / (x * x); i; i--) f = x + i / 2.0 / f;
+	// h * h is exact, as rounding x * x would show
+	double h = frombits(bitsof(x) & -1ull << 27);
+	return exp(-h * h) * exp((h - x) * (h + x)) / f * (M_2_SQRTPI / 2);
 }
 double erf(double x) {
 	if (isnan(x)) return x;
@@ -318,11 +321,14 @@ static double sum(double a, double b, double *e) {
 // The sum rounded so its last bit is 1 unless it's exact. Rounding that again gives what one rounding would
 static double odd(double a, double b) {
 	double e, s = sum(a, b, &e);
-	if (e != 0 && !(bitsof(s) & 1)) s = frombits(bitsof(s) + ((e > 0) == (s > 0) ? 1 : -1));
+	// e is NaN if s is infinite
+	if (fabs(e) > 0 && !(bitsof(s) & 1)) s = frombits(bitsof(s) + ((e > 0) == (s > 0) ? 1 : -1));
 	return s;
 }
 double fma(double x, double y, double z) {
-	if (fpclassify(x) <= FP_ZERO || fpclassify(y) <= FP_ZERO || fpclassify(z) <= FP_INFINITE) return x * y + z;
+	if (fpclassify(x) <= FP_ZERO || fpclassify(y) <= FP_ZERO) return x * y + z;
+	// x * y could become infinite, but isn't
+	if (fpclassify(z) <= FP_INFINITE) return z;
 	if (z == 0) {
 		double p = x * y;
 		if (fabs(p) > 0x1p-1000 || p == 0) return p == 0 ? p : p + z;

@@ -959,6 +959,27 @@ static void genloop(Node *s) {
 	tcont = c;
 }
 
+// goes out of as many blocks as to[v - lo] says, or def
+static void table(Type *ty, int v, i64 lo, u64 span, const int *to, int def) {
+	get(v);
+	constant(ty, lo);
+	arith(N_SUB, ty);
+	if (wt(ty) == 'l') {
+		// a larger one must not look small once it's cut to 32 bits
+		int t = newloc('l');
+		tee(t);
+		constant(ty, span);
+		op(0x56);
+		op2(0x0d, def);
+		get(t);
+		op(0xa7);
+		freel(t);
+	}
+	op2(0x0e, span + 1);
+	for (int j = 0; j <= (int)span; j++) uleb(out, to[j]);
+	uleb(out, def);
+}
+
 static void genswitch(Node *s) {
 	Target b = tbreak;
 	Type *ty = s->a->ty;
@@ -974,18 +995,38 @@ static void genswitch(Node *s) {
 		if (!any || (ty->uns ? (u64)c->v > (u64)hi : c->v > hi)) hi = c->v;
 		any = true;
 	}
+	u64 span = (u64)hi - (u64)lo;
+	bool dense = any && n > 3 && span < (u64)n * 4 + 8;
 	if (s->lab) {
 		tbreak = flat();
 		Target def = tbreak;
+		int *to = NULL, i = 0;
+		if (dense) {
+			// a block for each case, with a jump to its piece after it
+			to = malloc((span + 1) * sizeof *to);
+			if (!to) fail("out of memory");
+			for (int j = 0; j <= (int)span; j++) to[j] = n;
+			for (int j = 0; j <= n; j++) open(0x02, 0x40);
+			for (Node *c = s->cases; c; c = c->cnext, i++)
+				if (!c->op) to[c->v - lo] = i;
+			table(ty, v, lo, span, to, n);
+			free(to);
+		}
 		for (Node *c = s->cases; c; c = c->cnext) {
 			Target t = flat();
 			c->at = t.at;
-			if (c->op) { def = t; continue; }
-			get(v);
-			constant(ty, c->v);
-			arith(N_EQ, ty);
-			jumpif(t);
+			if (c->op) def = t;
+			if (dense) {
+				close();
+				jump(t);
+			} else if (!c->op) {
+				get(v);
+				constant(ty, c->v);
+				arith(N_EQ, ty);
+				jumpif(t);
+			}
 		}
+		if (dense) close();
 		jump(def);
 		if (s->b) stmt(s->b);
 		place(tbreak.at);
@@ -1003,30 +1044,13 @@ static void genswitch(Node *s) {
 		int def = ends;
 		for (Node *c = s->cases; c; c = c->cnext)
 			if (c->op) def = c->at;
-		u64 span = (u64)hi - (u64)lo;
-		if (any && n > 3 && span < (u64)n * 4 + 8) {
+		if (dense) {
 			int *to = malloc((span + 1) * sizeof *to);
 			if (!to) fail("out of memory");
 			for (int j = 0; j <= (int)span; j++) to[j] = def;
 			for (Node *c = s->cases; c; c = c->cnext)
 				if (!c->op) to[c->v - lo] = c->at;
-			get(v);
-			constant(ty, lo);
-			arith(N_SUB, ty);
-			if (wt(ty) == 'l') {
-				// a larger one must not look small once it's cut to 32 bits
-				int t = newloc('l');
-				tee(t);
-				constant(ty, span);
-				op(0x56);
-				op2(0x0d, def);
-				get(t);
-				op(0xa7);
-				freel(t);
-			}
-			op2(0x0e, span + 1);
-			for (int j = 0; j <= (int)span; j++) uleb(out, to[j]);
-			uleb(out, def);
+			table(ty, v, lo, span, to, def);
 			free(to);
 		} else {
 			for (Node *c = s->cases; c; c = c->cnext) {

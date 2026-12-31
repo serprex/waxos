@@ -60,6 +60,13 @@ export function real() {
     check(handles[h]);
     return join(handles[h].path, s);
   };
+  // path less any / at its end. If it had one, what is at of has to be a dir
+  const bare = (path, of = path) => {
+    const s = path.replace(/\/+$/, "");
+    if (s !== path && !fs.lstatSync(raw(of.replace(/\/+$/, ""))).isDirectory())
+      fail("ENOTDIR");
+    return s;
+  };
   const size = (at) => {
     if (at < 0n) fail("EINVAL");
     if (at > Number.MAX_SAFE_INTEGER) fail("EFBIG");
@@ -228,14 +235,14 @@ export function real() {
       fail("EPERM");
     },
     function remove(u8, h, p, n, q) {
-      const path = inDir(u8, h, p, n);
+      const path = bare(inDir(u8, h, p, n));
       if (q) fs.rmdirSync(raw(path));
       else fs.unlinkSync(raw(path));
       for (const x of names()) if (x.path === path) x.path = null;
     },
     function move(u8, h, p, n, q, r, s) {
-      const from = inDir(u8, h, p, n);
-      const to = inDir(u8, q, r, s);
+      const from = bare(inDir(u8, h, p, n));
+      const to = bare(inDir(u8, q, r, s), from);
       fs.renameSync(raw(from), raw(to));
       if (from === to) return;
       for (const x of names()) {
@@ -268,7 +275,10 @@ export function real() {
         // node has the OS keep a time that isn't a number, but only takes that, & those before 1970, as a Date
         if (!how) return new Date(NaN);
         const ns = v.getBigInt64(at, true);
-        return ns < 0n ? new Date(Number(ns / 1000000n)) : Number(ns) / 1e9;
+        // node rounds down to a ns, so add half of one. Times of today are still up to 250 ns off, as it takes seconds as a double
+        return ns < 0n
+          ? new Date(Number(ns / 1000000n))
+          : Number(ns) / 1e9 + 5e-10;
       };
       const [a, m] = [time(0, q & 3), time(8, (q >> 2) & 3)];
       return x.fds.size

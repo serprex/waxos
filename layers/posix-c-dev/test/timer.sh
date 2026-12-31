@@ -59,6 +59,11 @@ int main(int argc, char **argv) {
 	while (many < 3) for (volatile int k = 0; k < 100000; k++) if (!(k & 0xffff)) raise(SIGCONT);
 	T(clock() - c0 >= 150000 && !timer_delete(c));
 	T(!clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &w) && w.tv_sec * 1000 + w.tv_nsec / 1000000 >= 200 && w.tv_sec * 1000 + w.tv_nsec / 1000000 < ms());
+	// so is a thread's
+	struct timespec y;
+	T(!clock_gettime(CLOCK_THREAD_CPUTIME_ID, &y));
+	long cpu = y.tv_sec * 1000 + y.tv_nsec / 1000000;
+	T(cpu >= 200 && cpu < ms() && !nanosleep(&(struct timespec)MS(200), NULL) && !clock_gettime(CLOCK_THREAD_CPUTIME_ID, &y) && y.tv_sec * 1000 + y.tv_nsec / 1000000 - cpu < 100);
 	w.tv_sec += 60;
 	T(!timer_create(CLOCK_PROCESS_CPUTIME_ID, &e, &c) && !timer_settime(c, TIMER_ABSTIME, &(struct itimerspec){ .it_value = w }, NULL) && !timer_gettime(c, &o) && o.it_value.tv_sec == 59 && !timer_delete(c));
 	// again & again

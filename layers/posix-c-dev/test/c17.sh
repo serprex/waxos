@@ -418,6 +418,38 @@ X
 ok 0 '' c17 -o goto goto.c
 ok 0 '0 11 1113 230 1\n11101 122 1100 220 16\n1202 10 1101 5 6\n11313 120 3 5230 6\n11413 107 113 10230 6\n11514 105 1113 4230 6\n10514 105 1113 5 6\n' ./goto
 
+# switches with labels inside, whose cases are close enough for a table
+cat >table.c <<'X'
+#include <stdio.h>
+#define CASES(name, type, lo) \
+static int name(type n) { \
+	int r = 0; \
+	switch (n) { \
+	case lo: r = 1; goto six; \
+	case lo + 1: r = 2; \
+	case lo + 2: r += 3; break; \
+	default: r = 4; if (n == lo + 3) goto six; break; \
+	case lo + 5: r = 5; \
+	six: case lo + 6: r += 60; \
+	case lo + 9: r += 100; \
+	} \
+	return r; \
+}
+CASES(ints, int, -3)
+CASES(top, unsigned, 0xfffffff0u)
+CASES(longs, long long, -3)
+CASES(tops, unsigned long long, 0xfffffffffffffff0u)
+CASES(chars, signed char, -128)
+int main(void) {
+	for (int i = -1; i < 11; i++) printf("%d %d %d %d %d\n", ints(i - 3), top(i - 16u), longs(i - 3), tops(i - 16ull), chars(i - 128));
+	// what's the same as a case in 32 bits isn't one
+	printf("%d %d %d\n", longs(0x100000000 - 3), tops(0xfffffff0), ints(2147483647));
+	return 0;
+}
+X
+ok 0 '' c17 -o table table.c
+ok 0 '4 4 4 4 4\n161 161 161 161 161\n5 5 5 5 5\n3 3 3 3 3\n164 164 164 164 164\n4 4 4 4 4\n165 165 165 165 165\n160 160 160 160 160\n4 4 4 4 4\n4 4 4 4 4\n100 100 100 100 100\n4 4 4 4 4\n4 4 4\n' ./table
+
 # typedef names that are used for other things, & declarators
 cat >names.c <<'X'
 #include <stdio.h>

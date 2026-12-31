@@ -291,8 +291,9 @@ off_t lseek(int fd, off_t off, int wh) {
 int fsync(int fd) { FD(h, fd); int e; POINT(e, 1, __wasi_fd_sync(h)); return __ret(e); }
 int fdatasync(int fd) { return fsync(fd); }
 int isatty(int fd) {
-	FD(h, fd);
+	int h = __fd(fd);
 	char b[24];
+	if (h < 0) { errno = EBADF; return 0; }
 	int e = __wasi_fd_fdstat_get(h, b);
 	if (!e && b[0] == 2) return 1;
 	errno = e ? e : ENOTTY;
