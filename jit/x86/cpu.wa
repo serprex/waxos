@@ -1,7 +1,7 @@
 # What jit.wa needs from a kind of CPU, for x86-64
 #
-# Registers in compiled code: r15 the context, r12 the instance's record, rbp the frame. r13 is memory's address, when memok.
-# rax, rcx, rdx, xmm0 to xmm3 are for one op. rbx, rsi, rdi, r8 to r11 & r14 hold values of wasm's stack, & xmm4 to xmm15 those of floats
+# Registers in compiled code: r15 the context, r12 the instance's record, rbp the frame, r14 the end of the list of frames. r13 is memory's address, when memok.
+# rax, rcx, rdx, xmm0 to xmm3 are for one op. rbx, rsi, rdi, & r8 to r11 hold values of wasm's stack, & xmm4 to xmm15 those of floats
 # & v128s: they're registers 20 to 31 for jit.wa. Some ops leave a float in one of the others.
 #
 # An op gets its values as they are on the stack in jit.wa: in a register, a slot or as a constant. r is the register for its result.
@@ -14,7 +14,7 @@ const R12=12
 const R13=13
 const R14=14
 const R15=15
-global pool:i32 fixed = 0x4fc8 end	# those that hold values
+global pool:i32 fixed = 0xfc8 end	# those that hold values
 global fpool:i32 fixed = 0xfff00000 end	# the same for floats
 global memloop:i32 fixed = 1 end	# a loop starts with memory's address in r13
 global shladds:i32 fixed = 1 end	# there's m_shladd
@@ -62,6 +62,7 @@ const DIV=0x060000f7	# rdx:rax / m. rax is the quotient, rdx what's left
 const IDIV=0x070000f7
 const DEC=0x010000ff
 const NEG=0x030000f7
+const NOT=0x020000f7
 const JMPR=0x040000ff
 const SHR1=0x050000d1	# by 1
 const SAR1=0x070000d1
@@ -285,6 +286,8 @@ func enter_
 	RBX pushq RBP pushq R12 pushq R13 pushq R14 pushq R15 pushq
 	1 SUB RSP 8 ri
 	1 MOV R15 RDI rr
+	1 MOVTO RSP R15 (ctx.sp) rm
+	1 MOV R14 R15 (ctx.ftop) rm
 	0 MOV RAX R15 (ctx.frame) rm
 	1 MOV RBP R15 (ctx.stack) rm
 	1 LEA RBP RBP RAX 3 0 rx
@@ -294,9 +297,25 @@ func enter_
 	untop
 	goplace
 end
+# r14 can hold something else after this, & until endback
+func lendend
+	1 MOVTO R14 R15 (ctx.lent) rm
+end
+func endback
+	1 MOV R14 R15 (ctx.lent) rm
+	1 0xc7 0 R15 (ctx.lent) rm 0 dd
+end
 # back to who called enter, with the reason in eax & the place in ecx
 func out_
 	o =s_out
+	# a fault in copy_ or fill_ comes here with their return address still there
+	1 MOV RSP R15 (ctx.sp) rm
+	1 MOV RDX R15 (ctx.lent) rm
+	1 TEST RDX RDX rr
+	IFE hop let had_
+	endback
+	had_ land
+	1 MOVTO R14 R15 (ctx.ftop) rm
 	0 MOVTO RCX R15 (ctx.place) rm
 	1 MOV RDX RBP rr
 	inslots
@@ -343,28 +362,25 @@ func push_
 	end
 	s_push 1 - o s_push - i32.store8
 	o =s_push
-	1 MOV RAX R15 (ctx.ftop) rm
-	0 MOVTO RCX RAX 0 rm
+	0 MOVTO RCX R14 0 rm
 	1 MOV RDX RBP rr
 	inslots
-	0 MOVTO RDX RAX 4 rm
+	0 MOVTO RDX R14 4 rm
 	0 MOV RDX R12 0 rm
-	0 MOVTO RDX RAX 8 rm
-	1 0x83 0 R15 (ctx.ftop) rm 12 db	# add [r15 + ctx.ftop], 12
+	0 MOVTO RDX R14 8 rm
+	1 ADD R14 12 ri
 	0xc3 db
 end
 # takes the last frame off & gives in rcx where to go on, or leaves when that's not compiled
 func pop_
 	nextline
 	o =s_pop
-	1 MOV RAX R15 (ctx.ftop) rm
-	0 MOV RCX RAX -12 rm
+	0 MOV RCX R14 -12 rm
 	untop
 	IFAE hop let no
-	0 MOV RDX RAX -8 rm
-	0 MOV RSI RAX -4 rm
-	1 SUB RAX 12 ri
-	1 MOVTO RAX R15 (ctx.ftop) rm
+	0 MOV RDX R14 -8 rm
+	0 MOV RSI R14 -4 rm
+	1 SUB R14 12 ri
 	1 MOV RBP R15 (ctx.stack) rm
 	1 LEA RBP RBP RDX 3 0 rx
 	# mostly it's from the same instance
@@ -463,8 +479,148 @@ func m_end:i32
 	o code -
 end
 # what goes before a module's funcs
+global s_copy:i32
+global s_fill:i32
+# jumps back to a, at most 126 bytes, when condition c
+func backif c:i32 a:i32
+	0x70 c | db
+	a o - 1 - db
+end
+# n bytes at each end of what's to be copied, which can overlap
+func bothends w:i32 n:i32
+	w MOV RAX RSI 0 rm
+	w MOV RDX RSI RCX 0 0 n - rx
+	w MOVTO RAX RDI 0 rm
+	w MOVTO RDX RDI RCX 0 0 n - rx
+	0xc3 db
+end
+# copies rcx bytes from rsi to rdi, which can overlap. rep movsb starts slowly, & downwards does a byte at a time
+func copy_
+	nextline
+	o =s_copy
+	1 CMPR RCX 16 ri
+	IFAE hop let more
+	0 CMPR RCX 8 ri
+	IFB hop let under8
+	1 8 bothends
+	under8 land
+	0 CMPR RCX 4 ri
+	IFB hop let under4
+	0 4 bothends
+	under4 land
+	0 TEST RCX RCX rr
+	IFE hop let none
+	0 MOVZX8 RAX RSI 0 rm
+	0 MOVZX8 RDX RSI RCX 0 -1 rx
+	1 MOV R8 RCX rr
+	1 SHR R8 1 oneb
+	0 MOVZX8 RSI RSI R8 0 0 rx
+	0 (0x88 BYTE |) RAX RDI 0 rm
+	0 (0x88 BYTE |) RDX RDI RCX 0 -1 rx
+	0 (0x88 BYTE |) RSI RDI R8 0 0 rx
+	none land
+	0xc3 db
+	more land
+	1 CMPR RCX 32 ri
+	IFA hop let over32
+	0 FMOV 0 RSI 0 rm
+	0 FMOV 1 RSI RCX 0 -16 rx
+	0 MOVUPSTO 0 RDI 0 rm
+	0 MOVUPSTO 1 RDI RCX 0 -16 rx
+	0xc3 db
+	over32 land
+	# from the end when it starts in what's copied: rdi - rsi < rcx
+	1 MOV RAX RDI rr
+	1 SUB RAX RSI rr
+	1 CMPR RAX RCX rr
+	IFB hop let down
+	1 CMPR RCX 2048 ri
+	IFB hop let some
+	1 NEG RAX one
+	1 CMPR RAX 64 ri
+	IFB hop let near_
+	0xf3 db 0xa4 db	# rep movsb
+	0xc3 db
+	some land
+	near_ land
+	0 FMOV 0 RSI RCX 0 -32 rx
+	0 FMOV 1 RSI RCX 0 -16 rx
+	1 LEA R8 RDI RCX 0 0 rx
+	o let a
+	0 FMOV 2 RSI 0 rm
+	0 FMOV 3 RSI 16 rm
+	0 MOVUPSTO 2 RDI 0 rm
+	0 MOVUPSTO 3 RDI 16 rm
+	1 ADD RSI 32 ri
+	1 ADD RDI 32 ri
+	1 SUB RCX 32 ri
+	1 CMPR RCX 32 ri
+	IFA a backif
+	0 MOVUPSTO 0 R8 -32 rm
+	0 MOVUPSTO 1 R8 -16 rm
+	0xc3 db
+	down land
+	0 FMOV 0 RSI 0 rm
+	0 FMOV 1 RSI 16 rm
+	o =a
+	0 FMOV 2 RSI RCX 0 -32 rx
+	0 FMOV 3 RSI RCX 0 -16 rx
+	0 MOVUPSTO 2 RDI RCX 0 -32 rx
+	0 MOVUPSTO 3 RDI RCX 0 -16 rx
+	1 SUB RCX 32 ri
+	1 CMPR RCX 32 ri
+	IFA a backif
+	0 MOVUPSTO 0 RDI 0 rm
+	0 MOVUPSTO 1 RDI 16 rm
+	0xc3 db
+end
+# makes rcx bytes at rdi what al is
+func fill_
+	o =s_fill
+	0 (MOVZX8 BYTE |) RAX RAX rr
+	RDX i64.const 0x0101010101010101 movi
+	1 IMUL RAX RDX rr
+	1 CMPR RCX 16 ri
+	IFAE hop let more
+	0 CMPR RCX 8 ri
+	IFB hop let under8
+	1 MOVTO RAX RDI 0 rm
+	1 MOVTO RAX RDI RCX 0 -8 rx
+	0xc3 db
+	under8 land
+	0 CMPR RCX 4 ri
+	IFB hop let under4
+	0 MOVTO RAX RDI 0 rm
+	0 MOVTO RAX RDI RCX 0 -4 rx
+	0xc3 db
+	under4 land
+	0 TEST RCX RCX rr
+	IFE hop let none
+	0 (0x88 BYTE |) RAX RDI 0 rm
+	0 (0x88 BYTE |) RAX RDI RCX 0 -1 rx
+	1 SHR RCX 1 oneb
+	0 (0x88 BYTE |) RAX RDI RCX 0 0 rx
+	none land
+	0xc3 db
+	more land
+	1 CMPR RCX 1024 ri
+	IFB hop let some
+	0xf3 db 0xaa db	# rep stosb
+	0xc3 db
+	some land
+	1 TOX 0 RAX rr
+	0 (0x0f6c P66 |) 0 0 rr	# punpcklqdq
+	0 MOVUPSTO 0 RDI RCX 0 -16 rx
+	o let a
+	0 MOVUPSTO 0 RDI 0 rm
+	1 ADD RDI 16 ri
+	1 SUB RCX 16 ri
+	1 CMPR RCX 16 ri
+	IFA a backif
+	0xc3 db
+end
 func m_start
-	enter_ out_ push_ pop_ callf_ outs_
+	enter_ out_ push_ pop_ callf_ outs_ copy_ fill_
 end
 global latest:i32 fixed = 1 end	# m_enter can come after a func's code
 # before any of a func's code
@@ -476,6 +632,8 @@ end
 # a func's start, with np params. Gives its place
 func m_enter:i32 np:i32
 	o nlocs np - 4 * + 256 + needs
+	# k1 can put a jump of 5 bytes at the start, which has to be one store: see kernel/swap.wa
+	while o code - 4 + 7 & 3 >u do 0x90 db end
 	me dd
 	o =entry
 	# rax = the frame's end, not known yet. Is there room for it, & for the frame of who it calls?
@@ -484,8 +642,7 @@ func m_enter:i32 np:i32
 	1 CMPR RAX R15 (ctx.end) rm
 	IFA jcc
 	stacks link
-	1 MOV RAX R15 (ctx.ftop) rm
-	1 CMPR RAX R15 (ctx.fend) rm
+	1 CMPR R14 R15 (ctx.fend) rm
 	IFA jcc
 	stacks link
 	np nlocs <u
@@ -641,12 +798,40 @@ func m_if list:i32 a:i32
 	c jcc
 	a if a o - 4 - dd else list link end
 end
+global p_and:i32	# it's whether PX & PY is 0 that's asked
+global zfo:i32	# flags are those of register zfr if code is still here
+global zfr:i32
+global zfw:i32
+global aluo:i32	# where code was after the last op that sets flags by what it gives
+# flags of r & e
+func tested r:i32 e:*val
+	e.src CON !=
+	if
+		p_w TEST r e oper
+		return
+	end
+	e con let v
+	v 256 i64.extend_i32_u <u if 0 (BYTE 0xf6 |) r v i32.wrap_i64 oneb return end
+	v v i64.extend32_s ==
+	if
+		p_w 0xf7 r one
+		v i32.wrap_i64 dd
+	else
+		RCX v movi
+		p_w TEST r RCX rr
+	end
+end
 # does the compare, giving x86's condition for it
 func flagged:i32
 	PX gprof let r
 	r -1 == if RAX =r RAX PX load end
-	p_k 2 <u PY .src CON == & if:i32 PY con ! else 0 end
-	if p_w TEST r r rr
+	p_and
+	if
+		0 =p_and
+		r PY tested
+	else PY .src CON == if:i32 PY con ! else 0 end then
+		# k2jit says when what was done last set them. That's only right for = & !=
+		p_k 2 <u r zfr == & p_w zfw == & o zfo == & ! if p_w TEST r r rr end
 	else p_w CMPR r PY alu end
 	conds p_k + i32.load8_u
 end
@@ -680,10 +865,11 @@ const? FEW=8
 global few:i32 = FEW end
 # goes where one of the n + 1 m_case after this says, by the value e. The last is for all from n on
 func m_table e:*val n:i32
-	RAX e load
-	RCX n seti
-	0 CMPR RAX RCX rr
-	0 (CMOV IFA |) RAX RCX rr
+	e gprof let m
+	m -1 == if RCX =m m e load end
+	0 CMPR m n ri
+	RAX n seti
+	0 (CMOV IFB |) RAX m rr
 	1 LEA RCX 5 head 0x0d db 0 dd	# lea rcx, [rip + ..], the first m_case
 	o let from
 	1 MOVSXD RDX RCX RAX 2 0 rx
@@ -720,6 +906,16 @@ data ariths ADD SUB 0 0 0 0 0 AND OR XOR 4 7 5 0 1
 func m_arith k:i32 w:i32 r:i32 x:*val y:*val
 	ariths k + i32.load8_u let op
 	x gprof let m
+	y.src CON == w &
+	if
+		y con let c
+		k 7 == c i64.const 0xffffffff i64.eq &
+		if
+			x.src CON == if r x load 0 MOV r r rr else 0 MOV r x oper end
+			return
+		end
+		k 9 == c i64.const -1 i64.eq & if r x load 1 NOT r one return end
+	end
 	# from another register it's done in one
 	m -1 != m r != &
 	if
@@ -753,6 +949,7 @@ func m_arith k:i32 w:i32 r:i32 x:*val y:*val
 	k 2 !=
 	if
 		w op r y alu
+		o =aluo
 		return
 	end
 	y.src CON != if w IMUL r y oper return end
@@ -1224,6 +1421,17 @@ func m_write c:i32 e:*val v:*val off:i64 n:i32
 	e off n addressin
 	v regof let r
 	r 15 >s c 0x38 - 2 <u & if MOVUPSTO c 0x39 == r fmem return end
+	v.src CON ==
+	if
+		v con let k
+		n 8 <u if:i32 n 2 != else k k i64.extend32_s == end
+		if
+			n 8 == n 1 == if:i32 0xc6 else 0xc7 end 0 disp memat
+			k i32.wrap_i64 =r
+			n 1 == if r db else r dd end
+			return
+		end
+	end
 	c 1 << (loads_ 0x50 -) + i32.load16_u =c
 	v gprof =r
 	r -1 ==
@@ -1247,27 +1455,14 @@ func m_copy s:i32
 	RSI inmem
 	1 ADD RDI R13 rr
 	1 ADD RSI R13 rr
-	# from the end when it starts in what's copied: rdi - rsi < rcx
-	1 MOV RAX RDI rr
-	1 SUB RAX RSI rr
-	1 CMPR RAX RCX rr
-	IFAE hop let up
-	0xfd db	# std
-	1 LEA RDI RDI RCX 0 -1 rx
-	1 LEA RSI RSI RCX 0 -1 rx
-	0xf3 db 0xa4 db	# rep movsb
-	0xfc db	# cld
-	ALWAYS hop let end_
-	up land
-	0xf3 db 0xa4 db
-	end_ land
+	CALLN s_copy near
 end
 func m_fill s:i32
 	RAX s three
 	1 LEA RDX RDI RCX 0 0 rx
 	RDX RSI within
 	1 ADD RDI R13 rr
-	0xf3 db 0xaa db	# rep stosb
+	CALLN s_fill near
 end
 func three r:i32 s:i32
 	needmem

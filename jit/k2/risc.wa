@@ -1,0 +1,249 @@
+# What regs.wa needs from a kind of CPU, for ARM64 & RISC-V. arm64.wa or riscv.wa has what's under it:
+#	mvf	float register d = n, all 64 bits
+#	stf	as st, for a float
+#	kfaccess	op c on float r & [T0 + disp]
+#	kindexed	op c on r, a float when f, & [MB + e] in one instruction. Gives 0 when it can't
+#	kfif	jumps as m_if does when compare k, counting from == on, of floats a & b gives when_
+#	kfselect	r = the compare ? x : y, for floats
+#	ksign	d = the low half of n, with its sign above it
+#	kwrap	the same, but above it is what's there for an i32
+#	kdirect	op k on float registers a & b, or on int register n, in few instructions. Gives 0 when that's for m_num's op_
+#
+# Floats are in float registers. k1jit has them in the others, so its funcs only get those that aren't in a register.
+# Registers 0 & 1 of floats are for one op, as T0 to T5 are. 1 also is the one a move can wait in, & T5 is for ints.
+
+global p_and:i32	# it's whether PX & PY is 0 that's asked
+
+func kisf:i32 r:i32
+	kfpool 2 | r >>u 1 &
+end
+func ktemp:i32 f:i32
+	f if:i32 1 else T5 end
+end
+func ksaveat:i32 r:i32
+	r
+end
+# float register n = e
+func kfloadin n:i32 e:*val
+	e.type wide let w
+	e.src CON ==
+	if
+		e con let v
+		v ! ! if w FAR v movi end
+		w n v ! if:i32 ZERO else FAR end tofloat
+		return
+	end
+	e regof let m
+	m -1 == if w n FP e slot 3 << ldf return end
+	m kisf ! if w n m tofloat return end
+	m n != if n m mvf end
+end
+# the float register e is in, or n with e put there
+func kfreg:i32 e:*val n:i32
+	e.src REG == if:i32 e reg kisf else 0 end if e reg return end
+	n e kfloadin
+	n
+end
+func kstorein r:i32 s:i32 t:i32
+	r kisf if 1 r FP s 3 << stf else r s m_store end
+end
+func kloadin r:i32 e:*val
+	r kisf if r e kfloadin return end
+	e regof let m
+	m -1 != if:i32 m kisf else 0 end if e.type wide r m fromfloat return end
+	r e m_load
+end
+func kputin e:*val s:i32
+	e.src REG == if e reg s e.type kstorein else e s m_put end
+end
+func kzeros2 d:i32 first:i32
+	ZERO d m_store
+	ZERO d 1 + m_store
+end
+
+func kgo list:i32 a:i32
+	list a m_go
+end
+func kback n:i32
+	0 n GO + m_go
+end
+func ktickaway
+	TICK away
+end
+func kmembase
+	1 MB INST (jinst.mem) ld
+end
+
+func kfloat:i32 v:*node n:i32
+	v kt kval
+	kt n kfreg
+end
+# has PX & PY be compared with 0, when that's asked
+func kand
+	p_and ! if return end
+	0 =p_and
+	7 p_w T0 PX PY m_arith
+	PX REG =.src
+	PX T0 i64.extend_i32_u =.bits
+	PY CON =.src
+	PY 0 =.bits
+end
+func kjumpif v:*node when_:i32 b:*blk
+	b if:i32 b (blk.links) + else KOVER end let list
+	b if:i32 b.start else 0 end let to
+	v.fused v.op 0x5b >=u & v.op 0x66 <=u & !
+	if
+		kand
+		when_ ! if opposed end
+		list to m_if
+		return
+	end
+	v.op 0x5b - let k
+	k 6 %u k 5 >u kf_a kf_b when_ list to kfif
+end
+func ksetif r:i32
+	kand
+	r m_set
+end
+func kselect r:i32 x:*val y:*val
+	r kisf if r x y kfselect return end
+	kand
+	r x y m_select
+end
+
+func kmemget c:i32 r:i32 e:*val off:i64 n:i32
+	off ! if c r r kisf e kindexed if return end end
+	r kisf ! if c r e off n m_read return end
+	e off n address
+	c r kfaccess
+end
+func kmemput c:i32 e:*val v:*val off:i64 n:i32
+	-1 let r
+	0 let f
+	v.src REG == if v reg =r r kisf =f
+	else v.src CON == then v con ! if ZERO =r end end
+	r -1 != off ! & if c r f e kindexed if return end end
+	f
+	if
+		e off n address
+		c r kfaccess
+	else c e v off n m_write end
+end
+func kgetglobal r:i32 i:i32 t:i32
+	r kisf if i global_ let d t wide r T1 d ldf else r i m_getglobal end
+end
+func ksetglobal e:*val i:i32
+	e.src REG == if:i32 e reg kisf else 0 end
+	if
+		i global_ let d
+		1 e reg T1 d stf
+	else e i m_setglobal end
+end
+
+func kconvert k:i32 r:i32 x:*val
+	k 0xbc >=u k 0xbf <=u & if r x kloadin return end
+	x.src CON ==
+	if
+		x.bits let v
+		k 0xa7 == if 0 r v movi return end
+		1 r k 0xad == if:i64 v i64.const 0xffffffff & else v i64.extend32_s end movi
+		return
+	end
+	# its slot's low half is an i32
+	k 0xa7 == x.src SLOT == & if x I32 =.type r x m_load return end
+	x T0 inreg let n
+	k 0xa7 == if r n kwrap return end
+	k 0xad == if r n 0 zadd return end
+	r n ksign
+end
+func kisflt:i32 t:i32
+	t F32 == t F64 == |
+end
+func knumin k:i32 r:i32 x:*val y:*val
+	x.type let t
+	local a:i32 b:i32
+	t kisflt
+	if
+		x 0 kfreg =a
+		y if y 1 kfreg =b end
+	else x T0 inreg =a end
+	# as m_num has it
+	t F64 == k 0xb7 >=u k 0xba <=u & | let d
+	k r t wide d a b kdirect if return end
+	t kisflt
+	if
+		a if 0 a mvf end
+		y if b 1 != if 1 b mvf end end
+	else
+		a T0 != if T0 x m_load end
+		y if T1 y m_load end
+	end
+	k t I64 == d op_
+	r kisf if r 0 mvf else 1 r T0 mov end
+end
+func kints:i32 k:i32 w:i32 r:i32 x:*val y:*val
+	k w r x y m_arith
+	0
+end
+func kflagsof r:i32 w:i32 end
+func knoflags end
+
+# as s_ret, but mostly it's from the same instance
+func kpopframe
+	1 T3 CTX (ctx.ftop) ld
+	T3 T3 -12 adds
+	T0 T3 0 ldu
+	unready let no
+	1 T3 CTX (ctx.ftop) st
+	T1 T3 4 ldu
+	T1 setframe
+	T1 T3 8 ldu
+	T2 INST 0 ldu
+	EQ T1 T2 hop let same_
+	T1 setinst
+	same_ land
+	goplace
+	no land
+	0 s_ret m_go
+end
+# as m_call, with s_push in place
+func kcall f:*kfunc
+	o let at_
+	T1 0 mov32
+	pushframe
+	FP FP kslots 3 << adds
+	f (kfunc.fcalls) + f.fast m_go
+	me dd
+	o let end_
+	at_ =o
+	T1 end_ place mov32
+	end_ =o
+	0 =memok
+end
+# the func's start. small is for one that needs no room & calls nothing
+func kenter:i32 small:i32 i:*kfunc
+	me dd
+	o =entry
+	0 kparamsto
+	i.fcalls o m_patch
+	i 0 =.fcalls
+	i o =.fast
+	KOLD =size
+	small !
+	if
+		o =size
+		T0 0 mov32
+		T0 FP T0 3 index
+		1 T1 CTX (ctx.end) ld
+		GT_U T0 T1 stacks 0 branch
+		kplaces
+		if
+			1 T0 CTX (ctx.ftop) ld
+			1 T1 CTX (ctx.fend) ld
+			GE_U T0 T1 stacks 0 branch
+			m_tick drop
+		end
+	end
+	entry place
+end
+func klineup end

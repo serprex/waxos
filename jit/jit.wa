@@ -6,6 +6,7 @@
 #
 # One pass: a func is checked & its code written as it's read. k0 has to be able to build this, so it has no GC types or floats.
 
+const? K2=1	# which funcs k2jit does, see k2/: 0 none, 1 those that k1 finds hot & has done again, 2 all it can, right after k1jit
 const? APART=0	# whether the module is in memory `text`, which k1 can have be where the module already is. k0 has one memory, & so has what an engine runs
 when APART
 macro text1 { i32.load8_u mem=text }
@@ -19,6 +20,8 @@ when 1
 export ram "memory"
 export room
 export compile
+export starts
+export recompile
 export bad
 export checks
 export few
@@ -83,6 +86,8 @@ layout ctx {
 	a2:i64
 	free:i64
 	types:i64
+	lent:i64	# ftop while its register holds something else, or 0. For x86's k2jit
+	sp:i64	# the CPU's stack as enter left it, for x86
 }
 # An instance's record, of which ctx.insts has one after another. An i64 is an address, but for len
 layout jinst {
@@ -183,7 +188,8 @@ layout out {
 }
 reserve OUT out
 layout imported { mod:i32 modlen:i32 name:i32 len:i32 kind:i32 index:i32 }
-layout fundef { type:i32 start:i32 calls:i32 ref:i32 }	# calls, a list of those to it, & ref, whether ref.func can have it, are only for us
+layout fundef { type:i32 start:i32 calls:i32 ref:i32 }	# calls, a list of those to it till the compile is done, then 0 for k1 to count in. ref is whether ref.func can have it, + 2 * how its code is aligned, + NEWSLOTS
+const NEWSLOTS=16	# k2jit did it, so slots in its places aren't k1jit's
 layout tabdef { type:i32 min:i32 flags:i32 max:i32 }	# from min on it's a lims
 # flags are 1 if there's a max, + SHAREDMEM + ADDR64. A min or max that needs more than 32 bits is 0xffffffff, which none can have
 layout lims { min:i32 flags:i32 max:i32 }
@@ -1676,7 +1682,7 @@ func tabsize
 end
 func reffunc
 	num let i
-	i fun .ref ! check e_declared
+	i fun .ref 1 & ! check e_declared
 	grab let r
 	r i m_func
 	i functo r pushr
@@ -2063,7 +2069,8 @@ func locals n:i32 t:i32
 end
 func body i:i32
 	local n:i32
-	i =me
+	only -1 == if:i32 i else onlyscope end let own
+	own =me
 	(out.scopes) count let tries
 	0 =nset
 	i (out.nimp) count + fun let f
@@ -2105,6 +2112,7 @@ func body i:i32
 	late if ZEROS 0 nlocs 3 >>u 2 + memory.fill end
 	m_open
 	o let from
+	f f.ref 1 & from code - 7 & 1 << | =.ref
 	late ! if f np m_enter =.start end
 	BODY 0 0 t.nr t.rp open
 	while ct CTLEND <u do op end
@@ -2126,7 +2134,7 @@ func body i:i32
 	t.nr t.rp widths let k
 	k most >u if k =most end
 	most 0xffff >u check e_locals
-	(out.scopes) i (scopedef) item as *scopedef let s
+	(out.scopes) own (scopedef) item as *scopedef let s
 	s -1 =.outer
 	while
 		s i =.func
@@ -2611,14 +2619,47 @@ func section id:i32
 			i 1 + =i
 		end
 		0 =i
-		(out.scopes) g (scopedef) more
-		OUT n i32.store offset=(out.scopes)
+		only -1 == if:i32 n else onlyscope 1 + end let have
+		(out.scopes) g have n - + (scopedef) more
+		OUT have i32.store offset=(out.scopes)
+		when (K2 0 != APART &)
+		n (kfunc) * take =kinfos
+		when 1
 		# code goes last, so there's room for more of it
 		brk =code
 		code =o
 		o 1024 + needs
 		m_start
-		while i n <u do i m_next i body i 1 + =i end
+		pc let at_
+		only -1 ==
+		if while i n <u do i m_next i body i 1 + =i end
+		else
+			while i n <u do
+				i (out.nimp) count + let k
+				# its own isn't known yet
+				k fun i only == if:i32 0 else onlystarts k 2 << + i32.load end =.start
+				i 1 + =i
+			end
+			0 =i
+			while i only <u do num skip i 1 + =i end
+			while o code - 7 & onlyphase != do 0 db end
+			i m_next
+			o let from
+			i body
+			when (K2 0 != APART &)
+			# only k2jit's is wanted
+			i (out.nimp) count + =i
+			from =o
+			vecstart
+			i fun 0 =.calls
+			OUT have i32.store offset=(out.scopes)
+			i at_ k2one ! if todo end
+			when 1
+			pe =pc
+		end
+		when (K2 2 == APART &)
+		at_ k2all
+		when 1
 		vecend
 		OUT as *listing m_end =.n
 		OUT as *listing code =.at
@@ -2626,6 +2667,7 @@ func section id:i32
 		while i (out.funcs) count <u do
 			i fun let f
 			f.calls f.start where m_patch
+			f 0 =.calls
 			i 1 + =i
 		end
 		o 15 + -8 & =brk
@@ -2637,8 +2679,33 @@ func section id:i32
 	end
 end
 global bodies:i32
+global only:i32	# the one func to compile, not counting imported ones, or -1 for all
+global onlyscope:i32	# the first scope that nothing has yet
+global onlyphase:i32	# how its code was aligned
+global onlystarts:i32	# where the code of each func is
 
+# where to put n places, for recompile. After room
+func starts:i32 n:i32
+	n 2 << take
+end
+# Compiles only func i of a module that's been compiled, to put in place of what it has. a has the places of all funcs, from imported ones on.
+# Its scopes go from s on, & ref is what fundef has. With K2=0 the code is the same as it was but for where it is, so all places are as far from its start.
+# Else it's k2jit's, or it fails when that can't do it
+func recompile:i32 m:i32 n:i32 base_:i32 i:i32 s:i32 ref:i32 a:i32
+	when (K2 2 ==)
+	todo
+	when 1
+	i =only
+	s =onlyscope
+	ref 1 >>u 7 & =onlyphase
+	a =onlystarts
+	m n base_ compile_
+end
 func compile:i32 m:i32 n:i32 base_:i32
+	-1 =only
+	m n base_ compile_
+end
+func compile_:i32 m:i32 n:i32 base_:i32
 	local last:i32
 	0 =bad
 	0 =bodies

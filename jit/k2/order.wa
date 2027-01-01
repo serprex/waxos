@@ -1,0 +1,994 @@
+# k2jit's second part: what's needed, in what order, & which values live across a place. Those get a slot
+
+global ksplit:i32	# whether ways go past a block with phis that others use
+global knews:*khere	# phis ksplits made, with nothing given to them yet
+global kgen:i32	# how often kneeded ran, as marks are from one run
+global kwork:i32
+global kworks:i32
+global kpos:i32
+global kgids:i32
+global kgv:i32	# the node of each gid
+global kwords:i32	# of a set of those
+layout guse { blk:*blk v:*node next:*guse soon:i32 }
+global kguses:*guse
+global kslots:i32	# how many slots are for values that live across places. Args of calls come after
+
+func kmark:*node n:*node
+	n ! if 0 return end
+	n kres =n
+	n n.mark kgen == if:i32 n.count 1 + else 1 end =.count
+	n.mark kgen == if n return end
+	n kgen =.mark
+	kwork kworks 2 << + n i32.store
+	kworks 1 + =kworks
+	n
+end
+func kmarks q:i32 n:i32
+	while n do
+		q q i32.load as *node kmark i32.store
+		q 4 + =q
+		n 1 - =n
+	end
+end
+func kislist:i32 n:*node
+	oneof n.op { K_CALL K_CALLIND K_FB }
+end
+func kroot:i32 op_:i32
+	op_ 0x28 >=u op_ 0x3e <=u & op_ 0x24 == |
+	op_ 0x6d - 4 <u | op_ 0x7f - 4 <u | op_ 0xa8 - 4 <u | op_ 0xae - 4 <u |
+	op_ K_CALL >=u op_ K_FB <=u & | op_ kvecmem |
+end
+func kneeded
+	local b:*blk n:*node p:*node e:*edge x:*node same_:i32 last:*node
+	kgen 1 + =kgen
+	# phis that are the same all the time
+	1 let again
+	while again do
+		0 =again
+		khead =b
+		while b do
+			b.loop if:*node b.phis else 0 end =p
+			while p do
+				p.op K_PHI ==
+				if
+					0 =x
+					1 =same_
+					b.ins =e
+					while e do
+						e.args p.idx 2 << + i32.load as *node kres let v
+						v p !=
+						if x ! if v =x else x v != if 0 =same_ end end end
+						e.inext =e
+					end
+					same_ x 0 != &
+					if
+						p K_FWD =.op
+						p x =.a
+						1 =again
+					end
+				end
+				p.next =p
+			end
+			b.next =b
+		end
+	end
+	knodes 4 + 2 << ktake =kwork
+	0 =kworks
+	khead =b
+	while b do
+		b.first =n
+		while n do
+			n.op kroot if n kmark drop n 0 =.count end
+			n.next =n
+		end
+		b.term =n
+		switch $s n.op
+		case K_BRIF n n.a kmark =.a br $s
+		case K_SWITCH n n.c kmark =.c br $s
+		case K_RET n.a as i32 n.b as i32 kmarks br $s
+		end
+		b.next =b
+	end
+	while kworks do
+		kworks 1 - =kworks
+		kwork kworks 2 << + i32.load as *node =n
+		n.op K_PHI ==
+		if
+			n.blk.ins =e
+			while e do
+				e.args n.idx 2 << + let at_
+				at_ at_ i32.load as *node kmark i32.store
+				e.inext =e
+			end
+		else n kislist then
+			n.a as i32 n.b as i32 kmarks
+			n n.c kmark =.c
+		else
+			n n.a kmark =.a
+			n n.b kmark =.b
+			n n.c kmark =.c
+		end
+	end
+	# all else goes
+	khead =b
+	while b do
+		0 =last
+		b.first =n
+		b 0 =.first
+		while n do
+			n.next =x
+			n.mark kgen ==
+			if
+				last if last n =.next else b n =.first end
+				n =last
+				n 0 =.next
+			end
+			x =n
+		end
+		0 =last
+		b.phis =n
+		b 0 =.phis
+		while n do
+			n.next =x
+			n.mark kgen == n.op K_PHI == &
+			if
+				last if last n =.next else b n =.phis end
+				n =last
+				n 0 =.next
+			end
+			x =n
+		end
+		b.next =b
+	end
+end
+# the phi of b that v is, or 0
+func kphiof:*node v:*node b:*blk
+	v kisc if 0 return end
+	v.op K_PHI == if:i32 v.blk b == else 0 end if v return end
+	0
+end
+# how often e gives phi p on
+func kgives:i32 e:*edge p:*node
+	e.to.phis let q
+	0 let n
+	while q do
+		e.args q.idx 2 << + i32.load p as i32 == n + =n
+		q.next =q
+	end
+	n
+end
+# the way out of b that isn't its term's
+func kelse:*edge b:*blk
+	b.outs let e
+	e b.term.b as i32 as *edge == if e.onext =e end
+	e
+end
+# whether something other than b's jumps uses its phi p
+func kelsewhere:i32 b:*blk p:*node
+	b.term let t
+	t.b as i32 as *edge p kgives let n
+	t.op K_BRIF == if b kelse p kgives t.a p == + n + =n end
+	n p.count !=
+end
+# Whether b has nothing but phis: 1 if only its jumps use those, or 2 if other blocks do too, & some way in decides the jump
+func kpasses:i32 b:*blk
+	b.first 0 != b.loop 0 != | b.phis 0 == | if 0 return end
+	b.term let t
+	t.op K_BR == t.op K_BRIF == | ! if 0 return end
+	1 let how
+	b.phis let p
+	while p do
+		b p kelsewhere if 2 =how end
+		p.next =p
+	end
+	how 1 == if 1 return end
+	t.op K_BRIF == if:*node t.a b kphiof else 0 as *node end =p
+	p if
+		b.ins let e
+		while e do
+			e.args p.idx 2 << + i32.load as *node kisc if 2 return end
+			e.inext =e
+		end
+	end
+	0
+end
+# what's given to a phi used elsewhere stays counted, as ksplits puts it there
+func kcounts e:*edge by:i32
+	e.to.phis let q
+	while q do
+		e.args q.idx 2 << + i32.load as *node let a
+		by 0 <s q.mark K_SPLIT == & ! if a a.count by + =.count end
+		q.next =q
+	end
+end
+# what v, as it is where e goes, was before e. That's another if v is a phi of a block e went past
+func kbefore:*node e:*edge v:*node
+	v.op K_PHI != if v return end
+	e.past let was
+	while was do
+		v.blk was.b == if was.args v.idx 2 << + i32.load as *node return end
+		was.next =was
+	end
+	v
+end
+func kpassed e:*edge b:*blk args_:i32 before:*past
+	(past) ktake as *past let was
+	was b =.b
+	was args_ =.args
+	was before =.next
+	e was =.past
+end
+# was, as what's known at the end of e's from, once e goes past the block was starts from
+func kalong:*past e:*edge was:*past
+	was ! if e.past return end
+	e was.next kalong let rest
+	was.b.nphi let n
+	n 2 << ktake let args_
+	while n do
+		n 1 - =n
+		was.args n 2 << + i32.load as *node let v
+		v if e v kbefore =v end
+		args_ n 2 << + v i32.store
+	end
+	(past) ktake as *past let on
+	on was.b =.b
+	on args_ =.args
+	on rest =.next
+	on
+end
+# has e, which goes to b, go where b's way out f does
+func kpast_ e:*edge b:*blk f:*edge
+	f.to let to
+	to.nphi if:i32 to.nphi 2 << kzero else 0 end let args_
+	e b e.args e.past kpassed
+	to.phis let q
+	while q do
+		e f.args q.idx 2 << + i32.load as *node kbefore let a
+		args_ q.idx 2 << + a i32.store
+		a a.count 1 + =.count
+		q.next =q
+	end
+	e -1 kcounts
+	b e kdropin
+	e to =.to
+	e args_ =.args
+	e e f.past kalong =.past
+	e to.ins =.inext
+	to e =.ins
+	to 0 =.cont
+end
+# a jump on x != 0 or x == 0 is one on x, if that's all b does
+func kpeel b:*blk
+	b.term let t
+	b.first let n
+	n if:i32 t.op K_BRIF == t.a n == & n.next 0 == & n.count 1 == & else 0 end ! if return end
+	n.op 0x47 == if:i32 n.b kisc if:i32 n.b.imm i64.eqz else 0 end else 0 end let ne_
+	n.op 0x45 == ne_ | ! if return end
+	t n.a =.a
+	ne_ ! if t t.imm i64.const 1 ^ =.imm end
+	b 0 =.first
+	b 0 =.last
+end
+# Blocks of only phis, as && & || make: who comes with a constant for the one that's tested goes right on.
+# When only one block is left that goes there, it does the test itself
+func kskips:i32
+	local e:*edge n:*edge p:*node v:*node
+	0 let again
+	khead let was
+	was.next let b
+	while b do
+		b.next let next_
+		b kpeel
+		b kpasses let how
+		how
+		if
+			how 2 ==
+			if
+				1 =ksplit
+				b.phis =p
+				while p do b p kelsewhere if p K_SPLIT =.mark end p.next =p end
+			end
+			b.term let t
+			b.ins =e
+			while e do
+				e.inext =n
+				t.op K_BR ==
+				if e b t.b as i32 as *edge kpast_
+				else
+					t.a b kphiof =p
+					p
+					if
+						e.args p.idx 2 << + i32.load as *node =v
+						v kisc
+						if
+							e b
+							v.imm i64.eqz ! t.imm i64.eqz ! == if:*edge t.b as i32 as *edge else b kelse end
+							kpast_
+						end
+					end
+				end
+				n =e
+			end
+			b.ins =e
+			e ! if:i32 1 else e.inext if:i32 0 else e.from.term.op K_BR == end end
+			if
+				b.outs =n
+				while n do
+					# it's as if e had gone there, or never did
+					e
+					if
+						n.past let on
+						n b e.args e.past kpassed
+						n.to.phis =p
+						while p do
+							n.args p.idx 2 << + let at_
+							at_ i32.load as *node let v0
+							n v0 kbefore =v
+							v v0 != if at_ v i32.store v v.count 1 + =.count end
+							p.next =p
+						end
+						n n on kalong =.past
+						n e.from =.from
+					else
+						n -1 kcounts
+						n.to n kdropin
+					end
+					n.onext =n
+				end
+				e
+				if
+					t.a
+					if
+						b.outs t.a kbefore =v
+						v t.a != if t v =.a v v.count 1 + =.count end
+					end
+					e -1 kcounts
+					e.from t =.term
+					e.from b.outs =.outs
+				end
+				e if 1 =again end
+				next_ if e if:i32 e.from was == else 0 end ! if next_ 0 =.cont end end
+				was next_ =.next
+				was =b
+			end
+		end
+		b =was
+		next_ =b
+	end
+	again
+end
+func kdefine:*khere b:*blk v:*node val:*node
+	(khere) ktake as *khere let d
+	d v =.v
+	d val =.val
+	d b =.blk
+	d b.env as *khere =.next
+	b d =.env
+	d
+end
+# What v is at the end of b, where v may be a phi of a block that some go past now. Where ways join it takes a new phi
+func kreads:*node b:*blk v:*node
+	b let from
+	v let was
+	0 let n
+	block $known
+		while v.mark K_SPLIT == if:i32 v.blk b != else 0 end do
+			b.env as *khere let d
+			while d if:i32 d.v v != else 0 end do d.next =d end
+			d if d.val =v br $known end
+			b.ins let e
+			e ! if 1 =kno v return end
+			e.inext
+			if
+				K_PHI v.type 0 0 knode let p
+				p b =.blk
+				p v.hint =.hint
+				p b.nphi =.idx
+				b b.nphi 1 + =.nphi
+				p b.phis =.next
+				b p =.phis
+				b v p kdefine let d1
+				d1 knews =.more
+				d1 =knews
+				while e do
+					b.nphi 2 << kzero let args_
+					args_ e.args p.idx 2 << memory.copy
+					e args_ =.args
+					e.inext =e
+				end
+				p =v
+				br $known
+			end
+			e v kbefore =v
+			e.from =b
+			n 1 + =n
+		end
+	end
+	n 8 >u if from was v kdefine drop end
+	v
+end
+func kreadlist b:*blk q:i32 n:i32
+	while n do
+		q b q i32.load as *node kreads i32.store
+		q 4 + =q
+		n 1 - =n
+	end
+end
+# gives all that use a phi of those blocks what it is there now
+func ksplits
+	local n:*node e:*edge v:*node
+	0 =knews
+	khead let b
+	while b do b 0 =.env b.next =b end
+	khead =b
+	while b do
+		b.first =n
+		while n do
+			n kislist if b n.a as i32 n.b as i32 kreadlist
+			else
+				n.a if n b n.a kreads =.a end
+				n.b if n b n.b kreads =.b end
+			end
+			n.c if n b n.c kreads =.c end
+			n.next =n
+		end
+		b.term =n
+		switch $s n.op
+		case K_BRIF n b n.a kreads =.a br $s
+		case K_SWITCH n b n.c kreads =.c br $s
+		case K_RET b n.a as i32 n.b as i32 kreadlist br $s
+		end
+		b.outs =e
+		while e do
+			e.to.phis =n
+			while n do
+				# a new one has nothing there yet
+				n.mark if b e.args n.idx 2 << + i32.load as *node kreads =v e.args n.idx 2 << + v i32.store end
+				n.next =n
+			end
+			e.onext =e
+		end
+		b.next =b
+	end
+	while knews do
+		knews let d
+		d.more =knews
+		d.blk =b
+		b.ins =e
+		while e do
+			e.from e d.v kbefore kreads =v
+			e.args d.val.idx 2 << + v i32.store
+			e.inext =e
+		end
+	end
+end
+# blocks that nothing gets to any more go
+func kreach
+	local e:*edge f:*edge
+	khead let b
+	b 1 =.livein
+	kwork b i32.store
+	1 let n
+	while n do
+		n 1 - =n
+		kwork n 2 << + i32.load as *blk .outs =e
+		while e do
+			e.to.livein ! if e.to 1 =.livein kwork n 2 << + e.to i32.store n 1 + =n end
+			e.onext =e
+		end
+	end
+	b let was
+	b.next =b
+	while b do
+		b.livein if b =was
+		else
+			b.outs =e
+			while e do
+				e.onext =f
+				e.to.livein if e.to e kdropin end
+				f =e
+			end
+			was b.next =.next
+		end
+		b.next =b
+	end
+	khead =b
+	while b do b 0 =.livein b.next =b end
+end
+# phis that lost all their uses go, or what's given to them would go in a slot that's another's
+func kunused
+	local b:*blk e:*edge
+	1 let again
+	while again do
+		0 =again
+		khead =b
+		while b do
+			b.phis let p
+			0 as *node let last
+			while p do
+				p.count if p =last
+				else
+					1 =again
+					b.ins =e
+					while e do
+						e.args p.idx 2 << + i32.load as *node let a
+						a a.count 1 - =.count
+						e.inext =e
+					end
+					last if last p.next =.next else b p.next =.phis end
+				end
+				p.next =p
+			end
+			b.next =b
+		end
+	end
+end
+# whether b only jumps on
+func kempty:i32 b:*blk
+	b.first 0 == b.phis 0 == & b.loop ! & b.term.op K_BR == &
+end
+func kdropin b:*blk e:*edge
+	b (blk.ins) + let at_
+	while at_ i32.load e as i32 != do at_ i32.load (edge.inext) + =at_ end
+	at_ e.inext i32.store
+end
+# jumps to those go where they lead, & a jump past one is turned round
+func kthread
+	local e:*edge
+	khead let b
+	while b do
+		b.outs =e
+		while e do
+			while e.to.cont ! if:i32 e.to kempty else 0 end do
+				e.to let was
+				was.term.b as i32 as *edge let on
+				was e kdropin
+				e on.to =.to
+				e on.args =.args
+				e on.to.ins =.inext
+				on.to e =.ins
+			end
+			e.onext =e
+		end
+		b.next =b
+	end
+	khead =b
+	while b do
+		# those nothing gets to any more
+		while b.next if:i32 b.next.ins ! b.next kempty & else 0 end do
+			b.next.outs.to b.next.outs kdropin
+			b b.next.next =.next
+		end
+		b.next =b
+	end
+	khead =b
+	while b do
+		b.term.op K_BRIF == if:i32 b.next kempty b.next.cont & else 0 end
+		if
+			b.term.b as i32 as *edge =e
+			b.next.outs let f
+			b.next.next e.to == f.to e.to != &
+			if
+				e.to let to
+				e.args let args_
+				to e kdropin
+				f.to f kdropin
+				e f.to =.to
+				e f.args =.args
+				f to =.to
+				f args_ =.args
+				e e.to.ins =.inext
+				e.to e =.ins
+				f to.ins =.inext
+				to f =.ins
+				b.term b.term.imm i64.const 1 ^ =.imm
+			end
+		end
+		b.next =b
+	end
+end
+# whether what n uses can do v itself
+func konly:i32 v:*node n:*blk
+	v.count 1 == v.blk n == &
+end
+func kisand:i32 n:*node
+	n.op 0x71 == n.op 0x83 == |
+end
+func kfuse
+	khead let b
+	while b do
+		b.first let n
+		while n do
+			n.op 0x6a == shladds &
+			if
+				n.a kscaled if:i32 n.a b konly else 0 end if n.a let t n n.b =.a n t =.b end
+				n.b kscaled if:i32 n.b b konly n.a kisc ! & else 0 end if n.b 1 =.fused end
+			end
+			n.op 0x1b ==
+			if n.c.op 0x45 >=u n.c.op 0x5a <=u & n.c kisand | n.c b konly & if n.c 1 =.fused end end
+			n.op 0x45 == n.op 0x50 == |
+			if n.a kisand if:i32 n.a b konly else 0 end if n.a 1 =.fused end end
+			n.next =n
+		end
+		b.term =n
+		n.op K_BRIF == if n.a.op 0x45 >=u n.a.op 0x66 <=u & n.a kisand | n.a b konly & if n.a 1 =.fused end end
+		b.next =b
+	end
+end
+# an i32 << 1 to 3
+func kscaled:i32 n:*node
+	n.op 0x74 != if 0 return end
+	n.fused if 0 return end
+	n.b kisc ! if 0 return end
+	n.b.imm i32.wrap_i64 1 - 3 <u n.a kisc ! &
+end
+global kuse_arg:i32
+func kuse v:*node b:*blk
+	v ! if return end
+	v kisc if return end
+	v.fused if v.a b kuse v.b b kuse return end
+	(use) ktake as *use let u
+	u kpos =.pos
+	u 0 =.next
+	u kuse_arg =.arg
+	v kpos =.end
+	v.left if v.left u =.next else v u =.uses end
+	v u =.left
+	b.place if v.blk b == if:i32 v.pos b.place <u else 1 end if v 1 =.home end end
+	v.blk b !=
+	if
+		v.gid ! if kgids 1 + =kgids v kgids =.gid end
+		(guse) ktake as *guse let g
+		g b =.blk
+		g v =.v
+		g kuse_arg b.place | ! =.soon
+		g kguses =.next
+		g =kguses
+	end
+end
+func kuses q:i32 n:i32 b:*blk
+	while n do
+		q i32.load as *node b kuse
+		q 4 + =q
+		n 1 - =n
+	end
+end
+func kcount
+	local n:*node
+	0 =kpos
+	0 =kgids
+	0 =kguses
+	khead let b
+	while b do
+		kpos 1 + =kpos
+		b kpos =.pos
+		b.phis =n
+		while n do n kpos =.pos n kpos =.end n.next =n end
+		b.first =n
+		while n do
+			kpos 1 + =kpos
+			n kpos =.pos
+			n kpos =.end
+			n.fused !
+			if
+				n kislist
+				if
+					n.a as i32 n.b as i32 b kuses
+					n.c b kuse
+					b.ahead ! if b kpos =.ahead end
+					b kpos =.place
+				else
+					n.a b kuse
+					n.b b kuse
+					n.c b kuse
+				end
+			end
+			n.next =n
+		end
+		kpos 1 + =kpos
+		b kpos =.end
+		b.term =n
+		n kpos =.pos
+		switch $s n.op
+		case K_BRIF n.a b kuse br $s
+		case K_SWITCH n.c b kuse br $s
+		case K_RET n.a as i32 n.b as i32 b kuses br $s
+		end
+		1 =kuse_arg
+		b.outs let e
+		while e do
+			e.to.phis =n
+			while n do
+				e.args n.idx 2 << + i32.load as *node let v
+				v b kuse
+				v.phi ! if v n =.phi end
+				n.next =n
+			end
+			e.onext =e
+		end
+		0 =kuse_arg
+		b.lp let l
+		while l do l kpos =.loopend l.up =l end
+		b.next =b
+	end
+end
+func kbit q:i32 i:i32
+	q i 5 >>u 2 << + =q
+	q q i32.load 1 i << | i32.store
+end
+func kin:i32 q:i32 i:i32
+	q i 5 >>u 2 << + i32.load i >>u 1 &
+end
+const MOSTLIVE=0x200000	# words in each of klive's maps
+func klive
+	local b:*blk n:i32 i:i32 w:i32 v:i32 e:*edge
+	kgids 32 + 5 >>u =kwords
+	kgids 1 + 2 << ktake =kgv
+	khead =b
+	while b do n 1 + =n b.next =b end
+	# such a func is left to k1jit, as these maps take the square of its size
+	n i64.extend_i32_u kwords i64.extend_i32_u * i64.const MOSTLIVE >u if 1 =kno return end
+	0 let last_
+	n 1 + 2 << ktake let list_
+	khead =b
+	while b do
+		b kwords 2 << kzero =.livein
+		b kwords 2 << kzero =.liveout
+		b kwords 2 << kzero =.soon
+		list_ last_ 2 << + b i32.store
+		last_ 1 + =last_
+		b.next =b
+	end
+	# where the next place is
+	0x7fffffff let ahead_
+	while last_ do
+		last_ 1 - =last_
+		list_ last_ 2 << + i32.load as *blk =b
+		b.ahead if b.ahead =ahead_ else b ahead_ =.ahead end
+	end
+	# back from each use to where the value's made
+	kguses let g
+	while g do
+		g.v let x
+		x.gid =i
+		kgv i 2 << + x i32.store
+		0 =n
+		g.blk.livein i kin ! if g.blk.livein i kbit list_ g.blk i32.store 1 =n end
+		while n do
+			n 1 - =n
+			list_ n 2 << + i32.load as *blk .ins =e
+			while e do
+				e.from =b
+				b.livein
+				if
+					b.liveout i kbit
+					b x.blk != if:i32 b.livein i kin ! else 0 end
+					if
+						b.livein i kbit
+						list_ n 2 << + b i32.store
+						n 1 + =n
+					end
+				end
+				e.inext =e
+			end
+		end
+		g.next =g
+	end
+	# the same for uses that come before a place
+	kguses =g
+	while g do
+		g.v.gid =i
+		0 =n
+		g.soon if:i32 g.blk.soon i kin ! else 0 end if g.blk.soon i kbit list_ g.blk i32.store 1 =n end
+		while n do
+			n 1 - =n
+			list_ n 2 << + i32.load as *blk .ins =e
+			while e do
+				e.from =b
+				b.livein if:i32 b.place ! else 0 end
+				if
+					b.livein i kin b.soon i kin ! &
+					if
+						b.soon i kbit
+						list_ n 2 << + b i32.store
+						n 1 + =n
+					end
+				end
+				e.inext =e
+			end
+		end
+		g.next =g
+	end
+	khead =b
+	while b do
+		# up to where each value's needed, & what lives past a block's last place
+		b.loop if b.phis let p while p do p b.loopend kupto p.next =p end end
+		0 =w
+		while w kwords <u do
+			b.liveout w 2 << + i32.load =v
+			while v do
+				w v kgidof let x
+				x b.end kupto
+				b.place if x.blk b == if:i32 x.pos b.place <u else 1 end if x 1 =.home end end
+				v v 1 - & =v
+			end
+			w 1 + =w
+		end
+		b.next =b
+	end
+end
+
+# the value of the lowest bit in v, a live map's word w
+func kgidof:*node w:i32 v:i32
+	kgv w 5 << v i32.ctz + 2 << + i32.load as *node
+end
+func kupto v:*node pos:i32
+	v.end pos <u if v pos =.end end
+end
+global kblk:*blk	# the block that's done now
+# whether v is needed after kpos
+func klives:i32 v:*node
+	while v.left if:i32 v.left.pos kpos <=u else 0 end do v v.left.next =.left end
+	v.left if v.left.pos kblk.end <=u if 1 return end end
+	v.gid ! if 0 return end
+	kblk.liveout v.gid kin
+end
+global kown:i32	# whose each slot is
+global khints:i32	# the slot last used for each local
+const MOSTHOMES=4096
+func kplace_ v:*node
+	local s:i32
+	v.home v.gid | 0 != v.op K_PHI == | v.mem -1 == & ! if return end
+	# where the phi it's for is, then what a phi's given, then what the local had last
+	v.phi if v.phi.mem v ktry end
+	v.op K_PHI ==
+	if
+		v.blk.ins let e
+		while e if:i32 v.mem -1 == else 0 end do
+			e.args v.idx 2 << + i32.load as *node .mem v ktry
+			e.inext =e
+		end
+	end
+	v.hint if khints v.hint 2 << + i32.load 1 - v ktry end
+	v.mem -1 ==
+	if
+		0 =s
+		while s v kfits ! do s 1 + =s end
+		s (MOSTHOMES 1 -) >=u if 1 =kno return end
+		v s =.mem
+	end
+	v kowns
+	v.hint if khints v.hint 2 << + v.mem 1 + i32.store end
+	v.mem v.type width + kslots >u if v.mem v.type width + =kslots end
+end
+func ktry s:i32 v:*node
+	v.mem -1 == s 0 >=s & ! if return end
+	s v kfits if v s =.mem end
+end
+func kfits:i32 s:i32 v:*node
+	s kfreeslot if:i32 v.type V128 == if:i32 s 1 + kfreeslot else 1 end else 0 end
+end
+func kowns v:*node
+	kown v.mem 2 << + v i32.store
+	v.type V128 == if kown v.mem 2 << + v i32.store offset=4 end
+end
+func kfreeslot:i32 s:i32
+	kown s 2 << + i32.load as *node let v
+	v ! if 1 return end
+	v klives !
+end
+# all uses are ahead again
+func krewind
+	local n:*node
+	khead let b
+	while b do
+		b.phis =n
+		while n do n n.uses =.left n.next =n end
+		b.first =n
+		while n do n n.uses =.left n.next =n end
+		b.next =b
+	end
+end
+# Registers there are for ints, but for KLEND
+const KINTS=7
+global klendall:i32	# whether the func has no places & needs KLEND
+# the largest loop around b that has no places, or 0
+func kcalm:*blk b:*blk
+	b.lp let l
+	0 as *blk let best
+	while l do
+		l.flags L_PLACE & ! if l =best end
+		l.up =l
+	end
+	best
+end
+func kisint:i32 v:*node
+	v.type I32 == v.type I64 == |
+end
+# how many ints aren't needed after this use of v
+func kdies:i32 v:*node
+	v ! if 0 return end
+	v kisc if 0 return end
+	v.fused if v.a kdies v.b kdies + return end
+	v kisint v klives ! &
+end
+# Whether more ints are needed at once in b than there are registers for
+func kcrowded:i32 b:*blk
+	local i:i32 v:i32 live:i32
+	while i kwords <u do
+		b.livein i 2 << + i32.load =v
+		while v do
+			live i v kgidof kisint + =live
+			v v 1 - & =v
+		end
+		i 1 + =i
+	end
+	b.phis let n
+	while n do live n kisint + =live n.next =n end
+	b.first =n
+	while n do
+		live KINTS >u if 1 return end
+		n.fused n kislist | !
+		if
+			n.pos =kpos
+			live n.a kdies - n.b n.a != if:i32 n.b kdies else 0 end - n.c kdies - =live
+			n kisint n klives & live + =live
+		end
+		n.next =n
+	end
+	live KINTS >u
+end
+# says where KLEND is lent
+func kborrow
+	0 =klendall
+	khead =kblk
+	while kblk do
+		kblk kcalm let l
+		l if:i32 l.lend else klendall end ! kplaces ! l 0 != | &
+		if kblk kcrowded if l if l 1 =.lend else 1 =klendall end end end
+		kblk.next =kblk
+	end
+	khead =kblk
+	while kblk do
+		kblk kcalm let l
+		klendall l if:i32 l.lend else 0 end | if kblk 1 =.lend end
+		kblk.next =kblk
+	end
+	krewind
+end
+# Has each value that lives across a place, or in more blocks than its own, have a slot no other needs meanwhile.
+# Those set to the same local get the same one where they can, so a jump has less to move
+func khomes
+	local n:*node w:i32 v:i32
+	(MOSTHOMES 1 + 4 *) kzero =kown
+	knhints 2 + 2 << kzero =khints
+	kparams =kslots
+	krewind
+	khead =kblk
+	while kblk do
+		kown 0 kslots 1 + 2 << memory.fill
+		kblk.pos =kpos
+		0 =w
+		while w kwords <u do
+			kblk.livein w 2 << + i32.load =v
+			while v do
+				w v kgidof =n
+				n.mem -1 != if n kowns end
+				v v 1 - & =v
+			end
+			w 1 + =w
+		end
+		kblk.phis =n
+		while n do n kplace_ n.next =n end
+		kblk.first =n
+		while n do
+			n.pos =kpos
+			# one that comes in a register only needs its slot if it lives across a place
+			n.op K_PARAM == if n.home if n kowns else n -1 =.mem end
+			else n.fused ! if n kplace_ end end
+			n.next =n
+		end
+		kblk.next =kblk
+	end
+	krewind
+end

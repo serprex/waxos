@@ -1,0 +1,1163 @@
+# k2jit's last part: which value is in which register, & the code. Blocks are done in order. What registers have at a block's start is what
+# they had at the first jump there, or for a loop what it needs first. Other jumps move things so it's the same for them.
+#
+# This is the same for each kind of CPU. x86.wa, or risc.wa with arm64.wa or riscv.wa, has what isn't. Ops are those of ../jit.wa, that start with m_, &:
+#	kfpool, kisf		which registers hold floats, & whether r is one. No int is in a register with such a number
+#	kargregs		registers for args: 6 for ints, then 6 for floats
+#	ktemp			a register for kmovesome, that no value has & no move uses. For a float when f
+#	ksaveat			where a register goes among those saved at a tick. For 32 it's how many slots they take
+#	kstorein, kloadin, kputin	as m_store, m_load & m_put, for any type
+#	kzeros2			2 slots to 0, d & the next. first is whether it's the first time for these moves
+#	kgo			as m_go
+#	kback			jumps to what's after the jump at n
+#	ktickaway, kmembase	leaves for a tick, & puts memory's address in its register again
+#	kjumpif			jumps to b, or past KOVER when it's 0, if v is when_
+#	kfloat			the float register v is in, or n with v put there
+#	ksetif, kselect		as m_set & m_select, but p_and can be set
+#	kmemget, kmemput	as m_read & m_write
+#	kgetglobal, ksetglobal	as m_getglobal & m_setglobal
+#	kconvert, knumin	op k on x, for those that only change the type, & as m_num
+#	kints, kflagsof		as m_arith. Says if flags have what it gave, & then kflagsof is told
+#	knoflags		flags have nothing any more
+#	kpopframe		returns
+#	kcall, kenter		calls func f, whose first args are in registers, & a func's start
+#	klineup			before a loop
+#	kvecemit		vector ops, if KVEC
+
+const? K2FROM=0	# to find a func that's done wrong
+const? K2TO=0x7fffffff
+const? K2ONLY=0	# how many funcs the module has
+layout held { v:*node reg:i32 stored:i32 }
+reserve KR 128	# the value in each register
+global kused:i32	# which have one
+global kpin:i32	# & those this op reads
+global ksave:i32	# where registers go at a tick
+global kover0:i32	# slots after that, for values there were no registers for
+global kover:i32	# the first that never was used
+const MOSTENDS=4096
+global kends_:i32	# up to when each of them is needed
+reserve KX val
+reserve KY val
+reserve KT val
+reserve KZ val
+macro kx { KX as *val }
+macro ky { KY as *val }
+macro kt { KT as *val }
+macro kz { KZ as *val }
+reserve KOVER 8	# jumps past what's only for one way
+reserve KOLD 8
+
+func kpoolof:i32 t:i32
+	t kblk kpoolin
+end
+func kpoolin:i32 t:i32 b:*blk
+	t V128 == t F32 == | t F64 == | if:i32 kfpool else b kintpool end
+end
+func kintpool:i32 b:*blk
+	b.lend if:i32 pool 1 KLEND << | else pool end
+end
+# where register r goes at a tick
+func ksaved:i32 r:i32
+	ksave r ksaveat +
+end
+func kheld:*node r:i32
+	KR r 2 << + i32.load as *node
+end
+func kfreer r:i32
+	r kheld NOREG =.reg
+	kused 1 r << -1 ^ & =kused
+end
+func kset v:*node r:i32
+	v r =.reg
+	KR r 2 << + v i32.store
+	kused 1 r << | =kused
+end
+func kslot v:*node
+	v.mem -1 != if return end
+	v.type width let w
+	kover0 let s
+	# one that nothing after here needs, or a new one
+	while s w + kover <=u s kover0 - (MOSTENDS 1 -) <u & if:i32 s kidle s w + 1 - kidle & ! else 0 end do s 1 + =s end
+	s w + kover >u s kover0 - (MOSTENDS 1 -) >=u |
+	if
+		kover =s
+		s w + =kover
+		kover most >u if kover =most end
+	end
+	v s =.mem
+	s kover0 - (MOSTENDS 1 -) >=u if return end
+	s kendof v.end i32.store
+	w 2 == if s kendof v.end i32.store offset=4 end
+end
+func kidle:i32 s:i32
+	s kendof i32.load kpos <u
+end
+# where it says up to when a slot past kover0 is needed
+func kendof:i32 s:i32
+	kends_ s kover0 - 2 << +
+end
+func kspill r:i32
+	r kheld let v
+	v.stored !
+	if
+		v kslot
+		r v.mem v.type kstorein
+		v 1 =.stored
+	end
+	r kfreer
+end
+# where v is needed next
+func kwhen:i32 v:*node
+	v klives if v.left if:i32 v.left.pos else 0x7ffffffe end return end
+	# at a block's end it may still go to a phi
+	kends if:i32 kpos else 0x7fffffff end
+end
+# whether v is worth a register, going by what would have to leave its
+func kworth:i32 v:*node
+	v.type kpoolof kpin -1 ^ & let from
+	from kused -1 ^ & if 1 return end
+	v kwhen let far
+	while from do
+		from i32.ctz kheld kwhen far >u if 1 return end
+		from from 1 - & =from
+	end
+	0
+end
+# a register for a t: want, or one that's free, or what's needed last goes
+func kalloc:i32 t:i32 want_:i32
+	local best:i32 r:i32
+	t kpoolof kpin -1 ^ & let from
+	from kused -1 ^ & let k
+	want_ NOREG != if k want_ >>u 1 & if want_ return end end
+	k if k i32.ctz return end
+	-1 =best
+	while from do
+		from i32.ctz let i
+		i kheld let v
+		v kwhen let far
+		far best >s if far =best i =r end
+		from from 1 - & =from
+	end
+	best 0x7fffffff == if r kfreer else r kspill end
+	r
+end
+# where v is, for a m_ func
+func klook v:*node to:*val
+	to v.type =.type
+	v kisc if to CON =.src to v.imm =.bits return end
+	v.reg NOREG !=
+	if
+		to REG =.src
+		to v.reg i64.extend_i32_u =.bits
+		return
+	end
+	v.stored ! if unreachable end
+	to SLOT =.src
+	to v.mem =.slot
+end
+# the same, but a value that's needed again gets a register if others can wait longer
+func kval v:*node to:*val
+	v kisc v.reg NOREG != | !
+	if
+		v klives if:i32 v kworth else 0 end
+		if
+			v.type NOREG kalloc let r
+			v kt klook
+			r kt kloadin
+			v r kset
+		end
+	end
+	v to klook
+	to.src REG == if kpin 1 v.reg << | =kpin end
+end
+func kfin v:*node
+	v ! if return end
+	v.reg NOREG == if return end
+	v klives ! if v.reg kfreer end
+end
+# a register for what n gives. It can be x's if nothing else needs that, but not y's
+func kdst:i32 n:*node x:*node y:*node
+	NOREG let want_
+	x if x.reg =want_ end
+	x kfin
+	y kfin
+	want_ NOREG !=
+	if
+		x.reg NOREG == x y != & kcondregs want_ >>u 1 & ! &
+		if kpin 1 want_ << -1 ^ & =kpin
+		else NOREG =want_ end
+	end
+	n.phi if n.phi.treg NOREG != if n.phi.treg let h kused kpin | h >>u 1 & ! n.type kpoolof h >>u 1 & & if h =want_ end end end
+	n.type want_ kalloc
+end
+global kcondregs:i32	# registers in PX & PY
+global kends:i32	# whether it's at a block's end
+func kdef n:*node r:i32
+	n r kset
+	n.home n.stored ! &
+	if
+		r n.mem n.type kstorein
+		n 1 =.stored
+	end
+	n klives ! if r kfreer end
+end
+func kunpin
+	0 =kpin
+	0 =kcondregs
+end
+
+# Moves that are done as if all at once. Places are a register, 0x100 + a slot, or -1 for a constant
+layout kmove { v:*node src:i32 dst:i32 }
+const MOSTMOVES=512
+reserve KMOVES (MOSTMOVES kmove *)
+global kmoves_n:i32
+func kwhere:i32 v:*node
+	v kisc if -1 return end
+	v.reg NOREG != if v.reg return end
+	v.stored ! if unreachable end
+	v.mem 0x100 +
+end
+# whether there is room for the moves of each jump & return. Past its phis, a jump has at most one for each register
+func kfewmoves:i32
+	knr (MOSTMOVES) >u if 0 return end
+	khead let b
+	while b do
+		b.nphi (MOSTMOVES 64 -) >u if 0 return end
+		b.next =b
+	end
+	1
+end
+func kmove_ v:*node dst_:i32
+	v kwhere let s
+	s dst_ == if return end
+	kmoves_n (MOSTMOVES) >=u if unreachable end
+	KMOVES kmoves_n (kmove) * + as *kmove let m
+	m v =.v
+	m s =.src
+	m dst_ =.dst
+	kmoves_n 1 + =kmoves_n
+end
+# whether m writes to what j reads
+func kclash:i32 j:*kmove m:*kmove
+	j.src m.dst == if 1 return end
+	j.src 0x100 <s m.dst 0x100 <s | if 0 return end
+	j.src m.dst m.v.type width + <s m.dst j.src j.v.type width + <s &
+end
+func kmovenow m:*kmove
+	kt m.v.type =.type
+	m.src -1 ==
+	if
+		kt CON =.src
+		kt m.v.imm =.bits
+	else m.src 0x100 >=u then
+		kt SLOT =.src
+		kt m.src 0x100 - =.slot
+	else
+		kt REG =.src
+		kt m.src i64.extend_i32_u =.bits
+	end
+	m.dst 0x100 >=u if kt m.dst 0x100 - kputin else m.dst kt kloadin end
+end
+# has the zeros for slots after the other moves, & 2 at once where slots are next to each other
+func kzeros from:i32 n:i32
+	local j:i32 m:*kmove clear:i32
+	while from n <u do
+		o 64 + needs
+		KMOVES from (kmove) * + as *kmove =m
+		from 1 + =from
+		m.dst let d
+		d 0 >=s
+		if
+			from =j
+			0 let pair
+			while j n <u do
+				KMOVES j (kmove) * + as *kmove let k
+				k.dst d - 1 + let by
+				by 0 == by 2 == |
+				if
+					by ! if k.dst =d end
+					1 =pair
+					k -1 =.dst
+					n =j
+				end
+				j 1 + =j
+			end
+			pair
+			if
+				d 0x100 - clear ! kzeros2
+				1 =clear
+			else
+				m kmovenow
+			end
+		end
+	end
+end
+func kmoveall
+	local i:i32 j:i32 m:*kmove
+	kmoves_n let all
+	while i kmoves_n <u do
+		KMOVES i (kmove) * + as *kmove =m
+		m.src -1 == m.dst 0x100 >=s & m.v.type V128 != & if:i32 m.v.imm i64.eqz else 0 end
+		if
+			kmoves_n 1 - =kmoves_n
+			KMOVES kmoves_n (kmove) * + as *kmove let last_
+			m.v let v
+			m.dst let d
+			m last_ (kmove) memory.copy
+			last_ v =.v
+			last_ -1 =.src
+			last_ d =.dst
+		else i 1 + =i end
+	end
+	kmoves_n let some
+	kmovesome
+	some all kzeros
+end
+func kmovesome
+	local i:i32 j:i32 m:*kmove
+	while kmoves_n do
+		o 256 + needs
+		0 let did
+		0 =i
+		while i kmoves_n <u do
+			KMOVES i (kmove) * + as *kmove =m
+			0 =j
+			1 let free_
+			while j kmoves_n <u do
+				j i != KMOVES j (kmove) * + as *kmove m kclash & if 0 =free_ kmoves_n =j end
+				j 1 + =j
+			end
+			free_
+			if
+				m kmovenow
+				kmoves_n 1 - =kmoves_n
+				m KMOVES kmoves_n (kmove) * + (kmove) memory.copy
+				1 =did
+			else i 1 + =i end
+		end
+		did ! kmoves_n 0 != &
+		if
+			# they go round: one waits in a register of its own
+			KMOVES as *kmove =m
+			m.src let was
+			was 0x100 >=u if:i32 m.v.type kpoolof kfpool == else was kisf end ktemp let r
+			m.dst let d
+			m r =.dst
+			m kmovenow
+			m d =.dst
+			0 =j
+			while j kmoves_n <u do
+				KMOVES j (kmove) * + as *kmove let m2
+				m2.src was == if m2 r =.src end
+				j 1 + =j
+			end
+		end
+	end
+end
+
+# Edges
+
+# where v is used first from b on, by position. Uses before that don't count
+func kfirst:i32 v:*node b:*blk
+	v.left let u
+	while u if:i32 u.pos b.pos <u u.arg | else 0 end do u.next =u end
+	u if:i32 u.pos else 0x7fffffff end
+end
+# whether some way on from b's start uses v before a place
+func ksoon:i32 v:*node b:*blk
+	v.blk b != if b.soon v.gid kin return end
+	v b kfirst b.place if:i32 b.ahead else b.end end <=u if 1 return end
+	b.place v.gid ! | if 0 return end
+	b.outs let e
+	while e do
+		e.to.soon v.gid kin if 1 return end
+		e.onext =e
+	end
+	0
+end
+# decides what registers have at the start of e.to, which e is the first to go to
+func kstate e:*edge
+	local i:i32 p:*node n:i32 v:*node
+	e.to let b
+	b.nphi =n
+	0 =i
+	while i kwords <u do b.livein i 2 << + i32.load i32.popcnt n + =n i 1 + =i end
+	n 1 + (held) * ktake as *held let h
+	b h =.state
+	h let q
+	0 =i
+	while i kwords <u do
+		b.livein i 2 << + i32.load let bits
+		while bits do
+			q i bits kgidof =.v
+			q (held) + as *held =q
+			bits bits 1 - & =bits
+		end
+		i 1 + =i
+	end
+	q let phis_
+	b.phis =p
+	while p do
+		q p =.v
+		q (held) + as *held =q
+		p.next =p
+	end
+	b q h - (held) /u =.nstate
+	0 let taken
+	b.ahead let near
+	h =q
+	while q phis_ as i32 <u do
+		q NOREG =.reg
+		q.v =v
+		b.loop
+		if v.reg NOREG != if taken 1 v.reg << | =taken end
+		else v.reg NOREG !=
+			v.stored ! v b ksoon | & b kintpool kfpool | v.reg >>u 1 & & then
+			q v.reg =.reg
+			taken 1 v.reg << | =taken
+		end
+		q (held) + as *held =q
+	end
+	b.nstate (held) * h + let end_
+	b.loop
+	if
+		# what's used soonest in it, or before its first place
+		near b.loopend >u let calm
+		while q end_ <u do q NOREG =.reg q (held) + as *held =q end
+		2 let class
+		while class do
+			class 1 - =class
+			class if:i32 kfpool else b kintpool end let room_
+			0 =taken
+			# in 2 rounds: those used in it, then if there's room those that aren't
+			0 let round
+			while round 2 <u do
+				1 let go_
+				while go_ room_ 0 != & do
+					0 =go_
+					0x7fffffff let best
+					0 let who
+					h =q
+					while q end_ <u do
+						q.v =v
+						q.reg NOREG == v.type kpoolof kfpool == class == &
+						if
+							v b kfirst let f
+							v.op K_PHI == v.blk b == & if:i32 v.count 0 != else 0 end f 0x7fffffff == & if b.loopend =f end
+							round !
+							calm ! f b.end >u & if v b ksoon if:i32 b.loopend v.count 1000 <u if:i32 v.count else 1000 end - else 0x7fffffff end =f end
+							if:i32 f b.loopend <=u else v.reg NOREG != calm & end
+							if:i32 f best <u else 0 end
+							if
+								f =best
+								q as i32 =who
+							end
+						end
+						q (held) + as *held =q
+					end
+					who
+					if
+						who as *held =q
+						q.v =v
+						v.reg let r
+						v.blk b == if e.args v.idx 2 << + i32.load as *node .reg =r end
+						r NOREG != if room_ r >>u 1 & ! if NOREG =r end end
+						r NOREG ==
+						if
+							# rather one that nothing's in
+							room_ kused -1 ^ & let clear
+							clear if:i32 clear else room_ end i32.ctz =r
+						end
+						q r =.reg
+						room_ 1 r << -1 ^ & =room_
+						1 =go_
+						round room_ i32.popcnt 3 <u & if 0 =go_ end
+					end
+				end
+				round 1 + =round
+			end
+		end
+	else
+		while q end_ <u do
+			q.v =p
+			e.args p.idx 2 << + i32.load as *node let a
+			a.reg let r
+			p.type b kpoolin taken -1 ^ & let room_
+			r NOREG != if room_ r >>u 1 & ! if NOREG =r end end
+			r NOREG == room_ 0 != &
+			if
+				room_ kused -1 ^ & let clear
+				clear if:i32 clear else room_ end i32.ctz =r
+			end
+			p.home p b ksoon ! & if NOREG =r end
+			q r =.reg
+			r NOREG != if taken 1 r << | =taken end
+			q (held) + as *held =q
+		end
+	end
+	h =q
+	while q end_ <u do
+		q.v =v
+		v.blk b == v.op K_PHI == &
+		if
+			e.args v.idx 2 << + i32.load as *node let was
+			q was kisc if:i32 0 else was.stored was.mem v.mem == & end =.stored
+			b.loop if q v.home =.stored end
+			v q.reg =.treg
+		else q v.stored =.stored end
+		q.reg NOREG == if q 1 =.stored v kslot end
+		q (held) + as *held =q
+	end
+	b memok =.memok
+	b.loop if b loopmem =.memok end
+end
+# lists the moves for e. Gives whether there's anything to do
+func kplan:i32 e:*edge
+	e.to let b
+	b.state ! if e kstate end
+	0 =kmoves_n
+	b.state let q
+	q b.nstate (held) * + let end_
+	while q end_ <u do
+		q.v let v
+		v.blk b == v.op K_PHI == &
+		if
+			e.args v.idx 2 << + i32.load as *node let a
+			a kisc if:i32 0 else a.stored a.mem v.mem == & end let there
+			q.reg NOREG ==
+			if there ! if a v.mem 0x100 + kmove_ end
+			else
+				a q.reg kmove_
+				q.stored there ! & if a v.mem 0x100 + kmove_ end
+			end
+		else
+			q.reg NOREG ==
+			if v.stored ! if v kslot v v.mem 0x100 + kmove_ end
+			else
+				v q.reg kmove_
+				v.stored ! if b.start 0 != q.stored & if unreachable end q 0 =.stored end
+			end
+		end
+		q (held) + as *held =q
+	end
+	b.memok memok ! & b.loop & if 1 return end
+	memok ! if b 0 =.memok end
+	b.lend kblk.lend != if 1 return end
+	kmoves_n
+end
+# jumps to b
+func kjumpb b:*blk
+	b (blk.links) + b.start kgo
+end
+# For an edge to a loop that starts with a br_table, & gives that a constant: the br_table's edge that will take. A br_table's cases have their own code
+# or stubs by then. Only forward, so there's no way round without a tick
+func kahead:*edge e:*edge
+	e.to let b
+	b.loop b.start 0 != & b.first 0 == & ! if 0 return end
+	b.term let t
+	t.op K_SWITCH != if 0 return end
+	t.c.op K_PHI == t.c.blk b == & ! if 0 return end
+	e.args t.c.idx 2 << + i32.load as *node let k
+	k kisc ! if 0 return end
+	t.b as i32 1 - let n
+	k.imm i32.wrap_i64 let i
+	i n >u if n =i end
+	t.a as i32 i 2 << + i32.load as *edge let f
+	f.to.pos e.from.pos <=u if 0 return end
+	f
+end
+# does what kplan listed. KLEND is lent before that, or has its own back after
+func klends e:*edge
+	when KLEND
+	e.to.lend kblk.lend ! & if lendend end
+	when 1
+	kmoveall
+	when KLEND
+	kblk.lend e.to.lend ! & if endback end
+	when 1
+end
+# the same, & goes there
+func kgoes e:*edge
+	e klends
+	memok let was
+	e.to.memok e.to.loop & if 0 =memi needmem end
+	was =memok
+	kblk.next e.to == e.to.start ! & if return end
+	e kjumpto
+end
+func kjumpto e:*edge
+	e kahead let f
+	f if f.stub if 0 f.stub kgo else f.to kjumpb end return end
+	e.to kjumpb
+end
+
+# Conditions. How what's in PX & PY compares, or for floats xmm registers
+
+func kcond v:*node
+	v.op let k
+	v.fused ! v kisand |
+	if
+		v kiszero
+		1 =p_k
+	else k 0x45 == k 0x50 == | then v.a kiszero
+	else
+		v.a PX kval
+		v.b PY kval
+		k 0x50 >u =p_w
+		k p_w if:i32 0x51 else 0x46 end - =p_k
+	end
+	PX .src REG == if kcondregs 1 PX .bits i32.wrap_i64 << | =kcondregs end
+	PY .src REG == if kcondregs 1 PY .bits i32.wrap_i64 << | =kcondregs end
+end
+# whether v is 0. For x & y that's done in one
+func kiszero v:*node
+	v.fused
+	if
+		v.a PX kval
+		v.b PY kval
+		0 =p_k
+		v.type wide =p_w
+		1 =p_and
+	else
+		v PX kval
+		v.type iszero
+	end
+end
+global kf_a:i32
+global kf_b:i32
+
+layout ktick { links:i32 back:i32 next:*ktick used:i32 memok:i32 lend:i32 regs:void 128 stored:void 32 }
+global kticks:*ktick
+# the check at a loop's start
+func kloopcheck
+	ticks i32.load let was
+	ticks 0 i32.store
+	m_tick drop
+	(ktick) ktake as *ktick let t
+	t ticks i32.load =.links
+	ticks was i32.store
+	t o =.back
+	t kticks =.next
+	t kused =.used
+	t memok =.memok
+	t kblk.lend =.lend
+	t (ktick.regs) + KR 128 memory.copy
+	kused let k
+	while k do
+		t (ktick.stored) + k i32.ctz + k i32.ctz kheld .stored i32.store8
+		k k 1 - & =k
+	end
+	t =kticks
+end
+func kticksout
+	local r:i32
+	while kticks do
+		kticks let t
+		t.next =kticks
+		o 2048 + needs
+		t.links o m_patch
+		t.used let k
+		while k do
+			k i32.ctz =r
+			t (ktick.stored) + r + i32.load8_u ! if r r ksaved t (ktick.regs) + r 2 << + i32.load as *node .type kstorein end
+			k k 1 - & =k
+		end
+		ktickaway
+		when KLEND
+		t.lend if lendend end
+		when 1
+		t.used =k
+		while k do
+			k i32.ctz =r
+			t (ktick.regs) + r 2 << + i32.load as *node let v
+			kt v.type =.type
+			kt SLOT =.src
+			kt t (ktick.stored) + r + i32.load8_u if:i32 v.mem else r ksaved end =.slot
+			r kt kloadin
+			k k 1 - & =k
+		end
+		t.memok if kmembase end
+		0 t.back kgo
+	end
+end
+
+# Ops
+
+# puts the args of a call in their slots, & gives the next one
+func kargs:i32 n:*node
+	local i:i32
+	n.a as i32 let q
+	kslots let s
+	while i n.b as i32 <u do
+		o 256 + needs
+		q i 2 << + i32.load as *node let v
+		v kt klook
+		kt s kputin
+		s v.type width + =s
+		i 1 + =i
+	end
+	s
+end
+# the same for k2's own calls, where the first are in registers
+func kfastargs n:*node
+	local i:i32
+	n.a as i32 let q
+	kslots let s
+	0 =kargsin
+	0 =kmoves_n
+	while i n.b as i32 <u do
+		o 256 + needs
+		q i 2 << + i32.load as *node let v
+		v.type kargreg let r
+		r NOREG == if v kt klook kt s kputin else v r kmove_ end
+		s v.type width + =s
+		i 1 + =i
+	end
+	kmoveall
+end
+func kclear
+	while kused do
+		kused i32.ctz kheld let v
+		v klives if v.stored ! if unreachable end end
+		kused i32.ctz kfreer
+	end
+	0 =memok
+	kblk.lend if unreachable end
+end
+# s is how many slots come before it
+func kresult n:*node s:i32
+	n.type ! n.count ! | if return end
+	n.type NOREG kalloc let r
+	kt n.type =.type
+	kt SLOT =.src
+	kt kslots s + =.slot
+	r kt kloadin
+	n r kdef
+end
+func kother_ n:*node
+	local i:i32
+	n kargs drop
+	kclear
+	kslots =nlocs
+	STK as *val =sp
+	while i n.b as i32 <u do
+		n.a as i32 i 2 << + i32.load as *node .type SLOT 0 push
+		i 1 + =i
+	end
+	0 =used
+	0 =copied
+	0 =lazy
+	CTLEND (ctl) - as *ctl =ct
+	ct 0 (ctl) memory.fill
+	ct STK as *val =.base
+	pc let was
+	n.imm i32.wrap_i64 =pc
+	op
+	was =pc
+	n.type if 1 homes end
+	0 =used
+	0 =lazy
+	0 =copied
+	0 =memi
+	0 =memok
+	n 0 kresult
+end
+func kswitchout t:*node
+	local i:i32 e:*edge
+	t.b as i32 let n
+	t.a as i32 let q
+	t.c PX kval
+	while i n <u do
+		q i 2 << + i32.load as *edge kplan drop
+		i 1 + =i
+	end
+	PX n 1 - m_table
+	0 =i
+	while i n <u do
+		q i 2 << + i32.load as *edge =e
+		e kplan if:i32 0 else 1 end
+		if e.to (blk.links) + e.to.start m_case else e (edge.links) + 0 m_case end
+		i 1 + =i
+	end
+	kunpin
+	0 =i
+	while i n <u do
+		q i 2 << + i32.load as *edge =e
+		e.links
+		if
+			o 4096 + needs
+			e.links o m_patch
+			e 0 =.links
+			e o =.stub
+			e kplan drop
+			e klends
+			e.to.memok e.to.loop & if memok let was 0 =memi needmem was =memok end
+			e kjumpto
+		end
+		i 1 + =i
+	end
+end
+func kretout t:*node
+	local i:i32
+	0 =kmoves_n
+	0x100 let s
+	while i t.b as i32 <u do
+		t.a as i32 i 2 << + i32.load as *node let v
+		v s kmove_
+		s v.type width + =s
+		i 1 + =i
+	end
+	kmoveall
+	kpopframe
+end
+func kterm_ t:*node
+	switch t.op
+	case K_BR
+		t.b as i32 as *edge let e
+		e kplan drop
+		e kgoes
+		return
+	case K_BRIF
+		t.b as i32 as *edge let e
+		t.a let v
+		v kkeep
+		v.fused v.op 0x5b >=u & v.op 0x66 <=u &
+		if
+			v.a 0 kfloat =kf_a
+			v.b 1 kfloat =kf_b
+		else v kcond end
+		t.imm i32.wrap_i64 let when_
+		e kplan ! if v when_ e.to kjumpif
+		else
+			KOVER 0 i32.store
+			v when_ 1 ^ 0 kjumpif
+			e klends
+			memok let was
+			e.to.memok e.to.loop & if 0 =memi needmem end
+			was =memok
+			e.to kjumpb
+			KOVER i32.load o m_patch
+		end
+		kunpin
+		kblk.next if:i32 kblk.next.cont else 0 end ! if kblk kelse =e e kplan drop e kgoes end
+		return
+	case K_SWITCH t kswitchout return
+	case K_RET t kretout return
+	end
+	T_UNREACHABLE m_trap
+end
+func knum:i32 op_:i32
+	op_ 0x7c >=u if op_ 0x7c - return end
+	op_ 0x6a -
+end
+# an op's values stay in their registers till it has all of them
+func kkeep v:*node
+	v ! if return end
+	v.fused if v.a kkeep v.b kkeep return end
+	v.reg NOREG != if kpin 1 v.reg << | =kpin end
+end
+# whether v's register can be used for what's next
+func kspare:i32 v:*node
+	v.reg NOREG == if 0 return end
+	v klives !
+end
+# has the one whose register is spare go first, for ops where that's the same
+func kturn n:*node
+	n.b kisc if return end
+	n.a kspare n.b kspare ! | if return end
+	n.a let v
+	n n.b =.a
+	n v =.b
+end
+func kemit n:*node
+	local r:i32
+	n kislist if n.c kkeep else n.a kkeep n.b kkeep n.c kkeep end
+	n.op let k
+	n.type let t
+	n.imm let v
+	when KVEC
+	k K_VEC >=u if n kvecemit return end
+	when 1
+	k 0x28 >=u k 0x35 <=u &
+	if
+		n.a kx kval
+		n n.a 0 kdst =r
+		k r kx v 1 loads k 0x28 - 1 << + i32.load8_u << kmemget
+		n r kdef
+		return
+	end
+	k 0x36 >=u k 0x3e <=u &
+	if
+		n.a kx kval
+		n.b ky kval
+		k kx ky v 1 loads k 0x28 - 1 << + i32.load8_u << kmemput
+		n.a kfin
+		n.b kfin
+		return
+	end
+	k 0x45 >=u k 0x5a <=u &
+	if
+		n 1 =.fused
+		n kcond
+		n 0 =.fused
+		0 =kpin
+		0 =kcondregs
+		n.a kfin
+		n.b kfin
+		I32 NOREG kalloc =r
+		r ksetif
+		n r kdef
+		return
+	end
+	switch k
+	case K_PARAM
+		n.treg NOREG != if n n.treg kdef end
+		return
+	case 0x23
+		n 0 0 kdst =r
+		r v i32.wrap_i64 t kgetglobal
+		n r kdef
+		return
+	case 0x24
+		n.a kx kval
+		kx v i32.wrap_i64 ksetglobal
+		n.a kfin
+		return
+	case 0x1b
+		n.c kcond
+		n.a kx kval
+		n.b ky kval
+		n.c.fused if n.c.a kfin n.c.b kfin else n.c kfin end
+		n n.a n.b kdst =r
+		r kx ky kselect
+		n r kdef
+		return
+	case K_CALL
+		v i32.wrap_i64 let i
+		i (out.nimp) count <u
+		if
+			n kargs drop
+			kclear
+			kslots i m_callother
+		else
+			n kfastargs
+			kclear
+			i kinfo kcall
+		end
+		n 0 kresult
+		return
+	case K_RES n v i32.wrap_i64 kresult return
+	case K_CALLIND
+		n kargs let s
+		n.c kt klook
+		kt s kputin
+		kclear
+		kt I32 =.type
+		kt SLOT =.src
+		kt s =.slot
+		kslots kt v i64.const 32 >>u i32.wrap_i64 v i32.wrap_i64 m_callind
+		n 0 kresult
+		return
+	case K_FB n kother_ return
+	case 0xa7 case 0xad case 0xbc case 0xbd case 0xbe case 0xbf case 0xac case 0xc4
+		n.a kx kval
+		n n.a 0 kdst =r
+		k r kx kconvert
+		n r kdef
+		return
+	end
+	k 0x6a >=u k 0x78 <=u & k 0x7c >=u k 0x8a <=u & | k knum 3 - 4 >=u &
+	if
+		k 0x6a == if:i32 n.b.fused else 0 end
+		if
+			n.a kx kval
+			n.b.a ky kval
+			n n.a n.b.a kdst =r
+			r kx ky n.b.b.imm i32.wrap_i64 m_shladd
+			n r kdef
+			return
+		end
+		k knum let op
+		oneof op { 0 2 7 8 9 } if n kturn end
+		n.a kx kval
+		n.b ky kval
+		n n.a n.b kdst =r
+		k knum t wide r kx ky kints let is_
+		n r kdef
+		is_ if r t wide kflagsof end
+		return
+	end
+	oneof k { 0x92 0x94 0xa0 0xa2 } if n kturn end
+	n.a kx kval
+	n.b if n.b ky kval end
+	n n.a n.b kdst =r
+	k r kx n.b if:*val ky else 0 as *val end knumin
+	n r kdef
+end
+func kbegin b:*blk
+	local r:i32 v:*node
+	b =kblk
+	knoflags
+	b.pos =kpos
+	b.cont
+	if
+		kused let k
+		while k do
+			k i32.ctz =r
+			r kheld =v
+			v.gid if:i32 b.livein v.gid kin else 0 end ! if r kfreer end
+			k k 1 - & =k
+		end
+		b o =.start
+		return
+	end
+	while kused do kused i32.ctz kfreer end
+	b.loop b.flags L_PLACE & ! & if klineup end
+	b.links o m_patch
+	b o =.start
+	b.state let q
+	q b.nstate (held) * + let end_
+	while q end_ <u do
+		q.v =v
+		v q.stored =.stored
+		q.reg NOREG != if v q.reg kset end
+		q (held) + as *held =q
+	end
+	b.memok =memok
+	b.state =q
+	while q end_ <u do
+		q.v =v
+		v.home v.stored ! & v.reg NOREG != &
+		if
+			o 64 + needs
+			v.reg v.mem v.type kstorein
+			v 1 =.stored
+		end
+		q (held) + as *held =q
+	end
+	b.loop if kloopcheck end
+end
+# puts the args that came in registers in their slots, or gets them from there
+func kparamsto save:i32
+	khead.first let n
+	while n if:i32 n.op K_PARAM == else 0 end do
+		n.treg NOREG != n.uses 0 != &
+		if
+			n.imm i32.wrap_i64 let s
+			save if n.treg s n.type kstorein
+			else
+				kt n.type =.type
+				kt SLOT =.src
+				kt s =.slot
+				n.treg kt kloadin
+			end
+		end
+		n.next =n
+	end
+end
+# what the start does less often
+func kenterout
+	stacks i32.load
+	if
+		o 1024 + needs
+		stacks i32.load o m_patch
+		stacks 0 i32.store
+		1 kparamsto
+		stacks 0 kgo
+	end
+	ticks i32.load let n
+	n
+	if
+		o 1024 + needs
+		n o m_patch
+		ticks 0 i32.store
+		1 kparamsto
+		ktickaway
+		0 kparamsto
+		n kback
+	end
+end
+func kwrite f:*fundef info:*kfunc
+	kslots kout + =ksave
+	ksave kloops if:i32 32 ksaveat else 0 end + =kover0
+	(MOSTENDS 4 *) ktake =kends_
+	kover0 =kover
+	kover most >u if kover =most end
+	0 =kused
+	kunpin
+	0 =kticks
+	0 =memok
+	0 =memi
+	0 =used
+	0 =lazy
+	0 =copied
+	0 =dead
+	m_open
+	kplaces kloops | ! knodes 8 <=u & info kenter let at_
+	f at_ =.start
+	khead let b
+	while b do
+		o 8192 + needs
+		o karena >u if unreachable end
+		b kbegin
+		b.first let n
+		while n do
+			o 2048 + needs
+			n.pos =kpos
+			n.fused ! if n kemit end
+			kunpin
+			n.next =n
+		end
+		b.end =kpos
+		1 =kends
+		b.term kterm_
+		0 =kends
+		b.next =b
+	end
+	o 4096 + needs
+	knoflags
+	kenterout
+	m_leave
+	kticksout
+end
+global karena:i32
+export kdone
+global kdone:i32	# how many it did, for tests
+
+# func i, if it can
+func k2 f:*fundef i:i32
+	pe let end_
+	me K2FROM <u me K2TO >=u | if return end
+	K2ONLY if bodies K2ONLY != if return end end
+	0 =kno
+	0 =memi
+	i kinfo let info
+	o info.pe info.pc - 100 * + info.ops K2BUDGET + 256 * + 0x20000 + 15 + -16 & =karena
+	karena =kb
+	(out.mems) count if 0 memaddr I32 != if return end sharedmem if return end end
+	i kread
+	end_ =pe
+	kno if return end
+	(out.scopes) me (scopedef) item as *scopedef let s
+	s.slots =most
+	0 =kgen
+	kneeded
+	0 =ksplit
+	while kskips do end
+	kreach
+	ksplit if ksplits kneeded else kunused end
+	kfewmoves ! if return end
+	kthread
+	kfuse
+	kcount
+	klive
+	kno if return end
+	khomes
+	kno if return end
+	when KLEND
+	kborrow
+	when 1
+	f info kwrite
+	s most =.slots
+	kdone 1 + =kdone
+end

@@ -1,0 +1,119 @@
+# Gives a func new code while programs run it, on x86-64. The old code stays, as frames can be in it till the module goes, but it starts with a jump
+# to the new code. All calls go to the old start, so they get there. hot.wa says for which funcs. With the command shake it's each when it first stops.
+# main.wa in x86/ & linux/ includes this, & has SWAPS
+#
+# With K2=1 the new code is k2jit's. That has other slots, so who is in the old code stays there till it returns.
+# With K2=0 it's what k1jit makes again, only to test this. Places are the same distance from the start in both, & use the same slots, so a frame in a
+# loop of the old code moves at a tick, by a change of its place.
+# In fundef: start is the new code's place, & calls the old one's. Before that calls is less than TOPBIT, & UNFIT when it can't get any
+
+const UNFIT=0x7fffffff
+global swap_block:i32	# what swap_make took, in case it fails
+global swap_seen:i32	# have what goes on next stop at its next tick
+
+# whether what runs is compiled code of a program that can have its code changed
+func swap_here:i32
+	pr.place TOPBIT <u pr.inst -1 == | ours | compiler_m i32.load ! | !
+end
+
+reserve new_fun fundef
+# Compiles func i again & puts that in place. Ends in stop when it can't
+func swap_make m:*mod f:*fundef i:i32
+	local at_:i32 n:i32 k:i32
+	m.info let info
+	info (out.scopes) many_ let s
+	0x10000 let len
+	loop $again
+		len CODEPAGE + heap_get =swap_block
+		swap_block ! if e_room fail end
+		# the list's next one goes before it
+		swap_block 8 + code_pages =at_
+		m at_ i comp_recompile
+		(out.code) count =n
+		n len >u
+		if
+			comp_done
+			swap_block heap_drop
+			0 =swap_block
+			n code_pages =len
+			br $again
+		end
+	end
+	(out.scopes) count s - =k
+	m swaps let w
+	k w.left >u if e_room fail end
+	new_fun OUT (out.funcs) list_ info (out.nimp) many_ i + 4 << + (fundef) from_out
+	# scopes nothing uses yet
+	info (out.scopes) list_ s 4 << + let a
+	a OUT (out.scopes) list_ s 4 << + k 4 << from_out
+	w w.left k - =.left
+	info (out.scopes) + as *listing s k + =.n
+	while k do
+		a as *scopedef let c
+		# those are from where the module's code is
+		c.catches if c c.catches at_ + m.at - =.catches end
+		a (scopedef) + =a
+		k 1 - =k
+	end
+	at_ CODEAT + OUT (out.code) list_ n from_out
+	comp_done
+	swap_block at_ n code_pages + swap_block - heap_trim
+	swap_block w.blocks i32.store
+	w swap_block =.blocks
+	0 =swap_block
+	at_ CODEAT + n code_at
+	when PROFILE
+	at_ n f.start prof_swap
+	when 1
+	# who sees calls changed needs the new start
+	f.start let old
+	f new_fun as *fundef .ref =.ref
+	f (fundef.start) + new_fun as *fundef .start i32.atomic.store
+	f (fundef.calls) + old i32.atomic.store
+	old f.start swap_jump
+	cache_sync
+end
+# a jump from place old to new. Another core may run what's there, but the 5 bytes are within 8 that are aligned, so x86 has them there all at once
+func swap_jump old:i32 new:i32
+	old 0x7fffffff & CODEAT + let a
+	a 7 & 3 << i64.extend_i32_u let s
+	a -8 & =a
+	a
+	a i64.load i64.const 0xffffffffff s << i64.const -1 ^ &
+	new old - 5 - i64.extend_i32_u 8 << i64.const 0xe9 | s << |
+	i64.store
+end
+func swap_try:i32 m:*mod f:*fundef i:i32
+	mark if 0 return end
+	m f i swap_make
+	1
+end
+# Gives the func that runs new code, unless it has some or another core is at it
+func swap_func
+	running let i let f
+	f.calls UNFIT >=u if return end
+	pr.inst inst .module let m
+	m swaps let w
+	w (swaps_.busy) + 0 1 cas if return end
+	f.calls UNFIT <u
+	if
+		0 =typesof
+		m f i swap_try !
+		if
+			comp_done
+			swap_block heap_drop
+			0 =swap_block
+			f (UNFIT) =.calls
+		else 1 =swap_seen end
+	end
+	w (swaps_.busy) + 0 i32.atomic.store
+end
+# At a tick: if its func has new code that uses the same slots it goes on in that
+func swap_move
+	swap_here ! if return end
+	running drop let f
+	f.calls TOPBIT <u f.ref NEWSLOTS & | if return end
+	pr.inst inst .module let m
+	pr.place 0x7fffffff & m.at - m.len >=u if return end
+	pr pr.place f.start + f.calls - =.place
+end

@@ -1,0 +1,246 @@
+# What regs.wa needs from a kind of CPU, for x86-64. The ops are those of ../x86/cpu.wa. xmm registers are 16 to 31
+
+global kfpool:i32 fixed = 0xfff00000 end
+data kargregs "\x07\x06\x08\x09\x0a\x0b\x14\x15\x16\x17\x18\x19"
+
+func kisf:i32 r:i32
+	r 15 >u
+end
+func ktemp:i32 f:i32
+	# not xmm0, which v128s go through from slot to slot
+	f if:i32 17 else RCX end
+end
+# xmm registers have 2 slots
+func ksaveat:i32 r:i32
+	r r 15 >u if:i32 r 16 - else 0 end +
+end
+func kstorein r:i32 s:i32 t:i32
+	t V128 == if r 15 & s vstore else r s m_store end
+end
+func kloadin r:i32 e:*val
+	e.type V128 == if r 15 & e vload else r e m_load end
+end
+func kputin e:*val s:i32
+	e.type V128 == if e s vput else e s m_put end
+end
+func kzeros2 d:i32 first:i32
+	first if 0 XORPS 0 0 rr end
+	0 MOVUPSTO 0 RBP d 3 << rm
+end
+
+func kgo list:i32 a:i32
+	JMP db
+	list a m_case
+end
+func kback n:i32
+	JMP n 4 + near
+end
+func ktickaway
+	s_tick leave
+end
+func kmembase
+	1 MOV R13 R12 (jinst.mem) rm
+end
+
+# xmm n, or where v is already
+func kfloat:i32 v:*node n:i32
+	v kt kval
+	kt .src REG == v.reg 15 >u & if v.reg 15 & return end
+	n 16 + kt kloadin
+	n
+end
+func kjump c:i32 b:*blk
+	c jcc
+	b if b (blk.links) + b.start m_case else KOVER link end
+end
+func kjumpif v:*node when_:i32 b:*blk
+	v.fused v.op 0x5b >=u & v.op 0x66 <=u & !
+	if
+		flagged when_ ! ^ b kjump
+		return
+	end
+	v.op 0x5b - let k
+	k 5 >u let d
+	d if k 6 - =k end
+	d if:i32 P66 else 0 end UCOMI | let cmp
+	k ! k 1 == |
+	if
+		0 cmp kf_a kf_b rr
+		k when_ ==
+		if
+			# when they differ
+			IFP b kjump
+			IFNE b kjump
+		else
+			IFP hop let nan_
+			IFE b kjump
+			nan_ land
+		end
+		return
+	end
+	k 2 == k 4 == | if 0 cmp kf_b kf_a rr else 0 cmp kf_a kf_b rr end
+	k 4 <u if:i32 IFA else IFAE end when_ ! ^ b kjump
+end
+func ksetif r:i32
+	r m_set
+end
+func kselect r:i32 x:*val y:*val
+	x.type V128 == if r x y m_vecselect else r x y m_select end
+end
+
+func kmemget c:i32 r:i32 e:*val off:i64 n:i32
+	c r e off n m_read
+end
+func kmemput c:i32 e:*val v:*val off:i64 n:i32
+	c e v off n m_write
+end
+func kgetglobal r:i32 i:i32 t:i32
+	t V128 == if r i m_vecget else r i m_getglobal end
+end
+func ksetglobal e:*val i:i32
+	e.type V128 == if e i m_vecset else e i m_setglobal end
+end
+
+func kconvert k:i32 r:i32 x:*val
+	k 0xa7 == if x I32 =.type end
+	x.src CON !=
+	if
+		k 0xac == k 0xc4 == | if 1 MOVSXD r x oper return end
+		# an i32 in a register has 0 above it
+		k 0xad == if:i32 x gprof r == else 0 end if return end
+		k 0xa7 == k 0xad == | if 0 MOV r x oper return end
+	end
+	k 0xac == k 0xc4 == | if k r x 0 as *val m_num
+	else r x kloadin end
+end
+func knumin k:i32 r:i32 x:*val y:*val
+	k r x y m_num
+end
+func kints:i32 k:i32 w:i32 r:i32 x:*val y:*val
+	k w r x y m_arith
+	aluo o ==
+end
+func kflagsof r:i32 w:i32
+	o =zfo
+	r =zfr
+	w =zfw
+end
+func knoflags
+	0 =zfo
+end
+
+func kvecemit n:*node
+	local r:i32 y:*val z:*val
+	n.op K_VEC - let k
+	n.imm i32.wrap_i64 let v
+	n.imm i64.const 32 >>u i32.wrap_i64 let lane_
+	vkinds k + i32.load8_u let how
+	switch how
+	case 'l' case 'L'
+		n.a kx kval
+		how 'L' == if n.b ky kval ky =y end
+		n n.b n.a kdst =r
+		k r kx v i64.extend_i32_u 1 k kveclog << y lane_ m_vecload
+		n r kdef
+		return
+	case 's' case 'S'
+		n.a kx kval
+		n.b ky kval
+		k kx v i64.extend_i32_u 1 k kveclog << ky lane_ m_vecstore
+		n.a kfin
+		n.b kfin
+		return
+	case 'c'
+		n 0 0 kdst =r
+		v if r 15 & v text8 v text8 offset=8 vconst else r 15 & zero end
+		n r kdef
+		return
+	end
+	n.a kx kval
+	n.b if n.b ky kval ky =y end
+	n.c if n.c kz kval kz =z end
+	# not in x's register when that's the third one too
+	n n.c 0 != n.a n.c == & if:*node 0 as *node else n.a end n.b kdst =r
+	n.a kfin
+	n.c kfin
+	how 'h' == if r kx ky v m_shuffle
+	else how 'g' == r 15 >u & then
+		k RAX kx 0 as *val 0 as *val v m_vec
+		n.type wide TOX r 15 & RAX rr
+	else k r kx y z v m_vec end
+	n r kdef
+end
+
+# as pop_ in ../x86/cpu.wa
+func kpopframe
+	kblk.lend if endback end
+	0 MOV RCX R14 -12 rm
+	untop
+	IFAE hop let no
+	0 MOV RDX R14 -8 rm
+	0 MOV RSI R14 -4 rm
+	1 SUB R14 12 ri
+	1 MOV RBP R15 (ctx.stack) rm
+	1 LEA RBP RBP RDX 3 0 rx
+	0 CMPR RSI R12 0 rm
+	IFE hop let same_
+	RSI setinst
+	same_ land
+	goplace
+	no land
+	CALLN s_pop near
+end
+# as m_call, with push_ in place
+func kcall f:*kfunc
+	0 0xc7 0 R14 0 rm
+	0 dd
+	o 4 - let at_
+	1 MOV RDX RBP rr
+	inslots
+	0 MOVTO RDX R14 4 rm
+	0 MOV RCX R12 0 rm
+	0 MOVTO RCX R14 8 rm
+	1 ADD R14 12 ri
+	1 LEA RBP RBP kslots 3 << rm
+	JMP db
+	f.fast if f.fast o - 4 - dd else f (kfunc.fcalls) + link end
+	here
+	at_ o place i32.store
+end
+# the func's start. small is for one that needs no room & calls nothing
+func kenter:i32 small:i32 i:*kfunc
+	me dd
+	o =entry
+	0 kparamsto
+	i.fcalls o m_patch
+	i 0 =.fcalls
+	i o =.fast
+	KOLD =size
+	small ! 
+	if
+		1 LEA RAX RBP 0x7fffffff rm
+		o 4 - =size
+		1 CMPR RAX R15 (ctx.end) rm
+		IFA jcc
+		stacks link
+		kplaces
+		if
+			1 CMPR R14 R15 (ctx.fend) rm
+			IFA jcc
+			stacks link
+			m_tick drop
+		end
+	end
+	entry place
+	klendall if lendend end
+end
+# to a multiple of LINEUP, with long nops
+const LINEUP=64
+func klineup
+	local k:i32
+	while 0 o code - - (LINEUP 1 -) & :=k do
+		k 8 >=u if o i64.const 0x0000000000841f0f i64.store o 8 + =o
+		else k 3 >=u then 0x0f db 0x1f db 0 db
+		else 0x90 db end
+	end
+end

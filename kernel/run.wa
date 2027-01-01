@@ -125,6 +125,13 @@ func scope_:*scopedef
 	pr.inst inst .info (out.scopes) list_
 	pr.place (TOPBIT 1 -) & (CODEAT 4 -) + i32.load 4 << + as *scopedef
 end
+# the func that's running, & which one it is, not counting imported ones
+func running:*fundef:i32
+	pr.inst inst .info let info
+	scope_ .func let i
+	info (out.funcs) list_ info (out.nimp) many_ i + 4 << + as *fundef
+	i
+end
 # the first slot nothing uses
 func prog_top:i32
 	pr.place ! if 0 return end
@@ -667,6 +674,9 @@ func go_on:i32
 			# what came before we saw ticked last doesn't interrupt us, so have it leave at the first chance
 			core core_at i32.load if pr -1 =.seen end
 		end
+		when SWAPS
+		swap_seen ours ! & if 0 =swap_seen pr -1 =.seen end
+		when 1
 		pr.inst inst .module .at CODEAT + phys i32.wrap_i64 let code_
 		while
 			code_ pr phys i32.wrap_i64 as *ctx enter =why
@@ -688,6 +698,15 @@ func go_on:i32
 			# with all its time left, or a slow CPU would do little else
 			# a trap can leave with no place, see `past`, & after one there's nothing to do for
 			shakes why 0xff & TRAP != & if shake timer_on end
+			when SWAPS
+			why 0xff & TICK == if swap_move end
+			shaking 0 != why 0xff & TRAP != & if:i32 swap_here else 0 end
+			if
+				swap_func
+				# so that those which never leave are seen too
+				why 0xff & TICK != if 1 =swap_seen end
+			end
+			when 1
 		end
 		switch $s why 0xff &
 		case RETURN
@@ -699,6 +718,9 @@ func go_on:i32
 			r if r return end
 			br $go
 		case TICK
+			when HOTS
+			ours ! if hot_sample end
+			when 1
 			too_deep if t_stack return end
 			# os & the compiler go on till they're done
 			ours ! if thread_tick return end

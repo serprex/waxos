@@ -62,6 +62,8 @@ end
 
 data c_room "room\0"
 data c_compile "compile\0"
+data c_starts "starts\0"
+data c_recompile "recompile\0"
 data c_which "which\0"
 data c_bad "bad\0"
 data c_checks "checks\0"
@@ -191,6 +193,34 @@ end
 # Compiles the n bytes at t for place at_. OUT is a copy of its own then, & out_from is where its memory starts. Call comp_done after those were used,
 # as till then it isn't dropped
 func comp_compile t:i32 n:i32 at_:i32
+	comp_begin
+	t n at_ c_compile comp_run
+end
+# the same for only func i of module m, not counting imported ones. See recompile in jit.wa
+func comp_recompile m:*mod at_:i32 i:i32
+	local k:i32
+	m.info let info
+	info (out.funcs) many_ let n
+	info (out.funcs) list_ let f
+	comp_begin
+	0 n comp_arg
+	c_starts comp_call let why
+	why if why comp_bad end
+	pr.slots i32.load let a
+	COMPRAM comp_mem .at a i64.extend_i32_u + let to
+	for k n do
+		one_start f k 4 << + i32.load offset=(fundef.start) i32.store
+		to k 2 << i64.extend_i32_u + one_start phys 4 far_copy
+	end
+	3 i comp_arg
+	4 info (out.scopes) many_ comp_arg
+	5 f info (out.nimp) many_ i + 4 << + i32.load offset=(fundef.ref) comp_arg
+	6 a comp_arg
+	m.text m.tlen at_ c_recompile comp_run
+end
+reserve one_start 4
+# gets it ready
+func comp_begin
 	pr =comp_for
 	argsat =comp_args
 	1 =comp_on
@@ -202,11 +232,13 @@ func comp_compile t:i32 n:i32 at_:i32
 	0 0 comp_arg
 	c_room comp_call let why
 	why if why comp_bad end
+end
+func comp_run t:i32 n:i32 at_:i32 name:i32
 	t n comp_lend
 	0 0 comp_arg
 	1 n comp_arg
 	2 at_ comp_arg
-	c_compile comp_call =why
+	name comp_call let why
 	comp_unlend
 	why if why comp_bad end
 	# it's somewhere else if it grew

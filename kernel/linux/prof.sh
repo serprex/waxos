@@ -1,6 +1,6 @@
 #!/bin/sh
 # Runs k1 on Linux with a tape that has the profile command, & says on stderr which funcs took the CPU's time, k1's & the programs',
-# then how often compiled code stopped, & what for. Without perf it's only that
+# which the kernel sees as hot, in that order, then how often compiled code stopped, & what for. Without perf it's only that
 #   ./kernel/linux/prof.sh HOST OUT SEED TAPE      from the top dir, OUT being boot.sh's. ./run.sh -p does this
 #   TOP=50 ..     how many funcs, 40 if not set
 # Only time in user space is seen, not Linux's. For k1's names it needs wasm-tools
@@ -57,6 +57,9 @@ grep -v '^count ' "$t/map" >"$t/code" || :
 		fname[nf] = prog ":" $4
 	}
 	# k0 used the same places before k1 did
+	$2 == "r" { w = who($5); at[++nm] = $3; end[nm] = $3 + $4; first[nm] = ++nf; faddr[nf] = $3; fname[nf] = w " by k2"; split("", known) }
+	$2 == "k" && !began { began = $1 }
+	$2 == "h" { hot[++nh] = who($3); after[nh] = ($1 - began) / 1000000 }
 	$2 == "s" && nk {
 		if (!($3 in known)) known[$3] = who(hex($3))
 		w = known[$3]
@@ -68,8 +71,9 @@ grep -v '^count ' "$t/map" >"$t/code" || :
 	END {
 		for (w in all) printf "1 %d %5.1f%%  %s\n", all[w], all[w] * 100 / n, w
 		for (w in c) printf "2 %d %5.1f%%  %s\n", c[w], c[w] * 100 / n, w
+		for (i = 1; i <= nh; i++) printf "3 %d %5.1f%%  %s, after %d ms\n", nh - i, n ? c[hot[i]] * 100 / n : 0, hot[i], after[i]
 	}' "$t/names" - | sort -k 1,1n -k 2,2nr | awk -v top="${TOP:-40}" '
-		$1 != was { was = $1; print "== " (was == 1 ? "time" : "funcs"); n = 0 }
+		$1 != was { was = $1; print "== " (was == 1 ? "time" : was == 2 ? "funcs" : "hot"); n = 0 }
 		n++ < top { sub(/^[0-9]+ [0-9]+ /, ""); print }'
 	echo "== counts"
 	sort -k 3,3nr "$t/counts" | awk '{ printf "%10d  %s\n", $3, $2 }'

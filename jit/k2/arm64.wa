@@ -1,0 +1,106 @@
+# What risc.wa needs for ARM64. x9 to x15, x19 to x23 & x25 have ints, as in k1jit. v2 to v4, v6, v7, v16 to v18, v24 & v26 to v31 have floats:
+# those with a number no int has, & that C's funcs needn't keep
+
+global kfpool:i32 fixed = 0xfd0700dc end
+data kargregs "\x09\x0a\x0b\x0c\x0d\x0e\x02\x03\x04\x06\x07\x10"
+
+const VREG=0x4000000	# for loads & stores, that r is a float register
+const BYU32=0x38204800	# a load or store at n + m, a u32
+const STRF=0xbd000000
+const FMOV=0x1e204000
+const FCSEL=0x1e200c00
+
+func mvf d:i32 n:i32
+	0 (FMOV F |) d n 0 ins
+end
+func stf w:i32 r:i32 n:i32 d:i32
+	STRF w 30 << | r n d mem
+end
+# the size & kind of load or store c, as LDUR has them
+func kaccessbits:i32 c:i32
+	c 1 << (loads_ 0x50 -) + =c
+	c i32.load8_u 30 << c i32.load8_u offset=1 22 << |
+end
+func kfaccess c:i32 r:i32
+	0 (LDUR VREG |) c kaccessbits | disp 0x1ff & 12 << | r T0 0 ins
+end
+func kindexed:i32 c:i32 r:i32 f:i32 e:*val
+	checks if 0 return end
+	needmem
+	0 BYU32 c kaccessbits | f if:i32 VREG else 0 end | r MB e T0 inreg ins
+	1
+end
+# the BCOND for compare k, with no target
+func kfcmp:i32 k:i32 d:i32 a:i32 b:i32
+	0 FCMP d if:i32 F else 0 end | 0 a b ins
+	fconds k + i32.load8_u BCOND |
+end
+func kfif k:i32 d:i32 a:i32 b:i32 when_:i32 list:i32 to:i32
+	k d a b kfcmp when_ ! ^ list to jumpc
+end
+func kfselect r:i32 x:*val y:*val
+	x 0 kfreg let a
+	y 1 kfreg let b
+	kand
+	0 flagged 15 & let c
+	0 FCSEL x.type wide if:i32 F else 0 end | c 12 << | r a b ins
+end
+func kwrap d:i32 n:i32
+	0 d n mov
+end
+func ksign d:i32 n:i32
+	1 SBFM d n 0 31 bits
+end
+func kdirect:i32 k:i32 r:i32 w:i32 d:i32 a:i32 b:i32
+	local op:i32
+	d if:i32 F else 0 end let f
+	k 0x5b >=u k 0x66 <=u &
+	if
+		r k 0x5b - 6 %u d a b kfcmp 15 & cset
+		1 return
+	end
+	k 0x99 >=u k 0xa6 <=u & if k 14 - =k end
+	switch $s k
+	case 0x8b FABS =op br $s
+	case 0x8c FNEG =op br $s
+	case 0x8d FRINTP =op br $s
+	case 0x8e FRINTM =op br $s
+	case 0x8f FRINTZ =op br $s
+	case 0x90 FRINTN =op br $s
+	case 0x91 FSQRT =op br $s
+	case 0x92 FADD =op br $s
+	case 0x93 FSUB =op br $s
+	case 0x94 FMUL =op br $s
+	case 0x95 FDIV =op br $s
+	case 0x96 FMIN =op br $s
+	case 0x97 FMAX =op br $s
+	case 0xb2 case 0xb4 case 0xb7 case 0xb9
+		w FROMINT f | r a 0 ins
+		1 return
+	case 0xb3 case 0xb5 case 0xb8 case 0xba
+		w (FROMINT UNSIGNED |) f | r a 0 ins
+		1 return
+	case 0xb6
+		0 DTOS r a 0 ins
+		1 return
+	case 0xbb
+		0 STOD r a 0 ins
+		1 return
+	case 0x67 case 0x79
+		w CLZ r a 0 ins
+		1 return
+	case 0x68 case 0x7a
+		w RBIT r a 0 ins
+		w CLZ r r 0 ins
+		1 return
+	case 0xc0 case 0xc2
+		w SBFM r a 0 7 bits
+		1 return
+	case 0xc1 case 0xc3
+		w SBFM r a 0 15 bits
+		1 return
+	end
+	op ! if 0 return end
+	0 op f | r a b ins
+	1
+end

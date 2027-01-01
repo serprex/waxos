@@ -1,0 +1,90 @@
+# What risc.wa needs for RISC-V. a4, a5, s2 to s6, s8, s1 & t3 to t6 have ints, as in k1jit. f3 to f5, f7, f10 to f13, f16 & f17 have floats:
+# those with a number no int has, & that C's funcs needn't keep
+
+global kfpool:i32 fixed = 0x33cb8 end
+data kargregs "\x0e\x0f\x1c\x1d\x1e\x1f\x0a\x0b\x0c\x0d\x10\x11"
+
+const FSW=0x2027
+
+func mvf d:i32 n:i32
+	(FSGNJ F |) d n n ins
+end
+func stf w:i32 r:i32 n:i32 d:i32
+	w SIZE * FSW + r n d mem
+end
+func kfaccess c:i32 r:i32
+	c 0x36 <u if:i32 FLW else FSW end c 1 & SIZE * + r T0 disp mem
+end
+func kindexed:i32 c:i32 r:i32 f:i32 e:*val
+	0
+end
+# r = whether compare k is so, but for !=, which gives ==
+func kfcmp r:i32 k:i32 d:i32 a:i32 b:i32
+	k 3 == k 5 == | if a b =a =b end
+	k 2 <u if:i32 FEQ else k 4 <u then:i32 FLT else FLE end d if:i32 F else 0 end | r a b ins
+end
+func kfif k:i32 d:i32 a:i32 b:i32 when_:i32 list:i32 to:i32
+	T0 k d a b kfcmp
+	when_ k 1 == ^ if:i32 NE else EQ end T0 ZERO list to branch
+end
+func kfselect r:i32 x:*val y:*val
+	r x kfloadin
+	kand
+	p_k PX T0 orzero PY T1 orzero hop let yes
+	r y kfloadin
+	yes land
+end
+func kwrap d:i32 n:i32
+	d n signed
+end
+func ksign d:i32 n:i32
+	d n signed
+end
+func kdirect:i32 k:i32 r:i32 w:i32 d:i32 a:i32 b:i32
+	local op:i32
+	d if:i32 F else 0 end let f
+	k 0x5b >=u k 0x66 <=u &
+	if
+		k 0x5b - 6 %u =k
+		r k d a b kfcmp
+		k 1 == if XORI r r 1 ins end
+		1 return
+	end
+	k 0x99 >=u k 0xa6 <=u & if k 14 - =k end
+	switch $s k
+	case 0x8b
+		FSGNJX =op
+		a =b
+		br $s
+	case 0x8c
+		FSGNJN =op
+		a =b
+		br $s
+	case 0x91 FSQRT =op br $s
+	case 0x92 FADD =op br $s
+	case 0x93 FSUB =op br $s
+	case 0x94 FMUL =op br $s
+	case 0x95 FDIV =op br $s
+	case 0x98 FSGNJ =op br $s
+	case 0xb2 case 0xb3 case 0xb4 case 0xb5
+		FROMINT r a k 0xb2 - ins
+		1 return
+	case 0xb7 case 0xb8 case 0xb9 case 0xba
+		(FROMINT F |) r a k 0xb7 - ins
+		1 return
+	case 0xb6
+		DTOS r a 0 ins
+		1 return
+	case 0xbb
+		STOD r a 0 ins
+		1 return
+	case 0xc0 case 0xc2 case 0xc1 case 0xc3
+		k 1 & if:i32 48 else 56 end let n
+		SLLI r a n ins
+		SRAI r r n ins
+		1 return
+	end
+	op ! if 0 return end
+	op f | r a b ins
+	1
+end

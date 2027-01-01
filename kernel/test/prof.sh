@@ -16,5 +16,6 @@ grep -q '^ *[1-9][0-9]*  help$' "$t/prof" || { cat "$t/prof"; bad "profile: no c
 ! grep "outside its module" "$t/prof" || bad "profile: the map is wrong"
 if grep -q '^== funcs' "$t/prof"; then
 	for f in k1:helped "awk:[a-z]"; do grep -q "%  .*$f" "$t/prof" || { cat "$t/prof"; bad "profile: no $f"; }; done
+	sed -n "/^== hot/,/^== counts/p" "$t/prof" | grep -q "%  awk:.*, after" || { cat "$t/prof"; bad "profile: nothing got hot"; }
 fi
 echo "ok profile"
