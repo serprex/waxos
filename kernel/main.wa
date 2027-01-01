@@ -14,7 +14,8 @@
 #               how many modules are in use, what memory compilers have got & keep, & how much is free
 #   evict       frees all modules nothing uses, & what compilers have
 #   terminal    what comes after has the terminal. Without this there's nothing to read
-#   shake [N]   from here on, all of a program that can move does whenever it asks for something, or each Nth time. For tests
+#   shake [N]   from here on, all of a program that can move does whenever it asks for something, or each Nth time. For tests.
+#               Only with SHAKE, see heap.wa
 #   screen FILE, sound FILE    where pictures & sound of the commands after it go, see dev.wa. Only on Linux & in node
 #   profile     from here on, counts why compiled code stops, & says so at the end. On Linux it's for linux/prof.sh, which has fd 3.
 #               Only with PROFILE, see prof.wa
@@ -28,6 +29,7 @@
 # See base.wa for what is where in memory, & cpu.wa for what each CPU has
 
 const HOTS=(PROFILE SWAPS K2 1 == & |)	# whether k1 looks for hot funcs
+const AGAIN=(SWAPS K2 1 == &)	# whether k2jit does them while programs go on
 const? TESTGROW=0	# 1 in kernel/test/test.sh: the cores do what grow.wa says
 include "cpu.wa"
 include "heap.wa"
@@ -71,6 +73,7 @@ data s_k1 "k1: \0"
 data s_error ": error \0"
 data s_line "\n\0"
 data s_many "k1: too many commands\n\0"
+when SHAKE
 data c_shake "shake\0"
 when PROFILE
 data c_profile "profile\0"
@@ -87,6 +90,11 @@ data s_code " KiB of code, \0"
 data s_used " in use, \0"
 data s_pages " MiB with compilers, \0"
 data s_free " bytes free\n\0"
+func funcs_stop
+	when AGAIN
+	again_stop
+	when 1
+end
 func cache_inuse:i32
 	local i:i32 n:i32
 	for i NMODS do
@@ -145,13 +153,14 @@ end
 
 # line has n bytes of words, each with a 0 after it
 func command:i32 n:i32
-	local every:i32
 	0 =sets
 	quoted if line n env ENVSZ cwd cwd_n core_run return end
 	line i32.load8_u '#' == if 0 return end
+	when SHAKE
 	n 6 >=u if:i32 line 6 c_shake 6 same_text else 0 end
 	if
 		# its digits
+		0 let every
 		6 let p
 		while p n <u if:i32 line p + i32.load8_u else 0 end do every 10 * line p + i32.load8_u + '0' - =every p 1 + =p end
 		SHAKING every if:i32 every else 1 end i32.store
@@ -160,12 +169,13 @@ func command:i32 n:i32
 	when PROFILE
 	line n c_profile 8 same_text if PROFILING 1 i32.store prof_start 1 =sets 0 return end
 	when 1
-	line n c_evict 6 same_text if comps_drop while 0 heap_more do end 0 return end
+	line n c_evict 6 same_text if funcs_stop comps_drop while 0 heap_more do end 0 return end
 	line n c_terminal 9 same_text if terminal 0 return end
 	n 7 >u if:i32 line c_screen 7 cache_same else 0 end if scr_name line 7 + n 7 - dev_named 1 =sets 0 return end
 	n 6 >u if:i32 line c_sound 6 cache_same else 0 end if snd_name line 6 + n 6 - dev_named 1 =sets 0 return end
 	line n c_cache 6 same_text
 	if
+		funcs_stop
 		n_compiled i32.load saynum s_compiled say
 		n_found i32.load saynum s_found say
 		n_freed i32.load saynum s_freed say

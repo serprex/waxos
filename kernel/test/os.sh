@@ -93,14 +93,14 @@ echo 'os init.wa' | tee "$t/bad/layers/lacks/layer" >"$t/bad/layers/none/layer"
 echo 'include "../os/lacks.wa"' >"$t/bad/layers/lacks/init.wa"
 echo '# nothing' >"$t/bad/layers/noos/layer"
 
-# tape CPU KIND COMMANDS: makes $t/KIND-CPU-NAME.tape
+# tape CPU KIND COMMANDS [MAIN]: makes $t/KIND-CPU-NAME.tape
 tape() {
 	for f in boot/h0.h0 boot/h1.h0 boot/w0.h1; do cat $f; printf '\0'; done
 	d=boot/seed/$1
 	[ $1 != linux ] || d=boot/seed/x86
 	[ $1 = wasm ] || { cat boot/seed/k0.w0 $d/k0.w0; printf '\0\0'; }
 	wa_of $1
-	printf '\0%s\0' $(main_of $1)
+	printf '\0%s\0' ${4:-$(main_of $1)}
 	case $3 in "os "*) ;; *) os_of ;; esac
 	printf '%s\0' "$3"
 	tar --format=ustar -cf - -C "$t/$2" kernel jit layers boot/wa.w0 boot/k1build.wa cover -C "$t" bin
@@ -158,14 +158,15 @@ for a in $cpus; do
 		case $n in lacks | none | nolayer | noos) cmd="os $n" ;; *) cmd="/bin/os-test $n" ;; esac
 		tape $a bad "$cmd" >"$t/$a-$n.tape"
 	done <"$t/want"
-	tape $a small "$(printf '/bin/os-test\n/bin/os-test\nshake\n/bin/os-test\n')" >"$t/$a-small.tape"
+	tape $a small "$(printf '/bin/os-test\n/bin/os-test\n')" >"$t/$a-small.tape"
+	tape $a small "$(printf 'shake\n/bin/os-test\n')" $(shake_of $a) >"$t/$a-shake.tape"
 	case $a in x86 | linux)
 		tape $a small '/bin/os-test w' >"$t/$a-fault.tape"
 		fault $a & ;;
 	esac
 	# 5 at a time
 	n=0
-	for i in small $(cut -d' ' -f1 "$t/want"); do
+	for i in small shake $(cut -d' ' -f1 "$t/want"); do
 		run $a $a-$i &
 		n=$((n + 1))
 		[ $((n % 5)) != 0 ] || wait
@@ -178,8 +179,11 @@ for a in $cpus; do
 		have=$(tr -d '\r' <"$t/$a-$n.serial" | tail -n 1)
 		[ "$have" = "$want" ] && [ "$(cat "$t/$a-$n.st")" = 125 ] || { echo "$a: os-test $n ended with $(cat "$t/$a-$n.st"), & said: $have"; bad=1; }
 	done <"$t/want"
-	have=$(tr -d '\r' <"$t/$a-small.serial" | tr '\n' ' ')
-	[ "$have" = "ok ok ok " ] && [ "$(cat "$t/$a-small.st")" = 0 ] || { echo "$a: lists ended with $(cat "$t/$a-small.st"), & said: $have"; bad=1; }
+	for i in small shake; do
+		have=$(tr -d '\r' <"$t/$a-$i.serial" | tr '\n' ' ')
+		[ $i = small ] && want="ok ok " || want="ok "
+		[ "$have" = "$want" ] && [ "$(cat "$t/$a-$i.st")" = 0 ] || { echo "$a: $i ended with $(cat "$t/$a-$i.st"), & said: $have"; bad=1; }
+	done
 	case $a in x86 | linux)
 		have=$(tr -d '\r' <"$t/$a-fault.serial")
 		[ "$(cat "$t/$a-fault.st")" = 125 ] && regs $a "$have" || { echo "$a: a fault ended with $(cat "$t/$a-fault.st"), & said: $have"; bad=1; } ;;

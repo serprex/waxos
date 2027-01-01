@@ -114,6 +114,14 @@ func ready_skip:i32 p:*prog
 	p p.skips 1 + =.skips
 	1
 end
+# whether there's a thread with a nice value of its own, see again.wa
+func again_on:i32
+	when (AGAIN !)
+	0
+	when AGAIN
+	again_rec i32.load
+	when 1
+end
 # what's to run now, or 0. One that's stopped stays out till it's told to go on, unless others wait for what it compiles
 func ready_take:*prog
 	local p:*prog
@@ -127,7 +135,7 @@ func ready_take:*prog
 			p 1 =.parked
 			br $l
 		end
-		NICED i32.load p.mine ! &
+		NICED i32.load again_on | p.mine ! &
 		if p ready_skip if p 0 ready_add br $l end end
 	end
 	p
@@ -135,7 +143,9 @@ end
 # Has p run till it waits or ends
 func thread_run p:*prog
 	p =pr
+	when SHAKE
 	SHAKING i32.load =shaking
+	when 1
 	gc_load
 	pr cpu_ticks =.since
 	cpu_ticks =went
@@ -148,7 +158,10 @@ func thread_run p:*prog
 	p.ended
 	if
 		core core_at (corerec.progs) + 0 p.weight - add_at drop
+		p.pid let pid
 		p heap_drop
+		# again.wa's thread isn't counted
+		pid ! if return end
 		# core 0 waits for that at the end
 		NPROGS -1 add_at !
 		if 0 core_at i32.atomic.load offset=(corerec.state) HALTS == if 0 core_at .id core_wake end end
@@ -555,6 +568,8 @@ func core_run:i32 args:i32 n:i32 env:i32 envz:i32 cwd:i32 cwdn:i32
 				br $l
 			end
 		end
+		# those that are left were told to end
+		halted NPROGS i32.load ! & if halt_status return end
 		runs_share
 		ready_take let q
 		q
@@ -565,8 +580,6 @@ func core_run:i32 args:i32 n:i32 env:i32 envz:i32 cwd:i32 cwdn:i32
 			LOOKS core_state
 			br $l
 		end
-		# those that are left were told to end
-		halted NPROGS i32.load ! & if halt_status return end
 		0 core_at i32.load br_if $l
 		rested !
 		if

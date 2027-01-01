@@ -44,7 +44,8 @@ boot() {
 	riscv) timeout 300 qemu-system-riscv64 -M virt -bios none -smp "${CPUS:-4}" "$@" $QEMUFLAGS || st=$? ;;
 	wasm) MEMORY=256 timeout 300 boot/seed/js/node.js "$t/$n.tape" </dev/null >"$t/$n.serial" 2>&1 || st=$? ;;
 	waxos)
-		MEMORY=256 inner_of "$t/in" "$t/$n.tape" >"$t/$n.outer"
+		case $n in [0-3]-*) in=$t/in.shake ;; *) in=$t/in ;; esac
+		MEMORY=256 inner_of "$in" "$t/$n.tape" >"$t/$n.outer"
 		CPUS=${CPUS:-4} timeout 300 "$t/seed-waxos" "$t/$n.outer" </dev/null >"$t/$n.serial" 2>&1 || st=$? ;;
 	esac
 	echo $st >"$t/$n.st"
@@ -65,7 +66,9 @@ case " $cpus " in *" waxos "*)
 	"$host" wa boot/seed/waxos/seed.wa "$t/in/seed"
 	"$host" wa kernel/wasm/main.wa "$t/in/k1.wasm"
 	cp "$out/bin/wa" "$t/in/wa.wasm"
-	chmod +x "$t/in/seed" ;;
+	chmod +x "$t/in/seed"
+	cp -R "$t/in" "$t/in.shake"
+	"$host" wa kernel/shake/wasm.wa "$t/in.shake/k1.wasm" ;;
 esac
 "$host" wa kernel/test/cache.wa "$t/cache-test"
 # it goes to 2
@@ -259,10 +262,10 @@ else echo "no wasm-tools, so gc.awk's modules aren't tested"; fi
 # With shake it takes long, so that's in 4 parts: part K gives each 4th line, from K on
 part() { awk -v k=$1 'NR % 4 == k' "$2"; }
 for m in prog 0 1 2 3; do for a in $cpus; do
-	if [ $m = prog ]; then cp "$t/progs" "$t/once"; cp "$t/again" "$t/both"
-	else part $m "$t/progs" >"$t/once"; part $m "$t/again" >"$t/both"; fi
+	if [ $m = prog ]; then main=$(main_of $a); cp "$t/progs" "$t/once"; cp "$t/again" "$t/both"
+	else main=$(shake_of $a); part $m "$t/progs" >"$t/once"; part $m "$t/again" >"$t/both"; fi
 	{
-		texts $a $(main_of $a)
+		texts $a $main
 		os_of
 		echo "cd /bin"
 		[ $m != prog ] && echo shake || cat "$t/slow"

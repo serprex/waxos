@@ -10,7 +10,7 @@
 #	kzeros2			2 slots to 0, d & the next. first is whether it's the first time for these moves
 #	kgo			as m_go
 #	kback			jumps to what's after the jump at n
-#	ktickaway, kmembase	leaves for a tick, & puts memory's address in its register again
+#	ktickaway		leaves for a tick
 #	kjumpif			jumps to b, or past KOVER when it's 0, if v is when_
 #	kfloat			the float register v is in, or n with v put there
 #	ksetif, kselect		as m_set & m_select, but p_and can be set
@@ -509,7 +509,8 @@ func kstate e:*edge
 		q (held) + as *held =q
 	end
 	b memok =.memok
-	b.loop if b loopmem =.memok end
+	# a shared one's address too, as that never moves
+	b.loop if b (out.mems) count 0 != =.memok end
 end
 # lists the moves for e. Gives whether there's anything to do
 func kplan:i32 e:*edge
@@ -626,7 +627,7 @@ end
 global kf_a:i32
 global kf_b:i32
 
-layout ktick { links:i32 back:i32 next:*ktick used:i32 memok:i32 lend:i32 regs:void 128 stored:void 32 }
+layout ktick { blk:*blk links:i32 back:i32 next:*ktick used:i32 memok:i32 lend:i32 regs:void 128 stored:void 32 }
 global kticks:*ktick
 # the check at a loop's start
 func kloopcheck
@@ -636,6 +637,7 @@ func kloopcheck
 	(ktick) ktake as *ktick let t
 	t ticks i32.load =.links
 	ticks was i32.store
+	t kblk =.blk
 	t o =.back
 	t kticks =.next
 	t kused =.used
@@ -648,6 +650,12 @@ func kloopcheck
 		k k 1 - & =k
 	end
 	t =kticks
+end
+# puts memory's address in its register again
+func kmembase
+	0 =memi
+	0 =memok
+	needmem
 end
 func kticksout
 	local r:i32
@@ -1117,6 +1125,9 @@ func kwrite f:*fundef info:*kfunc
 	o 4096 + needs
 	knoflags
 	kenterout
+	when WAYS
+	only -1 != if kways end
+	when 1
 	m_leave
 	kticksout
 end
@@ -1134,11 +1145,16 @@ func k2 f:*fundef i:i32
 	i kinfo let info
 	o info.pe info.pc - 100 * + info.ops K2BUDGET + 256 * + 0x20000 + 15 + -16 & =karena
 	karena =kb
-	(out.mems) count if 0 memaddr I32 != if return end sharedmem if return end end
+	(out.mems) count if 0 memaddr I32 != if return end end
 	i kread
 	end_ =pe
 	kno if return end
 	(out.scopes) me (scopedef) item as *scopedef let s
+	when WAYS
+	most =kwasmost
+	nlocs =kwaslocs
+	nlocals =kwasn
+	when 1
 	s.slots =most
 	0 =kgen
 	kneeded
@@ -1161,3 +1177,6 @@ func k2 f:*fundef i:i32
 	s most =.slots
 	kdone 1 + =kdone
 end
+when WAYS
+include "ways.wa"
+when 1

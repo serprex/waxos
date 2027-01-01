@@ -1,0 +1,205 @@
+# Ways into loops of k2jit's code for frames that are in k1jit's. kernel/swap.wa moves one when it's at a loop's tick: it copies the frame's slots to
+# after k2's, & goes on at the way in. That puts all the loop needs where k2 has it, & goes to what's after the tick.
+# A value is in the slot of a local or of wasm's stack, or it's made again from those. A loop that needs another has no way in, & loops of inlined
+# funcs have none either, as k1jit's code for this func doesn't have those: such a frame gets another chance at the loop around it.
+
+# k1jit's loops: where each is in the wasm, & where the jump for its tick is till m_leave, or then how far what's after that is from the func's start
+layout looped { pc:i32 at:i32 }
+global looped_:i32
+global looped_n:i32
+global looped_k:i32	# those before it have no place yet
+# has room for the loops of the one func. Each takes at least 3 bytes
+func looplogs
+	pc let was
+	0 let i
+	while i only <u do num skip i 1 + =i end
+	num 3 /u 1 + (looped) * take =looped_
+	was =pc
+	0 =looped_n
+end
+func looplog pc_:i32
+	looped_ looped_n (looped) * + as *looped let l
+	l pc_ =.pc
+	l o 4 - =.at
+	looped_n 1 + =looped_n
+	looped_n =looped_k
+end
+# after the tick whose jump is n. They come last first
+func loopplace n:i32
+	looped_k ! if return end
+	looped_ looped_k 1 - (looped) * + as *looped let l
+	l.at n != if return end
+	l o entry - =.at
+	looped_k 1 - =looped_k
+end
+
+# k1jit's frame: how many slots, those of locals, & how many locals
+global kwasmost:i32
+global kwaslocs:i32
+global kwasn:i32
+global kwasat:i32	# where the copy of it goes in k2's
+global kwaylist_:i32	# for each way in: the place in k1jit's code, as how far it is from the start, & the one in ours
+global kwaylist_n:i32
+
+# keeps what's where at the start of loop b
+func kwayenv b:*blk at_:i32
+	nlocals ksp + let n
+	n 2 << ktake let q
+	q kenv nlocals 2 << memory.copy
+	q nlocals 2 << + kstk ksp 2 << memory.copy
+	b at_ =.wpc
+	b q =.was
+	b n =.nwas
+end
+# the slot k1jit has v in at loop b, or -1
+func kwasslot:i32 b:*blk v:*node
+	local i:i32
+	while i b.nwas <u if:i32 b.was i 2 << + i32.load as *node kres v != else 0 end do i 1 + =i end
+	i b.nwas == if -1 return end
+	i kwasn <u if LSLOTS i 1 << + i32.load16_u return end
+	kwaslocs let s
+	while i kwasn != do
+		i 1 - =i
+		s b.was i 2 << + i32.load as *node .type width + =s
+	end
+	s
+end
+# whether v can be had at loop b
+const WAYDEEP=6	# ops on ops it's made from
+func kwayhas:i32 b:*blk v:*node deep:i32
+	v ! if 1 return end
+	v kres =v
+	v kisc if 1 return end
+	b v kwasslot -1 != if 1 return end
+	v.op let k
+	deep WAYDEEP == k kfree k 0x45 >=u k 0xc4 <=u & | ! | if 0 return end
+	deep 1 + =deep
+	b v.a deep kwayhas b v.b deep kwayhas & b v.c deep kwayhas &
+end
+# those the way has so far, as nodes of their own
+layout wayval { v:*node own:*node next:*wayval }
+global kwayvals:*wayval
+reserve wayend use	# a use that's always ahead
+func kwayval:*node b:*blk v:*node
+	v ! if 0 return end
+	v kres =v
+	v kisc if v return end
+	kwayvals let w
+	while w do
+		w.v v == if w.own return end
+		w.next =w
+	end
+	b v kwasslot let s
+	local x:*node y:*node z:*node
+	s -1 ==
+	if
+		b v.a kwayval =x
+		b v.b kwayval =y
+		b v.c kwayval =z
+	end
+	v.op v.type x y knode let n
+	n z =.c
+	n v.imm =.imm
+	n wayend as *use =.left
+	s -1 !=
+	if
+		n kwasat s + =.mem
+		n 1 =.stored
+	else
+		n most =.mem
+		most v.type width + =most
+		o 2048 + needs
+		n kemit
+		kunpin
+	end
+	(wayval) ktake as *wayval =w
+	w v =.v
+	w n =.own
+	w kwayvals =.next
+	w =kwayvals
+	n
+end
+# the way in at tick t. Gives whether there's one
+func kway:i32 t:*ktick
+	t.blk let b
+	b.state let q
+	b.nstate 2 * (MOSTMOVES) >u o 0x10000 + karena >u | if 0 return end
+	q b.nstate (held) * + let end_
+	while q end_ <u do
+		b q.v 0 kwayhas ! if 0 return end
+		q (held) + as *held =q
+	end
+	o 4096 + needs
+	here
+	knoflags
+	0 =kused
+	0 =memi
+	0 =kwayvals
+	b.state =q
+	while q end_ <u do
+		b q.v kwayval drop
+		q (held) + as *held =q
+	end
+	0 =kmoves_n
+	b.state =q
+	while q end_ <u do
+		q.v let v
+		b v kwayval let n
+		q.reg NOREG != if n q.reg kmove_ end
+		q.reg NOREG == if:i32 1 else t (ktick.stored) + q.reg + i32.load8_u end if n v.mem 0x100 + kmove_ end
+		q (held) + as *held =q
+	end
+	when KLEND
+	t.lend if lendend end
+	when 1
+	kmoveall
+	t.memok if kmembase end
+	0 t.back kgo
+	0 =kused
+	1
+end
+# before m_leave, as what an op does less often comes after that
+func kways
+	kticks let t
+	0 =kwaylist_n
+	most =kwasat
+	# what's after both is for values that are made again
+	kwasat kwasmost + =most
+	most 0xff00 >u if kwasat =most return end
+	0 let n
+	while t do n 1 + =n t.next =t end
+	n 3 << ktake =kwaylist_
+	kwayblk as *blk =kblk
+	kblk -1 =.end
+	1 =kpos
+	wayend as *use 0x7ffffffe =.pos
+	kticks =t
+	while t do
+		t.blk.wpc let at_
+		at_
+		if
+			looped_ as *looped let l
+			looped_ looped_n (looped) * + let end_
+			while l end_ as *looped <u if:i32 l.pc at_ != else 0 end do l (looped) + as *looped =l end
+			o let from
+			l end_ as *looped <u if:i32 t kway else 0 end
+			if
+				kwaylist_ kwaylist_n 3 << + let a
+				a l.at i32.store
+				a from 4 + place i32.store offset=4
+				kwaylist_n 1 + =kwaylist_n
+			end
+		end
+		t.next =t
+	end
+end
+reserve kwayblk blk
+# The last thing in the code: the list, where the copy goes, & how many there are
+func kwaylist
+	kwaylist_n 3 << let n
+	o n + 64 + needs
+	o kwaylist_ n memory.copy
+	o n + =o
+	kwasat dd
+	kwaylist_n dd
+end

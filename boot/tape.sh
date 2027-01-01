@@ -15,6 +15,8 @@ uefi_dir() {
 }
 # main_of CPU: the file k1 is built from. COVER=CPU has that one with marks: see cover/run.sh
 main_of() { if [ "$COVER" = $1 ]; then echo cover/main/$1.wa; else echo kernel/$1/main.wa; fi; }
+# shake_of CPU: the same, for a k1 that has the command shake. The one with marks has it too
+shake_of() { if [ "$COVER" = $1 ]; then main_of $1; else echo kernel/shake/$1.wa; fi; }
 # wa_of CPU: wa's source. With COVER=CPU it's a wa that can add marks
 wa_of() { [ "$COVER" != $1 ] || echo 'const COVER 1'; cat boot/wa.w0; }
 # texts_of CPU SEEDCPU [MAIN]: the tape up to the kernel's commands: each text is for what the one before it made. MAIN is main_of's if not given

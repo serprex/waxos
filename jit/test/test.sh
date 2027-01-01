@@ -16,7 +16,8 @@ part() {
 	case $1 in x86) k=linux s=linux b=x86 ;; x86-nosimd) k=linux-nosimd s=linux b=x86 ;; *) k=$1 s=$1 b=$1 ;; esac
 	n=$t/$1.$2.$3
 	{
-		texts_of $k $b
+		if [ $2 = plain ]; then main=$(main_of $k); else main=$(shake_of $k); fi
+		texts_of $k $b src/waxos/$main
 		os_of
 		echo "cd /"
 		# some throw or make objects so often that it takes too long to move all each time
@@ -116,6 +117,7 @@ done
 kernel_in "$t/src"
 mkdir "$t/src/src/waxos/kernel/linux-nosimd"
 printf 'const NOSIMD=1\ninclude "../linux/main.wa"\n' >"$t/src/src/waxos/kernel/linux-nosimd/main.wa"
+printf 'const SHAKE=1\ninclude "../linux-nosimd/main.wa"\n' >"$t/src/src/waxos/kernel/shake/linux-nosimd.wa"
 tar --format=ustar -cf "$t/files.tar" -C "$t/src" src -C "$t/s" .
 
 # damaged NAME: many copies of some modules, more of those with exceptions, refs with types & so on

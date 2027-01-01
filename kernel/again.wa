@@ -1,0 +1,237 @@
+# Has k2jit do hot funcs again while programs go on. hot.wa adds to a list, & a thread of k1's own goes through that & puts the code in, by swap.wa
+# It's in a program's record, but os doesn't know of it: it has no pid, NPROGS doesn't count it, & all may end while it's at work.
+# It has an instance of the compiler of its own, as a program that starts meanwhile needs the core's. Both go once the list is empty.
+# It gets a core with nothing to do if there's one, by runs_share, & else 1 turn in 10
+
+const AGAINNICE=9	# see ready_skip
+const? AGAINMOST=64	# how many can wait, a power of 2
+
+# What it's to do next. From AG_STARTS on a func of the compiler has to return first
+const AG_LOAD=0 AG_TAKE= AG_BUSY= AG_ROOM= AG_STARTS= AG_CODE= AG_PUT=
+
+# at again_rec. Only the thread uses what's from step on
+layout again_ {
+	on:i32	# whether there's a thread, or one is about to be
+	pr:*prog
+	quit:i32	# it's to end now, & nothing can be added
+	n:i32	# how many wait
+	first:i32	# which of them is next
+	step:i32
+	mod:*mod	# of the func it does, or 0
+	i:i32	# which one that is, not counting imported ones
+	busy:i32	# whether it has swaps_.busy of that
+	len:i32	# how much room its code needs at least
+	area:*swaparea	# where that goes
+	4
+	empty:i64	# comp_empty of its instance
+	list:void (AGAINMOST 8 *)	# module & func
+}
+macro AG { (again_rec) as *again_ }
+
+func again_runs:i32
+	AG .on if:i32 pr AG .pr == else 0 end
+end
+func again_func:*fundef m:*mod i:i32
+	m.info let info
+	info (out.funcs) list_ info (out.nimp) many_ i + 4 << + as *fundef
+end
+# the func isn't done after all, but it can get hot again
+func again_not m:*mod i:i32
+	m i again_func (fundef.calls) + 0 i32.atomic.store
+	m mod_drop
+end
+
+# func i of m got hot
+func again_add m:*mod i:i32
+	# it stays while it's in the list
+	m mod_use
+	AGAINLOCK lock_
+	AG .on let was_
+	AG .n AGAINMOST <u AG .quit ! & let ok
+	ok
+	if
+		AG .first AG .n + (AGAINMOST 1 -) & 3 << AG (again_.list) + + let a
+		a m i32.store
+		a i i32.store offset=4
+		AG AG .n 1 + =.n
+		AG 1 =.on
+	end
+	AGAINLOCK unlock_
+	ok ! if m i again_not return end
+	was_ ! if again_start end
+end
+# the list's next one, or 0
+func again_take:*mod:i32
+	local m:*mod i:i32
+	AGAINLOCK lock_
+	AG .n
+	if
+		AG .first 3 << AG (again_.list) + + let a
+		a i32.load as *mod =m
+		a i32.load offset=4 =i
+		AG AG .first 1 + (AGAINMOST 1 -) & =.first
+		AG AG .n 1 - =.n
+	end
+	AGAINLOCK unlock_
+	m i
+end
+# with none left there's no thread. Gives whether that's so
+func again_over:i32
+	AGAINLOCK lock_
+	AG .n ! let none
+	# another program's record can be there later
+	none if AG 0 =.pr AG 0 =.on end
+	AGAINLOCK unlock_
+	none
+end
+func again_start
+	(prog) heap_new as *prog let p
+	p ! if again_clear return end
+	AG AG_LOAD =.step
+	AG p =.pr
+	compiler_m i32.load as *mod mod_use
+	p compiler_m i32.load as *mod =.module
+	p -1 =.memmost
+	p -1 =.slotmost
+	p AGAINNICE =.nice
+	# its first turn is the next one
+	p 40 =.skips
+	p 1 =.weight
+	p core =.core
+	core core_at (corerec.progs) + p.weight add_at drop
+	p 0 ready_add
+end
+func again_clear
+	while again_over ! do
+		again_take let i let m
+		m if m i again_not end
+	end
+end
+
+# In place of thread_go: it does what it can till it's interrupted
+func again_go
+	local why:i32
+	when SHAKE
+	# its frames needn't move for tests
+	0 =shaking
+	when 1
+	AG .quit ! if again_try =why end
+	why WAITS == if return end
+	AG .empty 0 !=
+	if
+		AG .empty =comp_empty
+		comp_unlend
+		AG 0 =.empty
+	end
+	when COVER
+	(prog.vmems) many_in if pr comp_cover end
+	when 1
+	AG .mod let m
+	m
+	if
+		AG .busy if m swap_unused m again_free end
+		AG 0 =.mod
+		AG .quit if m AG .i again_not
+		else
+			m AG .i again_func (UNFIT) =.calls
+			m mod_drop
+		end
+	end
+	prog_free
+	pr 1 =.ended
+	# without one it couldn't even start
+	AG .quit why 0 != m ! & | if again_clear return end
+	again_over ! if again_start end
+end
+func again_free m:*mod
+	AG 0 =.busy
+	m swaps (swaps_.busy) + 0 i32.atomic.store
+end
+func again_try:i32
+	prog_mark if die_why return end
+	again_run
+end
+# Gives 0 when the list is empty, WAITS, or why it failed
+func again_run:i32
+	local why:i32
+	loop $l
+		AG .step let s
+		s AG_STARTS >=u
+		if
+			go =why
+			why if why return end
+		end
+		AG .mod let m
+		switch $s s
+		case AG_LOAD
+			prog_load =why
+			AG AG_TAKE =.step
+			br $s
+		case AG_TAKE
+			again_take let i =m
+			m ! if 0 return end
+			AG m =.mod
+			AG i =.i
+			AG SWAPLEAST =.len
+			AG AG_BUSY =.step
+			br $s
+		case AG_BUSY
+			pr AF_NONE =.after
+			m swaps (swaps_.busy) + 0 1 cas if thread_yield return end
+			AG 1 =.busy
+			AG AG_ROOM =.step
+			br $s
+		case AG_ROOM
+			AG m AG .len swap_room =.area
+			AG .area ! if e_room return end
+			comp_ready
+			c_room comp_enter =why
+			AG AG_STARTS =.step
+			br $s
+		case AG_STARTS
+			m comp_places
+			c_starts comp_enter =why
+			AG AG_CODE =.step
+			br $s
+		case AG_CODE
+			m AG .i comp_only
+			m.text m.tlen AG .area .free comp_give
+			AG comp_empty =.empty
+			# that's for the core's own
+			0 =comp_empty
+			c_recompile comp_enter =why
+			AG AG_PUT =.step
+			br $s
+		case AG_PUT
+			AG .empty =comp_empty
+			AG 0 =.empty
+			comp_unlend
+			comp_out
+			(out.code) count let n
+			n AG .area .end_ AG .area .free - >u
+			if
+				AG n =.len
+				AG AG_ROOM =.step
+				br $s
+			end
+			m m AG .i again_func AG .i AG .area swap_put ! if e_room return end
+			m again_free
+			AG 0 =.mod
+			m mod_drop
+			AG AG_TAKE =.step
+		end
+		why if why return end
+		br $l
+	end
+	0
+end
+
+# Has it end, & waits for that. Only core 0 does this, when no program runs
+func again_stop
+	AG 1 =.quit
+	while AG (again_.on) + i32.atomic.load do
+		ready_take let q
+		q if q thread_run else 100000 core_look end
+	end
+	AG 0 =.quit
+end
