@@ -78,8 +78,8 @@ func re_start p:i32 flags:i32
 	flags RE_NEWLINE & =re_nl
 	flags RE_BYTES & =re_bytes
 	flags RE_AWK & =re_awk
-	(re_bound 10 *) alloc =re_bounds
-	p strlen 2 + (re_token) * alloc as *re_token =re_toks
+	(re_bound 10 *) alloc/1 =re_bounds
+	p strlen/1 2 + (re_token) * alloc/1 as *re_token =re_toks
 	re_toks =re_tp
 	K_ALT =re_prev
 	0 =re_ng
@@ -111,7 +111,7 @@ layout re_charset {
 func re_put set:i32 c:i32
 	set c 3 >>u + let p
 	p p i32.load8_u 1 c 7 & << | i32.store8
-	re_icase c isletter & if
+	re_icase c isletter/1 & if
 		c 32 ^ =c
 		set c 3 >>u + =p
 		p p i32.load8_u 1 c 7 & << | i32.store8
@@ -124,7 +124,7 @@ end
 
 # adds those from lo to hi, or with k not -1 those of class k
 func re_wide set:*re_charset lo:i32 hi:i32 k:i32
-	(re_span) alloc as *re_span let p
+	(re_span) alloc/1 as *re_span let p
 	p set.spans =.next
 	p lo =.lo
 	p hi =.hi
@@ -133,19 +133,19 @@ func re_wide set:*re_charset lo:i32 hi:i32 k:i32
 end
 
 func re_range set:*re_charset lo:i32 hi:i32
-	hi 128 >=s if set lo 128 re_max hi -1 re_wide 127 =hi end
-	while lo hi <=s do set lo re_put inc lo end
+	hi 128 >=s if set lo 128 re_max/2 hi -1 re_wide/4 127 =hi end
+	while lo hi <=s do set lo re_put/2 inc[lo] end
 end
 
 # whether c, from 128 on, is in the set
 func re_hasw:i32 set:*re_charset c:i32
 	c let lo
 	c let up
-	re_icase if c towlower =lo c towupper =up end
+	re_icase if c towlower/1 =lo c towupper/1 =up end
 	set.spans let p
 	while p do
 		p.class -1 != if:i32
-			p.class c wc_is p.class lo wc_is | p.class up wc_is |
+			p.class c wc_is/2 p.class lo wc_is/2 | p.class up wc_is/2 |
 		else
 			c p.lo >=s c p.hi <=s &
 			lo p.lo >=s lo p.hi <=s & |
@@ -158,8 +158,8 @@ func re_hasw:i32 set:*re_charset c:i32
 end
 
 func re_in:i32 set:*re_charset c:i32
-	c 128 <u if set c re_has return end
-	set c re_hasw
+	c 128 <u if set c re_has/2 return end
+	set c re_hasw/2
 end
 
 # makes a set of all it lacks
@@ -176,31 +176,31 @@ end
 
 func re_any
 	re_nl if
-		(re_charset) alloc as *re_charset let set
-		set re_not
-		K_SET set 0 0 re_tok
+		(re_charset) alloc/1 as *re_charset let set
+		set re_not/1
+		K_SET set 0 0 re_tok/4
 		return
 	end
-	K_ANY 0 0 0 re_tok
+	K_ANY 0 0 0 re_tok/4
 end
 
 # the character at p, as itself. Gives where the next is
-func re_lit:i32 p:i32 p -1 re_get re_char re_next end
+func re_lit:i32 p:i32 p -1 re_get/2 re_char/1 re_next end
 
 func re_char c:i32
-	re_icase c towlower c != c towupper c != | & if
-		(re_charset) alloc as *re_charset let set
-		set c c re_range
-		K_SET set 0 0 re_tok
+	re_icase c towlower/1 c != c towupper/1 c != | & if
+		(re_charset) alloc/1 as *re_charset let set
+		set c c re_range/3
+		K_SET set 0 0 re_tok/4
 		return
 	end
-	K_CHAR c 0 0 re_tok
+	K_CHAR c 0 0 re_tok/4
 end
 
 func re_opens
-	inc re_ng
+	inc[re_ng]
 	re_tp let t
-	K_GROUP re_ng 0 re_open re_tok
+	K_GROUP re_ng 0 re_open re_tok/4
 	t =re_open
 end
 
@@ -209,27 +209,27 @@ func re_closes
 	re_open.x let g
 	g 10 <u if re_closed 1 g << | =re_closed end
 	re_open.z as *re_token =re_open
-	K_CLOSE 0 0 0 re_tok
+	K_CLOSE 0 0 0 re_tok/4
 end
 
 # \1 to \9, g being the number
 func re_refs g:i32
 	re_closed g >>u 1 & ! if e_reref =reerr return end
-	K_REF g 0 0 re_tok
+	K_REF g 0 0 re_tok/4
 end
 
 # the character that awk's escape is, its \ being before p. re_next is set past it
 func re_esc:i32 p:i32
 	local k:i32 v:i32
-	p -1 re_get let c
+	p -1 re_get/2 let c
 	# a \ at the end is itself
 	c ! if p =re_next '\\' return end
 	c '0' - 8 <u if
 		# up to 3 octal digits
 		while k 3 <s p i32.load8_u '0' - 8 <u & do
 			v 8 * p i32.load8_u '0' - + =v
-			inc p
-			inc k
+			inc[p]
+			inc[k]
 		end
 		p =re_next
 		v 255 & =v
@@ -242,11 +242,11 @@ func re_esc:i32 p:i32
 	end
 	c 'x' == if
 		# up to 2 hex digits
-		inc p
-		while k 2 <s p i32.load8_u re_hex 0 >=s & do
-			v 16 * p i32.load8_u re_hex + =v
-			inc p
-			inc k
+		inc[p]
+		while k 2 <s p i32.load8_u re_hex/1 0 >=s & do
+			v 16 * p i32.load8_u re_hex/1 + =v
+			inc[p]
+			inc[k]
 		end
 		k if
 			p =re_next
@@ -257,7 +257,7 @@ func re_esc:i32 p:i32
 	c
 end
 func re_hex:i32 c:i32
-	c isdigit if c '0' - return end
+	c isdigit/1 if c '0' - return end
 	c 32 | 'a' - 6 <u if c 32 | 'a' - 10 + return end
 	-1
 end
@@ -266,12 +266,12 @@ data re_escs "\x07\x08\0\0\0\x0c\0\0\0\0\0\0\0\n\0\0\0\r\0\t\0\x0b"
 
 # one end of a range, or a character by itself, in a [ ] at p. re_next is set past it
 func re_elem:i32 p:i32
-	p i32.load8_u '\\' == re_awk 0 != & if p 1 + re_esc return end
-	p i32.load8_u '[' != if p -1 re_get return end
+	p i32.load8_u '\\' == re_awk 0 != & if p 1 + re_esc/1 return end
+	p i32.load8_u '[' != if p -1 re_get/2 return end
 	p 1 + =re_next
 	p i32.load8_u offset=1 let d
 	d '.' != d '=' != & if '[' return end
-	p 2 + -1 re_get let c
+	p 2 + -1 re_get/2 let c
 	c if:i32 re_next i32.load8_u d == else 0 end
 	if:i32 re_next i32.load8_u offset=1 ']' == else 0 end
 	if re_next 2 + =re_next c return end
@@ -282,8 +282,8 @@ end
 # the [ ] whose inside starts at p. Gives where it ends
 func re_brack:i32 p:i32
 	local neg:i32 k:i32 lo:i32
-	(re_charset) alloc as *re_charset let set
-	p i32.load8_u '^' == if 1 =neg inc p end
+	(re_charset) alloc/1 as *re_charset let set
+	p i32.load8_u '^' == if 1 =neg inc[p] end
 	p let first
 	block $end
 	loop $l
@@ -291,30 +291,30 @@ func re_brack:i32 p:i32
 		c ! if e_rebrack =reerr p return end
 		c ']' == p first >u & br_if $end
 		c '[' == p i32.load8_u offset=1 ':' == & if
-			p 2 + fnm_class :=k
+			p 2 + fnm_class/1 :=k
 			0 <s if e_reclass =reerr p return end
 			0 =c
-			for c 128 do k c wc_is if set c re_put end end
-			set 0 0 k re_wide
+			for c 128 do k c wc_is/2 if set c re_put/2 end end
+			set 0 0 k re_wide/4
 			fnm_end =p
 			br $l
 		end
-		p re_elem :=lo let hi
+		p re_elem/1 :=lo let hi
 		re_next =p
 		p i32.load8_u '-' ==
 		p i32.load8_u offset=1 0 != &
 		p i32.load8_u offset=1 ']' != & if
-			p 1 + re_elem =hi
+			p 1 + re_elem/1 =hi
 			re_next =p
 			hi lo <s if e_rerange =reerr end
 		end
 		reerr if p return end
-		set lo hi re_range
+		set lo hi re_range/3
 		br $l
 	end
 	end
-	neg if set re_not end
-	K_SET set 0 0 re_tok
+	neg if set re_not/1 end
+	K_SET set 0 0 re_tok/4
 	p 1 +
 end
 
@@ -322,11 +322,11 @@ end
 func re_num:i32 p:i32
 	local v:i32
 	p =re_next
-	p i32.load8_u isdigit ! if -1 return end
-	while p i32.load8_u isdigit do
+	p i32.load8_u isdigit/1 ! if -1 return end
+	while p i32.load8_u isdigit/1 do
 		v 10 * p i32.load8_u '0' - + =v
 		v RE_MAXREP >s if (RE_MAXREP 1 +) =v end
-		inc p
+		inc[p]
 	end
 	p =re_next
 	v
@@ -335,20 +335,20 @@ end
 # the {n}, {n,}, {n,m} or {,m} whose inside starts at p, ending in \} when bre. Gives where it ends
 func re_brace:i32 p:i32 bre:i32
 	local lo:i32
-	p re_num :=lo let hi
+	p re_num/1 :=lo let hi
 	re_next =p
 	p i32.load8_u ',' == if
-		p 1 + re_num =hi
+		p 1 + re_num/1 =hi
 		re_next =p
 		lo 0 <s hi 0 >=s & if 0 =lo end
 	end
-	bre if p i32.load8_u '\\' == if inc p else 0 =bre -1 =lo end end
+	bre if p i32.load8_u '\\' == if inc[p] else 0 =bre -1 =lo end end
 	p i32.load8_u '}' !=
 	lo 0 <s |
 	lo RE_MAXREP >s |
 	hi RE_MAXREP >s |
 	hi 0 >=s hi lo <s & | if e_rebrace =reerr p return end
-	K_REP lo hi 0 re_tok
+	K_REP lo hi 0 re_tok/4
 	p 1 +
 end
 
@@ -375,15 +375,15 @@ func re_min:i32 a:i32 b:i32 a b a b <s select end
 func re_max:i32 a:i32 b:i32 a b a b >s select end
 
 func re_node:*re_tree k:i32 a:*re_tree b:*re_tree lo:i32 hi:i32 flags:i32 size:i32
-	(re_tree) alloc as *re_tree let n
+	(re_tree) alloc/1 as *re_tree let n
 	n k =.kind
 	n a =.a
 	n b =.b
 	# kept small enough that a repeat can't overflow them
-	n lo 65535 re_min =.min
+	n lo 65535 re_min/2 =.min
 	n hi 65535 >s if:i32 -1 else hi end =.max
 	n flags =.flags
-	n size RE_MAXPROG re_min =.size
+	n size RE_MAXPROG re_min/2 =.size
 	n
 end
 
@@ -393,7 +393,7 @@ func re_leaf:*re_tree t:*re_token
 	k K_SET <=u
 	k K_REF == if:i32 -1 else k K_SET <=u end
 	k K_REF == if:i32 NF_REF else 0 end
-	1 re_node let n
+	1 re_node/7 let n
 	n t.x =.x
 	k K_REF == if
 		# it's as long as what the group matched
@@ -412,11 +412,11 @@ func re_pair:*re_tree k:i32 a:*re_tree b:*re_tree
 	k K_CAT == if
 		hi ! if a.max b.max + =hi end
 		f a.min a.max == if:i32 b.flags else a.flags end NF_SHORT & | =f
-		k a b a.min b.min + hi f a.size b.size + re_node return
+		k a b a.min b.min + hi f a.size b.size + re_node/7 return
 	end
-	hi ! if a.max b.max re_max =hi end
+	hi ! if a.max b.max re_max/2 =hi end
 	f a.flags b.flags & NF_SHORT & | =f
-	k a b a.min b.min re_min hi f a.size b.size + 2 + re_node
+	k a b a.min b.min re_min/2 hi f a.size b.size + 2 + re_node/7
 end
 
 # a repeated as token t says
@@ -433,7 +433,7 @@ func re_rep:*re_tree a:*re_tree t:*re_token
 	hi 0 >=s if hi sz * =sz
 	else lo then lo sz * 1 + =sz
 	else sz 1 + =sz end
-	K_REP a 0 lo a.min * most f sz re_node let n
+	K_REP a 0 lo a.min * most f sz re_node/7 let n
 	n lo =.least
 	n hi =.most
 	n
@@ -446,14 +446,14 @@ func re_join:*re_tree k:i32 l:*re_list
 	l.node let n
 	l.prev =l
 	while l do
-		k l.node n re_pair =n
+		k l.node n re_pair/3 =n
 		l.prev =l
 	end
 	n
 end
 
 func re_cons:*re_list n:*re_tree l:*re_list
-	(re_list) alloc as *re_list let p
+	(re_list) alloc/1 as *re_list let p
 	p n =.node
 	p l =.prev
 	p
@@ -462,10 +462,10 @@ end
 func re_alts:*re_tree
 	local l:*re_list
 	while
-		re_seq l re_cons =l
+		re_seq/0 l re_cons/2 =l
 		re_tp.kind K_ALT ==
 	do re_tp (re_token) + as *re_token =re_tp end
-	K_ALT l re_join
+	K_ALT l re_join/2
 end
 
 func re_seq:*re_tree
@@ -477,10 +477,10 @@ func re_seq:*re_tree
 	do
 		t (re_token) + as *re_token =re_tp
 		k K_GROUP == if
-			re_alts let a
-			K_GROUP a 0 a.min a.max a.flags NF_GROUP | a.size re_node =n
+			re_alts/0 let a
+			K_GROUP a 0 a.min a.max a.flags NF_GROUP | a.size re_node/7 =n
 			n t.x =.x
-			n re_seen =.last
+			n re_seen/0 =.last
 			n.x 10 <u if
 				re_bounds n.x (re_bound) * + as *re_bound let b
 				b a.min =.min
@@ -489,16 +489,16 @@ func re_seq:*re_tree
 			# past the close
 			re_tp (re_token) + as *re_token =re_tp
 		else
-			t re_leaf =n
+			t re_leaf/1 =n
 		end
 		while re_tp.kind K_REP == do
-			n re_tp re_rep =n
+			n re_tp re_rep/2 =n
 			re_tp (re_token) + as *re_token =re_tp
 		end
-		n l re_cons =l
+		n l re_cons/2 =l
 	end
-	l ! if K_EMPTY 0 0 0 0 0 0 re_node return end
-	K_CAT l re_join
+	l ! if K_EMPTY 0 0 0 0 0 0 re_node/7 return end
+	K_CAT l re_join/2
 end
 
 # the last group opened before the token being parsed
@@ -515,14 +515,14 @@ end
 
 global re_prog:i32
 global re_pc:i32
-macro re_at pc { re_prog @pc (re_inst) * + as *re_inst }
+macro re_at[pc] { re_prog @pc (re_inst) * + as *re_inst }
 
 func re_emit op:i32 x:i32 y:i32
-	re_at re_pc let p
+	re_at[re_pc] let p
 	p op =.op
 	p x =.x
 	p y =.y
-	inc re_pc
+	inc[re_pc]
 end
 
 # the program of n goes from its npc up to nend, & leaves by going to nend.
@@ -535,55 +535,55 @@ func re_gen n:*re_tree
 	K_CAT == if
 		while x.kind K_CAT == do
 			x re_pc =.pc
-			x.a re_gen
+			x.a re_gen/1
 			x.b =x
 		end
-		x re_gen
+		x re_gen/1
 		n =x
 		while x.kind K_CAT == do x re_pc =.stop x.b =x end
 	else p K_ALT == then
 		while x.kind K_ALT == do
 			x re_pc =.pc
 			re_pc =p
-			I_SPLIT p 1 + 0 re_emit
-			x.a re_gen
-			I_JMP 0 0 re_emit
-			re_at p re_pc =.y
+			I_SPLIT p 1 + 0 re_emit/3
+			x.a re_gen/1
+			I_JMP 0 0 re_emit/3
+			re_at[p] re_pc =.y
 			x.b =x
 		end
-		x re_gen
+		x re_gen/1
 		n =x
 		while x.kind K_ALT == do
 			x re_pc =.stop
-			re_at x.a.stop re_pc =.x
+			re_at[x.a.stop] re_pc =.x
 			x.b =x
 		end
 	else p K_GROUP == then
-		n.a re_gen
+		n.a re_gen/1
 	else p K_REP == then
 		re_pc let base
 		base n.size + let end_
 		n.least let lo
 		n.most let hi
-		hi 0 >=s if:i32 hi else lo 1 re_max end =p
+		hi 0 >=s if:i32 hi else lo 1 re_max/2 end =p
 		for i p do
-			i lo <s if I_JMP re_pc 1 + 0 re_emit
-			else I_SPLIT re_pc 1 + end_ re_emit end
-			n.a re_gen
+			i lo <s if I_JMP re_pc 1 + 0 re_emit/3
+			else I_SPLIT re_pc 1 + end_ re_emit/3 end
+			n.a re_gen/1
 		end
 		hi 0 <s if
-			lo if I_SPLIT base lo 1 - n.a.size 1 + * + end_ re_emit
-			else I_JMP base 0 re_emit end
+			lo if I_SPLIT base lo 1 - n.a.size 1 + * + end_ re_emit/3
+			else I_JMP base 0 re_emit/3 end
 		end
 	else p K_EMPTY != then
-		p n.x 0 re_emit
+		p n.x 0 re_emit/3
 	end
 	n re_pc =.stop
 end
 
-macro re_push v {
+macro re_push[v] {
 	re_stk sp 4 * + @v i32.store
-	inc sp
+	inc[sp]
 }
 
 include "dfa.wa"
@@ -609,48 +609,48 @@ func re_make:*regex
 	local n:i32 i:i32
 	reerr if 0 return end
 	re_open if e_reparen =reerr 0 return end
-	K_END 0 0 0 re_tok
+	K_END 0 0 0 re_tok/4
 	re_toks =re_tp
-	re_alts let root
+	re_alts/0 let root
 	root.size :=n
 	RE_MAXPROG >=s if e_rebig =reerr 0 return end
-	(regex) alloc as *regex let r
+	(regex) alloc/1 as *regex let r
 	r re_icase =.icase
 	r re_nl =.nl
 	r re_bytes =.bytes
-	root.flags NF_REF & re_nl | ! n DFA_PROG <=s & if r DFA_SIZE alloc as *re_dtab =.dfa end
-	n 1 + (re_inst) * alloc =re_prog
+	root.flags NF_REF & re_nl | ! n DFA_PROG <=s & if r DFA_SIZE alloc/1 as *re_dtab =.dfa end
+	n 1 + (re_inst) * alloc/1 =re_prog
 	0 =re_pc
-	root re_gen
+	root re_gen/1
 	r re_prog =.prog
 	r n =.size
 	r root =.root
 	re_awk if 0 =re_ng end
 	r re_ng =.groups
-	r n 1 + 4 * alloc =.mark
-	r n 1 + (re_state) * alloc =.l1
-	r n 1 + (re_state) * alloc =.l2
-	r n 1 + 8 * alloc =.stk
-	r re_ng 1 + (re_where) * alloc =.caps
-	r re_use
+	r n 1 + 4 * alloc/1 =.mark
+	r n 1 + (re_state) * alloc/1 =.l1
+	r n 1 + (re_state) * alloc/1 =.l2
+	r n 1 + 8 * alloc/1 =.stk
+	r re_ng 1 + (re_where) * alloc/1 =.caps
+	r re_use/1
 	n =re_stop
 	# what it can start with when not at the start of the text: nothing, if it needs a ^
 	0 =re_bol
 	1 =re_eol
-	re_clear
-	0 0 re_add
+	re_clear/0
+	0 0 re_add/2
 	r re_ln ! re_hit 0 <s & re_nl ! & =.anch
 	1 =re_bol
-	re_clear
-	0 0 re_add
+	re_clear/0
+	0 0 re_add/2
 	re_hit 0 >=s if r return end
-	64 alloc let set
+	64 alloc/1 let set
 	for i re_ln do
-		re_at { re_l1 i (re_state) * + as *re_state .pc } let in
+		re_at[{ re_l1 i (re_state) * + as *re_state .pc }] let in
 		in.op let op
 		in.x let k
 		op K_CHAR == if
-			k 0x110000 >=s if set re_high
+			k 0x110000 >=s if set re_high/1
 			else
 				# its first byte in UTF-8
 				k 0x10000 >=s if k 18 >>u 0xf0 | =k
@@ -661,12 +661,12 @@ func re_make:*regex
 			end
 		else op K_SET == then
 			set set v128.load align=1 k v128.load align=1 v128.or v128.store align=1
-			k as *re_charset .spans k as *re_charset .rest | if set re_high end
+			k as *re_charset .spans k as *re_charset .rest | if set re_high/1 end
 		else r return end
 	end
 	0 =i
 	for i 256 do
-		set i re_has if
+		set i re_has/2 if
 			set 32 + i 15 & + i 128 & 3 >>u + let k
 			k k i32.load8_u 1 i 4 >>u 7 & << | i32.store8
 		end
@@ -727,14 +727,14 @@ end
 
 # empties the list
 func re_clear
-	inc re_gen_
+	inc[re_gen_]
 	0 =re_ln
 	-1 =re_hit
 end
 
 # starts an empty list for offset pos
 func re_goto pos:i32
-	re_clear
+	re_clear/0
 	pos ! re_fl RE_NOTBOL & ! & =re_bol
 	pos re_n == re_fl RE_NOTEOL & ! & =re_eol
 	re_nl if
@@ -746,7 +746,7 @@ end
 # adds the state at pc, & all it goes on to without reading a byte, for a match from st
 func re_add pc:i32 st:i32
 	local sp:i32
-	re_push pc
+	re_push[pc]
 	while $l sp do
 		sp 1 - =sp
 		re_stk sp 4 * + i32.load =pc
@@ -757,24 +757,24 @@ func re_add pc:i32 st:i32
 		re_mark pc 4 * + let p
 		p i32.load re_gen_ == br_if $l
 		p re_gen_ i32.store
-		re_at pc let in
+		re_at[pc] let in
 		in.op let op
 		op K_REF >=u if
 			op I_SPLIT >=u if
-				op I_SPLIT == if re_push { in.y } end
-				re_push { in.x }
+				op I_SPLIT == if re_push[{ in.y }] end
+				re_push[{ in.x }]
 				br $l
 			end
 			# \1 is any text: it can be over here already, or stay & read more
-			re_push { pc 1 + }
+			re_push[{ pc 1 + }]
 		else op K_BOL >=u then
-			op K_BOL == if:i32 re_bol else re_eol end if re_push { pc 1 + } end
+			op K_BOL == if:i32 re_bol else re_eol end if re_push[{ pc 1 + }] end
 			br $l
 		end
 		re_l1 re_ln (re_state) * + as *re_state let q
 		q pc =.pc
 		q st =.st
-		inc re_ln
+		inc[re_ln]
 	end
 end
 
@@ -793,7 +793,7 @@ func re_skip:i32 k:i32 j:i32
 		if k m i32.ctz + return end
 		k 16 + =k
 	end
-	while k j <s if:i32 re_first re_s k + i32.load8_u re_has ! else 0 end do inc k end
+	while k j <s if:i32 re_first re_s k + i32.load8_u re_has/2 ! else 0 end do inc[k] end
 	k
 end
 
@@ -804,8 +804,8 @@ func re_sim:i32 start:i32 stop:i32 i:i32 j:i32 mode:i32 map:i32
 	stop =re_stop
 	-1 let best
 	i let pos
-	pos re_goto
-	mode 1 & ! if start i re_add end
+	pos re_goto/1
+	mode 1 & ! if start i re_add/2 end
 	while
 		mode 1 & best re_hit & 0 <s & if
 			re_ln ! if
@@ -813,14 +813,14 @@ func re_sim:i32 start:i32 stop:i32 i:i32 j:i32 mode:i32 map:i32
 				# nothing going on: skip to where a match could start
 				re_first if
 					pos let k
-					k j re_skip =k
+					k j re_skip/2 =k
 					k j >=s if -1 return end
-					k pos != if k =pos pos re_goto end
+					k pos != if k =pos pos re_goto/1 end
 				end
 			end
 			re_first ! if:i32 1
-			else pos j <s if:i32 re_first re_s pos + i32.load8_u re_has else 0 end end
-			if start pos re_add end
+			else pos j <s if:i32 re_first re_s pos + i32.load8_u re_has/2 else 0 end end
+			if start pos re_add/2 end
 		end
 		re_hit 0 >=s if
 			pos =best
@@ -831,16 +831,16 @@ func re_sim:i32 start:i32 stop:i32 i:i32 j:i32 mode:i32 map:i32
 		pos j <s re_ln 0 != mode 1 & best 0 <s & | &
 	do
 		re_s pos + i32.load8_u let c
-		inc pos
+		inc[pos]
 		c 128 >=u if
-			re_s pos + 1 - re_s re_n + re_get =c
+			re_s pos + 1 - re_s re_n + re_get/2 =c
 			re_next re_s - =pos
 		end
 		re_l1 let l
 		re_ln let n
 		re_l2 =re_l1
 		l =re_l2
-		pos re_goto
+		pos re_goto/1
 		0 let k
 		block $over
 		for k n do block $next
@@ -849,12 +849,12 @@ func re_sim:i32 start:i32 stop:i32 i:i32 j:i32 mode:i32 map:i32
 			q.st let st
 			# the list is in order of where they start, & one from further left has matched
 			best 0 >=s st re_st >s & br_if $over
-			re_at pc let in
+			re_at[pc] let in
 			in.op let op
 			op K_CHAR == if in.x c != br_if $next
-			else op K_SET == then in.x as *re_charset c re_in ! br_if $next
-			else op K_REF == then pc st re_add br $next end
-			pc 1 + st re_add
+			else op K_SET == then in.x as *re_charset c re_in/2 ! br_if $next
+			else op K_REF == then pc st re_add/2 br $next end
+			pc 1 + st re_add/2
 		end end
 		end
 	end
@@ -864,36 +864,36 @@ end
 
 # whether the program from start to stop can match all of i up to j, or with j -1 any text from i
 func re_runs:i32 start:i32 stop:i32 i:i32 j:i32
-	j 0 <s if start stop i re_n 2 0 re_sim 0 >=s return end
-	start stop i j 0 0 re_sim j ==
+	j 0 <s if start stop i re_n 2 0 re_sim/6 0 >=s return end
+	start stop i j 0 0 re_sim/6 j ==
 end
 
-func re_fits:i32 n:*re_tree i:i32 j:i32 n.pc n.stop i j re_runs end
+func re_fits:i32 n:*re_tree i:i32 j:i32 n.pc n.stop i j re_runs/4 end
 
 # where the match of n from i should end, in a regex with lazy repeats. There is one
 func re_pick:i32 n:*re_tree i:i32
 	loop $top
-		n.flags NF_LAZY & ! if n.pc n.stop i re_n 0 0 re_sim return end
+		n.flags NF_LAZY & ! if n.pc n.stop i re_n 0 0 re_sim/6 return end
 		n.kind let k
 		k K_GROUP == if n.a =n br $top end
 		k K_REP == if
-			n.pc n.stop i re_n n.flags NF_SHORT & if:i32 2 else 0 end 0 re_sim return
+			n.pc n.stop i re_n n.flags NF_SHORT & if:i32 2 else 0 end 0 re_sim/6 return
 		end
 		k K_ALT == if
 			-1 let best
-			n.a.pc n.a.stop i re_n 2 0 re_sim 0 >=s if n.a i re_pick =best end
-			n.b.pc n.b.stop i re_n 2 0 re_sim 0 >=s if n.b i re_pick best re_max =best end
+			n.a.pc n.a.stop i re_n 2 0 re_sim/6 0 >=s if n.a i re_pick/2 =best end
+			n.b.pc n.b.stop i re_n 2 0 re_sim/6 0 >=s if n.b i re_pick/2 best re_max/2 =best end
 			best return
 		end
 		# K_CAT: the first part's best end that lets the rest match
 		re_n i - 1 + let cnt
-		cnt alloc let map
-		n.a.pc n.a.stop i re_n 0 map re_sim drop
+		cnt alloc/1 let map
+		n.a.pc n.a.stop i re_n 0 map re_sim/6 drop
 		0 let t
 		for t cnt do block $next
 			n.a.flags NF_SHORT & if:i32 t else cnt t - 1 - end =k
 			map k + i32.load8_u ! br_if $next
-			n.b.pc n.b.stop i k + re_n 2 0 re_sim 0 >=s if
+			n.b.pc n.b.stop i k + re_n 2 0 re_sim/6 0 >=s if
 				map =heap
 				n.b =n
 				i k + =i
@@ -908,7 +908,7 @@ end
 # times is how often it's been matched, when it's a repeat
 layout re_todo { node:*re_tree to:i32 then:*re_todo times:i32 }
 func re_then:*re_todo n:*re_tree end_:i32 next:*re_todo c:i32
-	(re_todo) alloc as *re_todo let p
+	(re_todo) alloc/1 as *re_todo let p
 	p n =.node
 	p end_ =.to
 	p next =.then
@@ -932,13 +932,13 @@ func re_dis:i32 n:*re_tree i:i32 j:i32 k:*re_todo c:i32
 		kind_ K_GROUP == if
 			re_caps n.x (re_where) * + as *re_where let p
 			n.last n.x - 1 + (re_where) * let len
-			re_ref if len alloc =save save p len memory.copy end
+			re_ref if len alloc/1 =save save p len memory.copy end
 			# groups inside are only as this time round has them
 			p 255 len memory.fill
 			p i =.from
 			p j =.to
 			re_ref ! if a =n 0 =c br $top end
-			a i j k 0 re_dis if 1 return end
+			a i j k 0 re_dis/5 if 1 return end
 			p save len memory.copy
 			save =heap
 			0 return
@@ -950,27 +950,27 @@ func re_dis:i32 n:*re_tree i:i32 j:i32 k:*re_todo c:i32
 			p.to p.from - let len
 			j 0 <s if re_n i - len <s if 0 return end
 			else j i - len != if 0 return end end
-			re_s p.from + re_s i + len re_same ! if 0 return end
+			re_s p.from + re_s i + len re_same/3 ! if 0 return end
 			br $next
 		end
 
 		kind_ K_ALT == if
-			a i j re_fits if
+			a i j re_fits/3 if
 				re_ref ! if a =n 0 =c br $top end
-				a i j k 0 re_dis if 1 return end
+				a i j k 0 re_dis/5 if 1 return end
 			end
 			n.b =n
 			0 =c
-			n i j re_fits br_if $top
+			n i j re_fits/3 br_if $top
 			0 return
 		end
 
 		kind_ K_CAT == if
 			n.b let b
 			i a.min + let lo
-			b.max 0 >=s j 0 >=s & if lo j b.max re_len * - re_max =lo end
+			b.max 0 >=s j 0 >=s & if lo j b.max re_len * - re_max/2 =lo end
 			j 0 <s if:i32 re_n else j end b.min - let hi
-			a.max 0 >=s if hi i a.max re_len * + re_min =hi end
+			a.max 0 >=s if hi i a.max re_len * + re_min/2 =hi end
 			a.kind K_REF == if
 				re_caps a.x (re_where) * + as *re_where let p
 				p.from 0 <s if 0 return end
@@ -983,29 +983,29 @@ func re_dis:i32 n:*re_tree i:i32 j:i32 k:*re_todo c:i32
 			cnt 0 <=s if 0 return end
 			# only one way to split it
 			cnt 1 == re_ref ! & if
-				b j k 0 re_then =k
+				b j k 0 re_then/4 =k
 				a =n
 				lo =j
 				0 =c
 				br $top
 			end
-			hi i - 1 + alloc let map
-			a.pc a.stop i hi 0 map re_sim drop
+			hi i - 1 + alloc/1 let map
+			a.pc a.stop i hi 0 map re_sim/6 drop
 			0 let t
 			for t cnt do block $try
 				a.flags NF_SHORT & if:i32 lo t + else hi t - end let at
 				map at i - + i32.load8_u ! br_if $try
-				b at j re_fits ! br_if $try
+				b at j re_fits/3 ! br_if $try
 				re_ref ! if
 					map =heap
-					b j k 0 re_then =k
+					b j k 0 re_then/4 =k
 					a =n
 					at =j
 					0 =c
 					br $top
 				end
 				heap =save
-				a i at b j k 0 re_then 0 re_dis if 1 return end
+				a i at b j k 0 re_then/4 0 re_dis/5 if 1 return end
 				save =heap
 			end end
 			map =heap
@@ -1017,10 +1017,10 @@ func re_dis:i32 n:*re_tree i:i32 j:i32 k:*re_todo c:i32
 			c 0 >s c n.least >=s & br_if $next
 			n.most ! br_if $next
 			# matching "" makes up the rest of the times it must match, or the one when nothing else was
-			a i i re_fits if
-				n j k n.least 1 re_max re_then let p
+			a i i re_fits/3 if
+				n j k n.least 1 re_max/2 re_then/4 let p
 				re_ref ! if p =k a =n 0 =c br $top end
-				a i i p 0 re_dis if 1 return end
+				a i i p 0 re_dis/5 if 1 return end
 			end
 			c n.least >=s br_if $next
 			0 return
@@ -1028,38 +1028,38 @@ func re_dis:i32 n:*re_tree i:i32 j:i32 k:*re_todo c:i32
 		j 0 <s c n.least >=s & if 1 return end
 		n.most 0 >=s c n.most >=s & if 0 return end
 		# the program from the next time round on
-		n.pc c 1 + n.most 0 >=s if:i32 n.most else n.least end re_min a.size 1 + * + let from
+		n.pc c 1 + n.most 0 >=s if:i32 n.most else n.least end re_min/2 a.size 1 + * + let from
 		i a.min + let lo
 		# "" is only let through when it's needed, so this ends
-		c n.least >=s lo i == & if inc lo end
+		c n.least >=s lo i == & if inc[lo] end
 		j 0 <s if:i32 re_n else j end let hi
-		a.max 0 >=s if hi i a.max re_len * + re_min =hi end
+		a.max 0 >=s if hi i a.max re_len * + re_min/2 =hi end
 		hi lo - 1 + let cnt
 		cnt 0 <=s if 0 return end
 		cnt 1 == re_ref ! & if
-			n j k c 1 + re_then =k
+			n j k c 1 + re_then/4 =k
 			a =n
 			lo =j
 			0 =c
 			br $top
 		end
-		hi i - 1 + alloc let map
-		a.pc a.stop i hi 0 map re_sim drop
+		hi i - 1 + alloc/1 let map
+		a.pc a.stop i hi 0 map re_sim/6 drop
 		0 let t
 		for t cnt do block $try
 			a.flags NF_SHORT & if:i32 lo t + else hi t - end let at
 			map at i - + i32.load8_u ! br_if $try
-			from n.stop at j re_runs ! br_if $try
+			from n.stop at j re_runs/4 ! br_if $try
 			re_ref ! if
 				map =heap
-				n j k c 1 + re_then =k
+				n j k c 1 + re_then/4 =k
 				a =n
 				at =j
 				0 =c
 				br $top
 			end
 			heap =save
-			a i at n j k c 1 + re_then 0 re_dis if 1 return end
+			a i at n j k c 1 + re_then/4 0 re_dis/5 if 1 return end
 			save =heap
 		end end
 		map =heap
@@ -1080,16 +1080,16 @@ end
 # whether the n bytes at a & b are the same, or differ only by case when ignoring it
 func re_same:i32 a:i32 b:i32 n:i32
 	a n + let e
-	re_icase ! if a b n memeq return end
+	re_icase ! if a b n memeq/3 return end
 	b n + =n
 	while a e <u do
-		a e re_get let c
+		a e re_get/2 let c
 		re_next a - let d
 		re_next =a
-		b n re_get =c2
+		b n re_get/2 =c2
 		re_next b - d != if 0 return end
 		re_next =b
-		c towlower c2 towlower != if 0 return end
+		c towlower/1 c2 towlower/1 != if 0 return end
 	end
 	1
 end
@@ -1108,7 +1108,7 @@ func re_widest i:i32 j:i32
 	end
 	while i j <u do
 		i i32.load8_u 127 >u if 4 =re_len return end
-		inc i
+		inc[i]
 	end
 end
 
@@ -1124,13 +1124,13 @@ global re_end:i32
 
 func rexec:i32 r:*regex s:i32 n:i32 from:i32 flags:i32
 	local d:*re_dtab
-	r re_use
+	r re_use/1
 	s =re_s
 	n =re_n
 	flags =re_fl
 	r.size let len
 	r.root let root
-	re_nocaps
+	re_nocaps/0
 	heap let keep
 	flags RE_ALL & if flags RE_AT | =flags end
 	from n >s if 0 return end
@@ -1139,9 +1139,9 @@ func rexec:i32 r:*regex s:i32 n:i32 from:i32 flags:i32
 		flags (RE_AT RE_ALL |) & ! if r.dfa =d end
 		d if
 			len =re_stop
-			d from flags RE_TEST & re_dfa :=e
+			d from flags RE_TEST & re_dfa/3 :=e
 			-2 == if
-				d re_dfull ! if r 0 =.dfa end
+				d re_dfull/1 ! if r 0 =.dfa end
 			end
 		end
 		e -2 == if
@@ -1150,7 +1150,7 @@ func rexec:i32 r:*regex s:i32 n:i32 from:i32 flags:i32
 		flags RE_AT & !
 		flags RE_TEST & 0 != flags RE_ALL & ! & re_ref ! & if:i32 2 else 0 end
 		|
-		0 re_sim =e
+		0 re_sim/6 =e
 		end
 		re_pos =re_end
 		e 0 <s if 0 return end
@@ -1158,40 +1158,40 @@ func rexec:i32 r:*regex s:i32 n:i32 from:i32 flags:i32
 		re_st let st
 		re_ref ! if
 			flags RE_TEST & if 1 return end
-			root.flags NF_LAZY & 0 != flags RE_ALL & ! & if root st re_pick =e end
-			re_ncap if st e re_widest root st e 0 0 re_dis drop end
-			st e re_whole
+			root.flags NF_LAZY & 0 != flags RE_ALL & ! & if root st re_pick/2 =e end
+			re_ncap if st e re_widest/2 root st e 0 0 re_dis/5 drop end
+			st e re_whole/2
 			keep =heap
 			1 return
 		end
-		st n re_widest
+		st n re_widest/2
 		block $no
 			flags RE_ALL & ! if
-				root st -1 0 0 re_dis ! br_if $no
+				root st -1 0 0 re_dis/5 ! br_if $no
 				flags RE_TEST & if keep =heap 1 return end
-				root.max 0 >=s if e st root.max re_len * + re_min =e end
+				root.max 0 >=s if e st root.max re_len * + re_min/2 =e end
 			end
 			e st - 1 + let cnt
-			cnt alloc let map
-			0 len st e 0 map re_sim drop
+			cnt alloc/1 let map
+			0 len st e 0 map re_sim/6 drop
 			0 let t
 			for t cnt do block $try
 				root.flags NF_SHORT & if:i32 t else cnt t - 1 - end st + let at
 				flags RE_ALL & 0 != at n != & br_if $try
 				map at st - + i32.load8_u ! br_if $try
-				re_nocaps
-				root st at 0 0 re_dis if
-					st at re_whole
+				re_nocaps/0
+				root st at 0 0 re_dis/5 if
+					st at re_whole/2
 					keep =heap
 					1 return
 				end
 			end end
 		end
 		keep =heap
-		re_nocaps
+		re_nocaps/0
 		flags RE_AT & if 0 return end
 		st n >=s if 0 return end
-		re_s st + re_s n + re_get drop
+		re_s st + re_s n + re_get/2 drop
 		re_next re_s - =from
 		br $l
 	end

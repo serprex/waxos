@@ -22,14 +22,14 @@ func mf_pages:i32 n:i32
 end
 # puts n bytes of the file from at_ on in mf_page, with 0s after its data
 func mf_read i:*inode at_:i32 n:i32
-	i at_ mf_page i32.load n in_copy drop
+	i at_ mf_page i32.load n in_copy/4 drop
 end
 # whether the file has n bytes as those at p, from at_ on
 func mf_same:i32 i:*inode at_:i32 p:i32 n:i32
 	while n do
 		n let m
 		pg_zeros let a
-		at_ i.have <u if i at_ n in_piece =a a ! if 0 return end piece_n =m
+		at_ i.have <u if i at_ n in_piece/3 =a a ! if 0 return end piece_n =m
 		else m PGN >u then PGN =m end
 		0 let k
 		while k m <u do
@@ -44,7 +44,7 @@ func mf_same:i32 i:*inode at_:i32 p:i32 n:i32
 end
 # The file gets what programs wrote in n bytes from at_ on. Gives an errno
 func map_pull:i32 i:*inode at_:i64 n:i32
-	i map_of let m
+	i map_of/1 let m
 	m ! at_ i i64.load32_u offset=(inode.size) >=u | if 0 return end
 	at_ i32.wrap_i64 let a
 	i.size let end_
@@ -52,10 +52,10 @@ func map_pull:i32 i:*inode at_:i64 n:i32
 	while a end_ <u do
 		MFPAGE a (MFPAGE 1 -) & - let k
 		k end_ a - >u if end_ a - =k end
-		SG_GET m.id a mf_page i32.load k host_seg drop
-		i a mf_page i32.load k mf_same !
+		SG_GET m.id a mf_page i32.load k host_seg/5 drop
+		i a mf_page i32.load k mf_same/4 !
 		if
-			i a i64.extend_i32_u mf_page i32.load k in_write let e
+			i a i64.extend_i32_u mf_page i32.load k in_write/4 let e
 			e if e return end
 		end
 		a k + =a
@@ -64,32 +64,32 @@ func map_pull:i32 i:*inode at_:i64 n:i32
 end
 # n bytes from at_ on were written to the file, so programs see them
 func map_push i:*inode at_:i32 n:i32
-	i map_of let m
+	i map_of/1 let m
 	m ! if return end
 	while n do
 		MFPAGE at_ (MFPAGE 1 -) & - let k
 		k n >u if n =k end
-		i at_ k mf_read
-		SG_PUT m.id at_ mf_page i32.load k host_seg drop
+		i at_ k mf_read/3
+		SG_PUT m.id at_ mf_page i32.load k host_seg/5 drop
 		at_ k + =at_
 		n k - =n
 	end
 end
 # The file was had bytes long. If there's more now, what programs wrote past the end isn't in it. Gives an errno
 func map_sized:i32 i:*inode had:i32
-	i map_of let m
+	i map_of/1 let m
 	m ! if 0 return end
-	SG_SIZE m.id 0 0 i.size mf_pages host_seg if ENOMEM return end
-	had mf_pages 16 << let end_
+	SG_SIZE m.id 0 0 i.size mf_pages/1 host_seg/5 if ENOMEM return end
+	had mf_pages/1 16 << let end_
 	end_ i.size >u end_ ! | if i.size =end_ end
-	end_ had >u if i had end_ had - map_push end
+	end_ had >u if i had end_ had - map_push/3 end
 	0
 end
 func maps_pull:i32
 	local e:i32
 	mapped i32.load as *mapfile let m
 	while m do
-		m.in 0 -1 map_pull e | =e
+		m.in 0 -1 map_pull/3 e | =e
 		m.next =m
 	end
 	e if:i32 EIO else 0 end
@@ -98,14 +98,14 @@ end
 func maps_sweep
 	mapped let at_
 	while at_ i32.load as *mapfile let m m do
-		SG_USERS m.id 0 0 0 host_seg 1 ==
+		SG_USERS m.id 0 0 0 host_seg/5 1 ==
 		if
 			m.in let i
-			i 0 -1 map_pull drop
-			SG_DROP m.id 0 0 0 host_seg drop
+			i 0 -1 map_pull/3 drop
+			SG_DROP m.id 0 0 0 host_seg/5 drop
 			at_ m.next i32.store
-			m heap_drop
-			i in_drop
+			m heap_drop/1
+			i in_drop/1
 		else m =at_ end
 	end
 end
@@ -113,31 +113,31 @@ end
 # The rest is for the host to do. Without an fd one that asks us can't do any of it
 func op_mmap:i32 how:i32 fd:i32 at_:i64
 	fd 0 <s if how fd MAP_NEW == | if:i32 ENOTSUP else 0 end return end
-	os_me fd fd_get let f
+	os_me fd fd_get/2 let f
 	f ! if os_err return end
 	f.t OF_FILE != if ENODEV return end
 	f.in let i
 	i.kind S_REG != i.h | if ENODEV return end
 	f.r ! if EACCES return end
 	how (NOWRITE NOUSE |) & f.w | ! if EACCES return end
-	i map_of let m
+	i map_of/1 let m
 	m !
 	if
-		mf_page i32.load ! if mf_page MFPAGE heap_new i32.store end
+		mf_page i32.load ! if mf_page MFPAGE heap_new/1 i32.store end
 		mf_page i32.load ! if ENOMEM return end
-		SG_NEW 0 0 0 i.size mf_pages host_seg let id
+		SG_NEW 0 0 0 i.size mf_pages/1 host_seg/5 let id
 		id 0 <s if 0 id - return end
-		(mapfile) heap_new as *mapfile =m
-		m ! if SG_DROP id 0 0 0 host_seg drop ENOMEM return end
+		(mapfile) heap_new/1 as *mapfile =m
+		m ! if SG_DROP id 0 0 0 host_seg/5 drop ENOMEM return end
 		m mapped i32.load as *mapfile =.next
 		m i =.in
 		m id =.id
 		mapped m i32.store
-		i in_hold
-		i 0 i.have map_push
+		i in_hold/1
+		i 0 i.have map_push/3
 	end
-	SG_HOLD m.id 0 0 0 host_seg drop
-	i os_now =.atime
+	SG_HOLD m.id 0 0 0 host_seg/5 drop
+	i os_now/0 =.atime
 	m.id 1 << f.w ! | =os_used
 	0
 end

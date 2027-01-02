@@ -102,27 +102,27 @@ func os_a8:i64 n:i32
 end
 # puts a number at the address arg n is
 func os_put n:i32 v:i32
-	n os_a v i32.store
+	n os_a/1 v i32.store
 end
 
 # Bytes of me's call, by where they are in all that it reads or writes
 func to_call at_:i32 p:i32 n:i32
-	n if os_th.host at_ p n host_out end
+	n if os_th.host at_ p n host_out/4 end
 end
 func from_call at_:i32 p:i32 n:i32
-	n if os_th.host at_ p n host_in end
+	n if os_th.host at_ p n host_in/4 end
 end
 # The same as from_call, but from own if that's not 0: then they're ours
 func bring at_:i32 own:i32 p:i32 n:i32
-	own if p own at_ + n memory.copy else at_ p n from_call end
+	own if p own at_ + n memory.copy else at_ p n from_call/3 end
 end
 # What goes to or comes from the host's files, sockets, or console goes through here, as the host only gets addresses of ours
 const VIASZ=0x10000
 reserve via_at 4
 # where that is, or 0
 func via:i32
-	via_at i32.load ! if via_at VIASZ heap_new i32.store end
-	via_at i32.load ! if ENOMEM fs_fail drop end
+	via_at i32.load ! if via_at VIASZ heap_new/1 i32.store end
+	via_at i32.load ! if ENOMEM fs_fail/1 drop end
 	via_at i32.load
 end
 func via_most:i32 n:i32
@@ -131,13 +131,13 @@ end
 # puts n bytes of 0, or random ones. Gives an errno
 func fill_call:i32 at_:i32 n:i32 any_:i32
 	n ! if 0 return end
-	via let v
+	via/0 let v
 	v ! if os_err return end
-	v 0 n via_most memory.fill
+	v 0 n via_most/1 memory.fill
 	while n do
-		n via_most let k
-		any_ if v k random ! if EIO return end end
-		at_ v k to_call
+		n via_most/1 let k
+		any_ if v k random/2 ! if EIO return end end
+		at_ v k to_call/3
 		at_ k + =at_
 		n k - =n
 	end
@@ -152,48 +152,48 @@ func op_read:i32 f:*ofile n:i32 at_:i64 seeks:i32 res:i32
 	at_ 0 <s seeks & if EINVAL return end
 	f.t OF_DIR == if EISDIR return end
 	res 0 i32.store
-	f.so if f n 0 res 0 op_recv return end
-	f.t OF_SCREEN == if f n res scr_read return end
+	f.so if f n 0 res 0 op_recv/5 return end
+	f.t OF_SCREEN == if f n res scr_read/3 return end
 	f.pipe let q
 	f.in let i
-	f of_istty let dev
+	f of_istty/1 let dev
 	q if:i32 q.size ! else 0 end
 	if
 		n ! q.w ! | if 0 return end
 		f.nb if EAGAIN return end
-		q pc_key
-		0 pc_wait return
+		q pc_key/1
+		0 pc_wait/1 return
 	end
 	i if:i32 i.kind S_REG == else 0 end
 	if
 		seeks if:i64 at_ else f.pos end =pos
-		i os_now =.atime
+		i os_now/0 =.atime
 	end
 	n ! if 0 return end
 	dev
 	if
-		dev n f.nb tty_read let e
+		dev n f.nb tty_read/3 let e
 		os_state if 0 return end
 		e if e return end
 		tty_n =sum
 	else q
-	then q 0 n pipe_take =sum
+	then q 0 n pipe_take/3 =sum
 	else i.kind S_CHR ==
 	then
 		i.buf DEV_NULL !=
 		if
-			0 n i.buf DEV_RANDOM == fill_call let e
+			0 n i.buf DEV_RANDOM == fill_call/3 let e
 			e if e return end
 			n =sum
 		end
 	else f.h
 	then
-		via let v
+		via/0 let v
 		v ! if os_err return end
 		loop $more
-			f RL_READ v n sum - via_most pos of_move let e
-			e 0 <s if sum ! if e real_e return end 0 =e end
-			sum v e to_call
+			f RL_READ v n sum - via_most/1 pos of_move/5 let e
+			e 0 <s if sum ! if e real_e/1 return end 0 =e end
+			sum v e to_call/3
 			pos e i64.extend_i32_u + =pos
 			sum e + =sum
 			e VIASZ == sum n <u & br_if $more
@@ -201,7 +201,7 @@ func op_read:i32 f:*ofile n:i32 at_:i64 seeks:i32 res:i32
 	else
 		pos i i64.load32_u offset=(inode.size) <u
 		if
-			mapped i32.load if i pos n map_pull let e e if e return end end
+			mapped i32.load if i pos n map_pull/3 let e e if e return end end
 			i.size pos i32.wrap_i64 - =sum
 			sum n >u if n =sum end
 			# what it has, then zeros
@@ -211,13 +211,13 @@ func op_read:i32 f:*ofile n:i32 at_:i64 seeks:i32 res:i32
 				have sum >u if sum =have end
 				0 =q
 				while q have <u do
-					i pos i32.wrap_i64 q + have q - in_piece let v
+					i pos i32.wrap_i64 q + have q - in_piece/3 let v
 					v ! if os_err return end
-					q v piece_n to_call
+					q v piece_n to_call/3
 					q piece_n + as *fifo =q
 				end
 			end
-			have sum have - 0 fill_call let e
+			have sum have - 0 fill_call/3 let e
 			e if e return end
 			pos sum i64.extend_i32_u + =pos
 		end
@@ -229,10 +229,10 @@ end
 # A write that has sum bytes in so far can't go on till k is woken
 func write_waits:i32 sum:i32 nb:i32 k:i32 res:i32
 	nb if sum ! if EAGAIN return end res sum i32.store 0 return end
-	sum 0 != os_th pt_sigs 0 != & if res sum i32.store 0 return end
+	sum 0 != os_th pt_sigs/1 0 != & if res sum i32.store 0 return end
 	os_th sum i64.extend_i32_u =.st
-	k pc_key
-	os_th.due pc_wait
+	k pc_key/1
+	os_th.due pc_wait/1
 end
 # nb: not to wait. part: a little can go in partly too, as a socket has it
 func pipe_write:i32 q:*fifo all:i32 nb:i32 part:i32 res:i32
@@ -241,15 +241,15 @@ func pipe_write:i32 q:*fifo all:i32 nb:i32 part:i32 res:i32
 	loop $more
 		sum all >=u if res sum i32.store 0 return end
 		q.r ! if sum if res sum i32.store 0 return end EPIPE return end
-		q pipe_room let room_
+		q pipe_room/1 let room_
 		# little goes in whole or not at all
 		sum part | ! room_ all PIPE_BUF >u if:i32 1 else all end <u & room_ ! |
 		if
-			sum nb q res write_waits return
+			sum nb q res write_waits/4 return
 		end
 		all sum - let len
 		len room_ >u if room_ =len end
-		q sum 0 len pipe_put ! if os_err return end
+		q sum 0 len pipe_put/4 ! if os_err return end
 		sum len + =sum
 		br $more
 	end
@@ -257,15 +257,15 @@ func pipe_write:i32 q:*fifo all:i32 nb:i32 part:i32 res:i32
 end
 # Writing n bytes at pos in a file, or making it that long. Gives how many are within its size limit, or -1 & the signal for that when none are
 func file_most:i64 pos:i64 n:i64
-	os_me LM_FSIZE pc_limit let most
+	os_me LM_FSIZE pc_limit/2 let most
 	n ! most -1 == | if n return end
-	pos most >=u if os_me SIG_XFSZ 0 0 0 0 pc_signal -1 return end
+	pos most >=u if os_me SIG_XFSZ 0 0 0 0 pc_signal/6 -1 return end
 	n most pos - >u if most pos - return end
 	n
 end
 # The errno a write gave. EPIPE, when nobody can read it any more, comes with a signal
 func sigpipe:i32 e:i32
-	e EPIPE == if os_me SIG_PIPE 0 0 0 0 pc_signal end
+	e EPIPE == if os_me SIG_PIPE 0 0 0 0 pc_signal/6 end
 	e
 end
 func op_write:i32 f:*ofile n:i32 at_:i64 seeks:i32 res:i32
@@ -273,36 +273,36 @@ func op_write:i32 f:*ofile n:i32 at_:i64 seeks:i32 res:i32
 	f ! if os_err return end
 	f.w ! if EBADF return end
 	at_ 0 <s seeks & if EINVAL return end
-	f.so if f n 0 0 -1 res op_send return end
+	f.so if f n 0 0 -1 res op_send/6 return end
 	f.t OF_SCREEN == if EINVAL return end
-	f.t OF_MASTER == if f n res pty_type return end
-	f.t OF_HEAD == if f n res head_write return end
-	f.snd if f n res snd_write return end
-	f.pipe if f.pipe n f.nb 0 res pipe_write sigpipe return end
+	f.t OF_MASTER == if f n res pty_type/3 return end
+	f.t OF_HEAD == if f n res head_write/3 return end
+	f.snd if f n res snd_write/3 return end
+	f.pipe if f.pipe n f.nb 0 res pipe_write/5 sigpipe/1 return end
 	f.in let i
-	f of_istty let t
+	f of_istty/1 let t
 	t
 	if
-		t.stop if t SIG_TTOU tty_behind let e e if e return end end
+		t.stop if t SIG_TTOU tty_behind/2 let e e if e return end end
 		t.out let v
 		v
 		if
-			v n f.nb 1 res pipe_write let e
+			v n f.nb 1 res pipe_write/5 let e
 			e EPIPE == if EIO =e end
 			e return
 		end
-		con_full
+		con_full/0
 		if
 			f.nb if EAGAIN return end
-			K_OUT pc_key
-			0 pc_wait return
+			K_OUT pc_key/1
+			0 pc_wait/1 return
 		end
-		via as *fifo =v
+		via/0 as *fifo =v
 		v ! if os_err return end
 		while sum n <u do
-			n sum - via_most let k
-			sum v k from_call
-			f.t OF_CON == if:i32 f.n else 1 end v k con_out
+			n sum - via_most/1 let k
+			sum v k from_call/3
+			f.t OF_CON == if:i32 f.n else 1 end v k con_out/3
 			sum k + =sum
 		end
 		res sum i32.store
@@ -314,20 +314,20 @@ func op_write:i32 f:*ofile n:i32 at_:i64 seeks:i32 res:i32
 		res n i32.store
 		0 return
 	end
-	os_me LM_FSIZE pc_limit -1 != f.h 0 != & if i in_load end
-	seeks if at_ =pos else f.append then i in_size =pos else f.pos =pos end
-	pos n i64.extend_i32_u file_most let most
+	os_me LM_FSIZE pc_limit/2 -1 != f.h 0 != & if i in_load/1 end
+	seeks if at_ =pos else f.append then i in_size/1 =pos else f.pos =pos end
+	pos n i64.extend_i32_u file_most/2 let most
 	most 0 <s if EFBIG return end
 	most i32.wrap_i64 =n
-	f.h if f n at_ seeks res real_write return end
+	f.h if f n at_ seeks res real_write/5 return end
 	i.size let k
-	i pos 0 n in_write let e
+	i pos 0 n in_write/4 let e
 	e if e return end
 	mapped i32.load
 	if
-		i k map_sized =e
+		i k map_sized/2 =e
 		e if e return end
-		i pos i32.wrap_i64 n map_push
+		i pos i32.wrap_i64 n map_push/3
 	end
 	seeks ! if f pos n i64.extend_i32_u + =.pos end
 	res n i32.store
@@ -339,13 +339,13 @@ func op_seek:i32 f:*ofile to:i64 how:i32 res:i32
 	how 4 >u if EINVAL return end
 	f.in.kind S_CHR == if res 0 i64.store 0 return end
 	how 1 == if to f.pos + =to end
-	how 2 == if f.in in_load to f.in in_size + =to end
+	how 2 == if f.in in_load/1 to f.in in_size/1 + =to end
 	# data & holes: a file is data up to its end
 	how 2 >u
 	if
-		f.in in_load
-		to f.in in_size >=u if ENXIO return end
-		how 4 == if f.in in_size =to end
+		f.in in_load/1
+		to f.in in_size/1 >=u if ENXIO return end
+		how 4 == if f.in in_size/1 =to end
 	end
 	to 0 <s if EINVAL return end
 	f to =.pos
@@ -360,61 +360,61 @@ global ready_gone:i32
 func op_ready:i32 fd:i32 write_:i32
 	0 =ready_n
 	0 =ready_gone
-	os_me fd fd_get let f
+	os_me fd fd_get/2 let f
 	f ! if -1 return end
 	f.t OF_DIR == if ENOTSUP =os_err -1 return end
-	f.so if f.so write_ so_ready return end
+	f.so if f.so write_ so_ready/2 return end
 	f.pipe let q
 	q 0 != f.t OF_CON == | f.t OF_MASTER >=u |
 	if write_ if:i32 f.w else f.r end ! if EBADF =os_err -1 return end end
-	f.t OF_SCREEN == if f write_ scr_ready return end
+	f.t OF_SCREEN == if f write_ scr_ready/2 return end
 	f.t OF_HEAD == write_ &
 	if
-		f.av head_room if 1 return end
-		f.av K_HEAD + pc_key
+		f.av head_room/1 if 1 return end
+		f.av K_HEAD + pc_key/1
 		0 return
 	end
 	f.t OF_MASTER == write_ &
 	if
 		f.tty let t
 		t.have AHEAD <u if AHEAD t.have - =ready_n 1 return end
-		t pc_key
+		t pc_key/1
 		0 return
 	end
-	f.snd if f snd_ready return end
+	f.snd if f snd_ready/1 return end
 	q
 	if
-		write_ if:i32 q pipe_room else q.size end =ready_n
+		write_ if:i32 q pipe_room/1 else q.size end =ready_n
 		write_ if:i32 q.r else q.w end ! =ready_gone
 		# a fifo no writer has opened since isn't at its end yet, though a read gives 0
 		write_ ! f.nowr q.wopens 1 + == & if 0 =ready_gone end
 		ready_n PIPE_BUF 1 write_ select >=u ready_gone | if 1 return end
-		q pc_key
+		q pc_key/1
 		0 return
 	end
-	f of_istty let t
+	f of_istty/1 let t
 	t ! if 1 return end
 	write_
 	if
 		t.out =q
 		q
 		if
-			q pipe_room =ready_n
+			q pipe_room/1 =ready_n
 			q.r ! =ready_gone
 			ready_n ready_gone | if 1 return end
-			q pc_key
+			q pc_key/1
 			0 return
 		end
-		con_full ! if 1 return end
-		K_OUT pc_key
+		con_full/0 ! if 1 return end
+		K_OUT pc_key/1
 		0 return
 	end
 	1 let keys_
-	t TTY_TIME tty_char ! t TTY_MIN tty_char 1 >u & if t TTY_MIN tty_char =keys_ end
+	t TTY_TIME tty_char/2 ! t TTY_MIN tty_char/2 1 >u & if t TTY_MIN tty_char/2 =keys_ end
 	t.ended if 1 return end
 	t.modes if:i32 t.in 0 != else t.have keys_ >=u end if 1 return end
-	t tty_wants
-	t pc_key
+	t tty_wants/1
+	t pc_key/1
 	0
 end
 
@@ -423,7 +423,7 @@ end
 func op_poll:i32 subs:i32 events:i32 n:i32 res:i32 kids:i32
 	local i:i32 first_:i64 r:i32
 	n ! if EINVAL return end
-	os_th.st ! if os_th os_mono =.st end
+	os_th.st ! if os_th os_mono/0 =.st end
 	for i n do subs i 48 * + i32.load8_u offset=8 kids 2 + >u if EINVAL return end end
 	-1 =first_
 	0 =i
@@ -448,10 +448,10 @@ func op_poll:i32 subs:i32 events:i32 n:i32 res:i32 kids:i32
 				else id !
 				# what waits goes by os_mono
 				then
-					os_now os_mono - let off
+					os_now/0 os_mono/0 - let off
 					at_ off <=u if 0 =at_ else at_ off - =at_ end
 				end
-				at_ os_mono <=u =r
+				at_ os_mono/0 <=u =r
 				at_ first_ <u if at_ =first_ end
 			end
 		else type_ 3 ==
@@ -460,12 +460,12 @@ func op_poll:i32 subs:i32 events:i32 n:i32 res:i32 kids:i32
 			0 let got
 			pc_first i32.load as *proc let o
 			while o do
-				id o pc_ischild if 1 =got o.dead if 1 =r end end
+				id o pc_ischild/2 if 1 =got o.dead if 1 =r end end
 				o.next =o
 			end
-			got ! if ECHILD =os_err 1 =r else r ! then os_me pc_key end
+			got ! if ECHILD =os_err 1 =r else r ! then os_me pc_key/1 end
 		else
-			id type_ 1 - op_ready =r
+			id type_ 1 - op_ready/2 =r
 			r 1 == if 0 =os_err end
 		end
 		r
@@ -478,7 +478,7 @@ func op_poll:i32 subs:i32 events:i32 n:i32 res:i32 kids:i32
 			e 32 + =e
 		end
 	end
-	e events == if 0 first_ first_ -1 == select pc_wait return end
+	e events == if 0 first_ first_ -1 == select pc_wait/1 return end
 	res e events - 5 >>u i32.store
 	0
 end
@@ -496,7 +496,7 @@ func op_wait:i32 pid:i32 how:i32 res:i32
 	8 how 4 & + =os_used
 	pc_first i32.load as *proc let o
 	while o 0 != hit ! & do
-		pid o pc_ischild
+		pid o pc_ischild/2
 		if
 			1 =any_
 			o.dead how 32 & ! & if o =hit end
@@ -512,13 +512,13 @@ func op_wait:i32 pid:i32 how:i32 res:i32
 		if
 			os_me os_me.kuser hit.user + hit.kuser + =.kuser
 			os_me os_me.ksys hit.sys + hit.ksys + =.ksys
-			hit pc_unlink
+			hit pc_unlink/1
 		end
 	else
 		any_ ! if ECHILD return end
 		pc_first i32.load as *proc =o
 		while o 0 != hit ! & do
-			pid o pc_ischild
+			pid o pc_ischild/2
 			if
 				o.stopsig 0 != o.dead ! &
 				if how 8 2 o.stopsig SIG_CONT == select & if o =hit end end
@@ -533,7 +533,7 @@ func op_wait:i32 pid:i32 how:i32 res:i32
 			res hit.pid i32.store
 			how 16 & ! if hit 0 =.stopsig end
 		else
-			how 1 & ! if os_me pc_key 0 pc_wait return end
+			how 1 & ! if os_me pc_key/1 0 pc_wait/1 return end
 			res 0 i32.store
 		end
 	end
@@ -552,15 +552,15 @@ func op_open:i32 dir:*inode p:i32 n:i32 of:i32 rights:i32 flags_:i32 mode:i32 re
 	if
 		# this waits for the other end of a fifo. thread.st is how often that was opened
 		os_th.st2 1 - let fd
-		os_me fd fd_get let f
+		os_me fd fd_get/2 let f
 		f.pipe =q
 		f.r if:i32 q.wopens else q.ropens end os_th.st i32.wrap_i64 ==
-		if q pc_key 0 pc_wait return end
+		if q pc_key/1 0 pc_wait/1 return end
 		res fd i32.store
 		0 return
 	end
 	dir ! if os_err return end
-	dir p n of 5 & 5 != fs_look let i
+	dir p n of 5 & 5 != fs_look/4 let i
 	of 2 &
 	if
 		i ! if os_err return end
@@ -568,7 +568,7 @@ func op_open:i32 dir:*inode p:i32 n:i32 of:i32 rights:i32 flags_:i32 mode:i32 re
 	end
 	i if:i32 i.kind S_DIR == of 1 & ! of 2 & 0 != | & else 0 end
 	if
-		os_me i of_dir fd_add let fd
+		os_me i of_dir/1 fd_add/2 let fd
 		fd -1 == if os_err return end
 		res fd i32.store
 		0 return
@@ -583,7 +583,7 @@ func op_open:i32 dir:*inode p:i32 n:i32 of:i32 rights:i32 flags_:i32 mode:i32 re
 	i !
 	if
 		os_err ENOENT != of 1 & ! | if os_err return end
-		dir p n S_REG mode 0xfff & os_me.umask -1 ^ & fs_make =i
+		dir p n S_REG mode 0xfff & os_me.umask -1 ^ & fs_make/5 =i
 		i ! if os_err return end
 		1 =made
 	end
@@ -591,25 +591,25 @@ func op_open:i32 dir:*inode p:i32 n:i32 of:i32 rights:i32 flags_:i32 mode:i32 re
 	i fd_node ==
 	if
 		# it stays as it was opened: nothing is emptied, & flags_ change nothing
-		os_me i.buf fd_get let f
+		os_me i.buf fd_get/2 let f
 		r f.r ! & w f.w ! & | if EACCES return end
-		os_me f fd_add let fd
+		os_me f fd_add/2 let fd
 		fd -1 == if os_err return end
 		res fd i32.store
 		0 return
 	end
 	i.kind S_DIR == if EISDIR return end
 	i.kind S_SOCK == if EOPNOTSUPP return end
-	i.kind S_CHR == i.h ! & i.buf dev_term & if i dev_tty =t t ! if os_err return end end
-	made if:i32 0 else i path_ro end let ro
+	i.kind S_CHR == i.h ! & i.buf dev_term/1 & if i dev_tty/1 =t t ! if os_err return end end
+	made if:i32 0 else i path_ro/1 end let ro
 	# devices & fifos can be written to there, but not changed
 	ro i.kind S_REG == & w of 8 & 0 != | & if EROFS return end
-	i.kind S_REG == i.h ! & of 8 & 0 != & if i.size if i 0 in_resize drop end end
+	i.kind S_REG == i.h ! & of 8 & 0 != & if i.size if i 0 in_resize/2 drop end end
 	i.kind S_FIFO == if i.buf as *fifo =q end
 	flags_ 4 & 0 != r ! & i.kind S_FIFO == & if q if:i32 q.r ! else 1 end if ENXIO return end end
-	OF_FILE of_new let f
+	OF_FILE of_new/1 let f
 	f ! if os_err return end
-	i in_hold
+	i in_hold/1
 	f i =.in
 	f r =.r
 	f w =.w
@@ -619,14 +619,14 @@ func op_open:i32 dir:*inode p:i32 n:i32 of:i32 rights:i32 flags_:i32 mode:i32 re
 	t
 	if
 		f t =.tty
-		t 1 tty_opens
+		t 1 tty_opens/2
 		# the first one that a session's leader opens is that session's
-		os_me.pid os_me.session == t.session of 16 & | ! & if os_me pc_tty ! if t os_me tty_give end end
+		os_me.pid os_me.session == t.session of 16 & | ! & if os_me pc_tty/1 ! if t os_me tty_give/2 end end
 	end
 	i.h
 	if
-		f i of 8 & 0 != made of_real let fd
-		fd if f of_hold f of_drop fd return end
+		f i of 8 & 0 != made of_real/4 let fd
+		fd if f of_hold/1 f of_drop/1 fd return end
 		i.kind S_FIFO == if i.buf as *fifo =q end
 	end
 	q
@@ -635,18 +635,18 @@ func op_open:i32 dir:*inode p:i32 n:i32 of:i32 rights:i32 flags_:i32 mode:i32 re
 		f q =.pipe
 		q.w ! if f q.wopens 1 + =.nowr end
 	end
-	os_me f fd_add let fd
+	os_me f fd_add/2 let fd
 	fd -1 == if os_err return end
 	q
 	if
-		q pc_wake
+		q pc_wake/1
 		# opening one end of a fifo waits for the other
 		flags_ 4 & r w & | ! if:i32 r if:i32 q.w else q.r end ! else 0 end
 		if
 			os_th fd 1 + =.st2
 			os_th r if:i32 q.wopens else q.ropens end i64.extend_i32_u =.st
-			q pc_key
-			0 pc_wait return
+			q pc_key/1
+			0 pc_wait/1 return
 		end
 	end
 	res fd i32.store
@@ -661,7 +661,7 @@ func op_readdir:i32 d:*inode buf:i32 len:i32 at_:i64 res:i32
 	d ! if os_err return end
 	d.kind S_DIR != if ENOTDIR return end
 	d.nlink ! if ENOENT return end
-	d.h if d buf len at_ res real_readdir return end
+	d.h if d buf len at_ res real_readdir/5 return end
 	while at_ d i64.load32_u offset=(inode.size) <u used len <u & do
 		d.buf at_ i32.wrap_i64 (dirent) * + as *dirent let e
 		at_ 1 + =at_
@@ -670,7 +670,7 @@ func op_readdir:i32 d:*inode buf:i32 len:i32 at_:i64 res:i32
 		de_head at_ i64.store
 		de_head i i64.load32_u offset=(inode.ino) i64.store offset=8
 		de_head e.name i32.store offset=16
-		de_head i in_type i32.store offset=20
+		de_head i in_type/1 i32.store offset=20
 		len used - let n
 		24 n n 24 >u select let k
 		buf used + de_head k memory.copy
@@ -692,23 +692,23 @@ func op_mknod:i32 p:i32 n:i32 mode:i32 rdev:i64
 	mode 0xf000 & let kind
 	kind ! if S_REG =kind end
 	rdev i32.wrap_i64 let d
-	kind S_CHR == if:i32 d dev_ours else kind S_FIFO == kind S_REG == | end
+	kind S_CHR == if:i32 d dev_ours/1 else kind S_FIFO == kind S_REG == | end
 	! if EPERM return end
-	os_me.cwd p n kind mode os_me.umask -1 ^ & fs_make let i
+	os_me.cwd p n kind mode os_me.umask -1 ^ & fs_make/5 let i
 	i ! if os_err return end
 	kind S_CHR == i.h ! & if i d =.buf end
 	0
 end
 func op_symlink:i32 to:i32 len:i32 dir:*inode p:i32 n:i32
 	len ! if ENOENT return end
-	dir p n fs_slot let i
+	dir p n fs_slot/3 let i
 	i ! if os_err return end
-	p n fs_isdirs if ENOTDIR return end
-	i.h if RL_MAKE i real_h last last_n (S_LNK 0x1ff |) to len 0 host_real real_e return end
-	to len copy_of let a
+	p n fs_isdirs/2 if ENOTDIR return end
+	i.h if RL_MAKE i real_h/1 last last_n (S_LNK 0x1ff |) to len 0 host_real/8 real_e/1 return end
+	to len copy_of/2 let a
 	a ! if ENOSPC return end
-	dir p n S_LNK 0x1ff fs_make =i
-	i ! if a heap_drop os_err return end
+	dir p n S_LNK 0x1ff fs_make/5 =i
+	i ! if a heap_drop/1 os_err return end
 	i a =.buf
 	i len =.size
 	i len =.cap
@@ -722,11 +722,11 @@ end
 func op_filestat:i32 i:*inode p:i32
 	p 0 64 memory.fill
 	i ! if p 2 i32.store8 offset=16 0 return end
-	p i in_dev i32.store
+	p i in_dev/1 i32.store
 	p i.ino i32.store offset=8
-	p i in_type i32.store8 offset=16
-	p i in_links i32.store offset=24
-	p i in_bytes i32.store offset=32
+	p i in_type/1 i32.store8 offset=16
+	p i in_links/1 i32.store offset=24
+	p i in_bytes/1 i32.store offset=32
 	p i.atime i64.store offset=40
 	p i.mtime i64.store offset=48
 	p i.ctime i64.store offset=56
@@ -745,30 +745,30 @@ func op_stat:i32 i:*inode p:i32
 	if
 		p S_CHR 0x190 | i32.store offset=16
 		p 1 i32.store offset=20
-		p os_now i64.store offset=40
-		p os_now i64.store offset=48
-		p os_now i64.store offset=56
+		p os_now/0 i64.store offset=40
+		p os_now/0 i64.store offset=48
+		p os_now/0 i64.store offset=56
 		p DEV_CONSOLE i32.store offset=72
 		0 return
 	end
 	i.h if p i (realinode.st) + 80 memory.copy 0 return end
-	p i in_dev i32.store
+	p i in_dev/1 i32.store
 	p i.ino i32.store offset=8
 	p i.kind i.mode | i32.store offset=16
-	p i in_links i32.store offset=20
+	p i in_links/1 i32.store offset=20
 	p i.uid i32.store offset=24
 	p i.gid i32.store offset=28
-	p i in_bytes i32.store offset=32
+	p i in_bytes/1 i32.store offset=32
 	p i.atime i64.store offset=40
 	p i.mtime i64.store offset=48
 	p i.ctime i64.store offset=56
-	p i in_bytes i64.extend_i32_u 511 + 9 >>u i64.store offset=64
+	p i in_bytes/1 i64.extend_i32_u 511 + 9 >>u i64.store offset=64
 	i.kind S_CHR == if p i.buf i32.store offset=72 end
 	0
 end
 # the same for an open fd
 func op_fstat:i32 fd:i32 p:i32
-	os_me fd fd_get let f
+	os_me fd fd_get/2 let f
 	f ! if EBADF return end
 	f.t OF_ISPIPE == f.so 0 != | f.t OF_MASTER >=u |
 	if
@@ -778,21 +778,21 @@ func op_fstat:i32 fd:i32 p:i32
 		p 1 i32.store offset=20
 		0 return
 	end
-	os_me f of_in p op_stat
+	os_me f of_in/2 p op_stat/2
 end
 func op_mode:i32 i:*inode mode:i32
 	i ! if os_err return end
-	i.h if RL_MODE i real_h 0 0 mode 0xfff & 0 0 0 host_real real_e return end
+	i.h if RL_MODE i real_h/1 0 0 mode 0xfff & 0 0 0 host_real/8 real_e/1 return end
 	i mode 0xfff & =.mode
-	i in_changes
+	i in_changes/1
 	0
 end
 func op_owner:i32 i:*inode uid:i32 gid:i32
 	i ! if os_err return end
-	i.h if RL_OWNER i real_h 0 0 uid gid 0 0 host_real real_e return end
+	i.h if RL_OWNER i real_h/1 0 0 uid gid 0 0 host_real/8 real_e/1 return end
 	uid 0 >=s if i uid =.uid end
 	gid 0 >=s if i gid =.gid end
-	i in_changes
+	i in_changes/1
 	0
 end
 # WASI's fstflags: 1 at_ is given, 2 it's now, 4 mt is given, 8 it's now
@@ -802,17 +802,17 @@ func op_times:i32 i:*inode at_:i64 mt:i64 how:i32
 	if
 		de_head at_ i64.store
 		de_head mt i64.store offset=8
-		RL_TIMES i real_h de_head 0 how 0 0 0 host_real real_e return
+		RL_TIMES i real_h/1 de_head 0 how 0 0 0 host_real/8 real_e/1 return
 	end
-	how 3 & if i os_now at_ how 2 & select =.atime end
-	how 12 & if i os_now mt how 8 & select =.mtime end
-	i in_changes
+	how 3 & if i os_now/0 at_ how 2 & select =.atime end
+	how 12 & if i os_now/0 mt how 8 & select =.mtime end
+	i in_changes/1
 	0
 end
 # puts the path of dir i at p, for getcwd & fdpath
 func op_path:i32 i:*inode p:i32 n:i32 res:i32
 	i ! if os_err return end
-	i fs_path ! if os_err return end
+	i fs_path/1 ! if os_err return end
 	path_n n >u if ERANGE return end
 	p path_at path_n memory.copy
 	path_n =os_used
@@ -846,10 +846,10 @@ end
 
 func op_fdstat:i32 fd:i32 p:i32
 	local t:i32
-	os_me fd fd_get let f
+	os_me fd fd_get/2 let f
 	f ! if os_err return end
 	f.t OF_CON == if con.on 2 * =t
-	else f of_istty then 2 =t
+	else f of_istty/1 then 2 =t
 	else f.t OF_DIR == then 3 =t
 	else f.so then 6 =t
 	else f.t OF_FILE == then f.in.kind S_REG == 4 * =t end
@@ -864,7 +864,7 @@ func op_fdstat:i32 fd:i32 p:i32
 	0
 end
 func op_setflags:i32 fd:i32 flags_:i32
-	os_me fd fd_get let f
+	os_me fd fd_get/2 let f
 	f ! if os_err return end
 	f.t OF_DIR == if 0 return end
 	f flags_ 4 & =.nb
@@ -872,47 +872,47 @@ func op_setflags:i32 fd:i32 flags_:i32
 	0
 end
 func op_renumber:i32 from:i32 to:i32
-	os_me from fd_get ! os_me to fd_get ! | if EBADF return end
+	os_me from fd_get/2 ! os_me to fd_get/2 ! | if EBADF return end
 	from to == if 0 return end
-	os_me to fd_shut
+	os_me to fd_shut/2
 	os_me.fds from 2 << + let e
 	os_me.fds to 2 << + e i32.load i32.store
 	e 0 i32.store
 	0
 end
 func op_pipe:i32 res:i32 q:*fifo
-	q ! if (fifo) heap_new as *fifo =q q ! if ENOMEM return end end
-	q 1 of_pipe let f
-	f ! if q heap_drop os_err return end
-	os_me f fd_add let r
+	q ! if (fifo) heap_new/1 as *fifo =q q ! if ENOMEM return end end
+	q 1 of_pipe/2 let f
+	f ! if q heap_drop/1 os_err return end
+	os_me f fd_add/2 let r
 	r -1 == if os_err return end
 	res r i32.store
 	0
 end
 func op_pipe2:i32 res:i32
-	res 0 op_pipe let f
+	res 0 op_pipe/2 let f
 	f if f return end
 	res i32.load let r
-	os_me os_me r fd_get .pipe 0 of_pipe fd_add =f
-	f -1 == if os_me r fd_shut os_err return end
+	os_me os_me r fd_get/2 .pipe 0 of_pipe/2 fd_add/2 =f
+	f -1 == if os_me r fd_shut/2 os_err return end
 	res f i32.store offset=4
 	0
 end
 # a fd to read n bytes from, with nothing more to come
 func op_textfd:i32 p:i32 n:i32 res:i32
-	(fifo) heap_new as *fifo let q
+	(fifo) heap_new/1 as *fifo let q
 	q ! if ENOMEM return end
-	q 0 p n pipe_put ! if q heap_drop os_err return end
-	res q op_pipe
+	q 0 p n pipe_put/4 ! if q heap_drop/1 os_err return end
+	res q op_pipe/2
 end
 # what: 0 to read it, 1 to write it, 2 nothing. how: 0 asks, 1 sets it or fails, 2 waits, & 4 the open file has it, not the process
 func op_lock:i32 fd:i32 how:i32 a:i32
 	local c:*filelock first_:*filelock
-	os_me fd fd_get let f
+	os_me fd fd_get/2 let f
 	f ! if os_err return end
 	f.in if:i32 f.in.kind S_REG == else 0 end ! if EINVAL return end
 	a i32.load let what
-	(filelock) heap_new as *filelock let w
+	(filelock) heap_new/1 as *filelock let w
 	w ! if ENOMEM return end
 	w f.in =.in
 	w how 4 & if:i32 f else os_me end =.by
@@ -922,13 +922,13 @@ func op_lock:i32 fd:i32 how:i32 a:i32
 	w -1 a i64.load offset=8 a i64.load offset=16 + a i64.load offset=16 ! select =.to
 	what 2 !=
 	if
-		while w c lk_clash :=c do
+		while w c lk_clash/2 :=c do
 			first_ if:i32 c.from first_.from <u else 1 end if c =first_ end
 		end
 	end
 	how 3 & !
 	if
-		w heap_drop
+		w heap_drop/1
 		first_ ! if a 2 i32.store 0 return end
 		a first_.write i32.store
 		a first_.ispc if:i32 first_.by as *proc .pid else -1 end i32.store offset=4
@@ -938,17 +938,17 @@ func op_lock:i32 fd:i32 how:i32 a:i32
 	end
 	first_
 	if
-		how 3 & 1 == if w heap_drop EAGAIN return end
+		how 3 & 1 == if w heap_drop/1 EAGAIN return end
 		w.ispc !
-		if w heap_drop
-		else os_me w 0 lk_stuck
-		then w heap_drop EDEADLK return
+		if w heap_drop/1
+		else os_me w 0 lk_stuck/3
+		then w heap_drop/1 EDEADLK return
 		else os_th w =.want end
-		f.in pc_key
-		0 pc_wait return
+		f.in pc_key/1
+		0 pc_wait/1 return
 	end
-	w what 2 == lk_set
-	w heap_drop
+	w what 2 == lk_set/2
+	w heap_drop/1
 	0
 end
 
@@ -962,23 +962,23 @@ func op_spawn:i32 argv:i32 n:i32 env:i32 envz:i32 list:i32 pairs:i32 res:i32
 	pairs if
 		list i32.load -1 ==
 		if
-			os_me list i32.load offset=4 fd_dir =cwd
+			os_me list i32.load offset=4 fd_dir/2 =cwd
 			cwd ! if os_err return end
 			list 8 + =list
 			pairs 1 - =pairs
 		end
 	end
-	os_me list pairs fds_for let fds
+	os_me list pairs fds_for/3 let fds
 	fds ! if os_err return end
-	argv n cwd args_for ! if fds fds_n pc_close os_err return end
-	envz -1 == if os_me.env os_me.envz copy_of =e os_me.envz =envz
-	else env envz texts_of =e texts_n =envz end
-	e if os_me e envz cwd os_me.umask fds pc_new =p end
+	argv n cwd args_for/3 ! if fds fds_n pc_close/2 os_err return end
+	envz -1 == if os_me.env os_me.envz copy_of/2 =e os_me.envz =envz
+	else env envz texts_of/2 =e texts_n =envz end
+	e if os_me e envz cwd os_me.umask fds pc_new/6 =p end
 	p !
 	if
-		fds fds_n pc_close
-		args_p heap_drop
-		e heap_drop
+		fds fds_n pc_close/2
+		args_p heap_drop/1
+		e heap_drop/1
 		ENOMEM return
 	end
 	res p.pid i32.store
@@ -986,26 +986,26 @@ func op_spawn:i32 argv:i32 n:i32 env:i32 envz:i32 list:i32 pairs:i32 res:i32
 end
 # What the next program me starts gets as argv[0], when that isn't the path it's started by. A script gets its path all the same
 func op_arg0:i32 s:i32 n:i32
-	os_me.arg0 heap_drop
-	os_me s n texts_of =.arg0
+	os_me.arg0 heap_drop/1
+	os_me s n texts_of/2 =.arg0
 	os_me.arg0 if:i32 0 else ENOMEM end
 end
 # Runs a program in me's place. Gives an errno, or the state is OS_EXEC or OS_GONE
 func op_exec:i32 argv:i32 n:i32 env:i32 envz:i32 list:i32 pairs:i32
 	local i:i32
 	pairs FDMAX >u if EINVAL return end
-	os_me list pairs fds_for let fds
+	os_me list pairs fds_for/3 let fds
 	fds ! if os_err return end
-	argv n os_me.cwd args_for ! if fds fds_n pc_close os_err return end
+	argv n os_me.cwd args_for/3 ! if fds fds_n pc_close/2 os_err return end
 	envz -1 !=
 	if
-		env envz texts_of let e
-		e ! if fds fds_n pc_close args_p heap_drop ENOMEM return end
-		os_me.env heap_drop
+		env envz texts_of/2 let e
+		e ! if fds fds_n pc_close/2 args_p heap_drop/1 ENOMEM return end
+		os_me.env heap_drop/1
 		os_me e =.env
 		os_me texts_n =.envz
 	end
-	os_me os_th pc_only
+	os_me os_th pc_only/2
 	os_me.fds let old
 	os_me.nfds let nold
 	os_me fds =.fds
@@ -1021,26 +1021,26 @@ func op_exec:i32 argv:i32 n:i32 env:i32 envz:i32 list:i32 pairs:i32
 				fds k 2 << + i32.load -2 & as *ofile =f
 				f if f.in e == if 0 =e end end
 			end
-			e if e os_me lk_free end
+			e if e os_me lk_free/2 end
 		end
 	end
 	os_me 0 =.copy
-	os_me.args heap_drop
+	os_me.args heap_drop/1
 	os_me args_p =.args
 	os_me args_n =.argz
 	os_me 0 =.caught
 	os_me 0 =.kidhow
-	os_me i64.const SIGS_NONE pc_unpend
-	os_me -2 tm_stop
-	os_th.host 0 host_sig
-	os_me.prog in_drop
+	os_me i64.const SIGS_NONE pc_unpend/2
+	os_me -2 tm_stop/2
+	os_th.host 0 host_sig/2
+	os_me.prog in_drop/1
 	os_me 0 =.prog
-	os_me pc_load let k
+	os_me pc_load/1 let k
 	# not before, as the program may be in one of these
-	old nold pc_close
+	old nold pc_close/2
 	# one that was stopped as it asked isn't being answered, so its host has to know
-	k if os_me k 0 os_th 0 os_caller os_th == select pc_end OS_GONE =os_state 0 return end
-	os_me EV_EXEC pc_run
+	k if os_me k 0 os_th 0 os_caller os_th == select pc_end/4 OS_GONE =os_state 0 return end
+	os_me EV_EXEC pc_run/2
 	OS_EXEC =os_state
 	0
 end
@@ -1048,19 +1048,19 @@ end
 # Makes a process that's a copy of me. The host copied the program before it asked
 func op_fork:i32 res:i32
 	local t:*thread k:i32 h:i32
-	(proc) heap_new as *proc let p
-	p if p pt_new =t end
-	os_me.fds os_me.nfds 4 * copy_of let fds
-	os_me.args os_me.argz copy_of let args
-	os_me.env os_me.envz copy_of let env
-	t 0 != fds 0 != & args 0 != & env 0 != & if os_th.host pc_next host_fork =h end
+	(proc) heap_new/1 as *proc let p
+	p if p pt_new/1 =t end
+	os_me.fds os_me.nfds 4 * copy_of/2 let fds
+	os_me.args os_me.argz copy_of/2 let args
+	os_me.env os_me.envz copy_of/2 let env
+	t 0 != fds 0 != & args 0 != & env 0 != & if os_th.host pc_next/0 host_fork/2 =h end
 	h !
 	if
-		t heap_drop
-		p heap_drop
-		fds heap_drop
-		args heap_drop
-		env heap_drop
+		t heap_drop/1
+		p heap_drop/1
+		fds heap_drop/1
+		args heap_drop/1
+		env heap_drop/1
 		EAGAIN return
 	end
 	p args =.args
@@ -1071,16 +1071,16 @@ func op_fork:i32 res:i32
 	p os_me.nfds =.nfds
 	for k p.nfds do
 		fds k 2 << + i32.load -2 & as *ofile let f
-		f if f of_hold end
+		f if f of_hold/1 end
 	end
 	p os_me.cwd =.cwd
-	p.cwd in_hold
+	p.cwd in_hold/1
 	p os_me.prog =.prog
-	p.prog in_hold
+	p.prog in_hold/1
 	p os_me =.parent
 	p 1 =.copy
 	p os_me.umask =.umask
-	p os_me pc_inherit
+	p os_me pc_inherit/2
 	p os_me.group =.group
 	p os_me.kidgroup =.kidgroup
 	p os_me.session =.session
@@ -1089,10 +1089,10 @@ func op_fork:i32 res:i32
 	t os_th.held =.held
 	t os_th.held =.kidheld
 	p os_me.kidhow =.kidhow
-	p pc_add
+	p pc_add/1
 	t h =.host
 	# it has none of me's timers
-	os_me tm_cpu if p pc_limited end
+	os_me tm_cpu/1 if p pc_limited/1 end
 	res p.pid i32.store
 	0
 end
@@ -1100,9 +1100,9 @@ end
 # Threads. The host copied the program before it asked, as with fork, but the copy has the same memory
 func op_thread:i32 res:i32
 	local h:i32
-	os_me pt_new let t
-	t if os_th.host os_me.pid host_fork =h end
-	h ! if t if t pt_drop end EAGAIN return end
+	os_me pt_new/1 let t
+	t if os_th.host os_me.pid host_fork/2 =h end
+	h ! if t if t pt_drop/1 end EAGAIN return end
 	t h =.host
 	t os_th.held =.held
 	t os_th.held =.kidheld
@@ -1123,7 +1123,7 @@ func op_twake:i32 a:i64 n:i32
 				t.argp i64.load a ==
 				if
 					t 1 =.st2
-					t DO_RETRY pt_do
+					t DO_RETRY pt_do/2
 					k 1 + =k
 				end
 			end
@@ -1138,17 +1138,17 @@ end
 func op_twait:i32 how:i32 until:i64
 	os_th.st2 if 0 return end
 	how 1 & ! if EAGAIN return end
-	until ! ! if:i32 until os_mono <=u else 0 end if ETIMEDOUT return end
+	until ! ! if:i32 until os_mono/0 <=u else 0 end if ETIMEDOUT return end
 	how TW_DEAF & if os_th K_OUT =.keys end
-	until pc_wait
+	until pc_wait/1
 end
 # The host made the word at a 0, if there's one. With no other thread this gives 0, & the program is to end by itself
 func op_texit:i32 a:i64
-	a ! ! if a -1 op_twake drop end
+	a ! ! if a -1 op_twake/2 drop end
 	os_me.threads.next ! if 0 return end
 	# one that was stopped isn't being asked now
-	os_caller os_th != if os_th.host 1 host_end end
-	os_th pt_drop
+	os_caller os_th != if os_th.host 1 host_end/2 end
+	os_th pt_drop/1
 	0 =os_caller
 	OS_GONE =os_state
 	0
@@ -1159,7 +1159,7 @@ func in_below:i32 i:*inode d:*inode
 	local up:*inode
 	loop $up
 		i d == if 1 return end
-		i in_up =up
+		i in_up/1 =up
 		up ! up i == | if 0 return end
 		up =i
 		br $up
@@ -1178,30 +1178,30 @@ func box_add:i32 b:*boxinfo d:*inode how:i32
 		kind S_DIR != if ENOTDIR return end
 	else
 		k BD_MOST == cm_n 1 == | if EINVAL return end
-		fs_top cm_path cm_n 1 fs_look =at_
-		at_ ! if cm_path cm_n kind 0x1ed 0x1a4 kind S_DIR == select os_now fs_put =at_ end
+		fs_top/0 cm_path cm_n 1 fs_look/4 =at_
+		at_ ! if cm_path cm_n kind 0x1ed 0x1a4 kind S_DIR == select os_now/0 fs_put/5 =at_ end
 		at_ ! if os_err return end
 		at_.kind kind != if ENOTDIR EISDIR kind S_DIR == select return end
 		# it's there already, by one given before
 		at_ d ==
 		if
 			# in / it can only be written to if that can
-			how HOW_READ & ! if:i32 b i32.load offset=(boxinfo.dirs boxdir.how +) HOW_READ & else 0 end if at_ bx_of b (boxinfo.dirs) + == if EROFS return end end
+			how HOW_READ & ! if:i32 b i32.load offset=(boxinfo.dirs boxdir.how +) HOW_READ & else 0 end if at_ bx_of/1 b (boxinfo.dirs) + == if EROFS return end end
 			0 return
 		end
-		at_ (boxdir.dir) bx_dir let e
+		at_ (boxdir.dir) bx_dir/2 let e
 		kind S_DIR !=
 		if
 			e if EBUSY return end
 			# as with a dir, below
-			at_ in_size ! ! if ENOTEMPTY return end
+			at_ in_size/1 ! ! if ENOTEMPTY return end
 		else how HOW_TMP & ! then
 			# the box's own files there would be hidden
-			at_ fs_filled if ENOTEMPTY return end
+			at_ fs_filled/1 if ENOTEMPTY return end
 			# a dir has one place, & one set of rights
 			while k 1 - :=k do
 				b (boxinfo.dirs) + k (boxdir) * + as *boxdir =new
-				new.how HOW_TMP & ! new.dir.kind S_DIR == & if d new.dir in_below new.dir d in_below | if EBUSY return end end
+				new.how HOW_TMP & ! new.dir.kind S_DIR == & if d new.dir in_below/2 new.dir d in_below/2 | if EBUSY return end end
 			end
 			b (boxinfo.dirs) + b.n (boxdir) * + as *boxdir =new
 		end
@@ -1209,27 +1209,27 @@ func box_add:i32 b:*boxinfo d:*inode how:i32
 		if
 			# one can take the place of a new dir
 			e.how HOW_TMP & 0 != how HOW_TMP & ! & ! if EBUSY return end
-			e.dir in_unlink
+			e.dir in_unlink/1
 			e d =.dir
 			e how =.how
-			d in_hold
+			d in_hold/1
 			0 return
 		end
 		how HOW_TMP &
 		if
-			S_DIR 0x3ff in_new =d
+			S_DIR 0x3ff in_new/2 =d
 			d ! if os_err return end
 			d b.dirs =.parent
 			d 1 =.tmp
 		end
-		at_ in_hold
+		at_ in_hold/1
 	end
-	how HOW_TMP & ! if d in_hold end
+	how HOW_TMP & ! if d in_hold/1 end
 	new d =.dir
 	new at_ =.at
 	new how =.how
 	b b.n 1 + =.n
-	b.n 1 == if fs_devs end
+	b.n 1 == if fs_devs/0 end
 	0
 end
 data w_read "read"
@@ -1246,15 +1246,15 @@ global box_n:i32	# the length of the last text
 func box_text:i32
 	box_at let p
 	p box_end >=u if 0 return end
-	p box_end p - tar_len =box_n
+	p box_end p - tar_len/2 =box_n
 	p box_n + 1 + =box_at
 	p
 end
 # the path of the file that p leads me to, for cm_path. Its dir's is what it is now, & a symlink at its end isn't followed
 func file_path:i32 p:i32 n:i32
-	os_me.cwd p n fs_parent =p
+	os_me.cwd p n fs_parent/3 =p
 	p ! if os_err return end
-	p as *inode fs_path ! if os_err return end
+	p as *inode fs_path/1 ! if os_err return end
 	path_n 1 == if 0 =path_n end
 	path_n last_n + 1 + PATHMAX >u if ENAMETOOLONG return end
 	cm_path path_at path_n memory.copy
@@ -1265,7 +1265,7 @@ func file_path:i32 p:i32 n:i32
 end
 # the next one is a path in the box, for cm_path
 func box_path:i32
-	box_text let p
+	box_text/0 let p
 	p ! if EINVAL return end
 	p i32.load8_u '/' != box_n PATHMAX >u | if EINVAL return end
 	cm_path p box_n memory.copy
@@ -1277,59 +1277,59 @@ global box_cwd:*inode
 func box_fill:i32 b:*boxinfo old:*boxinfo
 	local d:*inode
 	loop $next
-		box_text let w
+		box_text/0 let w
 		w ! if b.n if:i32 0 else EINVAL end return end
 		box_n let n
 		b =box
-		w n w_net 3 fs_order ! if b b.may MAY_NET | =.may br $next end
-		w n w_screen 6 fs_order ! if b b.may MAY_SCREEN | =.may br $next end
-		w n w_sound 5 fs_order ! if b b.may MAY_SOUND | =.may br $next end
-		w n w_tmp 3 fs_order !
+		w n w_net 3 fs_order/4 ! if b b.may MAY_NET | =.may br $next end
+		w n w_screen 6 fs_order/4 ! if b b.may MAY_SCREEN | =.may br $next end
+		w n w_sound 5 fs_order/4 ! if b b.may MAY_SOUND | =.may br $next end
+		w n w_tmp 3 fs_order/4 !
 		if
-			box_path let e
+			box_path/0 let e
 			e if e return end
-			b 0 HOW_TMP box_add =e
+			b 0 HOW_TMP box_add/3 =e
 			e if e return end
 			br $next
 		end
-		w n w_cwd 3 fs_order !
+		w n w_cwd 3 fs_order/4 !
 		if
 			# . is the last dir it was given
 			box_at i32.load16_u align=1 '.' ==
 			if
-				box_text drop
+				box_text/0 drop
 				d if:i32 d.kind S_DIR != else 0 end if ENOTDIR return end
 				d =box_cwd
 				br $next
 			end
-			box_path let e
+			box_path/0 let e
 			e if e return end
-			fs_top cm_path cm_n 1 fs_look =d
+			fs_top/0 cm_path cm_n 1 fs_look/4 =d
 			d ! if os_err return end
 			d.kind S_DIR != if ENOTDIR return end
 			d =box_cwd
 			br $next
 		end
-		w n w_read 4 fs_order ! let how
-		how ! if w n w_write 5 fs_order if EINVAL return end end
+		w n w_read 4 fs_order/4 ! let how
+		how ! if w n w_write 5 fs_order/4 if EINVAL return end end
 		# as the one who makes the box sees it
 		old =box
 		box_at let at_
-		box_text ! if EINVAL return end
-		box_text =w
+		box_text/0 ! if EINVAL return end
+		box_text/0 =w
 		w ! if EINVAL return end
-		os_me.cwd w box_n 1 fs_look =d
+		os_me.cwd w box_n 1 fs_look/4 =d
 		d ! if os_err return end
 		d.kind S_DIR != d.kind S_REG != & if ENOTDIR return end
 		0 =box_made
-		d found_ro how | =how
+		d found_ro/1 how | =how
 		1 =box_made
 		at_ i32.load16_u align=1 '.' == d.kind S_REG == &
 		if
-			w box_n file_path let e
+			w box_n file_path/2 let e
 			e if e return end
 		else at_ i32.load16_u align=1 '.' == then
-			d fs_path ! if os_err return end
+			d fs_path/1 ! if os_err return end
 			# it can't be both /
 			path_n 1 == if EINVAL return end
 			cm_path path_at path_n memory.copy
@@ -1337,13 +1337,13 @@ func box_fill:i32 b:*boxinfo old:*boxinfo
 		else
 			box_at =w
 			at_ =box_at
-			box_path let e
+			box_path/0 let e
 			e if e return end
 			w =box_at
 		end
 		b =box
 		how if b 1 =.ro end
-		b d how box_add let e
+		b d how box_add/3 let e
 		e if e return end
 		br $next
 	end
@@ -1360,7 +1360,7 @@ end
 # It can't get out: it has no path to what's outside, & its fds of dirs are closed. Other fds stay. Each box can only take more away, so one in a box can make another
 func op_box:i32 p:i32 n:i32
 	local k:i32
-	(boxinfo) heap_new as *boxinfo let b
+	(boxinfo) heap_new/1 as *boxinfo let b
 	b ! if ENOMEM return end
 	b 1 =.refs
 	box let old
@@ -1368,21 +1368,21 @@ func op_box:i32 p:i32 n:i32
 	p n + =box_end
 	0 =box_cwd
 	1 =box_made
-	b old box_fill let e
+	b old box_fill/2 let e
 	0 =box_made
 	b =box
-	e if old =box b box_drop e return end
+	e if old =box b box_drop/1 e return end
 	old if b b.may old.may & =.may end
 	# me's hold on the old box is this one's now
 	b old =.up
 	os_me b =.box
 	for k os_me.nfds do
 		os_me.fds k 2 << + i32.load -2 & as *ofile let f
-		f if:i32 f.t OF_DIR == f.in 0 != & else 0 end if os_me k fd_shut end
+		f if:i32 f.t OF_DIR == f.in 0 != & else 0 end if os_me k fd_shut/2 end
 	end
-	box_cwd ! if fs_top =box_cwd end
-	box_cwd in_hold
-	os_me.cwd in_drop
+	box_cwd ! if fs_top/0 =box_cwd end
+	box_cwd in_hold/1
+	os_me.cwd in_drop/1
 	os_me box_cwd =.cwd
 	0
 end
@@ -1394,12 +1394,12 @@ func op_kill:i32 pid:i32 n:i32
 	pc_first i32.load as *proc let o
 	while o do
 		0 let hit
-		o.dead ! o pc_seen &
+		o.dead ! o pc_seen/1 &
 		if
 			pid -1 == if o.pid 1 != o os_me != & =hit
 			else pid 0 >s then o.pid pid == =hit
 			else o.group top == =hit end
-			hit if 1 =any_ n if o n os_me.pid 0 0 0 pc_signal end end
+			hit if 1 =any_ n if o n os_me.pid 0 0 0 pc_signal/6 end end
 		end
 		o.next =o
 	end
@@ -1408,16 +1408,16 @@ end
 # Sends n to a process with a value. code is WHY_QUEUE, or WHY_ASYNCIO for what libc does itself
 func op_sigqueue:i32 pid:i32 n:i32 code:i32 v:i32
 	n SIGMOST >=u code WHY_QUEUE != code WHY_ASYNCIO != & | if EINVAL return end
-	pid pc_find let p
-	p if:i32 p.dead ! p pc_seen & else 0 end ! if ESRCH return end
+	pid pc_find/1 let p
+	p if:i32 p.dead ! p pc_seen/1 & else 0 end ! if ESRCH return end
 	n ! if 0 return end
 	os_me.sent QUEUED QUEUEMOST code WHY_QUEUE == select >=u if EAGAIN return end
-	(sigq) heap_new as *sigq =sq_spare
+	(sigq) heap_new/1 as *sigq =sq_spare
 	sq_spare ! if EAGAIN return end
 	os_me os_me.sent 1 + =.sent
-	p n os_me.pid code v 0 pc_signal
+	p n os_me.pid code v 0 pc_signal/6
 	# it was ignored
-	sq_spare if sq_spare heap_drop 0 as *sigq =sq_spare os_me os_me.sent 1 - =.sent end
+	sq_spare if sq_spare heap_drop/1 0 as *sigq =sq_spare os_me os_me.sent 1 - =.sent end
 	0
 end
 # Puts me, or a child that hasn't called exec yet, in group g
@@ -1432,7 +1432,7 @@ func op_nice:i32 which:i32 who:i32 how:i32 v:i32 res:i32
 	20 let least
 	pc_first i32.load as *proc let o
 	while o do
-		which if:i32 which 1 == if:i32 o.group who == else who ! end else o.pid who == end o.dead ! & o pc_seen & let hit
+		which if:i32 which 1 == if:i32 o.group who == else who ! end else o.pid who == end o.dead ! & o pc_seen/1 & let hit
 		hit
 		if
 			o.nice let n
@@ -1440,7 +1440,7 @@ func op_nice:i32 which:i32 who:i32 how:i32 v:i32 res:i32
 			how 2 == if n v + =n end
 			n -20 <s if -20 =n end
 			n 19 >s if 19 =n end
-			n o.nice != if o n =.nice o pc_limited end
+			n o.nice != if o n =.nice o pc_limited/1 end
 			n least <s if n =least end
 		end
 		o.next =o
@@ -1459,7 +1459,7 @@ func op_limit:i32 k:i32 set_:i32 p:i32
 	k LM_FILES == p i64.load offset=8 FDMAX >u & if EPERM return end
 	at_ p 16 memory.copy
 	k LM_CPU == if os_me 0 =.xcpu end
-	os_me pc_limited
+	os_me pc_limited/1
 	0
 end
 func op_setpgid:i32 pid:i32 g:i32
@@ -1493,32 +1493,32 @@ func op_setsid:i32
 	0
 end
 func op_pgrp:i32 pid:i32 res:i32
-	pid if:*proc pid pc_find else os_me end let p
+	pid if:*proc pid pc_find/1 else os_me end let p
 	p ! if os_err return end
-	p pc_seen ! if ESRCH return end
+	p pc_seen/1 ! if ESRCH return end
 	res p.group i32.store
 	res p.session i32.store offset=4
-	p pc_tty let t
+	p pc_tty/1 let t
 	res t if:i32 t.front else 0 end i32.store offset=8
 	0
 end
 func pc_ppid:i32 p:*proc
-	p.parent if p.parent pc_seen if:i32 p.parent.pid else 0 end return end
+	p.parent if p.parent pc_seen/1 if:i32 p.parent.pid else 0 end return end
 	p.pid 1 !=
 end
 # the first with a pid of at least this: pid, parent, state, length of args, when it started, CPU time, memory & args
 func op_proc:i32 pid:i32 buf:i32 n:i32 res:i32
 	pc_first i32.load as *proc let o
-	while o if:i32 o.pid pid <s o.dead | o pc_seen ! | else 0 end do o.next =o end
+	while o if:i32 o.pid pid <s o.dead | o pc_seen/1 ! | else 0 end do o.next =o end
 	o ! if ESRCH return end
 	o.threads let t
 	while t.next if:i32 t.waits t.resume | else 0 end do t.next =t end
 	t.waits t.resume | if:i32 'S' else 'R' end let state_
 	o.user o.sys + let cpu
-	state_ 'R' == if cpu os_mono t.since - + =cpu end
+	state_ 'R' == if cpu os_mono/0 t.since - + =cpu end
 	o.stopped if 'T' =state_ end
 	de_head o.pid i32.store
-	de_head o pc_ppid i32.store offset=4
+	de_head o pc_ppid/1 i32.store offset=4
 	de_head state_ i32.store offset=8
 	de_head o.argz i32.store offset=12
 	buf 0 40 n 40 n <u select memory.fill
@@ -1537,10 +1537,10 @@ end
 global files_n:i32
 func files_add i:*inode how:i32 fd:i32
 	i ! if return end
-	files_n 24 + 2 os_a <=u
+	files_n 24 + 2 os_a/1 <=u
 	if
-		1 os_a files_n + let p
-		p i in_dev i64.extend_i32_u i64.store
+		1 os_a/1 files_n + let p
+		p i in_dev/1 i64.extend_i32_u i64.store
 		p i i64.load32_u offset=(inode.ino) i64.store offset=8
 		i.h if p i (realinode.st) + 16 memory.copy end
 		p how i32.store offset=16
@@ -1552,19 +1552,19 @@ data t_console "/dev/console"
 # what a process has open: device, inode, & c for its current dir, r for the top one or f, with the fd
 func op_files:i32 pid:i32 n:i32 res:i32
 	local k:i32
-	pid pc_find let o
+	pid pc_find/1 let o
 	o ! if os_err return end
-	o pc_seen ! if ESRCH return end
+	o pc_seen/1 ! if ESRCH return end
 	0 =files_n
-	o.cwd 'c' 0 files_add
-	o.box if:*inode o.box.dirs else fs_root i32.load as *inode end 'r' 0 files_add
+	o.cwd 'c' 0 files_add/3
+	o.box if:*inode o.box.dirs else fs_root i32.load as *inode end 'r' 0 files_add/3
 	for k o.nfds do
 		o.fds k 2 << + i32.load -2 & as *ofile let f
 		f
 		if
 			f.in let i
-			f.t OF_CON == if fs_root i32.load as *inode t_console 12 1 fs_look =i end
-			i 'f' k files_add
+			f.t OF_CON == if fs_root i32.load as *inode t_console 12 1 fs_look/4 =i end
+			i 'f' k files_add/3
 		end
 	end
 	res files_n i32.store
@@ -1580,7 +1580,7 @@ func op_signal:i32 n:i32 how:i32
 	n 1 - (SIGMOST 1 -) >=u how 7 >u | if -1 return end
 	how 4 & if KIDS_NOWAIT =gone end
 	how 3 & =how
-	n sigbit let b
+	n sigbit/1 let b
 	os_me.caught let c
 	os_me.ign b & i64.eqz ! if 1 =old
 	else c b & i64.eqz ! then 2 =old n SIG_CHLD == os_me.kidhow KIDS_NOSTOP & & if 3 =old end end
@@ -1588,8 +1588,8 @@ func op_signal:i32 n:i32 how:i32
 	os_me os_me.ign b -1 ^ & b i64.const 0 how 1 == select | =.ign
 	os_me c b -1 ^ & b i64.const 0 how 2 >=u select | =.caught
 	n SIG_CHLD == if os_me KIDS_NOSTOP 0 how 3 == select gone | =.kidhow end
-	how 1 == how ! b i64.const SIGS_NONE & 0 != & | if os_me b pc_unpend end
-	os_me pc_act
+	how 1 == how ! b i64.const SIGS_NONE & 0 != & | if os_me b pc_unpend/2 end
+	os_me pc_act/1
 	old
 end
 # me's thread takes the first of signals b, its own before the process's. Gives which
@@ -1597,30 +1597,30 @@ func pt_take:i32 b:i64
 	b os_th.pend & 0 !=
 	if
 		b os_th.pend & i64.ctz i32.wrap_i64 let n
-		os_th os_th.pend n sigbit ^ =.pend
+		os_th os_th.pend n sigbit/1 ^ =.pend
 		os_th (thread.why) + 0 16 memory.fill
 		os_th os_me.pid =.why
 		n return
 	end
 	b i64.ctz i32.wrap_i64 let n
-	n sigbit =b
+	n sigbit/1 =b
 	os_me (proc.whys) + n 4 << + let y
 	os_me.plain b & 0 !=
 	if os_me os_me.plain b ^ =.plain
 	else
-		os_me n sq_find let at_
-		at_ if os_me at_ sq_drop end
+		os_me n sq_find/2 let at_
+		at_ if os_me at_ sq_drop/2 end
 	end
-	os_me n sq_find ! if os_me os_me.pend b ^ =.pend end
+	os_me n sq_find/2 ! if os_me os_me.pend b ^ =.pend end
 	os_th (thread.why) + y 16 memory.copy
 	n
 end
 # One of the caught signals this thread doesn't hold, or 0
 func op_sigtake:i32
 	local n:i32
-	os_th pt_sigs let b
-	b 0 != if b pt_take =n end
-	os_th pt_sigs i64.eqz if os_th.host 0 host_sig end
+	os_th pt_sigs/1 let b
+	b 0 != if b pt_take/1 =n end
+	os_th pt_sigs/1 i64.eqz if os_th.host 0 host_sig/2 end
 	n
 end
 # Waits for one of the signals in set, till a time or for good with 0. Puts which & why at res
@@ -1628,31 +1628,31 @@ func op_sigwait:i32 set_:i64 until:i64 res:i32
 	set_ i64.const NOHOLD -1 ^ & os_me.pend os_th.pend | & let b
 	b 0 !=
 	if
-		res b pt_take i32.store
+		res b pt_take/1 i32.store
 		res 4 + os_th (thread.why) + 16 memory.copy
 		0 return
 	end
-	until ! ! if:i32 until os_mono <=u else 0 end if EAGAIN return end
-	until pc_wait
+	until ! ! if:i32 until os_mono/0 <=u else 0 end if EAGAIN return end
+	until pc_wait/1
 end
 # Signal n for one of me's threads: the one with the host's number id, or this one with 0. With n -1 only its wait ends, or its next one
 func op_tkill:i32 id:i32 n:i32
 	os_th let t
-	id if os_me id pt_find =t end
+	id if os_me id pt_find/2 =t end
 	t ! if ESRCH return end
 	n -1 ==
 	if
-		t.waits t.keys K_OUT != & if t DO_INTR pt_do else t 1 =.poke end
+		t.waits t.keys K_OUT != & if t DO_INTR pt_do/2 else t 1 =.poke end
 		0 return
 	end
 	n SIGMOST >=u if EINVAL return end
 	n ! if 0 return end
-	n sigbit let b
+	n sigbit/1 let b
 	n SIG_CONT == os_me.caught t.held | b & i64.eqz | os_me.ign b & 0 != |
-	if os_me n os_me.pid 0 0 0 pc_signal 0 return end
-	b i64.const SIGS_STOP & 0 != if os_me SIG_CONT sigbit pc_unpend end
+	if os_me n os_me.pid 0 0 0 pc_signal/6 0 return end
+	b i64.const SIGS_STOP & 0 != if os_me SIG_CONT sigbit/1 pc_unpend/2 end
 	t t.pend b | =.pend
-	os_me pc_act
+	os_me pc_act/1
 	0
 end
 # Holds the signals in mask_, for this thread & the processes it starts. what 1 is only for those, 2 says what the next one doesn't ignore, & 3 changes nothing.
@@ -1662,7 +1662,7 @@ func op_hold:i32 mask_:i64 what:i32 res:i32
 	what 2 == if os_th mask_ =.kiddef 0 return end
 	what 2 >u if 0 return end
 	os_th mask_ i64.const NOHOLD -1 ^ & =.kidheld
-	what ! if os_th os_th.kidheld =.held os_me pc_act end
+	what ! if os_th os_th.kidheld =.held os_me pc_act/1 end
 	0
 end
 # Timer id sends signal sig at a time, 0 to stop it & less to change nothing, & then after each every ns, or once with 0. Puts how
@@ -1677,20 +1677,20 @@ func op_timer:i32 id:i32 sig:i32 at_:i64 every_:i64 res:i32
 	res 0 i64.store offset=8
 	# sig's, if it was this timer's & nobody waits for it any more
 	os_me (proc.whys) + sig 4 << + let y
-	y i32.load offset=4 WHY_TIMER == y i32.load offset=8 id == & os_me.pend sig sigbit & i64.eqz & ! if 0 =y end
+	y i32.load offset=4 WHY_TIMER == y i32.load offset=8 id == & os_me.pend sig sigbit/1 & i64.eqz & ! if 0 =y end
 	at_ -2 == if res y if:i64 y i64.load32_u offset=12 else -1 end i64.store 0 return end
 	t
 	if
-		t.at cpu if:i64 os_me.user os_me.sys + else os_mono end - let left
+		t.at cpu if:i64 os_me.user os_me.sys + else os_mono/0 end - let left
 		left 1 <s if 1 =left end
 		res left i64.store
 		res t.every i64.store offset=8
 	end
 	at_ 0 <s if 0 return end
-	os_me id tm_stop
+	os_me id tm_stop/2
 	# the next timer with this number starts at 0
-	at_ ! if y if y 0 i32.store offset=4 end cpu if os_me pc_limited end 0 return end
-	(alarm) heap_new as *alarm =t
+	at_ ! if y if y 0 i32.store offset=4 end cpu if os_me pc_limited/1 end 0 return end
+	(alarm) heap_new/1 as *alarm =t
 	t ! if ENOMEM return end
 	t id =.id
 	t sig =.sig
@@ -1700,7 +1700,7 @@ func op_timer:i32 id:i32 sig:i32 at_:i64 every_:i64 res:i32
 	t every_ =.every
 	t os_me.timers =.next
 	os_me t =.timers
-	cpu if os_me pc_limited os_me pc_spent else at_ os_due end
+	cpu if os_me pc_limited/1 os_me pc_spent/1 else at_ os_due/1 end
 	0
 end
 
@@ -1708,62 +1708,62 @@ end
 
 # the terminal at fd n, a master's too, or 0
 func fd_tty:*tty n:i32
-	os_me n fd_get let f
+	os_me n fd_get/2 let f
 	f ! if 0 return end
 	f.tty let t
 	t if:i32 t.on else 0 end if t return end
-	ENOTTY fs_fail as *tty
+	ENOTTY fs_fail/1 as *tty
 end
 # whether me may change terminal t, as tty_behind. A master always can
 func tty_may:i32 t:*tty fd:i32
-	os_me fd fd_get .t OF_MASTER == if 0 return end
-	t SIG_TTOU tty_behind
+	os_me fd fd_get/2 .t OF_MASTER == if 0 return end
+	t SIG_TTOU tty_behind/2
 end
 func op_ttymay:i32 fd:i32
-	fd fd_tty let t
+	fd fd_tty/1 let t
 	t ! if os_err return end
-	t fd tty_may
+	t fd tty_may/2
 end
 func tty_sizes:i32 t:*tty
 	t (tty.size) (tty.host) t.sized select +
 end
 func op_ttyget:i32 fd:i32 p:i32
-	fd fd_tty let t
+	fd fd_tty/1 let t
 	t ! if os_err return end
 	p t (tty.modes) + 12 memory.copy
-	p t tty_sizes i64.load i64.store offset=12
+	p t tty_sizes/1 i64.load i64.store offset=12
 	p t.stop i32.store offset=20
 	p 24 + t (tty.chars) + 12 memory.copy
 	0
 end
 func op_ttyset:i32 fd:i32 p:i32
 	local i:i32
-	fd fd_tty let t
+	fd fd_tty/1 let t
 	t ! if os_err return end
-	t fd tty_may =fd
+	t fd tty_may/2 =fd
 	fd if fd return end
 	for i 3 do t i 2 << + as *tty p i 2 << + i32.load 0 != =.modes end
 	t p i32.load offset=20 0 != =.stop
 	t (tty.chars) + p 24 + 12 memory.copy
-	t tty_unline
-	t con == if EV_MODES 0 0 ev_add end
+	t tty_unline/1
+	t con == if EV_MODES 0 0 ev_add/3 end
 	0
 end
 func op_ttysize:i32 fd:i32 rows:i32 cols:i32
-	fd fd_tty let t
+	fd fd_tty/1 let t
 	t ! if os_err return end
-	t fd tty_may =fd
+	t fd tty_may/2 =fd
 	fd if fd return end
-	t tty_sizes i64.load let old
+	t tty_sizes/1 i64.load let old
 	t rows 0xffff & =.size
 	t cols 0xffff & i32.store offset=(tty.size 4 +)
 	t 1 =.sized
-	old t i64.load offset=(tty.size) != if t tty_winch end
+	old t i64.load offset=(tty.size) != if t tty_winch/1 end
 	0
 end
 # which one it is: 0 the console, else 1 + its number in /dev/pts, then the session that has it, or 0, & the group in front, or 0
 func op_ttyinfo:i32 fd:i32 res:i32
-	fd fd_tty let t
+	fd fd_tty/1 let t
 	t ! if os_err return end
 	res t con == if:i32 0 else t as *pty .n 1 + end i32.store
 	res t.session i32.store offset=4
@@ -1775,227 +1775,227 @@ end
 func os_do:i32 op:i32
 	os_me let p
 	switch op
-	case OP_READ p 0 os_a fd_get 1 os_a 0 0 3 os_a op_read return
-	case OP_WRITE p 0 os_a fd_get 1 os_a 0 0 3 os_a op_write return
+	case OP_READ p 0 os_a/1 fd_get/2 1 os_a/1 0 0 3 os_a/1 op_read/5 return
+	case OP_WRITE p 0 os_a/1 fd_get/2 1 os_a/1 0 0 3 os_a/1 op_write/5 return
 	case OP_PREAD
-		p 0 os_a fd_get let r
+		p 0 os_a/1 fd_get/2 let r
 		r if:i32 r.t OF_DIR == else 0 end if EISDIR return end
-		p 0 os_a fd_seekable 1 os_a 3 os_a8 1 4 os_a op_read return
-	case OP_PWRITE p 0 os_a fd_seekable 1 os_a 3 os_a8 1 4 os_a op_write return
-	case OP_SEEK p 0 os_a fd_seekable 1 os_a8 2 os_a 3 os_a op_seek return
-	case OP_TELL p 0 os_a fd_seekable 0 1 1 os_a op_seek return
+		p 0 os_a/1 fd_seekable/2 1 os_a/1 3 os_a8/1 1 4 os_a/1 op_read/5 return
+	case OP_PWRITE p 0 os_a/1 fd_seekable/2 1 os_a/1 3 os_a8/1 1 4 os_a/1 op_write/5 return
+	case OP_SEEK p 0 os_a/1 fd_seekable/2 1 os_a8/1 2 os_a/1 3 os_a/1 op_seek/4 return
+	case OP_TELL p 0 os_a/1 fd_seekable/2 0 1 1 os_a/1 op_seek/4 return
 	case OP_SYNC case OP_DATASYNC
-		p 0 os_a fd_get let r
+		p 0 os_a/1 fd_get/2 let r
 		r ! if EBADF return end
-		r.snd if r snd_sync return end
-		r.h if RL_SYNC r.h 1 - 0 0 real_do real_e return end
+		r.snd if r snd_sync/1 return end
+		r.h if RL_SYNC r.h 1 - 0 0 real_do/4 real_e/1 return end
 		r.t OF_FILE == r.t OF_DIR == | ! if EINVAL return end
-		maps_pull let e
+		maps_pull/0 let e
 		e if e return end
-		vol_save return
-	case OP_RENUMBER 0 os_a 1 os_a op_renumber return
+		vol_save/0 return
+	case OP_RENUMBER 0 os_a/1 1 os_a/1 op_renumber/2 return
 	case OP_CLOSE
-		p 0 os_a fd_get ! if EBADF return end
-		p 0 os_a fd_shut
+		p 0 os_a/1 fd_get/2 ! if EBADF return end
+		p 0 os_a/1 fd_shut/2
 		0 return
-	case OP_FDSTAT 0 os_a 1 os_a op_fdstat return
-	case OP_SETFLAGS 0 os_a 1 os_a op_setflags return
+	case OP_FDSTAT 0 os_a/1 1 os_a/1 op_fdstat/2 return
+	case OP_SETFLAGS 0 os_a/1 1 os_a/1 op_setflags/2 return
 	case OP_FDFILESTAT
-		p 0 os_a fd_get let r
+		p 0 os_a/1 fd_get/2 let r
 		r ! if EBADF return end
-		p r of_in 1 os_a op_filestat return
+		p r of_in/2 1 os_a/1 op_filestat/2 return
 	case OP_FILESTAT
-		p 0 os_a fd_dir 2 os_a 3 os_a 1 os_a 1 & fs_look let r
+		p 0 os_a/1 fd_dir/2 2 os_a/1 3 os_a/1 1 os_a/1 1 & fs_look/4 let r
 		r ! if os_err return end
-		r fd_node == if p p r.buf fd_get of_in =r end
-		r 4 os_a op_filestat return
+		r fd_node == if p p r.buf fd_get/2 of_in/2 =r end
+		r 4 os_a/1 op_filestat/2 return
 	case OP_PRESTAT
-		p 0 os_a fd_get let r
+		p 0 os_a/1 fd_get/2 let r
 		r ! if EBADF return end
 		# other fds have type 1, which libcs skip: they look from 3 up to the first that isn't open
 		r.t OF_DIR == r.in ! & let given
-		1 given ! os_put
-		1 os_a given i32.store offset=4
+		1 given ! os_put/2
+		1 os_a/1 given i32.store offset=4
 		0 return
 	case OP_PRENAME
-		p 0 os_a fd_get let r
+		p 0 os_a/1 fd_get/2 let r
 		r ! if EBADF return end
 		r.t OF_DIR == r.in ! & ! if EBADF return end
-		2 os_a if 1 os_a '.' '/' r.n 1 == select i32.store8 1 =os_used end
+		2 os_a/1 if 1 os_a/1 '.' '/' r.n 1 == select i32.store8 1 =os_used end
 		0 return
-	case OP_OPEN p 0 os_a fd_dir 2 os_a 3 os_a 4 os_a 5 os_a 7 os_a 0x1b6 8 os_a op_open return
-	case OP_XOPEN p 0 os_a fd_dir 1 os_a 2 os_a 3 os_a 4 os_a 5 os_a 6 os_a 7 os_a op_open return
+	case OP_OPEN p 0 os_a/1 fd_dir/2 2 os_a/1 3 os_a/1 4 os_a/1 5 os_a/1 7 os_a/1 0x1b6 8 os_a/1 op_open/8 return
+	case OP_XOPEN p 0 os_a/1 fd_dir/2 1 os_a/1 2 os_a/1 3 os_a/1 4 os_a/1 5 os_a/1 6 os_a/1 7 os_a/1 op_open/8 return
 	case OP_READDIR
-		p 0 os_a fd_dir 1 os_a 2 os_a 3 os_a8 4 os_a op_readdir return
+		p 0 os_a/1 fd_dir/2 1 os_a/1 2 os_a/1 3 os_a8/1 4 os_a/1 op_readdir/5 return
 	case OP_MKDIR case OP_XMKDIR
-		p 0 os_a fd_dir 1 os_a 2 os_a S_DIR
-		op OP_MKDIR == if:i32 0x1ff else 3 os_a 0xfff & end p.umask -1 ^ & fs_make if 0 return end
+		p 0 os_a/1 fd_dir/2 1 os_a/1 2 os_a/1 S_DIR
+		op OP_MKDIR == if:i32 0x1ff else 3 os_a/1 0xfff & end p.umask -1 ^ & fs_make/5 if 0 return end
 		os_err return
-	case OP_UNLINK p 0 os_a fd_dir 1 os_a 2 os_a 0 fs_remove return
-	case OP_RMDIR p 0 os_a fd_dir 1 os_a 2 os_a 1 fs_remove return
-	case OP_RENAME p 0 os_a fd_dir 1 os_a 2 os_a p 3 os_a fd_dir 4 os_a 5 os_a fs_rename return
-	case OP_LINK p 0 os_a fd_dir 2 os_a 3 os_a 1 os_a 1 & fs_look p 4 os_a fd_dir 5 os_a 6 os_a fs_link return
-	case OP_SYMLINK 0 os_a 1 os_a p 2 os_a fd_dir 3 os_a 4 os_a op_symlink return
+	case OP_UNLINK p 0 os_a/1 fd_dir/2 1 os_a/1 2 os_a/1 0 fs_remove/4 return
+	case OP_RMDIR p 0 os_a/1 fd_dir/2 1 os_a/1 2 os_a/1 1 fs_remove/4 return
+	case OP_RENAME p 0 os_a/1 fd_dir/2 1 os_a/1 2 os_a/1 p 3 os_a/1 fd_dir/2 4 os_a/1 5 os_a/1 fs_rename/6 return
+	case OP_LINK p 0 os_a/1 fd_dir/2 2 os_a/1 3 os_a/1 1 os_a/1 1 & fs_look/4 p 4 os_a/1 fd_dir/2 5 os_a/1 6 os_a/1 fs_link/4 return
+	case OP_SYMLINK 0 os_a/1 1 os_a/1 p 2 os_a/1 fd_dir/2 3 os_a/1 4 os_a/1 op_symlink/5 return
 	case OP_READLINK
-		p 0 os_a fd_dir 1 os_a 2 os_a 0 fs_look let r
+		p 0 os_a/1 fd_dir/2 1 os_a/1 2 os_a/1 0 fs_look/4 let r
 		r ! if os_err return end
 		r.kind S_LNK != if EINVAL return end
-		4 os_a r.size 4 os_a r.size <u select =os_used
-		3 os_a r.buf os_used memory.copy
-		5 os_used os_put
+		4 os_a/1 r.size 4 os_a/1 r.size <u select =os_used
+		3 os_a/1 r.buf os_used memory.copy
+		5 os_used os_put/2
 		0 return
-	case OP_UTIMES p 0 os_a fd_dir 2 os_a 3 os_a 1 os_a 1 & fs_look path_rw 4 os_a8 5 os_a8 6 os_a op_times return
+	case OP_UTIMES p 0 os_a/1 fd_dir/2 2 os_a/1 3 os_a/1 1 os_a/1 1 & fs_look/4 path_rw/1 4 os_a8/1 5 os_a8/1 6 os_a/1 op_times/4 return
 	case OP_FUTIMES
-		p 0 os_a fd_get let r
+		p 0 os_a/1 fd_get/2 let r
 		r ! if EBADF return end
 		r.in ! if EINVAL return end
-		p 0 os_a fd_rw 1 os_a8 2 os_a8 3 os_a op_times return
+		p 0 os_a/1 fd_rw/2 1 os_a8/1 2 os_a8/1 3 os_a/1 op_times/4 return
 	case OP_TRUNCATE
-		p 0 os_a fd_get let r
+		p 0 os_a/1 fd_get/2 let r
 		r ! if EBADF return end
-		r.t OF_FILE != r.w ! | 1 os_a8 0 <s | if EINVAL return end
+		r.t OF_FILE != r.w ! | 1 os_a8/1 0 <s | if EINVAL return end
 		# making one shorter is fine
-		r.in in_load
-		r.in in_size 1 os_a8 <u
+		r.in in_load/1
+		r.in in_size/1 1 os_a8/1 <u
 		if
-			0 1 os_a8 file_most 1 os_a8 != if os_me SIG_XFSZ 0 0 0 0 pc_signal EFBIG return end
+			0 1 os_a8/1 file_most/2 1 os_a8/1 != if os_me SIG_XFSZ 0 0 0 0 pc_signal/6 EFBIG return end
 		end
-		r.h if r RL_SIZE 0 0 1 os_a8 of_move real_e return end
+		r.h if r RL_SIZE 0 0 1 os_a8/1 of_move/5 real_e/1 return end
 		r.in.kind S_REG != if EINVAL return end
-		r.in 1 os_a8 in_resize return
-	case OP_POLL 0 os_a 1 os_a 2 os_a 3 os_a 0 op_poll return
-	case OP_XPOLL 0 os_a 1 os_a 2 os_a 3 os_a 1 op_poll return
-	case OP_SPAWN 0 os_a 1 os_a 2 os_a 3 os_a 4 os_a 5 os_a 6 os_a op_spawn return
-	case OP_EXEC 0 os_a 1 os_a 2 os_a 3 os_a 4 os_a 5 os_a op_exec return
-	case OP_WAIT 0 os_a 1 os_a 2 os_a op_wait return
+		r.in 1 os_a8/1 in_resize/2 return
+	case OP_POLL 0 os_a/1 1 os_a/1 2 os_a/1 3 os_a/1 0 op_poll/5 return
+	case OP_XPOLL 0 os_a/1 1 os_a/1 2 os_a/1 3 os_a/1 1 op_poll/5 return
+	case OP_SPAWN 0 os_a/1 1 os_a/1 2 os_a/1 3 os_a/1 4 os_a/1 5 os_a/1 6 os_a/1 op_spawn/7 return
+	case OP_EXEC 0 os_a/1 1 os_a/1 2 os_a/1 3 os_a/1 4 os_a/1 5 os_a/1 op_exec/6 return
+	case OP_WAIT 0 os_a/1 1 os_a/1 2 os_a/1 op_wait/3 return
 	case OP_TIMES
-		0 os_a p (proc.user) + 32 memory.copy
+		0 os_a/1 p (proc.user) + 32 memory.copy
 		0 return
-	case OP_PIPE 0 os_a op_pipe2 return
-	case OP_TEXTFD 0 os_a 1 os_a 2 os_a op_textfd return
+	case OP_PIPE 0 os_a/1 op_pipe2/1 return
+	case OP_TEXTFD 0 os_a/1 1 os_a/1 2 os_a/1 op_textfd/3 return
 	case OP_CHDIR
-		p.cwd 0 os_a 1 os_a 1 fs_look let r
+		p.cwd 0 os_a/1 1 os_a/1 1 fs_look/4 let r
 		r ! if os_err return end
 		r.kind S_DIR != if ENOTDIR return end
-		r in_hold
-		p.cwd in_drop
+		r in_hold/1
+		p.cwd in_drop/1
 		p r =.cwd
 		0 return
-	case OP_GETCWD p.cwd 0 os_a 1 os_a 2 os_a op_path return
-	case OP_FDPATH p 0 os_a fd_dir 1 os_a 2 os_a 3 os_a op_path return
-	case OP_GETPPID p pc_ppid return
-	case OP_KILL 0 os_a 1 os_a op_kill return
+	case OP_GETCWD p.cwd 0 os_a/1 1 os_a/1 2 os_a/1 op_path/4 return
+	case OP_FDPATH p 0 os_a/1 fd_dir/2 1 os_a/1 2 os_a/1 3 os_a/1 op_path/4 return
+	case OP_GETPPID p pc_ppid/1 return
+	case OP_KILL 0 os_a/1 1 os_a/1 op_kill/2 return
 	case OP_GROUP
-		p 0 os_a -4 0 os_a -4 >s select =.kidgroup
+		p 0 os_a/1 -4 0 os_a/1 -4 >s select =.kidgroup
 		p.group return
 	case OP_FRONT
-		p pc_tty let r
+		p pc_tty/1 let r
 		r
 		if
-			r 0 os_a 0 0 os_a 0 >s select =.front
+			r 0 os_a/1 0 0 os_a/1 0 >s select =.front
 			r p.pid =.by
-			r pc_wake
+			r pc_wake/1
 		end
 		0 return
-	case OP_PGRP 0 os_a 1 os_a op_pgrp return
-	case OP_SETPGID 0 os_a 1 os_a op_setpgid return
-	case OP_SETSID op_setsid return
-	case OP_TTYMAY 0 os_a op_ttymay return
-	case OP_TTYSIZE 0 os_a 1 os_a 2 os_a op_ttysize return
-	case OP_TTYGET 0 os_a 1 os_a op_ttyget return
-	case OP_TTYSET 0 os_a 1 os_a op_ttyset return
-	case OP_PTY 0 os_a 1 os_a op_pty return
-	case OP_TTYINFO 0 os_a 1 os_a op_ttyinfo return
-	case OP_SIGNAL 0 os_a 1 os_a op_signal return
-	case OP_SIGTAKE op_sigtake return
+	case OP_PGRP 0 os_a/1 1 os_a/1 op_pgrp/2 return
+	case OP_SETPGID 0 os_a/1 1 os_a/1 op_setpgid/2 return
+	case OP_SETSID op_setsid/0 return
+	case OP_TTYMAY 0 os_a/1 op_ttymay/1 return
+	case OP_TTYSIZE 0 os_a/1 1 os_a/1 2 os_a/1 op_ttysize/3 return
+	case OP_TTYGET 0 os_a/1 1 os_a/1 op_ttyget/2 return
+	case OP_TTYSET 0 os_a/1 1 os_a/1 op_ttyset/2 return
+	case OP_PTY 0 os_a/1 1 os_a/1 op_pty/2 return
+	case OP_TTYINFO 0 os_a/1 1 os_a/1 op_ttyinfo/2 return
+	case OP_SIGNAL 0 os_a/1 1 os_a/1 op_signal/2 return
+	case OP_SIGTAKE op_sigtake/0 return
 	case OP_SIGFROM
-		0 os_a 1 - (SIGMOST 1 -) >=u if EINVAL return end
-		1 os_a os_th (thread.why) + 16 memory.copy
+		0 os_a/1 1 - (SIGMOST 1 -) >=u if EINVAL return end
+		1 os_a/1 os_th (thread.why) + 16 memory.copy
 		0 return
-	case OP_HOLD 0 os_a8 1 os_a 2 os_a op_hold return
-	case OP_SIGQUEUE 0 os_a 1 os_a 2 os_a 3 os_a op_sigqueue return
-	case OP_SIGWAIT 0 os_a8 1 os_a8 2 os_a op_sigwait return
-	case OP_TKILL 0 os_a 1 os_a op_tkill return
-	case OP_SIGPEND 0 os_a p.pend os_th.pend | os_th.held & i64.store 0 return
-	case OP_TIMER 0 os_a 1 os_a 2 os_a8 3 os_a8 4 os_a op_timer return
+	case OP_HOLD 0 os_a8/1 1 os_a/1 2 os_a/1 op_hold/3 return
+	case OP_SIGQUEUE 0 os_a/1 1 os_a/1 2 os_a/1 3 os_a/1 op_sigqueue/4 return
+	case OP_SIGWAIT 0 os_a8/1 1 os_a8/1 2 os_a/1 op_sigwait/3 return
+	case OP_TKILL 0 os_a/1 1 os_a/1 op_tkill/2 return
+	case OP_SIGPEND 0 os_a/1 p.pend os_th.pend | os_th.held & i64.store 0 return
+	case OP_TIMER 0 os_a/1 1 os_a/1 2 os_a8/1 3 os_a8/1 4 os_a/1 op_timer/5 return
 	case OP_TITLE
-		0 os_a 1 os_a texts_of let r
-		r if p.args heap_drop p r =.args p texts_n =.argz end
+		0 os_a/1 1 os_a/1 texts_of/2 let r
+		r if p.args heap_drop/1 p r =.args p texts_n =.argz end
 		0 return
-	case OP_PROC 0 os_a 1 os_a 2 os_a 3 os_a op_proc return
-	case OP_FILES 0 os_a 2 os_a 3 os_a op_files return
+	case OP_PROC 0 os_a/1 1 os_a/1 2 os_a/1 3 os_a/1 op_proc/4 return
+	case OP_FILES 0 os_a/1 2 os_a/1 3 os_a/1 op_files/3 return
 	case OP_STAT
-		p.cwd 0 os_a 1 os_a 2 os_a 0 != fs_look let r
+		p.cwd 0 os_a/1 1 os_a/1 2 os_a/1 0 != fs_look/4 let r
 		r ! if os_err return end
-		r fd_node == if r.buf 3 os_a op_fstat return end
-		r 3 os_a op_stat return
-	case OP_FSTAT 0 os_a 1 os_a op_fstat return
-	case OP_CHMOD p.cwd 0 os_a 1 os_a 1 fs_look path_rw 2 os_a op_mode return
-	case OP_CHOWN p.cwd 0 os_a 1 os_a 4 os_a 0 != fs_look path_rw 2 os_a 3 os_a op_owner return
-	case OP_FDCHMOD p 0 os_a fd_rw 1 os_a op_mode return
-	case OP_FDCHOWN p 0 os_a fd_rw 1 os_a 2 os_a op_owner return
-	case OP_LOCK 0 os_a 1 os_a 2 os_a op_lock return
+		r fd_node == if r.buf 3 os_a/1 op_fstat/2 return end
+		r 3 os_a/1 op_stat/2 return
+	case OP_FSTAT 0 os_a/1 1 os_a/1 op_fstat/2 return
+	case OP_CHMOD p.cwd 0 os_a/1 1 os_a/1 1 fs_look/4 path_rw/1 2 os_a/1 op_mode/2 return
+	case OP_CHOWN p.cwd 0 os_a/1 1 os_a/1 4 os_a/1 0 != fs_look/4 path_rw/1 2 os_a/1 3 os_a/1 op_owner/3 return
+	case OP_FDCHMOD p 0 os_a/1 fd_rw/2 1 os_a/1 op_mode/2 return
+	case OP_FDCHOWN p 0 os_a/1 fd_rw/2 1 os_a/1 2 os_a/1 op_owner/3 return
+	case OP_LOCK 0 os_a/1 1 os_a/1 2 os_a/1 op_lock/3 return
 	case OP_UMASK
 		p.umask let r
-		p 0 os_a 0x1ff & =.umask
+		p 0 os_a/1 0x1ff & =.umask
 		r return
-	case OP_MKFIFO 0 os_a 1 os_a 2 os_a 0xfff & S_FIFO | 0 op_mknod return
-	case OP_MKNOD 0 os_a 1 os_a 2 os_a 3 os_a8 op_mknod return
+	case OP_MKFIFO 0 os_a/1 1 os_a/1 2 os_a/1 0xfff & S_FIFO | 0 op_mknod/4 return
+	case OP_MKNOD 0 os_a/1 1 os_a/1 2 os_a/1 3 os_a8/1 op_mknod/4 return
 	case OP_STATVFS
-		p.cwd 0 os_a 1 os_a 1 fs_look let r
+		p.cwd 0 os_a/1 1 os_a/1 1 fs_look/4 let r
 		r ! if os_err return end
-		r.h if RL_FREE r real_h 2 os_a 0 real_do real_e return end
-		r 2 os_a op_statvfs return
+		r.h if RL_FREE r real_h/1 2 os_a/1 0 real_do/4 real_e/1 return end
+		r 2 os_a/1 op_statvfs/2 return
 	case OP_GETPID p.pid return
-	case OP_FORK 0 os_a op_fork return
+	case OP_FORK 0 os_a/1 op_fork/1 return
 	case OP_SOCK
-		box if box.may MAY_NET & ! 0 os_a AF_UNIX != & if EACCES return end end
-		0 os_a 1 os_a 2 os_a 3 os_a op_sock return
-	case OP_SOCKPAIR 0 os_a 1 os_a 2 os_a 3 os_a op_sockpair return
-	case OP_BIND 0 os_a so_get 1 os_a 2 os_a op_bind return
-	case OP_CONNECT 0 os_a so_get 1 os_a 2 os_a op_connect return
-	case OP_LISTEN 0 os_a so_get 1 os_a op_listen return
-	case OP_ACCEPT 0 os_a so_get 1 os_a 2 os_a 3 os_a op_accept return
-	case OP_SEND 0 os_a so_get 1 os_a 3 os_a 4 os_a 5 os_a 6 os_a op_send return
+		box if box.may MAY_NET & ! 0 os_a/1 AF_UNIX != & if EACCES return end end
+		0 os_a/1 1 os_a/1 2 os_a/1 3 os_a/1 op_sock/4 return
+	case OP_SOCKPAIR 0 os_a/1 1 os_a/1 2 os_a/1 3 os_a/1 op_sockpair/4 return
+	case OP_BIND 0 os_a/1 so_get/1 1 os_a/1 2 os_a/1 op_bind/3 return
+	case OP_CONNECT 0 os_a/1 so_get/1 1 os_a/1 2 os_a/1 op_connect/3 return
+	case OP_LISTEN 0 os_a/1 so_get/1 1 os_a/1 op_listen/2 return
+	case OP_ACCEPT 0 os_a/1 so_get/1 1 os_a/1 2 os_a/1 3 os_a/1 op_accept/4 return
+	case OP_SEND 0 os_a/1 so_get/1 1 os_a/1 3 os_a/1 4 os_a/1 5 os_a/1 6 os_a/1 op_send/6 return
 	case OP_RECV
 		# how many bytes, MSG_TRUNC & how long the address is. A stream gives only the first
-		5 os_a 0 12 memory.fill
-		4 os_a 0 128 memory.fill
-		0 os_a so_get 1 os_a 3 os_a 5 os_a 4 os_a op_recv return
-	case OP_SHUTDOWN 0 os_a so_get 1 os_a op_shutdown return
-	case OP_SOCKNAME 0 os_a so_get 1 os_a 2 os_a 3 os_a op_sockname return
-	case OP_SOCKGET 0 os_a so_get 1 os_a 2 os_a op_sockget return
-	case OP_SOCKSET 0 os_a so_get 1 os_a 2 os_a 3 os_a op_sockset return
+		5 os_a/1 0 12 memory.fill
+		4 os_a/1 0 128 memory.fill
+		0 os_a/1 so_get/1 1 os_a/1 3 os_a/1 5 os_a/1 4 os_a/1 op_recv/5 return
+	case OP_SHUTDOWN 0 os_a/1 so_get/1 1 os_a/1 op_shutdown/2 return
+	case OP_SOCKNAME 0 os_a/1 so_get/1 1 os_a/1 2 os_a/1 3 os_a/1 op_sockname/4 return
+	case OP_SOCKGET 0 os_a/1 so_get/1 1 os_a/1 2 os_a/1 op_sockget/3 return
+	case OP_SOCKSET 0 os_a/1 so_get/1 1 os_a/1 2 os_a/1 3 os_a/1 op_sockset/4 return
 	case OP_NAMES
 		box if box.may MAY_NET & ! if EACCES return end end
-		0 os_a 1 os_a op_names let r
-		2 os_used os_put
+		0 os_a/1 1 os_a/1 op_names/2 let r
+		2 os_used os_put/2
 		r return
-	case OP_NICE 0 os_a 1 os_a 2 os_a 3 os_a 4 os_a op_nice return
-	case OP_LIMIT 0 os_a 1 os_a 2 os_a op_limit return
-	case OP_BOX 0 os_a 1 os_a op_box return
-	case OP_SCREEN 0 os_a 1 os_a 2 os_a 3 os_a op_screen return
-	case OP_SCRPUT 0 os_a scr_get 1 os_a 3 os_a 4 os_a 5 os_a 6 os_a 7 os_a op_scrput return
-	case OP_SCRINFO 0 os_a scr_get 1 os_a op_scrinfo return
-	case OP_SCRMOUSE 0 os_a scr_get 1 os_a op_scrmouse return
-	case OP_SOUND 0 os_a 1 os_a 2 os_a 3 os_a 4 os_a op_sound return
-	case OP_SNDINFO p 0 os_a fd_get 1 os_a op_sndinfo return
-	case OP_SNDGO p 0 os_a fd_get 1 os_a op_sndgo return
+	case OP_NICE 0 os_a/1 1 os_a/1 2 os_a/1 3 os_a/1 4 os_a/1 op_nice/5 return
+	case OP_LIMIT 0 os_a/1 1 os_a/1 2 os_a/1 op_limit/3 return
+	case OP_BOX 0 os_a/1 1 os_a/1 op_box/2 return
+	case OP_SCREEN 0 os_a/1 1 os_a/1 2 os_a/1 3 os_a/1 op_screen/4 return
+	case OP_SCRPUT 0 os_a/1 scr_get/1 1 os_a/1 3 os_a/1 4 os_a/1 5 os_a/1 6 os_a/1 7 os_a/1 op_scrput/7 return
+	case OP_SCRINFO 0 os_a/1 scr_get/1 1 os_a/1 op_scrinfo/2 return
+	case OP_SCRMOUSE 0 os_a/1 scr_get/1 1 os_a/1 op_scrmouse/2 return
+	case OP_SOUND 0 os_a/1 1 os_a/1 2 os_a/1 3 os_a/1 4 os_a/1 op_sound/5 return
+	case OP_SNDINFO p 0 os_a/1 fd_get/2 1 os_a/1 op_sndinfo/2 return
+	case OP_SNDGO p 0 os_a/1 fd_get/2 1 os_a/1 op_sndgo/2 return
 	# all its fds are less than this
 	case OP_FDS p.nfds return
-	case OP_HEADLESS 0 os_a op_headless return
-	case OP_SHOT 0 os_a 1 os_a 2 os_a 3 os_a 4 os_a op_shot return
-	case OP_ARG0 0 os_a 1 os_a op_arg0 return
-	case OP_THREAD 5 os_a op_thread return
-	case OP_TEXIT 0 os_a8 op_texit return
+	case OP_HEADLESS 0 os_a/1 op_headless/1 return
+	case OP_SHOT 0 os_a/1 1 os_a/1 2 os_a/1 3 os_a/1 4 os_a/1 op_shot/5 return
+	case OP_ARG0 0 os_a/1 1 os_a/1 op_arg0/2 return
+	case OP_THREAD 5 os_a/1 op_thread/1 return
+	case OP_TEXIT 0 os_a8/1 op_texit/1 return
 	case OP_TSELF os_th.host return
-	case OP_TWAIT 1 os_a 2 os_a8 op_twait return
-	case OP_TWAKE 0 os_a8 1 os_a op_twake return
-	case OP_MMAP 2 os_a 3 os_a 4 os_a8 op_mmap return
+	case OP_TWAIT 1 os_a/1 2 os_a8/1 op_twait/2 return
+	case OP_TWAKE 0 os_a8/1 1 os_a/1 op_twake/2 return
+	case OP_MMAP 2 os_a/1 3 os_a/1 4 os_a8/1 op_mmap/3 return
 	case OP_MSYNC
-		maps_pull let r
+		maps_pull/0 let r
 		r if r return end
-		0 os_a if:i32 vol_save else 0 end return
+		0 os_a/1 if:i32 vol_save/0 else 0 end return
 	end
 	EINVAL
 end
@@ -2004,7 +2004,7 @@ end
 reserve ev_first 4
 reserve ev_last 4
 func ev_add kind:i32 a:i32 b:i32
-	16 heap_new as *osevent let e
+	16 heap_new/1 as *osevent let e
 	e ! if return end
 	e kind =.kind
 	e a =.a
@@ -2024,10 +2024,10 @@ func os_event:i32
 		e.a =ev_a
 		e.b =ev_b
 		ev_first e.next i32.store
-		e heap_drop
+		e heap_drop/1
 		kind EV_EXEC <=u
 		if
-			ev_a pc_find let p
+			ev_a pc_find/1 let p
 			p ! br_if $again
 			p p.starts 1 - =.starts
 			p.prog p.prog.starts 1 - =.starts
@@ -2042,8 +2042,8 @@ end
 reserve os_next 8	# when os_tick is called next
 
 func os_enter
-	real_sweep
-	mapped i32.load if maps_sweep end
+	real_sweep/0
+	mapped i32.load if maps_sweep/0 end
 	0 =os_timed
 	0 =os_monod
 	0 =os_me
@@ -2059,8 +2059,8 @@ func os_retry t:*thread
 	t.argp =os_args
 	OS_DONE =os_state
 	0 =os_used
-	t.op os_do let r
-	os_state ! if t os_used =.used t r pt_answer end
+	t.op os_do/1 let r
+	os_state ! if t os_used =.used t r pt_answer/2 end
 	0 =os_me
 	0 =os_th
 	0 =box
@@ -2073,30 +2073,30 @@ func os_settle
 		t.todo let bits
 		t 0 =.todo
 		t.pc let p
-		bits DO_END & if p p.status p.endsig 0 pc_end
+		bits DO_END & if p p.status p.endsig 0 pc_end/4
 		else
 			bits DO_RESUME & 0 != p.stopped ! &
 			if
 				t.resume let how
 				# one that ends sleeps until then, see pc_end
 				how PT_RESUME_EXIT != if t 0 =.resume end
-				how PT_RESUME_ANS == if t.host t.res t.used host_woke end
-				how PT_RESUME_CALL == if t os_retry end
-				how PT_RESUME_EXIT == if p p.status p.endsig 0 pc_end 0 =bits end
+				how PT_RESUME_ANS == if t.host t.res t.used host_woke/3 end
+				how PT_RESUME_CALL == if t os_retry/1 end
+				how PT_RESUME_EXIT == if p p.status p.endsig 0 pc_end/4 0 =bits end
 			end
 			bits DO_RETRY & t.waits &
 			if
-				t pt_unwait
-				p.stopped if t PT_RESUME_CALL =.resume else t os_retry end
+				t pt_unwait/1
+				p.stopped if t PT_RESUME_CALL =.resume else t os_retry/1 end
 			end
-			bits DO_INTR & if t.waits p.stopped ! & if t os_intr end end
+			bits DO_INTR & if t.waits p.stopped ! & if t os_intr/1 end end
 		end
 	end
 end
 func os_intr t:*thread
 	local at_:i32
 	t.keys K_OUT == if return end
-	t pt_unwait
+	t pt_unwait/1
 	t.op let op
 	EINTR let r
 	# part of it may be done. What says how much is the last of its args
@@ -2108,17 +2108,17 @@ func os_intr t:*thread
 		t.argp at_ + i32.load t.st i32.wrap_i64 i32.store
 		0 =r
 	end
-	r if t pt_cancel end
-	t r pt_answer
+	r if t pt_cancel/1 end
+	t r pt_answer/2
 end
 
 # The CPU time process pid had since the last of these, in ns: in its own code, & for its calls
 func os_spent pid:i32 user:i64 sys:i64
-	pid pc_find let p
+	pid pc_find/1 let p
 	p ! if return end
 	p p.user user + =.user
 	p p.sys sys + =.sys
-	p pc_spent
+	p pc_spent/1
 end
 # Puts what the host needs to run process p's program at to, see launch. p is what os_event gave. All of it is only there till the next call into here
 func os_program p:*proc to:*launch
@@ -2139,11 +2139,11 @@ func os_compiled p:*proc num:i32
 end
 # Process pid's program is the host's number h from now on. Tells it of signals & limits it has already. Gives 0 if it has ended
 func os_bind:i32 pid:i32 h:i32
-	pid pc_find let p
+	pid pc_find/1 let p
 	p ! if 0 return end
 	p.threads h =.host
-	h p.threads pt_sigs 0 != host_sig
-	p pc_limited
+	h p.threads pt_sigs/1 0 != host_sig/2
+	p pc_limited/1
 	1
 end
 
@@ -2153,9 +2153,9 @@ global os_r:i32
 global os_n:i32
 # h is the host's number for the thread that asks
 func os_call:i32 pid:i32 op:i32 a:i32 h:i32
-	pid pc_find let p
+	pid pc_find/1 let p
 	p ! if OS_GONE return end
-	p h pt_find let t
+	p h pt_find/2 let t
 	t ! if OS_GONE return end
 	t 0 =.st
 	t 0 =.due
@@ -2171,56 +2171,56 @@ func os_call:i32 pid:i32 op:i32 a:i32 h:i32
 	t =os_caller
 	a =os_args
 	0 =os_used
-	op os_do =os_r
+	op os_do/1 =os_r
 	os_state let state_
 	0 =os_me
 	0 =os_th
 	0 =box
 	os_used =os_n
-	state_ ! if t os_n =.used t os_mono =.since end
+	state_ ! if t os_n =.used t os_mono/0 =.since end
 	# it may have stopped or ended itself
 	state_ ! if p.stopped if t os_r =.res t PT_RESUME_ANS =.resume OS_WAIT =state_ end end
-	os_settle
+	os_settle/0
 	0 =os_caller
-	state_ OS_GONE != if pid pc_find ! if OS_GONE return end end
+	state_ OS_GONE != if pid pc_find/1 ! if OS_GONE return end end
 	state_
 end
 # a program ended by itself, or trapped. That was the host's number h, or 0 if it never ran. Its other threads end too
 func os_exit:i32 pid:i32 status:i32 h:i32
-	pid status 0 h os_ends
+	pid status 0 h os_ends/4
 end
 # the same, but with signal sig, which can't be caught
 func os_killed:i32 pid:i32 sig:i32 h:i32
-	pid 128 sig + sig h os_ends
+	pid 128 sig + sig h os_ends/4
 end
 func os_ends:i32 pid:i32 status:i32 sig:i32 h:i32
-	pid pc_find let p
+	pid pc_find/1 let p
 	p ! if OS_GONE return end
-	p h pt_find let t
+	p h pt_find/2 let t
 	t ! if OS_GONE return end
 	p.stopped if p status =.status p sig =.endsig t PT_RESUME_EXIT =.resume OS_WAIT return end
-	p status sig t pc_end
-	os_settle
+	p status sig t pc_end/4
+	os_settle/0
 	OS_GONE
 end
 # Ends all threads of process pid but the host's number h. A host can use this before os_exit, to know when their memory is free
 func os_only pid:i32 h:i32
-	pid pc_find let p
+	pid pc_find/1 let p
 	p ! if return end
-	p h pt_find let t
-	t if p t pc_only os_settle end
+	p h pt_find/2 let t
+	t if p t pc_only/2 os_settle/0 end
 end
 # writes the host's words to its stderr
 func os_say pid:i32 p:i32 n:i32
-	pid pc_find let by
-	by if by p n pc_say os_settle end
+	pid pc_find/1 let by
+	by if by p n pc_say/3 os_settle/0 end
 end
 
 func os_init tty:i32
 	via_at 0 i32.store
 	con tty =.on
 	os_next i64.const 0x7fffffffffffffff i64.store
-	fs_init
+	fs_init/0
 end
 
 data t_init "/etc/waxos/init"
@@ -2230,40 +2230,40 @@ reserve boot_env 8
 func start_first:i32 args:i32 n:i32 cwd:*inode
 	local i:*inode k:i32 a:i32
 	pc_last 0 i32.store
-	con tty_reset
+	con tty_reset/1
 	con 1 =.session
 	n !
 	if
-		fs_root i32.load as *inode t_init 15 1 fs_look =i
-		i if i in_text =i end
+		fs_root i32.load as *inode t_init 15 1 fs_look/4 =i
+		i if i in_text/1 =i end
 		i
 		if
 			# its words
-			i.buf i.have texts_of =args
+			i.buf i.have texts_of/2 =args
 			for k i.have do
-				args k + i32.load8_u space_
+				args k + i32.load8_u space_/1
 				if n if args n + 1 - i32.load8_u if args n + 0 i32.store8 n 1 + =n end end
 				else args n + args k + i32.load8_u i32.store8 n 1 + =n end
 			end
 			# from here on it's only whether args is ours
-			i in_free
+			i in_free/1
 		end
 	end
 	0 as *ofile =args_of
-	n if args n cwd args_for =a end
+	n if args n cwd args_for/3 =a end
 	a !
 	if
 		t_waxos let j
 		5 =k
-		n if args =j args text_n =k end
-		2 j k con_out
-		2 t_notfound 12 con_out
-		EV_HALT 127 0 ev_add
-		i if args heap_drop end
+		n if args =j args text_n/1 =k end
+		2 j k con_out/3
+		2 t_notfound 12 con_out/3
+		EV_HALT 127 0 ev_add/3
+		i if args heap_drop/1 end
 		127 return
 	end
-	i if args heap_drop end
-	0 0 0 fds_for let fds
+	i if args heap_drop/1 end
+	0 0 0 fds_for/3 let fds
 	fds ! if 126 return end
 	0 =k
 	for k 3 do
@@ -2271,20 +2271,20 @@ func start_first:i32 args:i32 n:i32 cwd:*inode
 		f
 		if boot_fds k 2 << + 0 i32.store
 		else
-			OF_CON of_new =f
+			OF_CON of_new/1 =f
 			f ! if 126 return end
 			f k =.n
 			f con =.tty
 			f k ! con.on | =.r
 			f k 0 != =.w
-			f of_hold
+			f of_hold/1
 		end
-		fds k 2 << + i32.load -2 & as *ofile of_drop
+		fds k 2 << + i32.load -2 & as *ofile of_drop/1
 		fds k 2 << + f 1 | i32.store
 	end
-	boot_env i32.load boot_env i32.load offset=4 copy_of let e
-	0 e boot_env i32.load offset=4 cwd 0x12 fds pc_new ! if 126 return end
-	os_settle
+	boot_env i32.load boot_env i32.load offset=4 copy_of/2 let e
+	0 e boot_env i32.load offset=4 cwd 0x12 fds pc_new/6 ! if 126 return end
+	os_settle/0
 	0
 end
 # Files the first process gets as fds 0 & 1, in place of the console
@@ -2294,36 +2294,36 @@ func boot_drop
 	for k 2 do
 		boot_fds k 2 << + i32.load as *ofile let f
 		boot_fds k 2 << + 0 i32.store
-		f if f of_drop end
+		f if f of_drop/1 end
 	end
 end
 # Has the process of the next os_boot read fd 0 from a file, or write fd 1 to one, which is made or emptied first. Gives an errno
 func os_redirect:i32 fd:i32 p:i32 n:i32 cwd:*inode cwdn:i32
 	local e:i32 made:i32
-	os_enter
-	fs_root i32.load as *inode cwd cwdn 1 fs_look =cwd
+	os_enter/0
+	fs_root i32.load as *inode cwd cwdn 1 fs_look/4 =cwd
 	cwd ! if os_err return end
-	cwd p n 1 fs_look let i
+	cwd p n 1 fs_look/4 let i
 	i !
 	if
 		os_err ENOENT != fd ! | if os_err return end
-		cwd p n S_REG 0x1a4 fs_make =i
+		cwd p n S_REG 0x1a4 fs_make/5 =i
 		i ! if os_err return end
 		1 =made
 	end
 	i.kind S_DIR == if EISDIR return end
 	i.kind S_REG != if EINVAL return end
-	OF_FILE of_new let f
+	OF_FILE of_new/1 let f
 	f ! if os_err return end
-	i in_hold
+	i in_hold/1
 	f i =.in
 	f fd ! =.r
 	f fd =.w
-	f of_hold
+	f of_hold/1
 	i.h
-	if f i fd made of_real =e
-	else fd if i 0 in_resize drop end end
-	e if f of_drop e return end
+	if f i fd made of_real/4 =e
+	else fd if i 0 in_resize/2 drop end end
+	e if f of_drop/1 e return end
 	boot_fds fd 2 << + f i32.store
 	0
 end
@@ -2331,13 +2331,13 @@ end
 # & that starts in HOME, unless cwd is given. HOME is /root, or / if that isn't there, & goes before env
 data t_home "HOME=/root\0"
 func os_boot:i32 args:i32 n:i32 env:i32 envz:i32 cwd:*inode cwdn:i32
-	fs_root i32.load as *inode t_home 5 + 5 1 fs_look let home
+	fs_root i32.load as *inode t_home 5 + 5 1 fs_look/4 let home
 	home if home.kind S_DIR != if 0 =home end end
-	n cwdn | ! if home =cwd else fs_root i32.load as *inode cwd cwdn 1 fs_look =cwd end
+	n cwdn | ! if home =cwd else fs_root i32.load as *inode cwd cwdn 1 fs_look/4 =cwd end
 	cwd ! if fs_root i32.load as *inode =cwd end
-	boot_env i32.load heap_drop
+	boot_env i32.load heap_drop/1
 	home if:i32 10 else 6 end let k
-	k 1 + envz + heap_get let e
+	k 1 + envz + heap_get/1 let e
 	e
 	if
 		e t_home k memory.copy
@@ -2346,26 +2346,26 @@ func os_boot:i32 args:i32 n:i32 env:i32 envz:i32 cwd:*inode cwdn:i32
 	end
 	boot_env e i32.store
 	boot_env k 1 + envz + i32.store offset=4
-	args n cwd start_first
-	boot_drop
+	args n cwd start_first/3
+	boot_drop/0
 end
 
 # n bytes from the console. None is end of file
 func os_typed p:i32 n:i32
-	con p n tty_add
-	os_settle
+	con p n tty_add/3
+	os_settle/0
 end
 # key c, for a host whose terminal gives them as they come. See tty_key
 func os_keyed c:i32
-	con c tty_key
-	os_settle
+	con c tty_key/2
+	os_settle/0
 end
 # there won't be more
 func os_eof
-	con.len if con tty_done end
+	con.len if con tty_done/1 end
 	con 1 =.ended
-	con pc_wake
-	os_settle
+	con pc_wake/1
+	os_settle/0
 end
 # whether the console is a terminal from now on. There's more to come, whatever os_eof said
 func os_console on:i32
@@ -2377,41 +2377,41 @@ func os_modes to:i32
 	to con (tty.modes) + 24 memory.copy
 end
 func os_wrote
-	K_OUT pc_wake
-	os_settle
+	K_OUT pc_wake/1
+	os_settle/0
 end
 func os_resized rows:i32 cols:i32
 	con rows =.host
 	con cols i32.store offset=(tty.host 4 +)
 	con 0 =.sized
-	con tty_winch
-	os_settle
+	con tty_winch/1
+	os_settle/0
 end
 # ^C, ^\ or ^Z on the console, see tty_signal
 func os_key n:i32
-	con n tty_signal
-	os_settle
+	con n tty_signal/2
+	os_settle/0
 end
 func start_again
-	1 pc_find let p
+	1 pc_find/1 let p
 	p if:i32 p.threads.waits p.threads.keys con == & else 1 end if pc_restart 0 i64.store return end
 	p.cwd let cwd
 	cwd.nlink ! if fs_root i32.load as *inode =cwd end
-	cwd in_hold
-	p 130 0 0 pc_end
-	pc_endall
+	cwd in_hold/1
+	p 130 0 0 pc_end/4
+	pc_endall/0
 	pc_restart 0 i64.store
-	0 0 cwd start_first drop
-	cwd in_drop
+	0 0 cwd start_first/3 drop
+	cwd in_drop/1
 end
 # Looks at timers. Gives when to call it next
 func os_tick:i64
-	os_mono let t0
+	os_mono/0 let t0
 	1 =os_ticking
 	os_next i64.const 0x7fffffffffffffff i64.store
 	pc_restart i64.load ! !
 	if
-		pc_restart i64.load t0 <=u if start_again else pc_restart i64.load os_due end
+		pc_restart i64.load t0 <=u if start_again/0 else pc_restart i64.load os_due/1 end
 	end
 	pc_first i32.load as *proc let p
 	while p do
@@ -2419,15 +2419,15 @@ func os_tick:i64
 		while h do
 			h.until let next_
 			h.waits next_ ! ! &
-			if next_ t0 <=u if h DO_RETRY pt_do else next_ os_due end end
+			if next_ t0 <=u if h DO_RETRY pt_do/2 else next_ os_due/1 end end
 			h.next =h
 		end
-		p t0 0 tm_tick
+		p t0 0 tm_tick/3
 		p.next =p
 	end
-	t0 vol_tick
-	head_tick
+	t0 vol_tick/1
+	head_tick/0
 	0 =os_ticking
-	os_settle
+	os_settle/0
 	os_next i64.load
 end

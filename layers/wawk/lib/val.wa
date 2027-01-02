@@ -24,7 +24,7 @@ end
 
 # Text from outside (fields, -v, operands): a strnum when it looks like a number
 func mkinput:?eq s:&bytes
-	s looknum if s numv struct.new strnum return end
+	s looknum/1 if s numv struct.new strnum return end
 	s struct.new str
 end
 
@@ -33,7 +33,7 @@ func tonum:f64 v:?eq
 	v ref.test &i31 if v ref.cast &i31 i31.get_s f64.convert_i32_s return end
 	v ref.test &num if v ref.cast &num struct.get num n return end
 	v ref.test &strnum if v ref.cast &strnum struct.get strnum n return end
-	v ref.cast &str struct.get str s numprefix drop
+	v ref.cast &str struct.get str s numprefix/1 drop
 	numv
 end
 
@@ -41,7 +41,7 @@ end
 func tostr:&bytes v:?eq
 	v ref.is_null if empty return end
 	v ref.test &str if v ref.cast &str struct.get str s return end
-	v tonum numtostr
+	v tonum/1 numtostr/1
 end
 
 func tobool:i32 v:?eq
@@ -60,23 +60,23 @@ end
 
 # -1, 0 or 1 as a is less than, equal to or more than b
 func cmp:i32 a:?eq b:?eq
-	a isnumv b isnumv & if
-		a tonum let x
-		b tonum let y
+	a isnumv/1 b isnumv/1 & if
+		a tonum/1 let x
+		b tonum/1 let y
 		x y f64.gt x y f64.lt - return
 	end
-	a tostr b tostr bytescmp
+	a tostr/1 b tostr/1 bytescmp/2
 end
 # cmp of v & number x, without boxing x
 func cmpn:i32 v:?eq x:f64
-	v isnumv if
-		v tonum let y
+	v isnumv/1 if
+		v tonum/1 let y
 		y x f64.gt y x f64.lt - return
 	end
-	v tostr x numtostr bytescmp
+	v tostr/1 x numtostr/1 bytescmp/2
 end
 # cmp of v & a string constant k, which always compare as strings
-func cmps:i32 v:?eq k:?eq v tostr k tostr bytescmp end
+func cmps:i32 v:?eq k:?eq v tostr/1 k tostr/1 bytescmp/2 end
 
 func bytescmp:i32 a:&bytes b:&bytes
 	local i:i32
@@ -91,8 +91,8 @@ func bytescmp:i32 a:&bytes b:&bytes
 end
 
 func concat:?eq a:?eq b:?eq
-	a tostr let x
-	b tostr let y
+	a tostr/1 let x
+	b tostr/1 let y
 	x array.len y array.len + array.new_default bytes let r
 	r 0 x 0 x array.len array.copy bytes bytes
 	r x array.len y 0 y array.len array.copy bytes bytes
@@ -102,7 +102,7 @@ end
 func concatn:?eq a:?vals
 	local i:i32 n:i32
 	for i a array.len do
-		a i array.get vals tostr let s
+		a i array.get vals tostr/1 let s
 		a i s array.set vals
 		n s array.len + =n
 	end
@@ -128,39 +128,39 @@ func addkonst:i32 v:?eq
 		nb =kv
 	end
 	kv nk v array.set vals
-	inc nk
+	inc[nk]
 	nk 1 -
 end
 
 func fdiv:f64 a:f64 b:f64
-	b 0.0 f64.eq if rterr "division by zero" end
+	b 0.0 f64.eq if rterr["division by zero"] end
 	a b f64.div
 end
 func fmod:f64 a:f64 b:f64
-	b 0.0 f64.eq if rterr "division by zero in %" end
-	a b mfmod
+	b 0.0 f64.eq if rterr["division by zero in %"] end
+	a b mfmod/2
 end
-func fpow:f64 a:f64 b:f64 a b mpow end
+func fpow:f64 a:f64 b:f64 a b mpow/2 end
 
 # math builtins
-func fsin:f64 a:f64 a msin end
-func fcos:f64 a:f64 a mcos end
-func fexp:f64 a:f64 a mexp end
-func flog:f64 a:f64 a mlog end
-func fatan2:f64 a:f64 b:f64 a b matan2 end
+func fsin:f64 a:f64 a msin/1 end
+func fcos:f64 a:f64 a mcos/1 end
+func fexp:f64 a:f64 a mexp/1 end
+func flog:f64 a:f64 a mlog/1 end
+func fatan2:f64 a:f64 b:f64 a b matan2/2 end
 
 # rand is PCG32 (XSH RR), see pcg-random.org: a 64-bit state moved on by a multiply & add,
 # with output bits picked from it by shifts & a rotate.
 # The multiplier & increment are over 2^53, which the assembler can't hold exactly, so they're built from halves
-macro hilo hi lo { i64.const @hi i64.const 32 i64.shl i64.const @lo i64.or }
+macro hilo[hi lo] { i64.const @hi i64.const 32 i64.shl i64.const @lo i64.or }
 global pcg:i64
 func pcgstep
-	pcg hilo 0x5851f42d 0x4c957f2d i64.mul hilo 0x14057b7e 0xf767814f i64.add =pcg
+	pcg hilo[0x5851f42d 0x4c957f2d] i64.mul hilo[0x14057b7e 0xf767814f] i64.add =pcg
 end
 # next 32 random bits
 func pcgnext:i32
 	pcg let old
-	pcgstep
+	pcgstep/0
 	old old i64.const 18 i64.shr_u i64.xor i64.const 27 i64.shr_u i32.wrap_i64
 	old i64.const 59 i64.shr_u i32.wrap_i64
 	i32.rotr
@@ -168,14 +168,14 @@ end
 # starts again from x's bits, so the same seed gives the same numbers
 func pcgseed x:f64
 	i64.const 0 =pcg
-	pcgstep
+	pcgstep/0
 	pcg x i64.reinterpret_f64 i64.add =pcg
-	pcgstep
+	pcgstep/0
 end
 # 53 random bits, in [0, 1)
 func brand:f64
-	pcgnext 5 >>u i64.extend_i32_u i64.const 26 i64.shl
-	pcgnext 6 >>u i64.extend_i32_u i64.or
+	pcgnext/0 5 >>u i64.extend_i32_u i64.const 26 i64.shl
+	pcgnext/0 6 >>u i64.extend_i32_u i64.or
 	f64.convert_i64_u 9007199254740992.0 f64.div
 end
 
@@ -184,8 +184,8 @@ end
 global seed:f64 = 1.0 end
 func bsrand:f64 x:f64 has:i32
 	seed let old
-	has ! if systime =x end
+	has ! if systime/0 =x end
 	x =seed
-	x pcgseed
+	x pcgseed/1
 	old
 end

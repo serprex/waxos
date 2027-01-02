@@ -44,7 +44,7 @@ func scr_open at_:i64 pitch:i32 w:i32 h:i32 plain:i32 bold:i32
 	cols MOSTCOLS >u if MOSTCOLS =cols end
 	rows MOSTROWS >u if MOSTROWS =rows end
 	cols 8 <u rows 2 <u | if return end
-	(screen) cols rows * 2 << + w 2 << + heap_new as *screen let s
+	(screen) cols rows * 2 << + w 2 << + heap_new/1 as *screen let s
 	s ! if return end
 	s rows =.rows
 	s cols =.cols
@@ -55,13 +55,13 @@ func scr_open at_:i64 pitch:i32 w:i32 h:i32 plain:i32 bold:i32
 	s bold =.bold
 	s (screen.cells) + cols rows * 2 << + =scr_line
 	s =scr
-	at_ pitch h * far_zero
-	scr_reset
+	at_ pitch h * far_zero/2
+	scr_reset/0
 end
 # another core can have it, but one that had a fault doesn't give it back
 func scr_lock
 	local i:i32
-	while scr 0 1 i32.atomic.rmw.cmpxchg i 10000000 <u & do i 1 + =i relax end
+	while scr 0 1 i32.atomic.rmw.cmpxchg i 10000000 <u & do i 1 + =i relax/0 end
 end
 func scr_unlock
 	scr 0 i32.atomic.store
@@ -78,9 +78,9 @@ func scr_mark r:i32 a:i32 b:i32
 end
 func scr_blank r:i32 a:i32 b:i32
 	a b >=u if return end
-	r a scr_cell let p
-	r b scr_cell let q
-	r a b scr_mark
+	r a scr_cell/2 let p
+	r b scr_cell/2 let q
+	r a b scr_mark/3
 	while p q <u do p ' ' i32.store p 4 + =p end
 end
 func scr_stops
@@ -89,9 +89,9 @@ func scr_stops
 end
 func scr_reset
 	local i:i32
-	scr_stops
+	scr_stops/0
 	scr 0 =.attr
-	for i scr.rows do i 0 scr.cols scr_blank end
+	for i scr.rows do i 0 scr.cols scr_blank/3 end
 	scr 0 =.r
 	scr 0 =.c
 end
@@ -101,9 +101,9 @@ func scr_newline
 	scr.cols let cols
 	scr.r let r
 	r last <u if scr r 1 + =.r return end
-	0 0 scr_cell 1 0 scr_cell last cols * 2 << memory.copy
-	for i last do i 0 cols scr_mark end
-	last 0 cols scr_blank
+	0 0 scr_cell/2 1 0 scr_cell/2 last cols * 2 << memory.copy
+	for i last do i 0 cols scr_mark/3 end
+	last 0 cols scr_blank/3
 end
 
 # how many columns it takes, as width() in js/term.js
@@ -114,17 +114,17 @@ func scr_width:i32 c:i32
 	c 0xff00 - 0x60 <=u | c 0xffe0 - 6 <=u | c 0x1f300 - 0x7ff <=u | c 0x20000 - 0x1fffd <=u | 1 +
 end
 func scr_char ch:i32
-	ch scr_width let w
+	ch scr_width/1 let w
 	w ! if return end
 	scr.cols let cols
-	scr.c w + cols >u if scr 0 =.c scr_newline end
+	scr.c w + cols >u if scr 0 =.c scr_newline/0 end
 	scr.r let r
 	scr.c let c
-	r c scr_cell let p
+	r c scr_cell/2 let p
 	scr.attr 24 << let a
 	p ch a | i32.store
 	w 2 == if p ' ' a | i32.store offset=4 end
-	r c c w + scr_mark
+	r c c w + scr_mark/3
 	scr c w + =.c
 end
 # number i of the escape code
@@ -142,7 +142,7 @@ func scr_escape k:i32
 		scr.attr let a
 		scr.argn 1 + let n
 		for i n do
-			i scr_arg let v
+			i scr_arg/1 let v
 			v ! if 0 =a end
 			v 1 == if a AT_BOLD | =a end
 			v 4 == if a AT_LINE | =a end
@@ -154,21 +154,21 @@ func scr_escape k:i32
 		scr a =.attr
 	else k 'g' ==
 	then
-		0 scr_arg 3 == if scr (screen.stops) + 0 MOSTCOLS memory.fill end
-		0 scr_arg ! c cols <u & if scr c + 0 i32.store8 offset=(screen.stops) end
-	else k 'K' == then r c cols scr_blank
+		0 scr_arg/1 3 == if scr (screen.stops) + 0 MOSTCOLS memory.fill end
+		0 scr_arg/1 ! c cols <u & if scr c + 0 i32.store8 offset=(screen.stops) end
+	else k 'K' == then r c cols scr_blank/3
 	else k 'H' ==
 	then
-		0 scr_arg let y
-		1 scr_arg let x
+		0 scr_arg/1 let y
+		1 scr_arg/1 let x
 		y y ! + =y
 		x x ! + =x
 		scr y rows y rows <u select 1 - =.r
 		scr x cols x cols <u select 1 - =.c
 	else k 'J' ==
 	then
-		0 scr_arg 2 == if:i32 0 else r c cols scr_blank r 1 + end =i
-		while i rows <u do i 0 cols scr_blank i 1 + =i end
+		0 scr_arg/1 2 == if:i32 0 else r c cols scr_blank/3 r 1 + end =i
+		while i rows <u do i 0 cols scr_blank/3 i 1 + =i end
 	end
 end
 func scr_control c:i32
@@ -184,7 +184,7 @@ func scr_control c:i32
 		while i last <u if:i32 scr i + i32.load8_u offset=(screen.stops) ! else 0 end do i 1 + =i end
 		scr i last i last <u select =.c
 	case 10
-		scr_newline
+		scr_newline/0
 		scr 0 =.c
 	case 13 scr 0 =.c
 	case 27 scr IN_ESC =.state
@@ -203,7 +203,7 @@ func scr_byte c:i32
 			scr (screen.args) + 0 (ARGMOST 4 *) memory.fill
 		end
 		c 'H' == if scr scr.c + 1 i32.store8 offset=(screen.stops) end
-		c 'c' == if scr_reset end
+		c 'c' == if scr_reset/0 end
 		return
 	case IN_CSI
 		scr.argn let n
@@ -213,11 +213,11 @@ func scr_byte c:i32
 			p p i32.load offset=(screen.args) 10 * c + '0' - 0xffff & i32.store offset=(screen.args)
 		end
 		c ';' == n (ARGMOST 1 -) <u & if scr n 1 + =.argn end
-		c 0x40 >=u if scr IN_TEXT =.state c scr_escape end
+		c 0x40 >=u if scr IN_TEXT =.state c scr_escape/1 end
 		return
 	end
-	c 0x20 <u if scr 0 =.left c scr_control return end
-	c 0x7f <u if scr 0 =.left c scr_char return end
+	c 0x20 <u if scr 0 =.left c scr_control/1 return end
+	c 0x7f <u if scr 0 =.left c scr_char/1 return end
 	c 0xc0 >=u
 	if
 		# as many bytes as there are ones at the start
@@ -231,13 +231,13 @@ func scr_byte c:i32
 	scr.char 6 << c 0x3f & | let ch
 	scr ch =.char
 	scr left 1 - =.left
-	left 1 == if ch scr_char end
+	left 1 == if ch scr_char/1 end
 end
 func scr_put c:i32
 	scr ! if return end
-	scr_lock
-	c scr_byte
-	scr_unlock
+	scr_lock/0
+	c scr_byte/1
+	scr_unlock/0
 end
 
 func scr_glyph:i32 ch:i32
@@ -252,11 +252,11 @@ func scr_row r:i32 a:i32 b:i32 cursor:i32
 	scr.pitch let pitch
 	for y TALL do
 		scr_line let to
-		r a scr_cell let p
-		r b scr_cell let q
+		r a scr_cell/2 let p
+		r b scr_cell/2 let q
 		while p q <u do
 			p i32.load let v
-			v 0xffffff & scr_glyph y + i32.load8_u =bits
+			v 0xffffff & scr_glyph/1 y + i32.load8_u =bits
 			v 24 >>u let how
 			how AT_LINE & 0 != y 14 == & if 255 =bits end
 			how AT_SWAP & 0 != p cursor == ^ if bits 255 ^ =bits end
@@ -272,7 +272,7 @@ func scr_row r:i32 a:i32 b:i32 cursor:i32
 		scr.at r TALL * y + zoom * pitch * a zoom * 5 << + i64.extend_i32_u + let at_
 		0 =x
 		for x zoom do
-			at_ scr_line phys to scr_line - far_move
+			at_ scr_line phys/1 to scr_line - far_move/3
 			at_ pitch i64.extend_i32_u + =at_
 		end
 	end
@@ -287,8 +287,8 @@ func scr_draw
 	scr.shown let old
 	cursor old !=
 	if
-		old cols /u old cols %u old cols %u 1 + scr_mark
-		scr.r c c 1 + scr_mark
+		old cols /u old cols %u old cols %u 1 + scr_mark/3
+		scr.r c c 1 + scr_mark/3
 		scr cursor =.shown
 	end
 	for r rows do
@@ -296,17 +296,17 @@ func scr_draw
 		d i32.load16_u offset=2 let b
 		b
 		if
-			r d i32.load16_u b 0 cursor scr_cell scr_row
+			r d i32.load16_u b 0 cursor scr_cell/2 scr_row/4
 			d 0 i32.store
 		end
 	end
-	scr cpu_ticks =.drew
+	scr cpu_ticks/0 =.drew
 end
 # Draws what has changed, but not more often than can be seen, unless now is 1
 func scr_flush now_:i32
 	scr ! if return end
-	now_ cpu_ticks scr.drew - cpu_hz 60 /u >=u | ! if return end
-	scr_lock
-	scr_draw
-	scr_unlock
+	now_ cpu_ticks/0 scr.drew - cpu_hz 60 /u >=u | ! if return end
+	scr_lock/0
+	scr_draw/0
+	scr_unlock/0
 end

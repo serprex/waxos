@@ -40,31 +40,31 @@ reserve KX val
 reserve KY val
 reserve KT val
 reserve KZ val
-macro kx { KX as *val }
-macro ky { KY as *val }
-macro kt { KT as *val }
-macro kz { KZ as *val }
+macro kx[] { KX as *val }
+macro ky[] { KY as *val }
+macro kt[] { KT as *val }
+macro kz[] { KZ as *val }
 reserve KOVER 8	# jumps past what's only for one way
 reserve KOLD 8
 
 func kpoolof:i32 t:i32
-	t kblk kpoolin
+	t kblk kpoolin/2
 end
 func kpoolin:i32 t:i32 b:*blk
-	t V128 == t F32 == | t F64 == | if:i32 kfpool else b kintpool end
+	t V128 == t F32 == | t F64 == | if:i32 kfpool else b kintpool/1 end
 end
 func kintpool:i32 b:*blk
 	b.lend if:i32 pool 1 KLEND << | else pool end
 end
 # where register r goes at a tick
 func ksaved:i32 r:i32
-	ksave r ksaveat +
+	ksave r ksaveat/1 +
 end
 func kheld:*node r:i32
 	KR r 2 << + i32.load as *node
 end
 func kfreer r:i32
-	r kheld NOREG =.reg
+	r kheld/1 NOREG =.reg
 	kused 1 r << -1 ^ & =kused
 end
 func kset v:*node r:i32
@@ -74,10 +74,10 @@ func kset v:*node r:i32
 end
 func kslot v:*node
 	v.mem -1 != if return end
-	v.type width let w
+	v.type width/1 let w
 	kover0 let s
 	# one that nothing after here needs, or a new one
-	while s w + kover <=u s kover0 - (MOSTENDS 1 -) <u & if:i32 s kidle s w + 1 - kidle & ! else 0 end do s 1 + =s end
+	while s w + kover <=u s kover0 - (MOSTENDS 1 -) <u & if:i32 s kidle/1 s w + 1 - kidle/1 & ! else 0 end do s 1 + =s end
 	s w + kover >u s kover0 - (MOSTENDS 1 -) >=u |
 	if
 		kover =s
@@ -86,39 +86,39 @@ func kslot v:*node
 	end
 	v s =.mem
 	s kover0 - (MOSTENDS 1 -) >=u if return end
-	s kendof v.end i32.store
-	w 2 == if s kendof v.end i32.store offset=4 end
+	s kendof/1 v.end i32.store
+	w 2 == if s kendof/1 v.end i32.store offset=4 end
 end
 func kidle:i32 s:i32
-	s kendof i32.load kpos <u
+	s kendof/1 i32.load kpos <u
 end
 # where it says up to when a slot past kover0 is needed
 func kendof:i32 s:i32
 	kends_ s kover0 - 2 << +
 end
 func kspill r:i32
-	r kheld let v
+	r kheld/1 let v
 	v.stored !
 	if
-		v kslot
-		r v.mem v.type kstorein
+		v kslot/1
+		r v.mem v.type kstorein/3
 		v 1 =.stored
 	end
-	r kfreer
+	r kfreer/1
 end
 # where v is needed next
 func kwhen:i32 v:*node
-	v klives if v.left if:i32 v.left.pos else 0x7ffffffe end return end
+	v klives/1 if v.left if:i32 v.left.pos else 0x7ffffffe end return end
 	# at a block's end it may still go to a phi
 	kends if:i32 kpos else 0x7fffffff end
 end
 # whether v is worth a register, going by what would have to leave its
 func kworth:i32 v:*node
-	v.type kpoolof kpin -1 ^ & let from
+	v.type kpoolof/1 kpin -1 ^ & let from
 	from kused -1 ^ & if 1 return end
-	v kwhen let far
+	v kwhen/1 let far
 	while from do
-		from i32.ctz kheld kwhen far >u if 1 return end
+		from i32.ctz kheld/1 kwhen/1 far >u if 1 return end
 		from from 1 - & =from
 	end
 	0
@@ -126,25 +126,25 @@ end
 # a register for a t: want, or one that's free, or what's needed last goes
 func kalloc:i32 t:i32 want_:i32
 	local best:i32 r:i32
-	t kpoolof kpin -1 ^ & let from
+	t kpoolof/1 kpin -1 ^ & let from
 	from kused -1 ^ & let k
 	want_ NOREG != if k want_ >>u 1 & if want_ return end end
 	k if k i32.ctz return end
 	-1 =best
 	while from do
 		from i32.ctz let i
-		i kheld let v
-		v kwhen let far
+		i kheld/1 let v
+		v kwhen/1 let far
 		far best >s if far =best i =r end
 		from from 1 - & =from
 	end
-	best 0x7fffffff == if r kfreer else r kspill end
+	best 0x7fffffff == if r kfreer/1 else r kspill/1 end
 	r
 end
 # where v is, for a m_ func
 func klook v:*node to:*val
 	to v.type =.type
-	v kisc if to CON =.src to v.imm =.bits return end
+	v kisc/1 if to CON =.src to v.imm =.bits return end
 	v.reg NOREG !=
 	if
 		to REG =.src
@@ -157,49 +157,49 @@ func klook v:*node to:*val
 end
 # the same, but a value that's needed again gets a register if others can wait longer
 func kval v:*node to:*val
-	v kisc v.reg NOREG != | !
+	v kisc/1 v.reg NOREG != | !
 	if
-		v klives if:i32 v kworth else 0 end
+		v klives/1 if:i32 v kworth/1 else 0 end
 		if
-			v.type NOREG kalloc let r
-			v kt klook
-			r kt kloadin
-			v r kset
+			v.type NOREG kalloc/2 let r
+			v kt[] klook/2
+			r kt[] kloadin/2
+			v r kset/2
 		end
 	end
-	v to klook
+	v to klook/2
 	to.src REG == if kpin 1 v.reg << | =kpin end
 end
 func kfin v:*node
 	v ! if return end
 	v.reg NOREG == if return end
-	v klives ! if v.reg kfreer end
+	v klives/1 ! if v.reg kfreer/1 end
 end
 # a register for what n gives. It can be x's if nothing else needs that, but not y's
 func kdst:i32 n:*node x:*node y:*node
 	NOREG let want_
 	x if x.reg =want_ end
-	x kfin
-	y kfin
+	x kfin/1
+	y kfin/1
 	want_ NOREG !=
 	if
 		x.reg NOREG == x y != & kcondregs want_ >>u 1 & ! &
 		if kpin 1 want_ << -1 ^ & =kpin
 		else NOREG =want_ end
 	end
-	n.phi if n.phi.treg NOREG != if n.phi.treg let h kused kpin | h >>u 1 & ! n.type kpoolof h >>u 1 & & if h =want_ end end end
-	n.type want_ kalloc
+	n.phi if n.phi.treg NOREG != if n.phi.treg let h kused kpin | h >>u 1 & ! n.type kpoolof/1 h >>u 1 & & if h =want_ end end end
+	n.type want_ kalloc/2
 end
 global kcondregs:i32	# registers in PX & PY
 global kends:i32	# whether it's at a block's end
 func kdef n:*node r:i32
-	n r kset
+	n r kset/2
 	n.home n.stored ! &
 	if
-		r n.mem n.type kstorein
+		r n.mem n.type kstorein/3
 		n 1 =.stored
 	end
-	n klives ! if r kfreer end
+	n klives/1 ! if r kfreer/1 end
 end
 func kunpin
 	0 =kpin
@@ -212,7 +212,7 @@ const MOSTMOVES=512
 reserve KMOVES (MOSTMOVES kmove *)
 global kmoves_n:i32
 func kwhere:i32 v:*node
-	v kisc if -1 return end
+	v kisc/1 if -1 return end
 	v.reg NOREG != if v.reg return end
 	v.stored ! if unreachable end
 	v.mem 0x100 +
@@ -228,7 +228,7 @@ func kfewmoves:i32
 	1
 end
 func kmove_ v:*node dst_:i32
-	v kwhere let s
+	v kwhere/1 let s
 	s dst_ == if return end
 	kmoves_n (MOSTMOVES) >=u if unreachable end
 	KMOVES kmoves_n (kmove) * + as *kmove let m
@@ -241,28 +241,28 @@ end
 func kclash:i32 j:*kmove m:*kmove
 	j.src m.dst == if 1 return end
 	j.src 0x100 <s m.dst 0x100 <s | if 0 return end
-	j.src m.dst m.v.type width + <s m.dst j.src j.v.type width + <s &
+	j.src m.dst m.v.type width/1 + <s m.dst j.src j.v.type width/1 + <s &
 end
 func kmovenow m:*kmove
-	kt m.v.type =.type
+	kt[] m.v.type =.type
 	m.src -1 ==
 	if
-		kt CON =.src
-		kt m.v.imm =.bits
+		kt[] CON =.src
+		kt[] m.v.imm =.bits
 	else m.src 0x100 >=u then
-		kt SLOT =.src
-		kt m.src 0x100 - =.slot
+		kt[] SLOT =.src
+		kt[] m.src 0x100 - =.slot
 	else
-		kt REG =.src
-		kt m.src i64.extend_i32_u =.bits
+		kt[] REG =.src
+		kt[] m.src i64.extend_i32_u =.bits
 	end
-	m.dst 0x100 >=u if kt m.dst 0x100 - kputin else m.dst kt kloadin end
+	m.dst 0x100 >=u if kt[] m.dst 0x100 - kputin/2 else m.dst kt[] kloadin/2 end
 end
 # has the zeros for slots after the other moves, & 2 at once where slots are next to each other
 func kzeros from:i32 n:i32
 	local j:i32 m:*kmove clear:i32
 	while from n <u do
-		o 64 + needs
+		o 64 + needs/1
 		KMOVES from (kmove) * + as *kmove =m
 		from 1 + =from
 		m.dst let d
@@ -284,10 +284,10 @@ func kzeros from:i32 n:i32
 			end
 			pair
 			if
-				d 0x100 - clear ! kzeros2
+				d 0x100 - clear ! kzeros2/2
 				1 =clear
 			else
-				m kmovenow
+				m kmovenow/1
 			end
 		end
 	end
@@ -310,13 +310,13 @@ func kmoveall
 		else i 1 + =i end
 	end
 	kmoves_n let some
-	kmovesome
-	some all kzeros
+	kmovesome/0
+	some all kzeros/2
 end
 func kmovesome
 	local i:i32 j:i32 m:*kmove
 	while kmoves_n do
-		o 256 + needs
+		o 256 + needs/1
 		0 let did
 		0 =i
 		while i kmoves_n <u do
@@ -324,12 +324,12 @@ func kmovesome
 			0 =j
 			1 let free_
 			while j kmoves_n <u do
-				j i != KMOVES j (kmove) * + as *kmove m kclash & if 0 =free_ kmoves_n =j end
+				j i != KMOVES j (kmove) * + as *kmove m kclash/2 & if 0 =free_ kmoves_n =j end
 				j 1 + =j
 			end
 			free_
 			if
-				m kmovenow
+				m kmovenow/1
 				kmoves_n 1 - =kmoves_n
 				m KMOVES kmoves_n (kmove) * + (kmove) memory.copy
 				1 =did
@@ -340,10 +340,10 @@ func kmovesome
 			# they go round: one waits in a register of its own
 			KMOVES as *kmove =m
 			m.src let was
-			was 0x100 >=u if:i32 m.v.type kpoolof kfpool == else was kisf end ktemp let r
+			was 0x100 >=u if:i32 m.v.type kpoolof/1 kfpool == else was kisf/1 end ktemp/1 let r
 			m.dst let d
 			m r =.dst
-			m kmovenow
+			m kmovenow/1
 			m d =.dst
 			0 =j
 			while j kmoves_n <u do
@@ -365,12 +365,12 @@ func kfirst:i32 v:*node b:*blk
 end
 # whether some way on from b's start uses v before a place
 func ksoon:i32 v:*node b:*blk
-	v.blk b != if b.soon v.gid kin return end
-	v b kfirst b.place if:i32 b.ahead else b.end end <=u if 1 return end
+	v.blk b != if b.soon v.gid kin/2 return end
+	v b kfirst/2 b.place if:i32 b.ahead else b.end end <=u if 1 return end
 	b.place v.gid ! | if 0 return end
 	b.outs let e
 	while e do
-		e.to.soon v.gid kin if 1 return end
+		e.to.soon v.gid kin/2 if 1 return end
 		e.onext =e
 	end
 	0
@@ -382,14 +382,14 @@ func kstate e:*edge
 	b.nphi =n
 	0 =i
 	while i kwords <u do b.livein i 2 << + i32.load i32.popcnt n + =n i 1 + =i end
-	n 1 + (held) * ktake as *held let h
+	n 1 + (held) * ktake/1 as *held let h
 	b h =.state
 	h let q
 	0 =i
 	while i kwords <u do
 		b.livein i 2 << + i32.load let bits
 		while bits do
-			q i bits kgidof =.v
+			q i bits kgidof/2 =.v
 			q (held) + as *held =q
 			bits bits 1 - & =bits
 		end
@@ -412,7 +412,7 @@ func kstate e:*edge
 		b.loop
 		if v.reg NOREG != if taken 1 v.reg << | =taken end
 		else v.reg NOREG !=
-			v.stored ! v b ksoon | & b kintpool kfpool | v.reg >>u 1 & & then
+			v.stored ! v b ksoon/2 | & b kintpool/1 kfpool | v.reg >>u 1 & & then
 			q v.reg =.reg
 			taken 1 v.reg << | =taken
 		end
@@ -427,7 +427,7 @@ func kstate e:*edge
 		2 let class
 		while class do
 			class 1 - =class
-			class if:i32 kfpool else b kintpool end let room_
+			class if:i32 kfpool else b kintpool/1 end let room_
 			0 =taken
 			# in 2 rounds: those used in it, then if there's room those that aren't
 			0 let round
@@ -440,12 +440,12 @@ func kstate e:*edge
 					h =q
 					while q end_ <u do
 						q.v =v
-						q.reg NOREG == v.type kpoolof kfpool == class == &
+						q.reg NOREG == v.type kpoolof/1 kfpool == class == &
 						if
-							v b kfirst let f
+							v b kfirst/2 let f
 							v.op K_PHI == v.blk b == & if:i32 v.count 0 != else 0 end f 0x7fffffff == & if b.loopend =f end
 							round !
-							calm ! f b.end >u & if v b ksoon if:i32 b.loopend v.count 1000 <u if:i32 v.count else 1000 end - else 0x7fffffff end =f end
+							calm ! f b.end >u & if v b ksoon/2 if:i32 b.loopend v.count 1000 <u if:i32 v.count else 1000 end - else 0x7fffffff end =f end
 							if:i32 f b.loopend <=u else v.reg NOREG != calm & end
 							if:i32 f best <u else 0 end
 							if
@@ -482,14 +482,14 @@ func kstate e:*edge
 			q.v =p
 			e.args p.idx 2 << + i32.load as *node let a
 			a.reg let r
-			p.type b kpoolin taken -1 ^ & let room_
+			p.type b kpoolin/2 taken -1 ^ & let room_
 			r NOREG != if room_ r >>u 1 & ! if NOREG =r end end
 			r NOREG == room_ 0 != &
 			if
 				room_ kused -1 ^ & let clear
 				clear if:i32 clear else room_ end i32.ctz =r
 			end
-			p.home p b ksoon ! & if NOREG =r end
+			p.home p b ksoon/2 ! & if NOREG =r end
 			q r =.reg
 			r NOREG != if taken 1 r << | =taken end
 			q (held) + as *held =q
@@ -501,21 +501,21 @@ func kstate e:*edge
 		v.blk b == v.op K_PHI == &
 		if
 			e.args v.idx 2 << + i32.load as *node let was
-			q was kisc if:i32 0 else was.stored was.mem v.mem == & end =.stored
+			q was kisc/1 if:i32 0 else was.stored was.mem v.mem == & end =.stored
 			b.loop if q v.home =.stored end
 			v q.reg =.treg
 		else q v.stored =.stored end
-		q.reg NOREG == if q 1 =.stored v kslot end
+		q.reg NOREG == if q 1 =.stored v kslot/1 end
 		q (held) + as *held =q
 	end
 	b memok =.memok
 	# a shared one's address too, as that never moves
-	b.loop if b (out.mems) count 0 != =.memok end
+	b.loop if b (out.mems) count/1 0 != =.memok end
 end
 # lists the moves for e. Gives whether there's anything to do
 func kplan:i32 e:*edge
 	e.to let b
-	b.state ! if e kstate end
+	b.state ! if e kstate/1 end
 	0 =kmoves_n
 	b.state let q
 	q b.nstate (held) * + let end_
@@ -524,18 +524,18 @@ func kplan:i32 e:*edge
 		v.blk b == v.op K_PHI == &
 		if
 			e.args v.idx 2 << + i32.load as *node let a
-			a kisc if:i32 0 else a.stored a.mem v.mem == & end let there
+			a kisc/1 if:i32 0 else a.stored a.mem v.mem == & end let there
 			q.reg NOREG ==
-			if there ! if a v.mem 0x100 + kmove_ end
+			if there ! if a v.mem 0x100 + kmove_/2 end
 			else
-				a q.reg kmove_
-				q.stored there ! & if a v.mem 0x100 + kmove_ end
+				a q.reg kmove_/2
+				q.stored there ! & if a v.mem 0x100 + kmove_/2 end
 			end
 		else
 			q.reg NOREG ==
-			if v.stored ! if v kslot v v.mem 0x100 + kmove_ end
+			if v.stored ! if v kslot/1 v v.mem 0x100 + kmove_/2 end
 			else
-				v q.reg kmove_
+				v q.reg kmove_/2
 				v.stored ! if b.start 0 != q.stored & if unreachable end q 0 =.stored end
 			end
 		end
@@ -548,7 +548,7 @@ func kplan:i32 e:*edge
 end
 # jumps to b
 func kjumpb b:*blk
-	b (blk.links) + b.start kgo
+	b (blk.links) + b.start kgo/2
 end
 # For an edge to a loop that starts with a br_table, & gives that a constant: the br_table's edge that will take. A br_table's cases have their own code
 # or stubs by then. Only forward, so there's no way round without a tick
@@ -559,7 +559,7 @@ func kahead:*edge e:*edge
 	t.op K_SWITCH != if 0 return end
 	t.c.op K_PHI == t.c.blk b == & ! if 0 return end
 	e.args t.c.idx 2 << + i32.load as *node let k
-	k kisc ! if 0 return end
+	k kisc/1 ! if 0 return end
 	t.b as i32 1 - let n
 	k.imm i32.wrap_i64 let i
 	i n >u if n =i end
@@ -570,58 +570,58 @@ end
 # does what kplan listed. KLEND is lent before that, or has its own back after
 func klends e:*edge
 	when KLEND
-	e.to.lend kblk.lend ! & if lendend end
+	e.to.lend kblk.lend ! & if lendend/0 end
 	when 1
-	kmoveall
+	kmoveall/0
 	when KLEND
-	kblk.lend e.to.lend ! & if endback end
+	kblk.lend e.to.lend ! & if endback/0 end
 	when 1
 end
 # the same, & goes there
 func kgoes e:*edge
-	e klends
+	e klends/1
 	memok let was
-	e.to.memok e.to.loop & if 0 =memi needmem end
+	e.to.memok e.to.loop & if 0 =memi needmem/0 end
 	was =memok
 	kblk.next e.to == e.to.start ! & if return end
-	e kjumpto
+	e kjumpto/1
 end
 func kjumpto e:*edge
-	e kahead let f
-	f if f.stub if 0 f.stub kgo else f.to kjumpb end return end
-	e.to kjumpb
+	e kahead/1 let f
+	f if f.stub if 0 f.stub kgo/2 else f.to kjumpb/1 end return end
+	e.to kjumpb/1
 end
 
 # Conditions. How what's in PX & PY compares, or for floats xmm registers
 
 func kcond v:*node
 	v.op let k
-	v.fused ! v kisand |
+	v.fused ! v kisand/1 |
 	if
-		v kiszero
+		v kiszero/1
 		1 =p_k
-	else k 0x45 == k 0x50 == | then v.a kiszero
+	else k 0x45 == k 0x50 == | then v.a kiszero/1
 	else
-		v.a PX kval
-		v.b PY kval
+		v.a PX[] kval/2
+		v.b PY[] kval/2
 		k 0x50 >u =p_w
 		k p_w if:i32 0x51 else 0x46 end - =p_k
 	end
-	PX .src REG == if kcondregs 1 PX .bits i32.wrap_i64 << | =kcondregs end
-	PY .src REG == if kcondregs 1 PY .bits i32.wrap_i64 << | =kcondregs end
+	PX[] .src REG == if kcondregs 1 PX[] .bits i32.wrap_i64 << | =kcondregs end
+	PY[] .src REG == if kcondregs 1 PY[] .bits i32.wrap_i64 << | =kcondregs end
 end
 # whether v is 0. For x & y that's done in one
 func kiszero v:*node
 	v.fused
 	if
-		v.a PX kval
-		v.b PY kval
+		v.a PX[] kval/2
+		v.b PY[] kval/2
 		0 =p_k
-		v.type wide =p_w
+		v.type wide/1 =p_w
 		1 =p_and
 	else
-		v PX kval
-		v.type iszero
+		v PX[] kval/2
+		v.type iszero/1
 	end
 end
 global kf_a:i32
@@ -633,8 +633,8 @@ global kticks:*ktick
 func kloopcheck
 	ticks i32.load let was
 	ticks 0 i32.store
-	m_tick drop
-	(ktick) ktake as *ktick let t
+	m_tick/0 drop
+	(ktick) ktake/1 as *ktick let t
 	t ticks i32.load =.links
 	ticks was i32.store
 	t kblk =.blk
@@ -646,7 +646,7 @@ func kloopcheck
 	t (ktick.regs) + KR 128 memory.copy
 	kused let k
 	while k do
-		t (ktick.stored) + k i32.ctz + k i32.ctz kheld .stored i32.store8
+		t (ktick.stored) + k i32.ctz + k i32.ctz kheld/1 .stored i32.store8
 		k k 1 - & =k
 	end
 	t =kticks
@@ -655,37 +655,37 @@ end
 func kmembase
 	0 =memi
 	0 =memok
-	needmem
+	needmem/0
 end
 func kticksout
 	local r:i32
 	while kticks do
 		kticks let t
 		t.next =kticks
-		o 2048 + needs
-		t.links o m_patch
+		o 2048 + needs/1
+		t.links o m_patch/2
 		t.used let k
 		while k do
 			k i32.ctz =r
-			t (ktick.stored) + r + i32.load8_u ! if r r ksaved t (ktick.regs) + r 2 << + i32.load as *node .type kstorein end
+			t (ktick.stored) + r + i32.load8_u ! if r r ksaved/1 t (ktick.regs) + r 2 << + i32.load as *node .type kstorein/3 end
 			k k 1 - & =k
 		end
-		ktickaway
+		ktickaway/0
 		when KLEND
-		t.lend if lendend end
+		t.lend if lendend/0 end
 		when 1
 		t.used =k
 		while k do
 			k i32.ctz =r
 			t (ktick.regs) + r 2 << + i32.load as *node let v
-			kt v.type =.type
-			kt SLOT =.src
-			kt t (ktick.stored) + r + i32.load8_u if:i32 v.mem else r ksaved end =.slot
-			r kt kloadin
+			kt[] v.type =.type
+			kt[] SLOT =.src
+			kt[] t (ktick.stored) + r + i32.load8_u if:i32 v.mem else r ksaved/1 end =.slot
+			r kt[] kloadin/2
 			k k 1 - & =k
 		end
-		t.memok if kmembase end
-		0 t.back kgo
+		t.memok if kmembase/0 end
+		0 t.back kgo/2
 	end
 end
 
@@ -697,11 +697,11 @@ func kargs:i32 n:*node
 	n.a as i32 let q
 	kslots let s
 	while i n.b as i32 <u do
-		o 256 + needs
+		o 256 + needs/1
 		q i 2 << + i32.load as *node let v
-		v kt klook
-		kt s kputin
-		s v.type width + =s
+		v kt[] klook/2
+		kt[] s kputin/2
+		s v.type width/1 + =s
 		i 1 + =i
 	end
 	s
@@ -714,20 +714,20 @@ func kfastargs n:*node
 	0 =kargsin
 	0 =kmoves_n
 	while i n.b as i32 <u do
-		o 256 + needs
+		o 256 + needs/1
 		q i 2 << + i32.load as *node let v
-		v.type kargreg let r
-		r NOREG == if v kt klook kt s kputin else v r kmove_ end
-		s v.type width + =s
+		v.type kargreg/1 let r
+		r NOREG == if v kt[] klook/2 kt[] s kputin/2 else v r kmove_/2 end
+		s v.type width/1 + =s
 		i 1 + =i
 	end
-	kmoveall
+	kmoveall/0
 end
 func kclear
 	while kused do
-		kused i32.ctz kheld let v
-		v klives if v.stored ! if unreachable end end
-		kused i32.ctz kfreer
+		kused i32.ctz kheld/1 let v
+		v klives/1 if v.stored ! if unreachable end end
+		kused i32.ctz kfreer/1
 	end
 	0 =memok
 	kblk.lend if unreachable end
@@ -735,21 +735,21 @@ end
 # s is how many slots come before it
 func kresult n:*node s:i32
 	n.type ! n.count ! | if return end
-	n.type NOREG kalloc let r
-	kt n.type =.type
-	kt SLOT =.src
-	kt kslots s + =.slot
-	r kt kloadin
-	n r kdef
+	n.type NOREG kalloc/2 let r
+	kt[] n.type =.type
+	kt[] SLOT =.src
+	kt[] kslots s + =.slot
+	r kt[] kloadin/2
+	n r kdef/2
 end
 func kother_ n:*node
 	local i:i32
-	n kargs drop
-	kclear
+	n kargs/1 drop
+	kclear/0
 	kslots =nlocs
 	STK as *val =sp
 	while i n.b as i32 <u do
-		n.a as i32 i 2 << + i32.load as *node .type SLOT 0 push
+		n.a as i32 i 2 << + i32.load as *node .type SLOT 0 push/3
 		i 1 + =i
 	end
 	0 =used
@@ -760,47 +760,47 @@ func kother_ n:*node
 	ct STK as *val =.base
 	pc let was
 	n.imm i32.wrap_i64 =pc
-	op
+	op/0
 	was =pc
-	n.type if 1 homes end
+	n.type if 1 homes/1 end
 	0 =used
 	0 =lazy
 	0 =copied
 	0 =memi
 	0 =memok
-	n 0 kresult
+	n 0 kresult/2
 end
 func kswitchout t:*node
 	local i:i32 e:*edge
 	t.b as i32 let n
 	t.a as i32 let q
-	t.c PX kval
+	t.c PX[] kval/2
 	while i n <u do
-		q i 2 << + i32.load as *edge kplan drop
+		q i 2 << + i32.load as *edge kplan/1 drop
 		i 1 + =i
 	end
-	PX n 1 - m_table
+	PX[] n 1 - m_table/2
 	0 =i
 	while i n <u do
 		q i 2 << + i32.load as *edge =e
-		e kplan if:i32 0 else 1 end
-		if e.to (blk.links) + e.to.start m_case else e (edge.links) + 0 m_case end
+		e kplan/1 if:i32 0 else 1 end
+		if e.to (blk.links) + e.to.start m_case/2 else e (edge.links) + 0 m_case/2 end
 		i 1 + =i
 	end
-	kunpin
+	kunpin/0
 	0 =i
 	while i n <u do
 		q i 2 << + i32.load as *edge =e
 		e.links
 		if
-			o 4096 + needs
-			e.links o m_patch
+			o 4096 + needs/1
+			e.links o m_patch/2
 			e 0 =.links
 			e o =.stub
-			e kplan drop
-			e klends
-			e.to.memok e.to.loop & if memok let was 0 =memi needmem was =memok end
-			e kjumpto
+			e kplan/1 drop
+			e klends/1
+			e.to.memok e.to.loop & if memok let was 0 =memi needmem/0 was =memok end
+			e kjumpto/1
 		end
 		i 1 + =i
 	end
@@ -811,48 +811,48 @@ func kretout t:*node
 	0x100 let s
 	while i t.b as i32 <u do
 		t.a as i32 i 2 << + i32.load as *node let v
-		v s kmove_
-		s v.type width + =s
+		v s kmove_/2
+		s v.type width/1 + =s
 		i 1 + =i
 	end
-	kmoveall
-	kpopframe
+	kmoveall/0
+	kpopframe/0
 end
 func kterm_ t:*node
 	switch t.op
 	case K_BR
 		t.b as i32 as *edge let e
-		e kplan drop
-		e kgoes
+		e kplan/1 drop
+		e kgoes/1
 		return
 	case K_BRIF
 		t.b as i32 as *edge let e
 		t.a let v
-		v kkeep
+		v kkeep/1
 		v.fused v.op 0x5b >=u & v.op 0x66 <=u &
 		if
-			v.a 0 kfloat =kf_a
-			v.b 1 kfloat =kf_b
-		else v kcond end
+			v.a 0 kfloat/2 =kf_a
+			v.b 1 kfloat/2 =kf_b
+		else v kcond/1 end
 		t.imm i32.wrap_i64 let when_
-		e kplan ! if v when_ e.to kjumpif
+		e kplan/1 ! if v when_ e.to kjumpif/3
 		else
 			KOVER 0 i32.store
-			v when_ 1 ^ 0 kjumpif
-			e klends
+			v when_ 1 ^ 0 kjumpif/3
+			e klends/1
 			memok let was
-			e.to.memok e.to.loop & if 0 =memi needmem end
+			e.to.memok e.to.loop & if 0 =memi needmem/0 end
 			was =memok
-			e.to kjumpb
-			KOVER i32.load o m_patch
+			e.to kjumpb/1
+			KOVER i32.load o m_patch/2
 		end
-		kunpin
-		kblk.next if:i32 kblk.next.cont else 0 end ! if kblk kelse =e e kplan drop e kgoes end
+		kunpin/0
+		kblk.next if:i32 kblk.next.cont else 0 end ! if kblk kelse/1 =e e kplan/1 drop e kgoes/1 end
 		return
-	case K_SWITCH t kswitchout return
-	case K_RET t kretout return
+	case K_SWITCH t kswitchout/1 return
+	case K_RET t kretout/1 return
 	end
-	T_UNREACHABLE m_trap
+	T_UNREACHABLE m_trap/1
 end
 func knum:i32 op_:i32
 	op_ 0x7c >=u if op_ 0x7c - return end
@@ -861,174 +861,174 @@ end
 # an op's values stay in their registers till it has all of them
 func kkeep v:*node
 	v ! if return end
-	v.fused if v.a kkeep v.b kkeep return end
+	v.fused if v.a kkeep/1 v.b kkeep/1 return end
 	v.reg NOREG != if kpin 1 v.reg << | =kpin end
 end
 # whether v's register can be used for what's next
 func kspare:i32 v:*node
 	v.reg NOREG == if 0 return end
-	v klives !
+	v klives/1 !
 end
 # has the one whose register is spare go first, for ops where that's the same
 func kturn n:*node
-	n.b kisc if return end
-	n.a kspare n.b kspare ! | if return end
+	n.b kisc/1 if return end
+	n.a kspare/1 n.b kspare/1 ! | if return end
 	n.a let v
 	n n.b =.a
 	n v =.b
 end
 func kemit n:*node
 	local r:i32
-	n kislist if n.c kkeep else n.a kkeep n.b kkeep n.c kkeep end
+	n kislist/1 if n.c kkeep/1 else n.a kkeep/1 n.b kkeep/1 n.c kkeep/1 end
 	n.op let k
 	n.type let t
 	n.imm let v
 	when KVEC
-	k K_VEC >=u if n kvecemit return end
+	k K_VEC >=u if n kvecemit/1 return end
 	when 1
 	k 0x28 >=u k 0x35 <=u &
 	if
-		n.a kx kval
-		n n.a 0 kdst =r
-		k r kx v 1 loads k 0x28 - 1 << + i32.load8_u << kmemget
-		n r kdef
+		n.a kx[] kval/2
+		n n.a 0 kdst/3 =r
+		k r kx[] v 1 loads k 0x28 - 1 << + i32.load8_u << kmemget/5
+		n r kdef/2
 		return
 	end
 	k 0x36 >=u k 0x3e <=u &
 	if
-		n.a kx kval
-		n.b ky kval
-		k kx ky v 1 loads k 0x28 - 1 << + i32.load8_u << kmemput
-		n.a kfin
-		n.b kfin
+		n.a kx[] kval/2
+		n.b ky[] kval/2
+		k kx[] ky[] v 1 loads k 0x28 - 1 << + i32.load8_u << kmemput/5
+		n.a kfin/1
+		n.b kfin/1
 		return
 	end
 	k 0x45 >=u k 0x5a <=u &
 	if
 		n 1 =.fused
-		n kcond
+		n kcond/1
 		n 0 =.fused
 		0 =kpin
 		0 =kcondregs
-		n.a kfin
-		n.b kfin
-		I32 NOREG kalloc =r
-		r ksetif
-		n r kdef
+		n.a kfin/1
+		n.b kfin/1
+		I32 NOREG kalloc/2 =r
+		r ksetif/1
+		n r kdef/2
 		return
 	end
 	switch k
 	case K_PARAM
-		n.treg NOREG != if n n.treg kdef end
+		n.treg NOREG != if n n.treg kdef/2 end
 		return
 	case 0x23
-		n 0 0 kdst =r
-		r v i32.wrap_i64 t kgetglobal
-		n r kdef
+		n 0 0 kdst/3 =r
+		r v i32.wrap_i64 t kgetglobal/3
+		n r kdef/2
 		return
 	case 0x24
-		n.a kx kval
-		kx v i32.wrap_i64 ksetglobal
-		n.a kfin
+		n.a kx[] kval/2
+		kx[] v i32.wrap_i64 ksetglobal/2
+		n.a kfin/1
 		return
 	case 0x1b
-		n.c kcond
-		n.a kx kval
-		n.b ky kval
-		n.c.fused if n.c.a kfin n.c.b kfin else n.c kfin end
-		n n.a n.b kdst =r
-		r kx ky kselect
-		n r kdef
+		n.c kcond/1
+		n.a kx[] kval/2
+		n.b ky[] kval/2
+		n.c.fused if n.c.a kfin/1 n.c.b kfin/1 else n.c kfin/1 end
+		n n.a n.b kdst/3 =r
+		r kx[] ky[] kselect/3
+		n r kdef/2
 		return
 	case K_CALL
 		v i32.wrap_i64 let i
-		i (out.nimp) count <u
+		i (out.nimp) count/1 <u
 		if
-			n kargs drop
-			kclear
-			kslots i m_callother
+			n kargs/1 drop
+			kclear/0
+			kslots i m_callother/2
 		else
-			n kfastargs
-			kclear
-			i kinfo kcall
+			n kfastargs/1
+			kclear/0
+			i kinfo/1 kcall/1
 		end
-		n 0 kresult
+		n 0 kresult/2
 		return
-	case K_RES n v i32.wrap_i64 kresult return
+	case K_RES n v i32.wrap_i64 kresult/2 return
 	case K_CALLIND
-		n kargs let s
-		n.c kt klook
-		kt s kputin
-		kclear
-		kt I32 =.type
-		kt SLOT =.src
-		kt s =.slot
-		kslots kt v i64.const 32 >>u i32.wrap_i64 v i32.wrap_i64 m_callind
-		n 0 kresult
+		n kargs/1 let s
+		n.c kt[] klook/2
+		kt[] s kputin/2
+		kclear/0
+		kt[] I32 =.type
+		kt[] SLOT =.src
+		kt[] s =.slot
+		kslots kt[] v i64.const 32 >>u i32.wrap_i64 v i32.wrap_i64 m_callind/4
+		n 0 kresult/2
 		return
-	case K_FB n kother_ return
+	case K_FB n kother_/1 return
 	case 0xa7 case 0xad case 0xbc case 0xbd case 0xbe case 0xbf case 0xac case 0xc4
-		n.a kx kval
-		n n.a 0 kdst =r
-		k r kx kconvert
-		n r kdef
+		n.a kx[] kval/2
+		n n.a 0 kdst/3 =r
+		k r kx[] kconvert/3
+		n r kdef/2
 		return
 	end
-	k 0x6a >=u k 0x78 <=u & k 0x7c >=u k 0x8a <=u & | k knum 3 - 4 >=u &
+	k 0x6a >=u k 0x78 <=u & k 0x7c >=u k 0x8a <=u & | k knum/1 3 - 4 >=u &
 	if
 		k 0x6a == if:i32 n.b.fused else 0 end
 		if
-			n.a kx kval
-			n.b.a ky kval
-			n n.a n.b.a kdst =r
-			r kx ky n.b.b.imm i32.wrap_i64 m_shladd
-			n r kdef
+			n.a kx[] kval/2
+			n.b.a ky[] kval/2
+			n n.a n.b.a kdst/3 =r
+			r kx[] ky[] n.b.b.imm i32.wrap_i64 m_shladd/4
+			n r kdef/2
 			return
 		end
-		k knum let op
-		oneof op { 0 2 7 8 9 } if n kturn end
-		n.a kx kval
-		n.b ky kval
-		n n.a n.b kdst =r
-		k knum t wide r kx ky kints let is_
-		n r kdef
-		is_ if r t wide kflagsof end
+		k knum/1 let op
+		oneof op { 0 2 7 8 9 } if n kturn/1 end
+		n.a kx[] kval/2
+		n.b ky[] kval/2
+		n n.a n.b kdst/3 =r
+		k knum/1 t wide/1 r kx[] ky[] kints/5 let is_
+		n r kdef/2
+		is_ if r t wide/1 kflagsof/2 end
 		return
 	end
-	oneof k { 0x92 0x94 0xa0 0xa2 } if n kturn end
-	n.a kx kval
-	n.b if n.b ky kval end
-	n n.a n.b kdst =r
-	k r kx n.b if:*val ky else 0 as *val end knumin
-	n r kdef
+	oneof k { 0x92 0x94 0xa0 0xa2 } if n kturn/1 end
+	n.a kx[] kval/2
+	n.b if n.b ky[] kval/2 end
+	n n.a n.b kdst/3 =r
+	k r kx[] n.b if:*val ky[] else 0 as *val end knumin/4
+	n r kdef/2
 end
 func kbegin b:*blk
 	local r:i32 v:*node
 	b =kblk
-	knoflags
+	knoflags/0
 	b.pos =kpos
 	b.cont
 	if
 		kused let k
 		while k do
 			k i32.ctz =r
-			r kheld =v
-			v.gid if:i32 b.livein v.gid kin else 0 end ! if r kfreer end
+			r kheld/1 =v
+			v.gid if:i32 b.livein v.gid kin/2 else 0 end ! if r kfreer/1 end
 			k k 1 - & =k
 		end
 		b o =.start
 		return
 	end
-	while kused do kused i32.ctz kfreer end
-	b.loop b.flags L_PLACE & ! & if klineup end
-	b.links o m_patch
+	while kused do kused i32.ctz kfreer/1 end
+	b.loop b.flags L_PLACE & ! & if klineup/0 end
+	b.links o m_patch/2
 	b o =.start
 	b.state let q
 	q b.nstate (held) * + let end_
 	while q end_ <u do
 		q.v =v
 		v q.stored =.stored
-		q.reg NOREG != if v q.reg kset end
+		q.reg NOREG != if v q.reg kset/2 end
 		q (held) + as *held =q
 	end
 	b.memok =memok
@@ -1037,13 +1037,13 @@ func kbegin b:*blk
 		q.v =v
 		v.home v.stored ! & v.reg NOREG != &
 		if
-			o 64 + needs
-			v.reg v.mem v.type kstorein
+			o 64 + needs/1
+			v.reg v.mem v.type kstorein/3
 			v 1 =.stored
 		end
 		q (held) + as *held =q
 	end
-	b.loop if kloopcheck end
+	b.loop if kloopcheck/0 end
 end
 # puts the args that came in registers in their slots, or gets them from there
 func kparamsto save:i32
@@ -1052,12 +1052,12 @@ func kparamsto save:i32
 		n.treg NOREG != n.uses 0 != &
 		if
 			n.imm i32.wrap_i64 let s
-			save if n.treg s n.type kstorein
+			save if n.treg s n.type kstorein/3
 			else
-				kt n.type =.type
-				kt SLOT =.src
-				kt s =.slot
-				n.treg kt kloadin
+				kt[] n.type =.type
+				kt[] SLOT =.src
+				kt[] s =.slot
+				n.treg kt[] kloadin/2
 			end
 		end
 		n.next =n
@@ -1067,32 +1067,32 @@ end
 func kenterout
 	stacks i32.load
 	if
-		o 1024 + needs
-		stacks i32.load o m_patch
+		o 1024 + needs/1
+		stacks i32.load o m_patch/2
 		stacks 0 i32.store
-		1 kparamsto
-		stacks 0 kgo
+		1 kparamsto/1
+		stacks 0 kgo/2
 	end
 	ticks i32.load let n
 	n
 	if
-		o 1024 + needs
-		n o m_patch
+		o 1024 + needs/1
+		n o m_patch/2
 		ticks 0 i32.store
-		1 kparamsto
-		ktickaway
-		0 kparamsto
-		n kback
+		1 kparamsto/1
+		ktickaway/0
+		0 kparamsto/1
+		n kback/1
 	end
 end
 func kwrite f:*fundef info:*kfunc
 	kslots kout + =ksave
-	ksave kloops if:i32 32 ksaveat else 0 end + =kover0
-	(MOSTENDS 4 *) ktake =kends_
+	ksave kloops if:i32 32 ksaveat/1 else 0 end + =kover0
+	(MOSTENDS 4 *) ktake/1 =kends_
 	kover0 =kover
 	kover most >u if kover =most end
 	0 =kused
-	kunpin
+	kunpin/0
 	0 =kticks
 	0 =memok
 	0 =memi
@@ -1100,36 +1100,36 @@ func kwrite f:*fundef info:*kfunc
 	0 =lazy
 	0 =copied
 	0 =dead
-	m_open
-	kplaces kloops | ! knodes 8 <=u & info kenter let at_
+	m_open/0
+	kplaces kloops | ! knodes 8 <=u & info kenter/2 let at_
 	f at_ =.start
 	khead let b
 	while b do
-		o 8192 + needs
+		o 8192 + needs/1
 		o karena >u if unreachable end
-		b kbegin
+		b kbegin/1
 		b.first let n
 		while n do
-			o 2048 + needs
+			o 2048 + needs/1
 			n.pos =kpos
-			n.fused ! if n kemit end
-			kunpin
+			n.fused ! if n kemit/1 end
+			kunpin/0
 			n.next =n
 		end
 		b.end =kpos
 		1 =kends
-		b.term kterm_
+		b.term kterm_/1
 		0 =kends
 		b.next =b
 	end
-	o 4096 + needs
-	knoflags
-	kenterout
+	o 4096 + needs/1
+	knoflags/0
+	kenterout/0
 	when WAYS
-	only -1 != if kways end
+	only -1 != if kways/0 end
 	when 1
-	m_leave
-	kticksout
+	m_leave/0
+	kticksout/0
 end
 global karena:i32
 export kdone
@@ -1142,14 +1142,14 @@ func k2 f:*fundef i:i32
 	K2ONLY if bodies K2ONLY != if return end end
 	0 =kno
 	0 =memi
-	i kinfo let info
+	i kinfo/1 let info
 	o info.pe info.pc - 100 * + info.ops K2BUDGET + 256 * + 0x20000 + 15 + -16 & =karena
 	karena =kb
-	(out.mems) count if 0 memaddr I32 != if return end end
-	i kread
+	(out.mems) count/1 if 0 memaddr/1 I32 != if return end end
+	i kread/1
 	end_ =pe
 	kno if return end
-	(out.scopes) me (scopedef) item as *scopedef let s
+	(out.scopes) me (scopedef) item/3 as *scopedef let s
 	when WAYS
 	most =kwasmost
 	nlocs =kwaslocs
@@ -1157,23 +1157,23 @@ func k2 f:*fundef i:i32
 	when 1
 	s.slots =most
 	0 =kgen
-	kneeded
+	kneeded/0
 	0 =ksplit
-	while kskips do end
-	kreach
-	ksplit if ksplits kneeded else kunused end
-	kfewmoves ! if return end
-	kthread
-	kfuse
-	kcount
-	klive
+	while kskips/0 do end
+	kreach/0
+	ksplit if ksplits/0 kneeded/0 else kunused/0 end
+	kfewmoves/0 ! if return end
+	kthread/0
+	kfuse/0
+	kcount/0
+	klive/0
 	kno if return end
-	khomes
+	khomes/0
 	kno if return end
 	when KLEND
-	kborrow
+	kborrow/0
 	when 1
-	f info kwrite
+	f info kwrite/2
 	s most =.slots
 	kdone 1 + =kdone
 end

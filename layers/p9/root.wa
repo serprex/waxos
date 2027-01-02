@@ -11,10 +11,10 @@ const DM_APPEND=(QT_APPEND 24 <<)
 # ---- what those files ask of who includes them
 
 func file_changed num:i32
-	EV_FORGET num ev_add
+	EV_FORGET num ev_add/2
 end
 func copy_of:i32 p:i32 n:i32
-	p n text_new
+	p n text_new/2
 end
 func bring at_:i32 own:i32 p:i32 n:i32
 	p own src own select at_ + n memory.copy
@@ -29,20 +29,20 @@ func vol_tmps end
 # an errno's text is what errstr gives next. Gives 0
 func rt_err:i32 e:i32
 	switch e
-	case ENOENT e_noent fail return
-	case EEXIST e_exists fail return
-	case EACCES case EPERM case EROFS e_perm fail return
-	case ENOTDIR e_notdir fail return
-	case EISDIR e_isdir fail return
-	case ENOTEMPTY e_full fail return
-	case EFBIG e_big fail return
-	case ENOMEM e_mem fail return
-	case ENOSPC e_space fail return
+	case ENOENT e_noent fail/1 return
+	case EEXIST e_exists fail/1 return
+	case EACCES case EPERM case EROFS e_perm fail/1 return
+	case ENOTDIR e_notdir fail/1 return
+	case EISDIR e_isdir fail/1 return
+	case ENOTEMPTY e_full fail/1 return
+	case EFBIG e_big fail/1 return
+	case ENOMEM e_mem fail/1 return
+	case ENOSPC e_space fail/1 return
 	end
-	e_io fail
+	e_io fail/1
 end
 func rt_bad:i32 e:i32
-	e rt_err drop
+	e rt_err/1 drop
 	BAD
 end
 
@@ -53,7 +53,7 @@ func in_isdir:i32 i:*inode
 end
 func rt_mode:i32 i:*inode
 	i.mode let m
-	m 0x1ff & DM_DIR 0 i in_isdir select | let to
+	m 0x1ff & DM_DIR 0 i in_isdir/1 select | let to
 	i.h if to return end
 	to DM_EXCL 0 m IM_EXCL & select | DM_APPEND 0 m IM_APPEND & select |
 end
@@ -66,13 +66,13 @@ func secs:i32 t:i64
 end
 # whether i can be opened so. For a real file that's up to the host, but for what it never sees being run
 func rt_may:i32 i:*inode how:i32
-	i.h ! if i rt_mode how may_open return end
-	how 3 & OEXEC != i in_isdir | i.mode 0x49 & | if 1 return end
-	e_perm fail
+	i.h ! if i rt_mode/1 how may_open/2 return end
+	how 3 & OEXEC != i in_isdir/1 | i.mode 0x49 & | if 1 return end
+	e_perm fail/1
 end
 # puts i in de_, with name p n. Its version is from the time it last changed
 func rt_say i:*inode p:i32 n:i32
-	i.ino i rt_mode p n de_set
+	i.ino i rt_mode/1 p n de_set/4
 	i.ino 1 + =de_next
 	i.atime let at_
 	i.mtime let mt
@@ -85,17 +85,17 @@ func rt_say i:*inode p:i32 n:i32
 		i i64.load offset=(realinode.st 48 +) =mt
 		i i64.load offset=(realinode.st 56 +) =ct
 	end
-	at_ secs =de_atime
-	mt secs =de_mtime
+	at_ secs/1 =de_atime
+	mt secs/1 =de_mtime
 	ct i32.wrap_i64 =de_vers
-	i in_isdir ! if i in_size =de_len end
+	i in_isdir/1 ! if i in_size/1 =de_len end
 end
 # has channel c be i
 func rt_is c:*chan i:*inode
-	i in_hold
-	c.aux as *inode in_drop
+	i in_hold/1
+	c.aux as *inode in_drop/1
 	c i =.aux
-	i t_dot 1 rt_say
+	i t_dot 1 rt_say/3
 	c de_qid =.qid
 	c de_qidhi =.qidhi
 	c de_vers =.vers
@@ -104,50 +104,50 @@ func rt_is c:*chan i:*inode
 	c i.h if:i32 i i32.load offset=(realinode.st) 0x80000000 | else 0 end =.devno
 end
 func rt_seen:i32 i:*inode
-	i in_isdir i.kind S_REG == |
+	i in_isdir/1 i.kind S_REG == |
 end
 # what dir d has with name p n, of any kind, or 0 with os_err
 func rt_find:*inode d:*inode p:i32 n:i32
-	d.h if d p n real_find return end
-	d p n dir_find let e
+	d.h if d p n real_find/3 return end
+	d p n dir_find/3 let e
 	e if e.in return end
-	ENOENT fs_fail
+	ENOENT fs_fail/1
 end
 # the same, but only a dir or a file
 func rt_step:*inode d:*inode p:i32 n:i32
-	d p n rt_find let i
+	d p n rt_find/3 let i
 	i ! if 0 return end
-	i rt_seen ! if ENOENT fs_fail return end
-	i.h i in_isdir | ! if i d =.parent end
+	i rt_seen/1 ! if ENOENT fs_fail/1 return end
+	i.h i in_isdir/1 | ! if i d =.parent end
 	i
 end
 # The dir i is in, with i's name there in up_name & up_n. That's as it is now, whatever name i was reached by. Gives 0 if it's in none
 global up_name:i32
 global up_n:i32
 func rt_up:*inode i:*inode
-	i fs_root i32.load == if e_perm fail as *inode return end
+	i fs_root i32.load == if e_perm fail/1 as *inode return end
 	i.h
 	if
 		# one that rt_real put here
-		i.ino if e_perm fail as *inode return end
-		RL_PATH i real_h real_buf PATHMAX real_do let n
-		n 0 <s if n real_e rt_err as *inode return end
+		i.ino if e_perm fail/1 as *inode return end
+		RL_PATH i real_h/1 real_buf PATHMAX real_do/4 let n
+		n 0 <s if n real_e/1 rt_err/1 as *inode return end
 		n let k
 		while k if:i32 real_buf k + 1 - i32.load8_u '/' != else 0 end do k 1 - =k end
-		k ! if e_noent fail as *inode return end
+		k ! if e_noent fail/1 as *inode return end
 		real_buf k + =up_name
 		n k - =up_n
-		RL_ROOT 0 real_buf k 1 - 1 k 1 >u select real_do real_in let d
-		d ! if os_err rt_err as *inode return end
-		d up_name up_n real_find i != if e_noent fail as *inode return end
+		RL_ROOT 0 real_buf k 1 - 1 k 1 >u select real_do/4 real_in/1 let d
+		d ! if os_err rt_err/1 as *inode return end
+		d up_name up_n real_find/3 i != if e_noent fail/1 as *inode return end
 		d return
 	end
-	i.nlink ! if e_noent fail as *inode return end
+	i.nlink ! if e_noent fail/1 as *inode return end
 	i.parent let d
 	d.buf as *dirent let e
 	d.size let left
 	while left if:i32 e.in i != else 0 end do e (dirent) + as *dirent =e left 1 - =left end
-	left ! if e_noent fail as *inode return end
+	left ! if e_noent fail/1 as *inode return end
 	e.name 4 + =up_name
 	e.name i32.load =up_n
 	d
@@ -156,23 +156,23 @@ end
 # ---- the device
 
 func rt_attach:i32 c:*chan
-	c fs_root i32.load as *inode rt_is
+	c fs_root i32.load as *inode rt_is/2
 	1
 end
 func rt_hold c:*chan
-	c.aux if c.aux as *inode in_hold end
+	c.aux if c.aux as *inode in_hold/1 end
 end
 func rt_walk:i32 c:*chan p:i32 n:i32
 	c.aux as *inode let d
-	d OEXEC rt_may ! if 0 return end
-	d p n rt_step let i
-	i ! if os_err rt_err return end
-	c i rt_is
+	d OEXEC rt_may/2 ! if 0 return end
+	d p n rt_step/3 let i
+	i ! if os_err rt_err/1 return end
+	c i rt_is/2
 	1
 end
 func rt_stat:i32 c:*chan
-	c.aux as *inode in_load
-	c.aux as *inode t_dot 1 rt_say
+	c.aux as *inode in_load/1
+	c.aux as *inode t_dot 1 rt_say/3
 	1
 end
 # A place is an inode's number, so none is left out when one is removed. For a real dir it's where in the list that was made at the start
@@ -181,14 +181,14 @@ func rt_ent:i32 c:*chan k:i32
 	c.aux as *inode let d
 	d.h
 	if
-		d k ! real_listed let r
+		d k ! real_listed/2 let r
 		while k r <s do
 			list_at k 2 << + i32.load let e
 			k 1 + =k
-			d e 24 + e i32.load offset=16 real_find =i
-			i if:i32 i rt_seen else 0 end if i e 24 + e i32.load offset=16 rt_say k =de_next 1 return end
+			d e 24 + e i32.load offset=16 real_find/3 =i
+			i if:i32 i rt_seen/1 else 0 end if i e 24 + e i32.load offset=16 rt_say/3 k =de_next 1 return end
 		end
-		list_drop
+		list_drop/0
 		0 return
 	end
 	loop $next
@@ -204,105 +204,105 @@ func rt_ent:i32 c:*chan k:i32
 		best ! if 0 return end
 		best.in =i
 		low 1 + =k
-		i rt_seen ! br_if $next
+		i rt_seen/1 ! br_if $next
 	end
-	i in_load
-	i best.name 4 + best.name i32.load rt_say
+	i in_load/1
+	i best.name 4 + best.name i32.load rt_say/3
 	1
 end
 func rt_open:*chan c:*chan how:i32
 	local h:i32
 	c.aux as *inode let i
-	i in_load
-	i rt_mode let mode
+	i in_load/1
+	i rt_mode/1 let mode
 	how 3 & let k
 	block $no
-		i in_isdir how OREAD OCEXEC | -1 ^ & 0 != & if e_isdir fail drop br $no end
-		i how rt_may ! br_if $no
+		i in_isdir/1 how OREAD OCEXEC | -1 ^ & 0 != & if e_isdir fail/1 drop br $no end
+		i how rt_may/2 ! br_if $no
 		how ORCLOSE &
 		if
-			i rt_up let d
+			i rt_up/1 let d
 			d ! br_if $no
-			d OWRITE rt_may ! br_if $no
+			d OWRITE rt_may/2 ! br_if $no
 		end
-		mode DM_EXCL & 0 != i.locks 0 != & if e_locked fail drop br $no end
+		mode DM_EXCL & 0 != i.locks 0 != & if e_locked fail/1 drop br $no end
 		i.h
 		if
-			i in_isdir
-			if RL_LIST i real_h real_buf REALSZ real_do =h
-			else i k OWRITE == if:i32 2 else k ORDWR == if:i32 3 else 1 end end how OTRUNC & 0 != 4 * | 0 real_open =h end
-			h 0 <s if h real_e rt_err drop br $no end
-			i in_isdir ! if c h 1 + =.h end
+			i in_isdir/1
+			if RL_LIST i real_h/1 real_buf REALSZ real_do/4 =h
+			else i k OWRITE == if:i32 2 else k ORDWR == if:i32 3 else 1 end end how OTRUNC & 0 != 4 * | 0 real_open/3 =h end
+			h 0 <s if h real_e/1 rt_err/1 drop br $no end
+			i in_isdir/1 ! if c h 1 + =.h end
 		else how OTRUNC & 0 != mode DM_APPEND & ! &
 		then
-			i 0 in_resize let e
-			e if e rt_err drop br $no end
+			i 0 in_resize/2 let e
+			e if e rt_err/1 drop br $no end
 		end
 		i i.locks 1 + =.locks
-		c i rt_is
-		c how ch_opened
+		c i rt_is/2
+		c how ch_opened/2
 		c return
 	end
-	c ch_drop
+	c ch_drop/1
 	0
 end
 func rt_create:i32 c:*chan p:i32 n:i32 how:i32 perm:i32
 	local h:i32 i:*inode
 	c.aux as *inode let d
-	d.h d.nlink | ! if e_noent fail return end
-	d OWRITE rt_may ! if 0 return end
+	d.h d.nlink | ! if e_noent fail/1 return end
+	d OWRITE rt_may/2 ! if 0 return end
 	perm DM_DIR &
 	if
-		how OREAD OCEXEC | -1 ^ & if e_isdir fail return end
-		perm 0x1ff -1 ^ d rt_mode | & =perm
-	else perm 0x1b6 -1 ^ d rt_mode | & =perm end
+		how OREAD OCEXEC | -1 ^ & if e_isdir fail/1 return end
+		perm 0x1ff -1 ^ d rt_mode/1 | & =perm
+	else perm 0x1b6 -1 ^ d rt_mode/1 | & =perm end
 	S_DIR S_REG perm DM_DIR & select let kind
-	perm rt_bits =perm
+	perm rt_bits/1 =perm
 	d.h
 	if
-		perm (IM_EXCL IM_APPEND |) & if e_perm fail return end
-		RL_MAKE d real_h p n kind perm | 0 0 0 host_real real_e let e
-		e if e rt_err return end
-		d p n real_find =i
-		i ! if os_err rt_err return end
+		perm (IM_EXCL IM_APPEND |) & if e_perm fail/1 return end
+		RL_MAKE d real_h/1 p n kind perm | 0 0 0 host_real/8 real_e/1 let e
+		e if e rt_err/1 return end
+		d p n real_find/3 =i
+		i ! if os_err rt_err/1 return end
 		kind S_REG ==
 		if
 			how 3 & let k
-			i k OWRITE == if:i32 2 else k ORDWR == if:i32 3 else 1 end end 1 real_open =h
-			h 0 <s if h real_e rt_err return end
+			i k OWRITE == if:i32 2 else k ORDWR == if:i32 3 else 1 end end 1 real_open/3 =h
+			h 0 <s if h real_e/1 rt_err/1 return end
 			h 1 + =h
 		end
 	else
-		kind perm in_new =i
-		i if:i32 d p n i dir_add else 0 end !
+		kind perm in_new/2 =i
+		i if:i32 d p n i dir_add/4 else 0 end !
 		if
-			i if i 0 =.nlink i in_free end
-			os_err rt_err return
+			i if i 0 =.nlink i in_free/1 end
+			os_err rt_err/1 return
 		end
 		i d =.parent
-		kind S_REG == if i pg_new end
+		kind S_REG == if i pg_new/1 end
 	end
-	c i rt_is
+	c i rt_is/2
 	i i.locks 1 + =.locks
 	c h =.h
-	c how ch_opened
+	c how ch_opened/2
 	1
 end
 func rt_read:i32 c:*chan n:i32 pos:i64
 	c.aux as *inode let i
 	c.h
 	if
-		RL_READ c.h 1 - dst n 0 0 0 pos host_real let r
-		r 0 <s if r real_e rt_bad return end
+		RL_READ c.h 1 - dst n 0 0 0 pos host_real/8 let r
+		r 0 <s if r real_e/1 rt_bad/1 return end
 		r =io_n
 		0 return
 	end
-	i os_now =.atime
-	pos i in_size >=u if 0 return end
-	i in_size pos - let left
+	i os_now/0 =.atime
+	pos i in_size/1 >=u if 0 return end
+	i in_size/1 pos - let left
 	left n i64.extend_i32_u <u if left i32.wrap_i64 =n end
-	i pos i32.wrap_i64 dst n in_copy let e
-	e if e rt_bad return end
+	i pos i32.wrap_i64 dst n in_copy/4 let e
+	e if e rt_bad/1 return end
 	n =io_n
 	0
 end
@@ -311,101 +311,101 @@ func rt_write:i32 c:*chan n:i32 pos:i64
 	n ! if 0 return end
 	c.h
 	if
-		RL_WRITE c.h 1 - src n 0 0 0 pos host_real let r
-		r 0 <s if r real_e rt_bad return end
+		RL_WRITE c.h 1 - src n 0 0 0 pos host_real/8 let r
+		r 0 <s if r real_e/1 rt_bad/1 return end
 		r =io_n
 		0 return
 	end
-	i.mode IM_APPEND & if i in_size =pos end
-	i pos 0 n in_write let e
-	e if e rt_bad return end
+	i.mode IM_APPEND & if i in_size/1 =pos end
+	i pos 0 n in_write/4 let e
+	e if e rt_bad/1 return end
 	n =io_n
 	0
 end
 func rt_remove:i32 c:*chan
 	c.aux as *inode let i
-	i rt_up let d
+	i rt_up/1 let d
 	d ! if 0 return end
-	d OWRITE rt_may ! if 0 return end
+	d OWRITE rt_may/2 ! if 0 return end
 	d.h
 	if
-		RL_REMOVE d real_h up_name up_n i in_isdir 0 0 0 host_real real_e let e
-		e if e rt_err return end
+		RL_REMOVE d real_h/1 up_name up_n i in_isdir/1 0 0 0 host_real/8 real_e/1 let e
+		e if e rt_err/1 return end
 		1 return
 	end
-	i in_isdir i.size 0 != & if e_full fail return end
-	d up_name up_n dir_del
-	i in_unlink
+	i in_isdir/1 i.size 0 != & if e_full fail/1 return end
+	d up_name up_n dir_del/3
+	i in_unlink/1
 	1
 end
 # All of it or nothing, but for a real file, where what the host refuses can come after what it did. With nothing to change, what was written lasts
 func rt_wstat:i32 c:*chan
 	local d:*inode e:i32
 	c.aux as *inode let i
-	i in_load
-	i rt_mode let mode
+	i in_load/1
+	i rt_mode/1 let mode
 	# it's all glenda's, & stays so
-	ws_other if e_perm fail return end
+	ws_other if e_perm fail/1 return end
 	ws_nn ws_mode ws_mtime & ws_len i32.wrap_i64 & -1 != | ws_len -1 != | !
 	if
-		i.h if:i32 c.h if:i32 RL_SYNC c.h 1 - 0 0 real_do real_e else 0 end else vol_save end =e
-		e if e rt_err return end
+		i.h if:i32 c.h if:i32 RL_SYNC c.h 1 - 0 0 real_do/4 real_e/1 else 0 end else vol_save/0 end =e
+		e if e rt_err/1 return end
 		1 return
 	end
 	# / has that as its name, & it can't get another
 	ws_nn 0 != ws_name i32.load8_u '/' != &
 	if
-		i rt_up =d
+		i rt_up/1 =d
 		d ! if 0 return end
-		up_name up_n ws_name ws_nn text_same if 0 =d
+		up_name up_n ws_name ws_nn text_same/4 if 0 =d
 		else
-			d OWRITE rt_may ! if 0 return end
-			ws_name ws_nn name_ok ! if 0 return end
-			d ws_name ws_nn rt_find if e_exists fail return end
-			os_err ENOENT != if os_err rt_err return end
+			d OWRITE rt_may/2 ! if 0 return end
+			ws_name ws_nn name_ok/2 ! if 0 return end
+			d ws_name ws_nn rt_find/3 if e_exists fail/1 return end
+			os_err ENOENT != if os_err rt_err/1 return end
 		end
 	end
 	ws_mode -1 !=
 	if
-		ws_mode mode ^ DM_DIR & if e_arg fail return end
-		i.h 0 != ws_mode (DM_EXCL DM_APPEND |) & 0 != & if e_perm fail return end
+		ws_mode mode ^ DM_DIR & if e_arg fail/1 return end
+		i.h 0 != ws_mode (DM_EXCL DM_APPEND |) & 0 != & if e_perm fail/1 return end
 	end
 	ws_len -1 !=
 	if
-		i in_isdir if ws_len ! ! if e_isdir fail return end
-		else i OWRITE rt_may ! if 0 return end end
+		i in_isdir/1 if ws_len ! ! if e_isdir fail/1 return end
+		else i OWRITE rt_may/2 ! if 0 return end end
 	end
-	ws_len -1 != i in_isdir ! & let cut
+	ws_len -1 != i in_isdir/1 ! & let cut
 	i.h
 	if
 		cut
 		if
-			i 2 0 real_open let h
-			h 0 <s if h real_e rt_err return end
-			RL_SIZE h 0 0 0 0 0 ws_len host_real real_e =e
-			RL_DROP h 0 0 real_do drop
-			e if e rt_err return end
+			i 2 0 real_open/3 let h
+			h 0 <s if h real_e/1 rt_err/1 return end
+			RL_SIZE h 0 0 0 0 0 ws_len host_real/8 real_e/1 =e
+			RL_DROP h 0 0 real_do/4 drop
+			e if e rt_err/1 return end
 		end
-		ws_mode -1 != if RL_MODE i real_h 0 0 ws_mode 0x1ff & 0 0 0 host_real real_e =e e if e rt_err return end end
+		ws_mode -1 != if RL_MODE i real_h/1 0 0 ws_mode 0x1ff & 0 0 0 host_real/8 real_e/1 =e e if e rt_err/1 return end end
 		ws_mtime -1 !=
 		if
 			real_st ws_mtime i64.extend_i32_u 1000000000 * i64.store offset=8
-			RL_TIMES i real_h real_st 0 4 0 0 0 host_real real_e =e
-			e if e rt_err return end
+			RL_TIMES i real_h/1 real_st 0 4 0 0 0 host_real/8 real_e/1 =e
+			e if e rt_err/1 return end
 		end
-		d if RL_MOVE d real_h up_name up_n d real_h ws_name ws_nn 0 host_real real_e =e e if e rt_err return end end
+		d if RL_MOVE d real_h/1 up_name up_n d real_h/1 ws_name ws_nn 0 host_real/8 real_e/1 =e e if e rt_err/1 return end end
 		1 return
 	end
-	d if d ws_name ws_nn i dir_add ! if os_err rt_err return end end
+	d if d ws_name ws_nn i dir_add/4 ! if os_err rt_err/1 return end end
 	cut
 	if
-		i ws_len in_resize =e
-		e if d if d ws_name ws_nn dir_del end e rt_err return end
+		i ws_len in_resize/2 =e
+		e if d if d ws_name ws_nn dir_del/3 end e rt_err/1 return end
 	end
-	d if d up_name up_n dir_del end
-	ws_mode -1 != if i ws_mode rt_bits =.mode end
+	d if d up_name up_n dir_del/3 end
+	ws_mode -1 != if i ws_mode rt_bits/1 =.mode end
 	ws_mtime -1 != if i ws_mtime i64.extend_i32_u 1000000000 * =.mtime end
-	i in_changes
+	i in_changes/1
 	1
 end
 func rt_close c:*chan
@@ -415,10 +415,10 @@ func rt_close c:*chan
 	c.mode -1 !=
 	if
 		i i.locks 1 - =.locks
-		c.flag FL_REMOVE & if c rt_remove drop end
+		c.flag FL_REMOVE & if c rt_remove/1 drop end
 	end
-	c.h if RL_DROP c.h 1 - 0 0 real_do drop end
-	i in_drop
+	c.h if RL_DROP c.h 1 - 0 0 real_do/4 drop end
+	i in_drop/1
 end
 
 # ---- the start
@@ -427,7 +427,7 @@ end
 func rt_load:i32 d:*inode p:i32 n:i32 i:*inode
 	i ! if 0 return end
 	d.mtime let t
-	d p n i dir_add ! if 0 return end
+	d p n i dir_add/4 ! if 0 return end
 	d t =.mtime
 	i d =.parent
 	1
@@ -445,15 +445,15 @@ func rt_put:*inode p:i32 n:i32 last_:i32 make:i32
 		p let s
 		while p end_ <u if:i32 p i32.load8_u '/' != else 0 end do p 1 + =p end
 		p s - let len
-		s len t_dot 1 text_same br_if $part
-		d in_isdir ! if ENOTDIR fs_fail return end
+		s len t_dot 1 text_same/4 br_if $part
+		d in_isdir/1 ! if ENOTDIR fs_fail/1 return end
 		last_ ! p end_ == & if s =put_at len =put_n d return end
-		d s len rt_step let i
+		d s len rt_step/3 let i
 		i !
 		if
 			make ! d.h 0 != | if 0 return end
-			S_DIR 0x1ed in_new =i
-			d s len i rt_load ! if 0 return end
+			S_DIR 0x1ed in_new/2 =i
+			d s len i rt_load/4 ! if 0 return end
 		end
 		i =d
 	end
@@ -481,41 +481,41 @@ func rt_tar:i32 p:i32 n:i32
 	p n + let end_
 	while p 512 + end_ <=u if:i32 p i32.load8_u else 0 end do
 		p let h
-		h 124 + 12 tar_oct let size
-		h 100 + 8 tar_oct 0x1ff & let mode
-		h 136 + 12 tar_oct i64.extend_i32_u 1000000000 * let mtime
+		h 124 + 12 tar_oct/2 let size
+		h 100 + 8 tar_oct/2 0x1ff & let mode
+		h 136 + 12 tar_oct/2 i64.extend_i32_u 1000000000 * let mtime
 		h i32.load8_u offset=156 let kind
 		0 let len
 		h i32.load offset=257 'usta' ==
 		if
-			h 345 + 155 tar_n =len
+			h 345 + 155 tar_n/2 =len
 			tar_name h 345 + len memory.copy
 			len if tar_name len + '/' i32.store8 len 1 + =len end
 		end
-		h 100 tar_n let k
+		h 100 tar_n/2 let k
 		tar_name len + h k memory.copy
 		len k + =len
 		p 512 + =p
 		size end_ p - >u if EIO return end
 		kind '5' ==
 		if
-			tar_name len 1 1 rt_put let d
+			tar_name len 1 1 rt_put/4 let d
 			d ! if os_err return end
-			d in_isdir if d mode =.mode d mtime =.mtime end
+			d in_isdir/1 if d mode =.mode d mtime =.mtime end
 		end
 		0 as *inode let from
-		kind '1' == if h 157 + h 157 + 100 tar_n 1 0 rt_put =from end
+		kind '1' == if h 157 + h 157 + 100 tar_n/2 1 0 rt_put/4 =from end
 		kind '0' == kind ! | from 0 != |
 		if
-			tar_name len 0 1 rt_put let d
+			tar_name len 0 1 rt_put/4 let d
 			d ! if os_err return end
 			put_n
 			if
-				d put_at put_n rt_step let i
+				d put_at put_n rt_step/3 let i
 				i !
 				if
-					S_REG mode in_new =i
-					d put_at put_n i rt_load ! if os_err return end
+					S_REG mode in_new/2 =i
+					d put_at put_n i rt_load/4 ! if os_err return end
 				end
 				i.kind S_REG ==
 				if
@@ -523,7 +523,7 @@ func rt_tar:i32 p:i32 n:i32
 					i mtime =.mtime
 					i from if:i32 from.buf else p end =.buf
 					from if from.size =size end
-					i size in_have
+					i size in_have/2
 					i size =.size
 					from if 0 =size end
 				end
@@ -541,33 +541,33 @@ func rt_tops
 	fs_root i32.load as *inode let d
 	over_names let p
 	for k 5 do
-		p text_n let n
-		d.h if RL_MAKE d real_h p n (S_DIR 0x1ed |) 0 0 0 host_real drop
-		else p n 1 1 rt_put drop end
+		p text_n/1 let n
+		d.h if RL_MAKE d real_h/1 p n (S_DIR 0x1ed |) 0 0 0 host_real/8 drop
+		else p n 1 1 rt_put/4 drop end
 		p n 1 + + =p
 	end
 end
 # Has the host's dir p n be at a whole path of ours, where there's nothing yet, or an empty dir. At / it's in place of all we had. Gives an errno
 func rt_real:i32 p:i32 n:i32 at_:i32 an:i32
 	at_ i32.load8_u '/' != if EINVAL return end
-	RL_ROOT 0 p n real_do real_in let i
+	RL_ROOT 0 p n real_do/4 real_in/1 let i
 	i ! if os_err return end
-	i in_isdir ! if ENOTDIR return end
+	i in_isdir/1 ! if ENOTDIR return end
 	i.ino if EBUSY return end
-	at_ an 1 1 rt_put let d
+	at_ an 1 1 rt_put/4 let d
 	d ! if os_err return end
-	d in_isdir ! if ENOTDIR return end
+	d in_isdir/1 ! if ENOTDIR return end
 	d.h if EBUSY return end
 	d fs_root i32.load == let whole
 	whole ! d.size 0 != & if ENOTEMPTY return end
 	# a number of ours says that it's one of these, & is its place in our dir
 	fs_ino fs_ino i32.load 1 + i32.store
 	i fs_ino i32.load =.ino
-	i in_hold
-	whole if fs_root i i32.store rt_tops 0 return end
+	i in_hold/1
+	whole if fs_root i i32.store rt_tops/0 0 return end
 	d.parent.buf as *dirent let e
 	while e.in d != do e (dirent) + as *dirent =e end
 	e i =.in
-	d in_unlink
+	d in_unlink/1
 	0
 end

@@ -61,22 +61,22 @@ layout tcpsock:nsock {
 reserve tcp_buf 1480
 # n bytes from number seq on in ring go with it
 func tcp_raw:i32 ip:i32 from_:i32 to:i32 seq:i32 ack:i32 flags:i32 room:i32 ring:i32 n:i32
-	tcp_buf from_ be16_put
-	tcp_buf 2 + to be16_put
-	tcp_buf 4 + seq be32_put
-	tcp_buf 8 + ack be32_put
+	tcp_buf from_ be16_put/2
+	tcp_buf 2 + to be16_put/2
+	tcp_buf 4 + seq be32_put/2
+	tcp_buf 8 + ack be32_put/2
 	20 let h
 	# how much we take in one packet
-	flags F_SYN & if 24 =h tcp_buf 20 + 0x2040000 MSS | be32_put end
-	tcp_buf 12 + h 10 << flags | be16_put
-	tcp_buf 14 + room be16_put
+	flags F_SYN & if 24 =h tcp_buf 20 + 0x2040000 MSS | be32_put/2 end
+	tcp_buf 12 + h 10 << flags | be16_put/2
+	tcp_buf 14 + room be16_put/2
 	tcp_buf 0 i32.store offset=16
 	seq (RING 1 -) & =seq
 	n RING seq - n RING seq - <u select let k
 	k if tcp_buf h + ring seq + k memory.copy end
 	n k - if tcp_buf h + k + ring n k - memory.copy end
-	tcp_buf ip_me ip 6 tcp_buf h n + ip_sum i32.store16 offset=16
-	ip 6 tcp_buf h n + ip_send
+	tcp_buf ip_me ip 6 tcp_buf h n + ip_sum/5 i32.store16 offset=16
+	ip 6 tcp_buf h n + ip_send/4
 end
 # how much room there is for what comes
 func tcp_room:i32 t:*tcpsock
@@ -88,17 +88,17 @@ func tcp_room:i32 t:*tcpsock
 end
 # n bytes from seq on, & flags
 func tcp_seg:i32 t:*tcpsock seq:i32 flags:i32 n:i32
-	t tcp_room let w
-	t.rip t.lport t.rport seq t.rcv flags w t.out n tcp_raw ! if 0 return end
+	t tcp_room/1 let w
+	t.rip t.lport t.rport seq t.rcv flags w t.out n tcp_raw/9 ! if 0 return end
 	t t.rcv w + =.adv
 	t 0 =.ack
 	1
 end
 func tcp_ack t:*tcpsock
-	t t.nxt F_ACK 0 tcp_seg ! if t 1 =.ack end
+	t t.nxt F_ACK 0 tcp_seg/4 ! if t 1 =.ack end
 end
 func tcp_syn t:*tcpsock
-	t t.una t.state TS_SYN == if:i32 F_SYN else (F_SYN F_ACK |) end 0 tcp_seg drop
+	t t.una t.state TS_SYN == if:i32 F_SYN else (F_SYN F_ACK |) end 0 tcp_seg/4 drop
 end
 func tcp_wait t:*tcpsock ms:i32
 	t 1 =.timer
@@ -121,12 +121,12 @@ func tcp_went t:*tcpsock seq:i32
 			t seq =.tseq
 		end
 	end
-	t.timer ! if t t.rto tcp_wait end
+	t.timer ! if t t.rto tcp_wait/2 end
 end
 # sends what can be sent now
 func tcp_out t:*tcpsock
 	local have:i32
-	t.state TS_OPEN != if t.ack if t tcp_ack end return end
+	t.state TS_OPEN != if t.ack if t tcp_ack/1 end return end
 	loop $l
 		t.nxt let seq
 		seq t.una - let way
@@ -139,30 +139,30 @@ func tcp_out t:*tcpsock
 			have let n
 			n t.mss >u if t.mss =n end
 			n room >u if room =n end
-			t seq n tcp_flags let flags
+			t seq n tcp_flags/3 let flags
 			# a short one waits while others are on their way, unless it's the last
 			n t.mss <u way 0 != & flags F_FIN & ! & n have != t.opts NO_NODELAY & ! | & if 0 =n end
 			n flags F_FIN & |
 			if
-				t seq flags n tcp_seg
+				t seq flags n tcp_seg/4
 				if
-					t seq n + flags F_FIN & + tcp_went
+					t seq n + flags F_FIN & + tcp_went/2
 					br $l
 				end
 			end
 		end
 	end
-	t.ack if t tcp_ack end
+	t.ack if t tcp_ack/1 end
 	# there's no room at the other end. If it doesn't say when there is, we ask
-	have 0 >s t.wnd ! & t.timer ! & if t t.rto tcp_wait end
+	have 0 >s t.wnd ! & t.timer ! & if t t.rto tcp_wait/2 end
 end
 # sends the first that's missing again
 func tcp_again t:*tcpsock
 	t.end t.una - let n
 	n t.mss >s if t.mss =n end
 	n 0 <s if 0 =n end
-	t t.una n tcp_flags let flags
-	t t.una flags n tcp_seg drop
+	t t.una n tcp_flags/3 let flags
+	t t.una flags n tcp_seg/4 drop
 	t 0 =.timed
 	# it can be the first time, when it asks for room
 	t.una n + flags F_FIN & + let k
@@ -172,7 +172,7 @@ end
 # A stream's life
 
 func tcp_sock:*tcpsock
-	SOCK_STREAM (tcpsock) ns_new as *tcpsock
+	SOCK_STREAM (tcpsock) ns_new/2 as *tcpsock
 end
 func tcp_new t:*tcpsock
 	t MSS =.mss
@@ -180,7 +180,7 @@ func tcp_new t:*tcpsock
 	t (MSS 10 *) =.cwnd
 	t 0x7fffffff =.ssth
 	ns_rand ip_now i32.store
-	ns_rand 4 random drop
+	ns_rand 4 random/2 drop
 	ns_rand i32.load =ns_seq
 	t ns_seq =.una
 	t ns_seq =.nxt
@@ -190,30 +190,30 @@ end
 global ns_seq:i32
 # what's left when it's over
 func tcp_empty t:*tcpsock in:i32
-	t.out if t.out heap_drop t 0 =.out end
-	in if t.in if t.in heap_drop t 0 =.in end end
+	t.out if t.out heap_drop/1 t 0 =.out end
+	in if t.in if t.in heap_drop/1 t 0 =.in end end
 	t 0 =.timer
 	t 0 =.ack
 end
 func tcp_free t:*tcpsock
-	t 1 tcp_empty
-	t ns_free
+	t 1 tcp_empty/2
+	t ns_free/1
 end
 # It's over. t may be gone after this
 func tcp_die t:*tcpsock e:i32
-	t.gone t.state TS_SYNGOT == | if t tcp_free return end
-	t 0 tcp_empty
+	t.gone t.state TS_SYNGOT == | if t tcp_free/1 return end
+	t 0 tcp_empty/2
 	t TS_CLOSED =.state
-	t e ns_error
+	t e ns_error/2
 end
 func tcp_cut t:*tcpsock
-	t.rip t.lport t.rport t.nxt t.rcv (F_RST F_ACK |) 0 0 0 tcp_raw drop
+	t.rip t.lport t.rport t.nxt t.rcv (F_RST F_ACK |) 0 0 0 tcp_raw/9 drop
 end
 # has the buffers, & goes on from its SYN. Gives 0 if there's no memory
 func tcp_open:i32 t:*tcpsock
-	t RING heap_get =.out
-	t RING heap_get =.in
-	t.out ! t.in ! | if t tcp_cut t ENOMEM tcp_die 0 return end
+	t RING heap_get/1 =.out
+	t RING heap_get/1 =.in
+	t.out ! t.in ! | if t tcp_cut/1 t ENOMEM tcp_die/2 0 return end
 	t TS_OPEN =.state
 	t t.una 1 + =.una
 	t t.una =.nxt
@@ -229,20 +229,20 @@ func tcp_over t:*tcpsock
 	t.state TS_OPEN != t.fin ! | t.una t.end 1 + != | if return end
 	t.fingot !
 	if
-		t.gone t.timer ! & if t WAITMS tcp_wait end
+		t.gone t.timer ! & if t WAITMS tcp_wait/2 end
 		return
 	end
-	t.ack if t tcp_ack end
-	t 0 tcp_empty
+	t.ack if t tcp_ack/1 end
+	t 0 tcp_empty/2
 	t 1 =.changed
 	t.nowait
 	if
-		t.gone if t tcp_free return end
+		t.gone if t tcp_free/1 return end
 		t TS_CLOSED =.state
 		return
 	end
 	t TS_WAIT =.state
-	t WAITMS tcp_wait
+	t WAITMS tcp_wait/2
 end
 
 # What came
@@ -268,7 +268,7 @@ func tcp_server:*tcpsock ip:i32 port:i32
 		t.type SOCK_STREAM == t.lport port == & t.lip ! t.lip ip == | &
 		if
 			t as *tcpsock let s
-			s tcp_listens if s return end
+			s tcp_listens/1 if s return end
 		end
 		t.next =t
 	end
@@ -277,8 +277,8 @@ end
 # there's no such stream
 func tcp_refuse ip:i32 from_:i32 to:i32 seq:i32 ack:i32 flags:i32 n:i32
 	flags F_RST & if return end
-	flags F_ACK & if ip to from_ ack 0 F_RST 0 0 0 tcp_raw drop return end
-	ip to from_ 0 seq n + flags F_SYN & 0 != + flags F_FIN & + (F_RST F_ACK |) 0 0 0 tcp_raw drop
+	flags F_ACK & if ip to from_ ack 0 F_RST 0 0 0 tcp_raw/9 drop return end
+	ip to from_ 0 seq n + flags F_SYN & 0 != + flags F_FIN & + (F_RST F_ACK |) 0 0 0 tcp_raw/9 drop
 end
 # the most in a packet, as a SYN's options have it
 func tcp_mss t:*tcpsock p:i32 n:i32
@@ -287,7 +287,7 @@ func tcp_mss t:*tcpsock p:i32 n:i32
 		n 0 >s
 		if
 			p i32.load8_u 1 == if p 1 + =p n 1 - =n br $l end
-			n 4 >=s p i32.load8_u 2 == & if:i32 p i32.load8_u offset=1 4 == else 0 end if p 2 + be16 =v end
+			n 4 >=s p i32.load8_u 2 == & if:i32 p i32.load8_u offset=1 4 == else 0 end if p 2 + be16/1 =v end
 			n 2 >=s p i32.load8_u 0 != &
 			if
 				p i32.load8_u offset=1 let k
@@ -311,8 +311,8 @@ func tcp_waiting:i32 l:*tcpsock
 end
 func tcp_welcome l:*tcpsock ip:i32 from_:i32 seq:i32 room:i32 p:i32 h:i32
 	# it asks again
-	l tcp_waiting l.most >u if return end
-	tcp_sock let t
+	l tcp_waiting/1 l.most >u if return end
+	tcp_sock/0 let t
 	t ! if return end
 	t ip_me =.lip
 	t l.lport =.lport
@@ -320,13 +320,13 @@ func tcp_welcome l:*tcpsock ip:i32 from_:i32 seq:i32 room:i32 p:i32 h:i32
 	t from_ =.rport
 	t l.opts =.opts
 	t l =.parent
-	t tcp_new
-	t p 20 + h 20 - tcp_mss
-	t seq tcp_from
+	t tcp_new/1
+	t p 20 + h 20 - tcp_mss/3
+	t seq tcp_from/2
 	t room =.wnd
 	t TS_SYNGOT =.state
-	t tcp_syn
-	t t.rto tcp_wait
+	t tcp_syn/1
+	t t.rto tcp_wait/2
 end
 # the other end's first number
 func tcp_from t:*tcpsock seq:i32
@@ -370,7 +370,7 @@ func tcp_acked t:*tcpsock seq:i32 ack:i32 room:i32 n:i32
 	t.cwnd let w
 	a 0 >s
 	if
-		t ack tcp_timed
+		t ack tcp_timed/2
 		t ack =.una
 		ack t.nxt - 0 >s if t ack =.nxt end
 		t 0 =.dups
@@ -378,23 +378,23 @@ func tcp_acked t:*tcpsock seq:i32 ack:i32 room:i32 n:i32
 		t.lost
 		if
 			# there's more that was lost
-			ack t.recover - 0 <s if t tcp_again else t 0 =.lost end
+			ack t.recover - 0 <s if t tcp_again/1 else t 0 =.lost end
 		else
 			w t.ssth <u if:i32 a mss 1 << a mss 1 << <u select else mss mss * w /u 1 | end =a
 			w a + =w
 			t w 0x100000 w 0x100000 <u select =.cwnd
 		end
-		t.max ack == if t 0 =.timer else t t.rto tcp_wait end
+		t.max ack == if t 0 =.timer else t t.rto tcp_wait/2 end
 	else a ! n ! & room t.wnd == & t.max ack != & room 0 != &
 	then
 		t t.dups 1 + =.dups
 		t.dups 3 == t.lost ! &
 		if
-			t tcp_less
+			t tcp_less/1
 			t t.ssth =.cwnd
 			t 1 =.lost
 			t t.max =.recover
-			t tcp_again
+			t tcp_again/1
 		end
 	end
 	# an old packet doesn't know how much room there is
@@ -409,41 +409,41 @@ func tcp_acked t:*tcpsock seq:i32 ack:i32 room:i32 n:i32
 end
 func tcp_in ip:i32 dst:i32 p:i32 n:i32
 	n 20 <u dst ip_me != | if return end
-	ip dst 6 p n ip_sum if return end
-	p be16 let from_
-	p 2 + be16 let to
-	p 4 + be32 let seq
-	p 8 + be32 let ack
+	ip dst 6 p n ip_sum/5 if return end
+	p be16/1 let from_
+	p 2 + be16/1 let to
+	p 4 + be32/1 let seq
+	p 8 + be32/1 let ack
 	p i32.load8_u offset=12 4 >>u 2 << let h
 	p i32.load8_u offset=13 let flags
-	p 14 + be16 let room
+	p 14 + be16/1 let room
 	h 20 <u h n >u | from_ ! | to ! | if return end
 	n h - =n
-	ip from_ to tcp_find let t
+	ip from_ to tcp_find/3 let t
 	# a new one in place of one that's over
 	t if:i32 t.state TS_WAIT == flags (F_SYN F_ACK | F_RST |) & F_SYN == & seq t.rcv - 0 >s & else 0 end
 	if
-		t.gone if t tcp_free else t TS_CLOSED =.state t 0 =.timer end
+		t.gone if t tcp_free/1 else t TS_CLOSED =.state t 0 =.timer end
 		0 =t
 	end
 	t !
 	if
-		dst to tcp_server =t
-		t ! flags F_ACK & | if ip from_ to seq ack flags n tcp_refuse return end
-		flags (F_SYN F_RST |) & F_SYN == if t ip from_ seq room p h tcp_welcome end
+		dst to tcp_server/2 =t
+		t ! flags F_ACK & | if ip from_ to seq ack flags n tcp_refuse/7 return end
+		flags (F_SYN F_RST |) & F_SYN == if t ip from_ seq room p h tcp_welcome/7 end
 		return
 	end
 	t ip_now =.heard
 	t.state TS_SYN ==
 	if
-		flags F_ACK & 0 != ack t.end != & if ip from_ to seq ack flags n tcp_refuse return end
-		flags F_RST & if flags F_ACK & if t ECONNREFUSED tcp_die end return end
+		flags F_ACK & 0 != ack t.end != & if ip from_ to seq ack flags n tcp_refuse/7 return end
+		flags F_RST & if flags F_ACK & if t ECONNREFUSED tcp_die/2 end return end
 		flags (F_SYN F_ACK |) & (F_SYN F_ACK |) != if return end
-		t p 20 + h 20 - tcp_mss
-		t seq tcp_from
+		t p 20 + h 20 - tcp_mss/3
+		t seq tcp_from/2
 		t room =.wnd
 		t ack =.wl2
-		t tcp_open if t 1 =.ack end
+		t tcp_open/1 if t 1 =.ack end
 		return
 	end
 	flags F_SYN & 1 >>u n + flags F_FIN & + let len
@@ -451,26 +451,26 @@ func tcp_in ip:i32 dst:i32 p:i32 n:i32
 	off 0 <s off len + 0 <=s & off t.adv t.rcv - >s |
 	if
 		flags F_RST & if return end
-		t.state TS_SYNGOT == if t tcp_syn else t tcp_ack end
+		t.state TS_SYNGOT == if t tcp_syn/1 else t tcp_ack/1 end
 		return
 	end
 	flags F_RST &
 	if
-		off if t tcp_ack else t ECONNRESET tcp_die end
+		off if t tcp_ack/1 else t ECONNRESET tcp_die/2 end
 		return
 	end
-	flags F_SYN & if t tcp_ack return end
+	flags F_SYN & if t tcp_ack/1 return end
 	flags F_ACK & ! if return end
 	t.state TS_SYNGOT ==
 	if
-		ack t.end != if ip from_ to seq ack flags n tcp_refuse return end
+		ack t.end != if ip from_ to seq ack flags n tcp_refuse/7 return end
 		t room =.wnd
 		t ack =.wl2
-		t tcp_open ! if return end
+		t tcp_open/1 ! if return end
 	else
-		ack t.max - 0 >s if t tcp_ack return end
+		ack t.max - 0 >s if t tcp_ack/1 return end
 		t 0 =.tries
-		t seq ack room len tcp_acked
+		t seq ack room len tcp_acked/5
 	end
 	p h + =p
 	flags F_FIN & =flags
@@ -478,14 +478,14 @@ func tcp_in ip:i32 dst:i32 p:i32 n:i32
 	n 0 <s if 0 =n end
 	t.fingot if 0 =n 0 =flags end
 	# some before it are missing. Three of these have them sent again
-	off 0 != n flags | 0 != & if t tcp_ack return end
+	off 0 != n flags | 0 != & if t tcp_ack/1 return end
 	(RING 1 -) t.rcv t.rd - - let k
 	n k >u if k =n 0 =flags t 1 =.ack end
 	n
 	if
 		# nobody will read it
-		t.gone if t tcp_cut t tcp_free return end
-		t.in t.rcv p n ring_put
+		t.gone if t tcp_cut/1 t tcp_free/1 return end
+		t.in t.rcv p n ring_put/4
 		t t.rcv n + =.rcv
 		t 1 =.ack
 		t 1 =.changed
@@ -498,7 +498,7 @@ func tcp_in ip:i32 dst:i32 p:i32 n:i32
 		t 1 =.ack
 		t 1 =.changed
 	end
-	t tcp_over
+	t tcp_over/1
 end
 func ring_put ring:i32 seq:i32 p:i32 n:i32
 	seq (RING 1 -) & =seq
@@ -519,9 +519,9 @@ func tcp_turn:i32
 			t as *tcpsock let s
 			s.state TS_LISTEN >u
 			if
-				s tcp_out
+				s tcp_out/1
 				s.gone s.state TS_OPEN == & s.una s.end - 0 <=s & if 1 =busy end
-				s tcp_due
+				s tcp_due/1
 			end
 		end
 		next_ =t
@@ -536,36 +536,36 @@ func tcp_due t:*tcpsock
 		# is it still there
 		t.tries let tries
 		ip_now t.heard - tries ALIVEGAP * ALIVEMS + <s if return end
-		tries 9 >=u if t tcp_cut t ETIMEDOUT tcp_die return end
+		tries 9 >=u if t tcp_cut/1 t ETIMEDOUT tcp_die/2 return end
 		t tries 1 + =.tries
-		t t.una 1 - F_ACK 0 tcp_seg drop
+		t t.una 1 - F_ACK 0 tcp_seg/4 drop
 		return
 	end
 	t 0 =.timer
-	s TS_WAIT == if t.gone if t tcp_free else t TS_CLOSED =.state end return end
-	s TS_OPEN == t.una t.end - 0 >s & if t.gone if t tcp_free end return end
+	s TS_WAIT == if t.gone if t tcp_free/1 else t TS_CLOSED =.state end return end
+	s TS_OPEN == t.una t.end - 0 >s & if t.gone if t tcp_free/1 end return end
 	t.tries 1 + let tries
 	t tries =.tries
-	tries s TS_OPEN == if:i32 TRIES else SYNTRIES end >u if t ETIMEDOUT tcp_die return end
+	tries s TS_OPEN == if:i32 TRIES else SYNTRIES end >u if t ETIMEDOUT tcp_die/2 return end
 	t.rto 1 << =s
 	t s RTOMOST s RTOMOST <u select =.rto
-	t t.rto tcp_wait
+	t t.rto tcp_wait/2
 	t 0 =.timed
-	t.state TS_OPEN != if t tcp_syn return end
+	t.state TS_OPEN != if t tcp_syn/1 return end
 	t.wnd ! t.end t.una != &
 	if
 		# one byte asks if there's room
-		t t.una F_ACK 1 tcp_seg drop
+		t t.una F_ACK 1 tcp_seg/4 drop
 		t.max t.una == if t t.una 1 + =.max end
 		return
 	end
 	# all of it again, slowly
-	t tcp_less
+	t tcp_less/1
 	t t.mss =.cwnd
 	t 0 =.dups
 	t 0 =.lost
 	t t.una =.nxt
-	t tcp_out
+	t tcp_out/1
 end
 # no one has this address on the wire
 func tcp_nobody ip:i32
@@ -580,29 +580,29 @@ func tcp_nobody ip:i32
 	end
 end
 func tcp_unreached t:*tcpsock e:i32
-	t.state TS_SYN == if t e tcp_die end
+	t.state TS_SYN == if t e tcp_die/2 end
 end
 
 # What os asks for, see ip_call
 
 func tcp_connect:i32 t:*tcpsock
 	t.state if (0 EISCONN -) return end
-	t.lport if:*tcpsock na_ip na_port t.lport tcp_find else 0 end if (0 EADDRINUSE -) return end
-	t.lport ! if t ns_port end
+	t.lport if:*tcpsock na_ip na_port t.lport tcp_find/3 else 0 end if (0 EADDRINUSE -) return end
+	t.lport ! if t ns_port/1 end
 	t na_ip =.rip
 	t na_port =.rport
-	t tcp_new
+	t tcp_new/1
 	t 0 =.rcv
 	t 0 =.rd
 	t 0 =.adv
 	t TS_SYN =.state
-	t tcp_syn
-	t t.rto tcp_wait
+	t tcp_syn/1
+	t t.rto tcp_wait/2
 	(0 EINPROGRESS -)
 end
 func tcp_listen:i32 t:*tcpsock most:i32
 	t.state TS_LISTEN >u if (0 EINVAL -) return end
-	t.lport ! if t ns_port end
+	t.lport ! if t ns_port/1 end
 	t TS_LISTEN =.state
 	t most =.most
 	0
@@ -622,22 +622,22 @@ func tcp_ripe:*tcpsock l:i32
 	r
 end
 func tcp_accept:i32 l:i32 name:i32
-	l tcp_ripe let t
+	l tcp_ripe/1 let t
 	t ! if (0 EAGAIN -) return end
 	t 0 =.parent
-	name t.rip t.rport ns_name
+	name t.rip t.rport ns_name/3
 	t 4 >>u
 end
 func tcp_put:i32 t:*tcpsock p:i32 n:i32
-	t.err if t ns_err return end
+	t.err if t ns_err/1 return end
 	t.state TS_SYN == if (0 EAGAIN -) return end
 	t.state TS_OPEN != t.fin | if (0 EPIPE -) return end
 	RING t.end t.una - - let room
 	n if room ! if (0 EAGAIN -) return end end
 	n room >u if room =n end
-	t.out t.end p n ring_put
+	t.out t.end p n ring_put/4
 	t t.end n + =.end
-	t tcp_out
+	t tcp_out/1
 	n
 end
 func tcp_take:i32 t:*tcpsock p:i32 n:i32 peek:i32
@@ -645,7 +645,7 @@ func tcp_take:i32 t:*tcpsock p:i32 n:i32 peek:i32
 	t.in ! if 0 =have end
 	have !
 	if
-		t.err if t ns_err return end
+		t.err if t ns_err/1 return end
 		t.fingot t.state ! | if 0 return end
 		(0 EAGAIN -) return
 	end
@@ -659,7 +659,7 @@ func tcp_take:i32 t:*tcpsock p:i32 n:i32 peek:i32
 	t t.rd n + =.rd
 	# there's much more room than it knows of
 	t.state TS_OPEN == t.fingot ! & t.rd (RING 1 -) + t.adv - (MSS 2 *) >=s &
-	if t tcp_ack end
+	if t tcp_ack/1 end
 	n
 end
 func tcp_ready:i32 t:*tcpsock p:i32
@@ -667,7 +667,7 @@ func tcp_ready:i32 t:*tcpsock p:i32
 	p 0 i32.store
 	t.state let s
 	t.err 0 != 3 << let r
-	s TS_LISTEN == if t tcp_ripe 0 != r | return end
+	s TS_LISTEN == if t tcp_ripe/1 0 != r | return end
 	s TS_SYN == if r return end
 	t.in if t.rcv t.rd - t.fingot - =n end
 	p n i32.store
@@ -681,7 +681,7 @@ end
 func tcp_shut t:*tcpsock
 	t.state TS_OPEN != t.fin | if return end
 	t 1 =.fin
-	t tcp_out
+	t tcp_out/1
 end
 func tcp_close t:*tcpsock
 	t.state let s
@@ -693,16 +693,16 @@ func tcp_close t:*tcpsock
 			o.type SOCK_STREAM ==
 			if
 				o as *tcpsock let k
-				k.parent t == if k tcp_cut k tcp_free end
+				k.parent t == if k tcp_cut/1 k tcp_free/1 end
 			end
 			next_ =o
 		end
 	end
-	s TS_SYN <=u if t tcp_free return end
+	s TS_SYN <=u if t tcp_free/1 return end
 	t 1 =.gone
-	s TS_WAIT == if t 1 tcp_empty t WAITMS tcp_wait return end
+	s TS_WAIT == if t 1 tcp_empty/2 t WAITMS tcp_wait/2 return end
 	# what came & wasn't read is lost, which the other end has to know
-	t.rcv t.rd - t.fingot != t.opts NO_CUT & | if t tcp_cut t tcp_free return end
-	t tcp_shut
-	t tcp_over
+	t.rcv t.rd - t.fingot != t.opts NO_CUT & | if t tcp_cut/1 t tcp_free/1 return end
+	t tcp_shut/1
+	t tcp_over/1
 end

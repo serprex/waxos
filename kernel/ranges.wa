@@ -35,22 +35,22 @@ func range_sync
 	RANGESYNC i32.load ranges_seen !=
 	if
 		RANGESYNC i32.load =ranges_seen
-		tables_forget
-		maps_synced
+		tables_forget/0
+		maps_synced/0
 	end
 end
 func far_copy to:i64 from:i64 n:i32
-	books i32.load if to from n maps_copy return end
-	range_sync
-	to from n far_move
+	books i32.load if to from n maps_copy/3 return end
+	range_sync/0
+	to from n far_move/3
 end
 func far_load:i32 a:i64
-	range_sync
-	a far_word
+	range_sync/0
+	a far_word/1
 end
 func far_load8:i64 a:i64
-	range_sync
-	a far_long
+	range_sync/0
+	a far_long/1
 end
 
 func range_at:i64 i:i32
@@ -69,7 +69,7 @@ global again_at:i64
 global again_n:i32	# how often that was the same in a row
 func past:i32 pc:i64 a:i64
 	a i64.const (RANGES) - i64.const (RANGESZ) >=u if 0 return end
-	a i64.const (1 RANGEBITS << 1 -) & 16 >>u a range_of i64.load16_u offset=(R_HAVE) <u
+	a i64.const (1 RANGEBITS << 1 -) & 16 >>u a range_of/1 i64.load16_u offset=(R_HAVE) <u
 	if
 		pc again_pc != a again_at != | if 0 =again_n pc =again_pc a =again_at end
 		again_n 1 + =again_n
@@ -79,17 +79,17 @@ func past:i32 pc:i64 a:i64
 		0 =again_n
 	end
 	# k1's own code is before our memory
-	pc 0 phys - i64.const 0x80000000 <u
+	pc 0 phys/1 - i64.const 0x80000000 <u
 end
 # what compiled code leaves with then, & the place. It could be anywhere in a func, so this is no place that has a scope
 const PASTWHY=(T_MEMORY 8 << TRAP |)
 const PASTPLACE=0x80000000
 # where it leaves, as the CPU has it. All modules start with the same code, so os's does for all. It's just been compiled
 func way_out:i64
-	s_out place 0x7fffffff & CODEAT + phys
+	s_out place/1 0x7fffffff & CODEAT + phys/1
 end
 func ranges_init
-	ranges_map 4 >>u =ranges_most
+	ranges_map/0 4 >>u =ranges_most
 	ranges_most KEEPMOST >u if KEEPMOST =ranges_most end
 end
 const FAR=0x10000
@@ -97,7 +97,7 @@ const FAR=0x10000
 # but one never used comes before those that are far from it
 func range_new:i64 shared:i32 n:i32
 	local i:i32 best:i32
-	RANGELOCK lock_
+	RANGELOCK lock_/1
 	-1 let most
 	ranges_free let at_
 	while at_ i32.load do
@@ -120,41 +120,41 @@ func range_new:i64 shared:i32 n:i32
 		ranges_used i32.load =i
 		ranges_used i 1 + i32.store
 	else -1 =i end
-	RANGELOCK unlock_
+	RANGELOCK unlock_/1
 	i -1 == if 0 return end
 	i RSZ * range_list + shared i32.store offset=(R_SHARED)
-	i range_at
+	i range_at/1
 end
 # takes the RAM of free ones, & gives how many pages that was
 func ranges_trim:i32
 	local all_:i32
 	ranges_kept i32.load ! if 0 return end
-	RANGELOCK lock_
+	RANGELOCK lock_/1
 	ranges_free i32.load let i
 	while i do
 		i 1 - RSZ * range_list + let r
 		r i32.load16_u offset=(R_HAVE) let n
 		n
 		if
-			i 1 - range_at n 0 range_less drop
+			i 1 - range_at/1 n 0 range_less/3 drop
 			r 0 i32.store offset=(R_HAVE)
 			all_ n + =all_
 		end
 		r i32.load =i
 	end
 	ranges_kept 0 i32.store
-	RANGELOCK unlock_
+	RANGELOCK unlock_/1
 	all_
 end
 # the one at a has n pages from now on, no more & no less. Gives 0 when there's not enough RAM, & then it has no more than before
 func range_has:i32 a:i64 n:i32
-	a range_of let r
+	a range_of/1 let r
 	r i32.load16_u offset=(R_HAVE) let have
-	have n >u if a have n range_less =have end
+	have n >u if a have n range_less/3 =have end
 	r i32.load16_u offset=(R_DIRTY) have >u if r have i32.store16 offset=(R_DIRTY) end
 	loop $again
-		have n <u if a have n range_more =have end
-		have n <u if ranges_trim br_if $again end
+		have n <u if a have n range_more/3 =have end
+		have n <u if ranges_trim/0 br_if $again end
 	end
 	r have i32.store16 offset=(R_HAVE)
 	have n ==
@@ -164,46 +164,46 @@ func range_dirty r:i32 n:i32
 	r i32.load16_u offset=(R_DIRTY) n <u if r n i32.store16 offset=(R_DIRTY) end
 end
 func room_spare:i32
-	RANGEHEAP if:i32 ranges_trim else 0 end
+	RANGEHEAP if:i32 ranges_trim/0 else 0 end
 end
 func room_to:i32 m:*extent x:*memx len:i32
 	m.at let a
 	a ! let new_
-	new_ if x.flags SHAREDMEM & len 16 >>u range_new =a a ! if 0 return end end
-	a len 16 >>u range_has ! if new_ if a room_drop end 0 return end
-	a range_of let r
+	new_ if x.flags SHAREDMEM & len 16 >>u range_new/2 =a a ! if 0 return end end
+	a len 16 >>u range_has/2 ! if new_ if a room_drop/1 end 0 return end
+	a range_of/1 let r
 	m.len let old
 	r i32.load16_u offset=(R_DIRTY) 16 << let had
 	had len >u if len =had end
-	had old >u if range_sync a old i64.extend_i32_u + had old - far_zero end
-	r len 16 >>u range_dirty
+	had old >u if range_sync/0 a old i64.extend_i32_u + had old - far_zero/2 end
+	r len 16 >>u range_dirty/2
 	m a =.at
 	1
 end
 func room_copy:i32 m:*extent x:*memx
 	m.len let len
-	x.flags SHAREDMEM & len 16 >>u range_new let a
+	x.flags SHAREDMEM & len 16 >>u range_new/2 let a
 	a ! if 0 return end
-	a len 16 >>u range_has ! if a room_drop 0 return end
-	a range_of len 16 >>u range_dirty
-	a m.at len maps_fork ! if a room_drop 0 return end
+	a len 16 >>u range_has/2 ! if a room_drop/1 0 return end
+	a range_of/1 len 16 >>u range_dirty/2
+	a m.at len maps_fork/3 ! if a room_drop/1 0 return end
 	m a =.at
 	1
 end
 func room_drop a:i64
 	# wa's while it makes os is in the heap, see os_mem_to
-	a i64.const (RANGES) <u if a i32.wrap_i64 GUEST - heap_drop return end
-	a maps_drop
-	a range_of let r
+	a i64.const (RANGES) <u if a i32.wrap_i64 GUEST - heap_drop/1 return end
+	a maps_drop/1
+	a range_of/1 let r
 	r i32.load16_u offset=(R_HAVE) let n
 	n ranges_kept i32.load + ranges_most >u
 	if
-		n if a n 0 range_less drop end
+		n if a n 0 range_less/3 drop end
 		r 0 i32.store offset=(R_HAVE)
 	end
-	RANGELOCK lock_
+	RANGELOCK lock_/1
 	ranges_kept ranges_kept i32.load r i32.load16_u offset=(R_HAVE) + i32.store
 	r ranges_free i32.load i32.store
 	ranges_free r range_list - RSZ /u 1 + i32.store
-	RANGELOCK unlock_
+	RANGELOCK unlock_/1
 end

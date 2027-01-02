@@ -11,9 +11,9 @@ const LN2HI=0x3fe62e42fee00000	# in two parts
 const LN2LO=0x3dea39ef35793c76
 const PI2=0x3ff921fb54442d18	# pi/2, & what that's short of it
 const PI2LO=0x3c91a62633145c07
-macro fc c { i64.const @c }
+macro fc[c] { i64.const @c }
 # for a polynomial of z, from its last number to its first
-macro horner c { z f_mul fc @c f_add }
+macro horner[c] { z f_mul/2 fc[@c] f_add/2 }
 func f_neg:i64 x:i64
 	x i64.const 0x8000000000000000 ^
 end
@@ -25,16 +25,16 @@ end
 func f_scale:i64 x:i64 n:i32
 	n 1023 >s
 	if
-		x 1023 f_two f_mul =x
+		x 1023 f_two/1 f_mul/2 =x
 		n 1023 - =n
 	end
 	n -1022 <s
 	if
 		# with all bits still there, so it's only rounded once
-		x -969 f_two f_mul =x
+		x -969 f_two/1 f_mul/2 =x
 		n 969 + =n
 	end
-	x n f_two f_mul
+	x n f_two/1 f_mul/2
 end
 
 # sin, cos & tan
@@ -73,16 +73,16 @@ func f_reduce:i32 x:i64
 	local lz:i32
 	x =pi_x
 	0 =pi_y
-	x f_abs i64.const 0x3fe921fb54442d18 <=u if 0 return end
-	x f_abs i64.const FINF >=u if i64.const FNAN =pi_x 0 return end
+	x f_abs/1 i64.const 0x3fe921fb54442d18 <=u if 0 return end
+	x f_abs/1 i64.const FINF >=u if i64.const FNAN =pi_x 0 return end
 	x 52 >>u i32.wrap_i64 0x7ff & 1075 - let e
 	x i64.const 0xfffffffffffff & i64.const 0x10000000000000 | let m
 	# bit 0 of two_pi is worth 2^63, & the first one we want 2^(1 - e)
 	e 62 + let n
-	m n 128 + pi_bits mulhi let lo
-	n 64 + pi_bits let b
+	m n 128 + pi_bits/1 mulhi/2 let lo
+	n 64 + pi_bits/1 let b
 	m b * lo + let mid
-	m b mulhi mid lo <u i64.extend_i32_u + m n pi_bits * + let hi
+	m b mulhi/2 mid lo <u i64.extend_i32_u + m n pi_bits/1 * + let hi
 	hi 62 >>u i32.wrap_i64 =n
 	# what's after the point
 	hi 2 << mid 62 >>u | =hi
@@ -101,10 +101,10 @@ func f_reduce:i32 x:i64
 	e if hi e i64.extend_i32_u << mid 64 e - i64.extend_i32_u >>u | =hi end
 	lz e + =lz
 	# times pi/2, of which this has 64 bits
-	hi i64.const 0xc90fdaa22168c235 mulhi =hi
-	-63 lz - f_two neg | =b
-	hi -2048 & f64.convert_i64_u i64.reinterpret_f64 b f_mul =pi_x
-	hi 2047 & f64.convert_i64_u i64.reinterpret_f64 b f_mul =pi_y
+	hi i64.const 0xc90fdaa22168c235 mulhi/2 =hi
+	-63 lz - f_two/1 neg | =b
+	hi -2048 & f64.convert_i64_u i64.reinterpret_f64 b f_mul/2 =pi_x
+	hi 2047 & f64.convert_i64_u i64.reinterpret_f64 b f_mul/2 =pi_y
 	x 0 <s if 0 n - =n end
 	n
 end
@@ -112,63 +112,63 @@ end
 func k_sin:i64
 	pi_x let x
 	pi_y let y
-	x x f_mul let z
-	z x f_mul let v
+	x x f_mul/2 let z
+	z x f_mul/2 let v
 	x
-	z fc FHALF y f_mul
-	v fc 0x3de5d93a5acfd57c horner 0xbe5ae5e68a2b9ceb horner 0x3ec71de357b1fe7d horner 0xbf2a01a019c161d5 horner 0x3f8111111110f8a6 f_mul
-	f_sub f_mul y f_sub v fc 0xbfc5555555555549 f_mul f_sub
-	f_sub
+	z fc[FHALF] y f_mul/2
+	v fc[0x3de5d93a5acfd57c] horner[0xbe5ae5e68a2b9ceb] horner[0x3ec71de357b1fe7d] horner[0xbf2a01a019c161d5] horner[0x3f8111111110f8a6] f_mul/2
+	f_sub/2 f_mul/2 y f_sub/2 v fc[0xbfc5555555555549] f_mul/2 f_sub/2
+	f_sub/2
 end
 func k_cos:i64
-	pi_x pi_x f_mul let z
-	z fc FHALF f_mul let h
-	fc F1 h f_sub let w
+	pi_x pi_x f_mul/2 let z
+	z fc[FHALF] f_mul/2 let h
+	fc[F1] h f_sub/2 let w
 	w
-	fc F1 w f_sub h f_sub
-	z z fc 0xbda8fae9be8838d4 horner 0x3e21ee9ebdb4b1c4 horner 0xbe927e4f809c52ad horner 0x3efa01a019cb1590 horner 0xbf56c16c16c15177 horner 0x3fa555555555554c
-	f_mul f_mul pi_x pi_y f_mul f_sub
-	f_add f_add
+	fc[F1] w f_sub/2 h f_sub/2
+	z z fc[0xbda8fae9be8838d4] horner[0x3e21ee9ebdb4b1c4] horner[0xbe927e4f809c52ad] horner[0x3efa01a019cb1590] horner[0xbf56c16c16c15177] horner[0x3fa555555555554c]
+	f_mul/2 f_mul/2 pi_x pi_y f_mul/2 f_sub/2
+	f_add/2 f_add/2
 end
 func f_sincos:i64 x:i64 one:i32
-	x f_reduce one + let n
-	n 1 & if:i64 k_cos else k_sin end let r
-	n 2 & if:i64 r f_neg else r end
+	x f_reduce/1 one + let n
+	n 1 & if:i64 k_cos/0 else k_sin/0 end let r
+	n 2 & if:i64 r f_neg/1 else r end
 end
 func f_tan:i64 x:i64
 	local neg:i64
-	x f_reduce 1 & let n
+	x f_reduce/1 1 & let n
 	pi_x =x
 	pi_y let y
-	x f_abs i64.const 0x3fe5942800000000 >=u let big
+	x f_abs/1 i64.const 0x3fe5942800000000 >=u let big
 	big
 	if
 		# from the other side
 		x i64.const 0x8000000000000000 & =neg
-		fc 0x3fe921fb54442d18 x neg ^ f_sub fc 0x3c81a62633145c07 y neg ^ f_sub f_add =x
+		fc[0x3fe921fb54442d18] x neg ^ f_sub/2 fc[0x3c81a62633145c07] y neg ^ f_sub/2 f_add/2 =x
 		0 =y
 	end
-	x x f_mul let z
-	z x f_mul let s
+	x x f_mul/2 let z
+	z x f_mul/2 let s
 	# r is tan x - x
 	s
-	fc 0x3efb2a7074bf7ad4 horner 0xbef375cbdb605373 horner 0x3f12b80f32f0a7e9 horner 0x3f147e88a03792a6 horner 0x3f3026f71a8d1068
-	horner 0x3f4344d8f2f26501 horner 0x3f57dbc8fee08315 horner 0x3f6d6d22c9560328 horner 0x3f8226e3e96e8493 horner 0x3f9664f48406d637
-	horner 0x3faba1ba1bb341fe horner 0x3fc111111110fe7a
-	f_mul y f_add z f_mul y f_add s fc 0x3fd5555555555563 f_mul f_add let r
-	x r f_add let w
+	fc[0x3efb2a7074bf7ad4] horner[0xbef375cbdb605373] horner[0x3f12b80f32f0a7e9] horner[0x3f147e88a03792a6] horner[0x3f3026f71a8d1068]
+	horner[0x3f4344d8f2f26501] horner[0x3f57dbc8fee08315] horner[0x3f6d6d22c9560328] horner[0x3f8226e3e96e8493] horner[0x3f9664f48406d637]
+	horner[0x3faba1ba1bb341fe] horner[0x3fc111111110fe7a]
+	f_mul/2 y f_add/2 z f_mul/2 y f_add/2 s fc[0x3fd5555555555563] f_mul/2 f_add/2 let r
+	x r f_add/2 let w
 	big
 	if
-		n if:i64 fc 0xbff0000000000000 else fc F1 end =s
-		s fc F2 x r w w f_mul w s f_add f_div f_sub f_add f_mul f_sub neg ^ return
+		n if:i64 fc[0xbff0000000000000] else fc[F1] end =s
+		s fc[F2] x r w w f_mul/2 w s f_add/2 f_div/2 f_sub/2 f_add/2 f_mul/2 f_sub/2 neg ^ return
 	end
 	n ! if w return end
 	# -1/w, with the bits w has lost
 	w i64.const FHIGH & =z
-	r z x f_sub f_sub =s
-	fc 0xbff0000000000000 w f_div let a
+	r z x f_sub/2 f_sub/2 =s
+	fc[0xbff0000000000000] w f_div/2 let a
 	a i64.const FHIGH & let a0
-	a0 a fc F1 a0 z f_mul f_add a0 s f_mul f_add f_mul f_add
+	a0 a fc[F1] a0 z f_mul/2 f_add/2 a0 s f_mul/2 f_add/2 f_mul/2 f_add/2
 end
 
 # Those the other way
@@ -176,42 +176,42 @@ end
 # x isn't negative
 func f_atan:i64 x:i64
 	local hi:i64 lo:i64
-	x i64.const 0x4410000000000000 >=u if fc PI2 return end
+	x i64.const 0x4410000000000000 >=u if fc[PI2] return end
 	x i64.const 0x3e40000000000000 <u if x return end
 	x i64.const 0x3fdc000000000000 <u
 	if
 	else x i64.const 0x3fe6000000000000 <u
 	then
-		x x f_add fc F1 f_sub fc F2 x f_add f_div =x
-		fc 0x3fddac670561bb4f =hi
-		fc 0x3c7a2b7f222f65e2 =lo
+		x x f_add/2 fc[F1] f_sub/2 fc[F2] x f_add/2 f_div/2 =x
+		fc[0x3fddac670561bb4f] =hi
+		fc[0x3c7a2b7f222f65e2] =lo
 	else x i64.const 0x3ff3000000000000 <u
 	then
-		x fc F1 f_sub x fc F1 f_add f_div =x
-		fc 0x3fe921fb54442d18 =hi
-		fc 0x3c81a62633145c07 =lo
+		x fc[F1] f_sub/2 x fc[F1] f_add/2 f_div/2 =x
+		fc[0x3fe921fb54442d18] =hi
+		fc[0x3c81a62633145c07] =lo
 	else x i64.const 0x4003800000000000 <u
 	then
-		x fc F15 f_sub fc F1 fc F15 x f_mul f_add f_div =x
-		fc 0x3fef730bd281f69b =hi
-		fc 0x3c7007887af0cbbd =lo
+		x fc[F15] f_sub/2 fc[F1] fc[F15] x f_mul/2 f_add/2 f_div/2 =x
+		fc[0x3fef730bd281f69b] =hi
+		fc[0x3c7007887af0cbbd] =lo
 	else
-		fc 0xbff0000000000000 x f_div =x
-		fc PI2 =hi
-		fc PI2LO =lo
+		fc[0xbff0000000000000] x f_div/2 =x
+		fc[PI2] =hi
+		fc[PI2LO] =lo
 	end
-	x x f_mul let z
+	x x f_mul/2 let z
 	x
-	fc 0x3f90ad3ae322da11 horner 0xbfa2b4442c6a6c2f horner 0x3fa97b4b24760deb horner 0xbfadde2d52defd9a horner 0x3fb10d66a0d03d51
-	horner 0xbfb3b0f2af749a6d horner 0x3fb745cdc54c206e horner 0xbfbc71c6fe231671 horner 0x3fc24924920083ff horner 0xbfc999999998ebc4
-	horner 0x3fd555555555550d
-	z f_mul f_mul =z
-	hi z lo f_sub x f_sub f_sub
+	fc[0x3f90ad3ae322da11] horner[0xbfa2b4442c6a6c2f] horner[0x3fa97b4b24760deb] horner[0xbfadde2d52defd9a] horner[0x3fb10d66a0d03d51]
+	horner[0xbfb3b0f2af749a6d] horner[0x3fb745cdc54c206e] horner[0xbfbc71c6fe231671] horner[0x3fc24924920083ff] horner[0xbfc999999998ebc4]
+	horner[0x3fd555555555550d]
+	z f_mul/2 f_mul/2 =z
+	hi z lo f_sub/2 x f_sub/2 f_sub/2
 end
 func f_atan2:i64 y:i64 x:i64
 	local z:i64
-	x f_abs let ax
-	y f_abs let ay
+	x f_abs/1 let ax
+	y f_abs/1 let ay
 	y i64.const 0x8000000000000000 & let sy
 	ax i64.const FINF >u ay i64.const FINF >u | if i64.const FNAN return end
 	ax ay == ax ! ax i64.const FINF == | &
@@ -219,26 +219,26 @@ func f_atan2:i64 y:i64 x:i64
 		# both are 0 or infinite: the angle is one of 0 & pi, or pi/4 & 3 pi/4
 		ax !
 		if 0 =z
-		else fc 0x3fe921fb54442d18 =z
+		else fc[0x3fe921fb54442d18] =z
 		end
 	else ax ! ay i64.const FINF == |
-	then fc PI2 =z
+	then fc[PI2] =z
 	else ay ! ax i64.const FINF == |
 	then 0 =z
-	else ay ax f_div f_atan =z
+	else ay ax f_div/2 f_atan/1 =z
 	end
-	x 0 <s if fc 0x400921fb54442d18 z fc 0x3ca1a62633145c07 f_sub f_sub =z end
+	x 0 <s if fc[0x400921fb54442d18] z fc[0x3ca1a62633145c07] f_sub/2 f_sub/2 =z end
 	z sy |
 end
 # sqrt((1 - x) * (1 + x))
 func f_other:i64 x:i64
-	fc F1 x f_sub fc F1 x f_add f_mul f_sqrt
+	fc[F1] x f_sub/2 fc[F1] x f_add/2 f_mul/2 f_sqrt/1
 end
 func f_asin:i64 x:i64
-	x x f_other f_atan2
+	x x f_other/1 f_atan2/2
 end
 func f_acos:i64 x:i64
-	x f_other x f_atan2
+	x f_other/1 x f_atan2/2
 end
 
 # Powers
@@ -246,12 +246,12 @@ end
 # |x| is at most 800. It works in fixed point, so that only the last step rounds
 func f_exp:i64 x:i64
 	local k:i32
-	x f_abs i64.const 0x3c00000000000000 <u if i64.const F1 return end
+	x f_abs/1 i64.const 0x3c00000000000000 <u if i64.const F1 return end
 	x i64.const 0xfffffffffffff & i64.const 0x10000000000000 | 11 << let m
 	# x / ln 2: k is what's before the point, & hi what's after
 	m i64.const 0xb8aa3b295c17f0bb * let mid
-	mid m i64.const 0xbe87fed0691d3e88 mulhi + let t
-	m i64.const 0xb8aa3b295c17f0bb mulhi t mid <u i64.extend_i32_u + let hi
+	mid m i64.const 0xbe87fed0691d3e88 mulhi/2 + let t
+	m i64.const 0xb8aa3b295c17f0bb mulhi/2 t mid <u i64.extend_i32_u + let hi
 	t =mid
 	1085 x 52 >>u i32.wrap_i64 0x7ff & - let s
 	s 64 <u
@@ -266,107 +266,107 @@ func f_exp:i64 x:i64
 		0 hi - =hi
 	end
 	# e to the hi * ln 2, with 63 bits after the point: 1 + hi / 1 * (1 + hi / 2 * (1 + ..
-	hi i64.const 0xb17217f7d1cf79ab mulhi =hi
+	hi i64.const 0xb17217f7d1cf79ab mulhi/2 =hi
 	i64.const 0x8000000000000000 =t
 	22 let i
 	while i do
-		hi t mulhi i i64.extend_i32_u /u i64.const 0x8000000000000000 + =t
+		hi t mulhi/2 i i64.extend_i32_u /u i64.const 0x8000000000000000 + =t
 		i 1 - =i
 	end
-	t f64.convert_i64_u i64.reinterpret_f64 k 63 - f_scale
+	t f64.convert_i64_u i64.reinterpret_f64 k 63 - f_scale/2
 end
 func f_log:i64 x:i64
 	local k:i32 s:i64
-	x f_abs ! if i64.const 0xfff0000000000000 return end
-	x f_abs i64.const FINF >u if x return end
+	x f_abs/1 ! if i64.const 0xfff0000000000000 return end
+	x f_abs/1 i64.const FINF >u if x return end
 	x 0 <s if i64.const FNAN return end
 	x i64.const FINF == if x return end
-	x i64.const 0x10000000000000 <u if x 54 f_two f_mul =x -54 =k end
+	x i64.const 0x10000000000000 <u if x 54 f_two/1 f_mul/2 =x -54 =k end
 	# x is from sqrt(1/2) to sqrt(2), times 2^k
 	x i64.const 0x3ff0000000000000 i64.const 0x3fe6a09e00000000 - + =x
 	k x 52 >>u i32.wrap_i64 + 1023 - =k
 	x i64.const 0xfffffffffffff & i64.const 0x3fe6a09e00000000 + =x
-	x fc F1 f_sub =x
-	fc FHALF x f_mul x f_mul let h
-	x fc F2 x f_add f_div =s
-	s s f_mul let z
-	k f_from let d
+	x fc[F1] f_sub/2 =x
+	fc[FHALF] x f_mul/2 x f_mul/2 let h
+	x fc[F2] x f_add/2 f_div/2 =s
+	s s f_mul/2 let z
+	k f_from/1 let d
 	s h
-	fc 0x3fc2f112df3e5244 horner 0x3fc39a09d078c69f horner 0x3fc7466496cb03de horner 0x3fcc71c51d8e78af horner 0x3fd2492494229359
-	horner 0x3fd999999997fa04 horner 0x3fe5555555555593
-	z f_mul f_add f_mul
-	d fc LN2LO f_mul f_add h f_sub x f_add d fc LN2HI f_mul f_add
+	fc[0x3fc2f112df3e5244] horner[0x3fc39a09d078c69f] horner[0x3fc7466496cb03de] horner[0x3fcc71c51d8e78af] horner[0x3fd2492494229359]
+	horner[0x3fd999999997fa04] horner[0x3fe5555555555593]
+	z f_mul/2 f_add/2 f_mul/2
+	d fc[LN2LO] f_mul/2 f_add/2 h f_sub/2 x f_add/2 d fc[LN2HI] f_mul/2 f_add/2
 end
 # x is above 0, & neither is infinite. It works out log2 x in two parts, & then 2 to the y times that
 func f_pow:i64 x:i64 y:i64
 	local n:i32 k:i32 u:i64 dh:i64
 	x i64.const F1 == if x return end
 	# with more it's 0 or infinite anyway
-	y f_abs i64.const 0x43f0000000000000 >u if y i64.const 0x8000000000000000 & i64.const 0x43f0000000000000 | =y end
-	x i64.const 0x10000000000000 <u if x 53 f_two f_mul =x -53 =n end
+	y f_abs/1 i64.const 0x43f0000000000000 >u if y i64.const 0x8000000000000000 & i64.const 0x43f0000000000000 | =y end
+	x i64.const 0x10000000000000 <u if x 53 f_two/1 f_mul/2 =x -53 =n end
 	x 32 >>u i32.wrap_i64 let hx
 	n hx 20 >>u + 1023 - =n
 	hx 0xfffff & =hx
 	# x is near 1, or near 1.5
-	fc F1 let bp
+	fc[F1] let bp
 	hx 0x3988e >u
 	if
 		hx 0xbb67a <u
-		if 1 =k fc F15 =bp fc 0x3fe2b80340000000 =dh
+		if 1 =k fc[F15] =bp fc[0x3fe2b80340000000] =dh
 		else n 1 + =n hx 0x100000 - =hx
 		end
 	end
 	hx 0x3ff00000 + =hx
 	x i64.const 0xffffffff & hx i64.extend_i32_u 32 << | =x
-	x bp f_sub =u
-	fc F1 x bp f_add f_div let v
-	u v f_mul let s
+	x bp f_sub/2 =u
+	fc[F1] x bp f_add/2 f_div/2 let v
+	u v f_mul/2 let s
 	s i64.const FHIGH & let sh
 	hx 1 >>u 0x20000000 | 0x80000 + k 18 << + i64.extend_i32_u 32 << let th
-	x th bp f_sub f_sub let tl
-	v u sh th f_mul f_sub sh tl f_mul f_sub f_mul let sl
-	s s f_mul let z
-	z z f_mul
-	fc 0x3fca7e284a454eef horner 0x3fcd864a93c9db65 horner 0x3fd17460a91d4101 horner 0x3fd55555518f264d horner 0x3fdb6db6db6fabff horner 0x3fe3333333333303
-	f_mul sl sh s f_add f_mul f_add let r
-	sh sh f_mul =z
-	fc 0x4008000000000000 z f_add r f_add i64.const FHIGH & =th
-	r th fc 0x4008000000000000 f_sub z f_sub f_sub =tl
-	sh th f_mul =u
-	sl th f_mul tl s f_mul f_add =v
-	u v f_add i64.const FHIGH & let ph
-	v ph u f_sub f_sub let pl
-	fc 0x3feec709e0000000 ph f_mul =u
-	fc 0xbe3e2fe0145b01f5 ph f_mul pl fc 0x3feec709dc3a03fd f_mul f_add k if:i64 fc 0x3e4cfdeb43cfd006 else 0 end f_add =v
-	n f_from let t
-	u v f_add dh f_add t f_add i64.const FHIGH & let t1
-	v t1 t f_sub dh f_sub u f_sub f_sub let t2
+	x th bp f_sub/2 f_sub/2 let tl
+	v u sh th f_mul/2 f_sub/2 sh tl f_mul/2 f_sub/2 f_mul/2 let sl
+	s s f_mul/2 let z
+	z z f_mul/2
+	fc[0x3fca7e284a454eef] horner[0x3fcd864a93c9db65] horner[0x3fd17460a91d4101] horner[0x3fd55555518f264d] horner[0x3fdb6db6db6fabff] horner[0x3fe3333333333303]
+	f_mul/2 sl sh s f_add/2 f_mul/2 f_add/2 let r
+	sh sh f_mul/2 =z
+	fc[0x4008000000000000] z f_add/2 r f_add/2 i64.const FHIGH & =th
+	r th fc[0x4008000000000000] f_sub/2 z f_sub/2 f_sub/2 =tl
+	sh th f_mul/2 =u
+	sl th f_mul/2 tl s f_mul/2 f_add/2 =v
+	u v f_add/2 i64.const FHIGH & let ph
+	v ph u f_sub/2 f_sub/2 let pl
+	fc[0x3feec709e0000000] ph f_mul/2 =u
+	fc[0xbe3e2fe0145b01f5] ph f_mul/2 pl fc[0x3feec709dc3a03fd] f_mul/2 f_add/2 k if:i64 fc[0x3e4cfdeb43cfd006] else 0 end f_add/2 =v
+	n f_from/1 let t
+	u v f_add/2 dh f_add/2 t f_add/2 i64.const FHIGH & let t1
+	v t1 t f_sub/2 dh f_sub/2 u f_sub/2 f_sub/2 let t2
 	# times y, also in two parts
 	y i64.const FHIGH & =u
-	y u f_sub t1 f_mul y t2 f_mul f_add =pl
-	u t1 f_mul =ph
-	pl ph f_add =z
-	z fc 0x4090000000000000 f_lt ! if i64.const FINF return end
-	z fc 0xc090cc0000000000 f_lt if 0 return end
+	y u f_sub/2 t1 f_mul/2 y t2 f_mul/2 f_add/2 =pl
+	u t1 f_mul/2 =ph
+	pl ph f_add/2 =z
+	z fc[0x4090000000000000] f_lt/2 ! if i64.const FINF return end
+	z fc[0xc090cc0000000000] f_lt/2 if 0 return end
 	# n is the nearest whole number to it
-	z fc FHALF z i64.const 0x8000000000000000 & | f_add f_to =n
-	ph n f_from f_sub =ph
-	pl ph f_add i64.const FHIGH & =t
-	t fc 0x3fe62e4300000000 f_mul =u
-	pl t ph f_sub f_sub fc LN2 f_mul t fc 0xbe205c610ca86c39 f_mul f_add =v
-	u v f_add =s
-	v s u f_sub f_sub =r
-	s s f_mul =z
-	s z fc 0x3e66376972bea4d0 horner 0xbebbbd41c5d26bf1 horner 0x3f11566aaf25de2c horner 0xbf66c16c16bebd93 horner 0x3fc555555555553e f_mul f_sub =t1
-	fc F1 s t1 f_mul t1 fc F2 f_sub f_div r s r f_mul f_add f_sub s f_sub f_sub
-	n f_scale
+	z fc[FHALF] z i64.const 0x8000000000000000 & | f_add/2 f_to/1 =n
+	ph n f_from/1 f_sub/2 =ph
+	pl ph f_add/2 i64.const FHIGH & =t
+	t fc[0x3fe62e4300000000] f_mul/2 =u
+	pl t ph f_sub/2 f_sub/2 fc[LN2] f_mul/2 t fc[0xbe205c610ca86c39] f_mul/2 f_add/2 =v
+	u v f_add/2 =s
+	v s u f_sub/2 f_sub/2 =r
+	s s f_mul/2 =z
+	s z fc[0x3e66376972bea4d0] horner[0xbebbbd41c5d26bf1] horner[0x3f11566aaf25de2c] horner[0xbf66c16c16bebd93] horner[0x3fc555555555553e] f_mul/2 f_sub/2 =t1
+	fc[F1] s t1 f_mul/2 t1 fc[F2] f_sub/2 f_div/2 r s r f_mul/2 f_add/2 f_sub/2 s f_sub/2 f_sub/2
+	n f_scale/2
 end
 
 # what's left of x after taking y off as often as it goes, with x's sign
 func f_fmod:i64 x:i64 y:i64
 	local k:i32
-	x f_abs let ax
-	y f_abs let ay
+	x f_abs/1 let ax
+	y f_abs/1 let ay
 	ax i64.const FINF >=u ay i64.const FINF >u | ay ! | if i64.const FNAN return end
 	ax ay <u if x return end
 	# as whole numbers, times 2 to the ex or ey

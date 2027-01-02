@@ -80,7 +80,7 @@ func de_size:i32
 end
 # writes that at p as 9P has it, de_size bytes
 func de_put p:i32 dev:i32 devno:i32
-	p de_size 2 - i32.store16
+	p de_size/0 2 - i32.store16
 	p devs dev + i32.load8_u i32.store16 offset=2
 	p devno i32.store offset=4
 	p de_mode 24 >>u i32.store8 offset=8
@@ -91,9 +91,9 @@ func de_put p:i32 dev:i32 devno:i32
 	p de_atime i32.store offset=25
 	p de_mtime i32.store offset=29
 	p de_len i64.store offset=33
-	p 41 + de_name de_nn st_text let q
+	p 41 + de_name de_nn st_text/3 let q
 	de_who if q de_who de_whon memory.copy return end
-	q t_user USERN st_text t_user USERN st_text t_user USERN st_text drop
+	q t_user USERN st_text/3 t_user USERN st_text/3 t_user USERN st_text/3 drop
 end
 # whether what's at p is as above, & takes up n bytes
 func st_right:i32 p:i32 n:i32
@@ -136,7 +136,7 @@ global ws_raw:i32	# as it came
 global ws_rawn:i32
 func ws_get:i32 p:i32 n:i32
 	local k:i32
-	p n st_right ! if e_stat fail return end
+	p n st_right/2 ! if e_stat fail/1 return end
 	p =ws_raw
 	n =ws_rawn
 	0 =ws_other
@@ -148,7 +148,7 @@ func ws_get:i32 p:i32 n:i32
 		p i32.load16_u let len
 		p 2 + =p
 		k ! if p =ws_name len =ws_nn
-		else len then p len t_user USERN text_same ! if 1 =ws_other end end
+		else len then p len t_user USERN text_same/4 ! if 1 =ws_other end end
 		p len + =p
 	end
 	1
@@ -163,7 +163,7 @@ end
 func gen_walk:i32 c:*chan p:i32 n:i32
 	local k:i32
 	while c k c.dev call_indirect d_ent fn_cii do
-		de_name de_nn p n text_same
+		de_name de_nn p n text_same/4
 		if
 			c de_qid =.qid
 			c de_mode 24 >>u =.type
@@ -171,17 +171,17 @@ func gen_walk:i32 c:*chan p:i32 n:i32
 		end
 		de_next =k
 	end
-	e_noent fail
+	e_noent fail/1
 end
 data t_dot "."
 func gen_stat:i32 c:*chan
 	local k:i32
-	c.type QT_DIR & if c.qid (DM_DIR 0x16d |) t_dot 1 de_set 1 return end
+	c.type QT_DIR & if c.qid (DM_DIR 0x16d |) t_dot 1 de_set/4 1 return end
 	while c k c.dev call_indirect d_ent fn_cii do
 		de_qid c.qid == if 1 return end
 		de_next =k
 	end
-	e_noent fail
+	e_noent fail/1
 end
 # whether permissions let their owner, who everybody is, open it so
 func may_open:i32 mode:i32 how:i32
@@ -192,7 +192,7 @@ func may_open:i32 mode:i32 how:i32
 	k OEXEC == if 1 =want end
 	how OTRUNC & if want 2 | =want end
 	mode 6 >>u want & want == if 1 return end
-	e_perm fail
+	e_perm fail/1
 end
 # c is open from now on
 func ch_opened c:*chan how:i32
@@ -201,32 +201,32 @@ func ch_opened c:*chan how:i32
 end
 # opens it if its permissions say so
 func gen_open:*chan c:*chan how:i32
-	c c.dev call_indirect d_stat fn_ci if:i32 de_mode how may_open else 0 end ! if c ch_drop 0 return end
-	c.type QT_DIR & 0 != how OREAD OCEXEC | -1 ^ & 0 != & if c ch_drop e_isdir fail as *chan return end
-	how ORCLOSE & if c ch_drop e_perm fail as *chan return end
-	c how ch_opened
+	c c.dev call_indirect d_stat fn_ci if:i32 de_mode how may_open/2 else 0 end ! if c ch_drop/1 0 return end
+	c.type QT_DIR & 0 != how OREAD OCEXEC | -1 ^ & 0 != & if c ch_drop/1 e_isdir fail/1 as *chan return end
+	how ORCLOSE & if c ch_drop/1 e_perm fail/1 as *chan return end
+	c how ch_opened/2
 	c
 end
 func gen_hold c:i32 end
 func no_create:i32 c:i32 p:i32 n:i32 how:i32 perm:i32
-	e_perm fail
+	e_perm fail/1
 end
 func no_ent:i32 c:i32 k:i32
 	0
 end
 func no_change:i32 c:i32
-	e_perm fail
+	e_perm fail/1
 end
 func no_io:i32 c:i32 n:i32 at_:i64
-	e_use bad
+	e_use bad/1
 end
 
 # ---- channels
 
 func ch_new:*chan dev:i32 name:i32 n:i32
-	(chan) heap_new as *chan let c
-	name n text_new let s
-	c 0 != s 0 != & ! if c heap_drop s heap_drop e_mem fail as *chan return end
+	(chan) heap_new/1 as *chan let c
+	name n text_new/2 let s
+	c 0 != s 0 != & ! if c heap_drop/1 s heap_drop/1 e_mem fail/1 as *chan return end
 	c 1 =.refs
 	c dev =.dev
 	c -1 =.mode
@@ -241,14 +241,14 @@ func ch_drop c:*chan
 	c c.refs 1 - =.refs
 	c.refs if return end
 	c c.dev call_indirect d_close fn_c
-	c.name heap_drop
-	c.head h_drop
-	c.part ch_drop
-	c heap_drop
+	c.name heap_drop/1
+	c.head h_drop/1
+	c.part ch_drop/1
+	c heap_drop/1
 end
 # another one for the same file, which isn't open, & is reached by name p n
 func ch_like:*chan c:*chan p:i32 n:i32
-	c.dev p n ch_new let d
+	c.dev p n ch_new/3 let d
 	d ! if 0 return end
 	d c.devno =.devno
 	d c.qid =.qid
@@ -258,41 +258,41 @@ func ch_like:*chan c:*chan p:i32 n:i32
 	d c.aux =.aux
 	d d.dev call_indirect d_hold fn_c
 	# bind leaves out whose environment it is, as each process sees its own there
-	d.dev DEV_ENV == d.aux ! & if d env_attach drop end
+	d.dev DEV_ENV == d.aux ! & if d env_attach/1 drop end
 	d
 end
 func ch_plain:*chan c:*chan
-	c c.name c.name text_n ch_like
+	c c.name c.name text_n/1 ch_like/3
 end
 # the same, with what else is seen there
 func ch_clone:*chan c:*chan
-	c ch_plain let d
-	d if d c.head =.head d.head h_hold end
+	c ch_plain/1 let d
+	d if d c.head =.head d.head h_hold/1 end
 	d
 end
 func ch_attach:*chan dev:i32 name:i32 n:i32
-	dev name n ch_new let c
+	dev name n ch_new/3 let c
 	c ! if 0 return end
-	c dev call_indirect d_attach fn_ci ! if c ch_drop 0 return end
+	c dev call_indirect d_attach fn_ci ! if c ch_drop/1 0 return end
 	c
 end
 # c's name with /p n added. Gives 0 when there's no memory
 func ch_longer:i32 c:*chan p:i32 n:i32
 	c.name let old
-	old text_n let k
-	k n + 2 + heap_new let s
-	s ! if e_mem fail return end
+	old text_n/1 let k
+	k n + 2 + heap_new/1 let s
+	s ! if e_mem fail/1 return end
 	s old k memory.copy
 	k if:i32 s k + 1 - i32.load8_u '/' != else 0 end if s k + '/' i32.store8 k 1 + =k end
 	s k + p n memory.copy
 	c s =.name
-	old heap_drop
+	old heap_drop/1
 	1
 end
 # Where .. of c leads. That goes by its name, so it's back through whatever is seen in place of a dir. c is gone then
 func ch_up:*chan c:*chan
 	c.name let s
-	s text_n let n
+	s text_n/1 let n
 	n let k
 	while k if:i32 s k + 1 - i32.load8_u '/' != else 0 end do k 1 - =k end
 	# the top of a device, as #c. Nothing is above it, or /
@@ -300,8 +300,8 @@ func ch_up:*chan c:*chan
 	k 1 >u if k 1 - =k end
 	# #/ keeps its /
 	s i32.load8_u '#' == k 1 == & if n 2 == if c return end 2 =k end
-	s k 1 ch_find let up
-	c ch_drop
+	s k 1 ch_find/3 let up
+	c ch_drop/1
 	up
 end
 # Follows path p n from c, which is gone then. Gives the channel for its end, or 0. With under it's the end itself, not what's seen in its place
@@ -310,50 +310,50 @@ func ch_walk:*chan c:*chan p:i32 n:i32 under:i32
 	while $part 1 do
 		c ! if 0 return end
 		while p end_ <u if:i32 p i32.load8_u '/' == else 0 end do p 1 + =p end
-		p end_ == if under if:*chan c else c ns_cross end return end
+		p end_ == if under if:*chan c else c ns_cross/1 end return end
 		p let s
 		while p end_ <u if:i32 p i32.load8_u '/' != else 0 end do p 1 + =p end
 		p s - let len
-		c.type QT_DIR & ! if c ch_drop e_notdir fail as *chan return end
-		s len t_dot 1 text_same br_if $part
-		c ns_cross =c
+		c.type QT_DIR & ! if c ch_drop/1 e_notdir fail/1 as *chan return end
+		s len t_dot 1 text_same/4 br_if $part
+		c ns_cross/1 =c
 		c ! if 0 return end
-		len 2 == if:i32 s i32.load16_u '..' == else 0 end if c ch_up =c br $part end
-		c s len ns_step =c
-		c if:i32 c s len ch_longer else 1 end ! if c ch_drop 0 return end
+		len 2 == if:i32 s i32.load16_u '..' == else 0 end if c ch_up/1 =c br $part end
+		c s len ns_step/3 =c
+		c if:i32 c s len ch_longer/3 else 1 end ! if c ch_drop/1 0 return end
 	end
 	0
 end
 data t_slash "/"
 # the channel name p n leads to, which nobody else has, or 0
 func ch_look:*chan p:i32 n:i32
-	p n 0 ch_find
+	p n 0 ch_find/3
 end
 func ch_find:*chan p:i32 n:i32 under:i32
 	local i:i32 k:i32
-	n ! if e_empty fail as *chan return end
-	for i n do p i + i32.load8_u ' ' <u if e_chars fail as *chan return end end
+	n ! if e_empty fail/1 as *chan return end
+	for i n do p i + i32.load8_u ' ' <u if e_chars fail/1 as *chan return end end
 	p i32.load8_u let c
-	c '/' == if DEV_ROOT t_slash 1 ch_attach p n under ch_walk return end
+	c '/' == if DEV_ROOT t_slash 1 ch_attach/3 p n under ch_walk/4 return end
 	c '#' != 	if
 		me.dot let dot
-		under dot.head 0 != & if:*chan dot.head.from ch_plain else dot ch_clone end p n under ch_walk return
+		under dot.head 0 != & if:*chan dot.head.from ch_plain/1 else dot ch_clone/1 end p n under ch_walk/4 return
 	end
-	n 1 == if e_dev fail as *chan return end
+	n 1 == if e_dev fail/1 as *chan return end
 	while k NDEVS <u if:i32 devs k + i32.load8_u p i32.load8_u offset=1 != else 0 end do k 1 + =k end
-	k NDEVS == if e_dev fail as *chan return end
-	me.ns.shut k dev_kept ! & if e_noattach fail as *chan return end
+	k NDEVS == if e_dev fail/1 as *chan return end
+	me.ns.shut k dev_kept/1 ! & if e_noattach fail/1 as *chan return end
 	2 =i
 	# what else is before the / says nothing to these devices, as in Plan 9
 	while i n <u if:i32 p i + i32.load8_u '/' != k 0 != & else 0 end do i 1 + =i end
-	k p i ch_attach p i + n i - under ch_walk
+	k p i ch_attach/3 p i + n i - under ch_walk/4
 end
 
 # ---- a process's fds: a table that processes can share
 
 func fg_new:*fdtab
-	(fdtab) heap_new as *fdtab let g
-	g ! if e_mem fail as *fdtab return end
+	(fdtab) heap_new/1 as *fdtab let g
+	g ! if e_mem fail/1 as *fdtab return end
 	g 1 =.refs
 	g
 end
@@ -362,48 +362,48 @@ func fg_drop g:*fdtab
 	g ! if return end
 	g g.refs 1 - =.refs
 	g.refs if return end
-	for i g.n do g.tab i 2 << + i32.load as *chan ch_drop end
-	g.tab heap_drop
-	g heap_drop
+	for i g.n do g.tab i 2 << + i32.load as *chan ch_drop/1 end
+	g.tab heap_drop/1
+	g heap_drop/1
 end
 func fg_copy:*fdtab g:*fdtab
 	local i:i32
-	fg_new let to
+	fg_new/0 let to
 	to ! if 0 return end
 	g.n ! if to return end
-	to g.tab heap_copy =.tab
-	to.tab ! if to fg_drop e_mem fail as *fdtab return end
+	to g.tab heap_copy/1 =.tab
+	to.tab ! if to fg_drop/1 e_mem fail/1 as *fdtab return end
 	to g.n =.n
 	to (fdtab.exec) + g (fdtab.exec) + (fdtab) (fdtab.exec) - memory.copy
-	for i g.n do g.tab i 2 << + i32.load as *chan let c c if c ch_hold end end
+	for i g.n do g.tab i 2 << + i32.load as *chan let c c if c ch_hold/1 end end
 	to
 end
 # what fd k of me is, or 0
 func fd_at:*chan k:i32
 	me.fds let g
 	k g.n <u if:i32 g.tab k 2 << + i32.load else 0 end as *chan let c
-	c ! if e_fd fail as *chan return end
+	c ! if e_fd fail/1 as *chan return end
 	c
 end
 # has fd k be c, in place of what it was. exec keeps it. Gives 0 if it can't
 func fd_set:i32 k:i32 c:*chan
 	me.fds let g
-	k FDMOST >=u if e_fd fail return end
+	k FDMOST >=u if e_fd fail/1 return end
 	k g.n >=u
 	if
 		k 32 + -32 & let n
-		n 2 << heap_new let t
-		t ! if e_mem fail return end
+		n 2 << heap_new/1 let t
+		t ! if e_mem fail/1 return end
 		t g.tab g.n 2 << memory.copy
-		g.tab heap_drop
+		g.tab heap_drop/1
 		g t =.tab
 		g n =.n
 	end
 	g.tab k 2 << + let e
 	e i32.load as *chan let old
 	e c i32.store
-	old ch_drop
-	k 0 fd_exec
+	old ch_drop/1
+	k 0 fd_exec/2
 	1
 end
 # whether exec closes fd k of me, 1 or 0
@@ -416,6 +416,6 @@ func fd_new:i32 c:*chan
 	local k:i32
 	me.fds let g
 	while k g.n <u if:i32 g.tab k 2 << + i32.load else 0 end do k 1 + =k end
-	k FDMOST == if:i32 e_nofd fail else k c fd_set end ! if c ch_drop -1 return end
+	k FDMOST == if:i32 e_nofd fail/1 else k c fd_set/2 end ! if c ch_drop/1 -1 return end
 	k
 end

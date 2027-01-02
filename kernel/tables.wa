@@ -23,25 +23,25 @@ global gib_tables:i32	# the tables for 1 GiB each, one after another
 
 func frame_get:i32
 	loop $again
-		1 frames let f
+		1 frames/1 let f
 		f if f return end
-		FRAME heap_more br_if $again
+		FRAME heap_more/1 br_if $again
 	end
 	0
 end
 func frame_drop f:i32
-	f f FRAME + heap_add
+	f f FRAME + heap_add/2
 end
 # the word of part_bits for what's at a
 func bits_of:i32 a:i32
-	a phys i32.wrap_i64 21 >>u 2 << part_bits +
+	a phys/1 i32.wrap_i64 21 >>u 2 << part_bits +
 end
 # 64 KiB, or 0
 func part_get:i32
 	0 let f
 	loop $again
-		PARTLOCK lock_
-		f if f bits_of -1 i32.store parts_at f phys i32.wrap_i64 21 >>u i32.store end
+		PARTLOCK lock_/1
+		f if f bits_of/1 -1 i32.store parts_at f phys/1 i32.wrap_i64 21 >>u i32.store end
 		# the last one that had some
 		parts_at i32.load let i
 		0 let b
@@ -51,42 +51,42 @@ func part_get:i32
 			if
 				i 2 << part_bits + v v 1 - & i32.store
 				parts_at i i32.store
-				PARTLOCK unlock_
+				PARTLOCK unlock_/1
 				i 21 << GUEST - v i32.ctz 16 << + return
 			end
 			i 1 + (NFRAMES 1 -) & =i
 		end
-		PARTLOCK unlock_
-		frame_get =f
+		PARTLOCK unlock_/1
+		frame_get/0 =f
 		f br_if $again
 	end
 	0
 end
 func part_drop a:i32
-	a bits_of let w
-	PARTLOCK lock_
-	w i32.load 1 a phys i32.wrap_i64 16 >>u (FRAMEPARTS 1 -) & << | let v
+	a bits_of/1 let w
+	PARTLOCK lock_/1
+	w i32.load 1 a phys/1 i32.wrap_i64 16 >>u (FRAMEPARTS 1 -) & << | let v
 	v -1 == if 0 =v end
 	w v i32.store
-	PARTLOCK unlock_
-	v ! if a (0 FRAME -) & frame_drop end
+	PARTLOCK unlock_/1
+	v ! if a (0 FRAME -) & frame_drop/1 end
 end
 func table_drop t:i32
-	PARTLOCK lock_
+	PARTLOCK lock_/1
 	t tables_back i32.load i32.store
 	tables_back t i32.store
-	PARTLOCK unlock_
+	PARTLOCK unlock_/1
 end
 # 4 KiB, all 0, or 0. They have frames of their own, which are never given back, as they'd keep other parts' from that
 func table_new:i32
 	local t:i32 p:i32
 	loop $again
-		PARTLOCK lock_
+		PARTLOCK lock_/1
 		tables_back i32.load =t
 		t
 		if
 			tables_back t i32.load i32.store
-			PARTLOCK unlock_
+			PARTLOCK unlock_/1
 			t 0 0x1000 memory.fill
 			t return
 		end
@@ -101,8 +101,8 @@ func table_new:i32
 			tables_free t 0x1000 + i32.store
 			0 =p
 		end
-		PARTLOCK unlock_
-		t ! if frame_get =p p br_if $again 0 return end
+		PARTLOCK unlock_/1
+		t ! if frame_get/0 =p p br_if $again 0 return end
 	end
 	t 0 0x1000 memory.fill
 	t
@@ -110,51 +110,51 @@ end
 # the table that the entry at e points to, which is made if there's none. Or 0
 func table_at:i32 e:i32
 	e i32.load let t
-	t if t pte_at return end
-	table_new =t
+	t if t pte_at/1 return end
+	table_new/0 =t
 	t ! if 0 return end
-	store_sync
-	e t pte (TABLEBITS) | i64.store
+	store_sync/0
+	e t pte/1 (TABLEBITS) | i64.store
 	t
 end
 # the entry for the 2 MiB that page n of the range at a is in, or 0
 func big_entry:i32 a:i64 n:i32
-	a i64.const (RANGES) - 30 >>u i32.wrap_i64 n 14 >>u + 3 << gib_tables + table_at let t
+	a i64.const (RANGES) - 30 >>u i32.wrap_i64 n 14 >>u + 3 << gib_tables + table_at/1 let t
 	t if:i32 n 5 >>u 511 & 3 << t + else 0 end
 end
 # the first of 16 entries for page n, which is in parts, in the table that the entry at e points to
 func part_entry:i32 e:i32 n:i32
-	e i32.load pte_at n (FRAMEPARTS 1 -) & 7 << +
+	e i32.load pte_at/1 n (FRAMEPARTS 1 -) & 7 << +
 end
 # page n is the 64 KiB at p, or nothing if that's 0
 func part_map e:i32 n:i32 p:i32
 	local i:i32
-	e n part_entry =e
+	e n part_entry/2 =e
 	for i 16 do
-		e i 3 << + p if:i64 p i 12 << + pte (SMALLBITS) | else 0 end i64.store
+		e i 3 << + p if:i64 p i 12 << + pte/1 (SMALLBITS) | else 0 end i64.store
 	end
 end
 
 # the memory's own page n, also when mmap has put another in its place. e is as for part_entry
 func own_part:i32 a:i64 e:i32 n:i32
-	a has_book let b
-	b if:i32 n b.n <u else 0 end if b n entry_at .own let p p if p return end end
-	e n part_entry i32.load pte_at
+	a has_book/1 let b
+	b if:i32 n b.n <u else 0 end if b n entry_at/2 .own let p p if p return end end
+	e n part_entry/2 i32.load pte_at/1
 end
 
 # see ranges.wa
 func ranges_map:i32
 	local i:i32
-	NFRAMES 4 * heap_new =part_bits
-	(NRANGES 64 * 4096 +) heap_new let a
-	part_bits a & ! if 125 quit end
-	a phys i32.wrap_i64 4095 + -4096 & GUEST - =gib_tables
-	top_init
+	NFRAMES 4 * heap_new/1 =part_bits
+	(NRANGES 64 * 4096 +) heap_new/1 let a
+	part_bits a & ! if 125 quit/1 end
+	a phys/1 i32.wrap_i64 4095 + -4096 & GUEST - =gib_tables
+	top_init/0
 	for i (NRANGES 6 >>u) do
-		TABLES (TOP RANGES 39 >>u 3 << +) + i 3 << + gib_tables i 12 << + pte (TABLEBITS) | i64.store
+		TABLES (TOP RANGES 39 >>u 3 << +) + i 3 << + gib_tables i 12 << + pte/1 (TABLEBITS) | i64.store
 	end
-	store_sync
-	heap_left 16 >>u
+	store_sync/0
+	heap_left/0 16 >>u
 end
 # The first 2 MiB have parts from anywhere. After that all parts of 2 MiB are in one frame. While only some of it is the memory's it has a table too,
 # & a part is cleared when it's mapped, as who had the frame before may have written there.
@@ -167,103 +167,103 @@ func range_more:i32 a:i64 have:i32 n:i32
 		if
 			i FRAMEPARTS <u
 			if
-				part_get =p
+				part_get/0 =p
 				p if p parts i32.store p =parts end
 				i 1 + =i
 			else
 				i (FRAMEPARTS 1 -) & if:i32 1
 				else
-					frame_get =p
+					frame_get/0 =p
 					p if p frames_ i32.store p =frames_ end
 					p
 				end =p
 				i (0 FRAMEPARTS -) & FRAMEPARTS + =i
 			end
 			p br_if $l
-			parts frames_ ram_drop
+			parts frames_ ram_drop/2
 			have return
 		end
 	end
 	have =i
 	while i n <u do
-		a i big_entry let e
+		a i big_entry/2 let e
 		i FRAMEPARTS <u n i (0 FRAMEPARTS -) & - FRAMEPARTS <u |
-		if e if e table_at =e end end
-		e ! if parts frames_ ram_drop have return end
+		if e if e table_at/1 =e end end
+		e ! if parts frames_ ram_drop/2 have return end
 		i (0 FRAMEPARTS -) & FRAMEPARTS + =i
 	end
 	have =i
 	while i n <u do
-		a i big_entry let e
+		a i big_entry/2 let e
 		i FRAMEPARTS <u
 		if
 			parts =p
 			p i32.load =parts
 			p 0 PART memory.fill
-			store_sync
-			e i p part_map
+			store_sync/0
+			e i p part_map/3
 			i 1 + =i
 		else
 			i (FRAMEPARTS 1 -) & let k
-			k if a e i k - own_part =p else frames_ =p p i32.load =frames_ end
+			k if a e i k - own_part/3 =p else frames_ =p p i32.load =frames_ end
 			# it can still have a table, from when there was no RAM or from a shared memory
 			k ! n i - FRAMEPARTS >=u & e i32.load ! &
 			if
 				p 0 FRAME memory.fill
-				store_sync
-				e p pte (PAGEBITS) | i64.store
+				store_sync/0
+				e p pte/1 (PAGEBITS) | i64.store
 				i FRAMEPARTS + =i
 			else
 				while k FRAMEPARTS <u i n <u & do
 					p k 16 << + 0 PART memory.fill
-					store_sync
-					e k p k 16 << + part_map
+					store_sync/0
+					e k p k 16 << + part_map/3
 					k 1 + =k
 					i 1 + =i
 				end
 				# It's all there, so one entry does. But when other threads use the memory their cores may just be going through the table
-				k FRAMEPARTS == a range_of i32.load offset=(R_SHARED) ! & a has_book ! &
+				k FRAMEPARTS == a range_of/1 i32.load offset=(R_SHARED) ! & a has_book/1 ! &
 				if
-					e i32.load pte_at let t
-					store_sync
-					e p pte (PAGEBITS) | pte_put
-					RANGESYNC 1 add_at drop
-					t table_drop
+					e i32.load pte_at/1 let t
+					store_sync/0
+					e p pte/1 (PAGEBITS) | pte_put/2
+					RANGESYNC 1 add_at/2 drop
+					t table_drop/1
 				end
 			end
 		end
 	end
-	store_sync
-	FORGETNEW if RANGESYNC 1 add_at drop end
+	store_sync/0
+	FORGETNEW if RANGESYNC 1 add_at/2 drop end
 	n
 end
 # lists, where each one's first word is the next
 func ram_drop parts:i32 frames_:i32
-	while parts do parts let p p i32.load =parts p part_drop end
-	while frames_ do frames_ let p p i32.load =frames_ p frame_drop end
+	while parts do parts let p p i32.load =parts p part_drop/1 end
+	while frames_ do frames_ let p p i32.load =frames_ p frame_drop/1 end
 end
 # What's taken is only free once all cores have to forget where it was
 func range_less:i32 a:i64 have:i32 n:i32
 	local parts:i32 frames_:i32 tables:i32
 	n let i
 	while i have <u do
-		a i big_entry let e
+		a i big_entry/2 let e
 		i FRAMEPARTS <u
 		if
-			e i part_entry i32.load pte_at let p
-			e i 0 part_map
+			e i part_entry/2 i32.load pte_at/1 let p
+			e i 0 part_map/3
 			p parts i32.store
 			p =parts
 			i 1 + =i
 		else
 			# what doesn't start with the frame is what stays of it
-			i (FRAMEPARTS 1 -) & if:i32 e i frame_cut else 0 end !
+			i (FRAMEPARTS 1 -) & if:i32 e i frame_cut/2 else 0 end !
 			if
 				i (0 FRAMEPARTS -) & =i
 				i n <u if i =n end
-				e i32.load pte_at let p
-				e i32.load pte_leaf if:i32 0 else p end let t
-				t if t i32.load pte_at =p end
+				e i32.load pte_at/1 let p
+				e i32.load pte_leaf/1 if:i32 0 else p end let t
+				t if t i32.load pte_at/1 =p end
 				e 0 i64.store
 				t if t tables i32.store t =tables end
 				p frames_ i32.store
@@ -272,34 +272,34 @@ func range_less:i32 a:i64 have:i32 n:i32
 			i (0 FRAMEPARTS -) & FRAMEPARTS + =i
 		end
 	end
-	store_sync
-	RANGESYNC 1 add_at drop
-	parts frames_ ram_drop
-	while tables do tables let p p i32.load =tables p table_drop end
+	store_sync/0
+	RANGESYNC 1 add_at/2 drop
+	parts frames_ ram_drop/2
+	while tables do tables let p p i32.load =tables p table_drop/1 end
 	n
 end
 # Instead of one of 2 MiB the entry at e has a table, with its first n parts. Gives 0 when there's no RAM
 func frame_table:i32 e:i32 n:i32
 	local k:i32
-	table_new let t
+	table_new/0 let t
 	t ! if 0 return end
-	e i32.load pte_at let p
+	e i32.load pte_at/1 let p
 	# 16 for each part
 	n 4 << =n
-	for k n do t k 3 << + p k 12 << + pte (SMALLBITS) | i64.store end
-	store_sync
-	e t pte (TABLEBITS) | pte_put
+	for k n do t k 3 << + p k 12 << + pte/1 (SMALLBITS) | i64.store end
+	store_sync/0
+	e t pte/1 (TABLEBITS) | pte_put/2
 	1
 end
 # Of the frame that the entry at e is for, only the parts before page n stay. Gives 0 when there's no room for the table that takes
 func frame_cut:i32 e:i32 n:i32
 	n (FRAMEPARTS 1 -) & =n
-	e i32.load pte_leaf !
+	e i32.load pte_leaf/1 !
 	if
-		while n FRAMEPARTS <u do e n 0 part_map n 1 + =n end
+		while n FRAMEPARTS <u do e n 0 part_map/3 n 1 + =n end
 		1 return
 	end
-	e n frame_table
+	e n frame_table/2
 end
 
 # see maps.wa
@@ -307,50 +307,50 @@ end
 func page_new:i32
 	local p:i32
 	loop $again
-		part_get =p
-		p ! if ranges_trim br_if $again 0 return end
+		part_get/0 =p
+		p ! if ranges_trim/0 br_if $again 0 return end
 	end
 	p 0 PART memory.fill
 	p
 end
 func page_drop p:i32
-	p part_drop
+	p part_drop/1
 end
 func page_phys:i64 p:i32
-	p phys
+	p phys/1
 end
 func page_ready:i32 b:*book i:i32 own_:i32
-	b.base i big_entry let e
-	e i32.load pte_leaf ! if 1 return end
-	e FRAMEPARTS frame_table
+	b.base i big_entry/2 let e
+	e i32.load pte_leaf/1 ! if 1 return end
+	e FRAMEPARTS frame_table/2
 end
 func page_put b:*book i:i32
-	b i entry_at let e
-	e page_how let how
-	b.base i big_entry i part_entry let k
-	e.own ! if e k i32.load pte_at =.own end
+	b i entry_at/2 let e
+	e page_how/1 let how
+	b.base i big_entry/2 i part_entry/2 let k
+	e.own ! if e k i32.load pte_at/1 =.own end
 	e.own let p
-	e.seg 0 != how NOUSE & ! & if e.seg e.at seg_page =p end
-	store_sync
-	k how p page_entries
+	e.seg 0 != how NOUSE & ! & if e.seg e.at seg_page/2 =p end
+	store_sync/0
+	k how p page_entries/3
 end
 # the 16 entries from e on are for the page at p, as how says
 func page_entries e:i32 how:i32 p:i32
 	local i:i32
 	for i 16 do
 		e i 3 << + how NOUSE & if:i64 0
-		else p i 12 << + pte how NOWRITE & if:i64 (READBITS) else (SMALLBITS) end | end pte_put
+		else p i 12 << + pte/1 how NOWRITE & if:i64 (READBITS) else (SMALLBITS) end | end pte_put/2
 	end
-	store_sync
+	store_sync/0
 end
 func page_own:i64 b:*book i:i32
-	b i entry_at .own let p
-	p if:i64 p phys else b.base i i64.extend_i32_u 16 << + end
+	b i entry_at/2 .own let p
+	p if:i64 p phys/1 else b.base i i64.extend_i32_u 16 << + end
 end
 func pages_own b:*book
 	local i:i32
 	for i b.n do
-		b i entry_at .own let p
-		p if b.base i big_entry i part_entry 0 p page_entries end
+		b i entry_at/2 .own let p
+		p if b.base i big_entry/2 i part_entry/2 0 p page_entries/3 end
 	end
 end

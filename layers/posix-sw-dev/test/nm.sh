@@ -4,8 +4,8 @@ import func far:i32 "env" "far" a:i32
 import func proc_exit "wasi_snapshot_preview1" "proc_exit" code:i32
 data text "hello"
 reserve room 40
-func quiet:i32 a:i32 a far end
-func loud a:i32 a quiet proc_exit end
+func quiet:i32 a:i32 a far/1 end
+func loud a:i32 a quiet/1 proc_exit/1 end
 export loud
 export text
 X
@@ -36,7 +36,7 @@ global r:i31ref = 5 ref.i31 end
 global e:externref = 5 ref.i31 extern.convert_any end
 global a:&nums = 1 2 array.new_fixed nums 2 end
 global n:i32 fixed = 7 end
-func f far end
+func f far/0 end
 export f
 export n
 X

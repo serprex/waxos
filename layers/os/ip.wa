@@ -83,11 +83,11 @@ func be16_put p:i32 v:i32
 	p v i32.store8 offset=1
 end
 func be32:i32 p:i32
-	p be16 16 << p 2 + be16 |
+	p be16/1 16 << p 2 + be16/1 |
 end
 func be32_put p:i32 v:i32
-	p v 16 >>u be16_put
-	p 2 + v be16_put
+	p v 16 >>u be16_put/2
+	p 2 + v be16_put/2
 end
 # The internet's checksum: ip_add for each part, all but the last of an even length, then ip_fold, which is stored as it is.
 # With the sum itself in there it's 0 if all is right
@@ -110,11 +110,11 @@ end
 # what UDP & TCP have in their sum besides their own bytes
 reserve pseudo 16
 func ip_sum:i32 src:i32 dst:i32 proto:i32 p:i32 n:i32
-	pseudo src be32_put
-	pseudo 4 + dst be32_put
-	pseudo 8 + proto be16_put
-	pseudo 10 + n be16_put
-	0 pseudo 12 ip_add p n ip_add ip_fold
+	pseudo src be32_put/2
+	pseudo 4 + dst be32_put/2
+	pseudo 8 + proto be16_put/2
+	pseudo 10 + n be16_put/2
+	0 pseudo 12 ip_add/3 p n ip_add/3 ip_fold/1
 end
 
 func fr_add at_:i32 p:i32 n:i32
@@ -122,7 +122,7 @@ func fr_add at_:i32 p:i32 n:i32
 	# a list that's too long loses the new one
 	while at_ i32.load do at_ i32.load =at_ k 1 + =k end
 	k 64 >=u if return end
-	n (frame) + heap_get as *frame let f
+	n (frame) + heap_get/1 as *frame let f
 	f ! if return end
 	f 0 =.next
 	f n =.n
@@ -138,15 +138,15 @@ func arp_send op:i32 mac:i32 ip:i32
 	arp_buf 0xff 6 memory.fill
 	op 2 == if arp_buf mac 6 memory.copy end
 	arp_buf 6 + net_mac 6 memory.copy
-	arp_buf 12 + 0x806 be16_put
+	arp_buf 12 + 0x806 be16_put/2
 	arp_buf 14 + arp_head 7 memory.copy
 	arp_buf op i32.store8 offset=21
 	arp_buf 22 + net_mac 6 memory.copy
-	arp_buf 28 + ip_me be32_put
+	arp_buf 28 + ip_me be32_put/2
 	arp_buf 32 + 0 6 memory.fill
 	op 2 == if arp_buf 32 + mac 6 memory.copy end
-	arp_buf 38 + ip be32_put
-	arp_buf 60 packet_put drop
+	arp_buf 38 + ip be32_put/2
+	arp_buf 60 packet_put/2 drop
 end
 func arp_find:*arp ip:i32
 	local i:i32
@@ -159,7 +159,7 @@ func arp_free e:*arp
 	local f:*frame
 	while e.waits :=f do
 		e f.next =.waits
-		f heap_drop
+		f heap_drop/1
 	end
 	e 0 =.ip
 end
@@ -173,7 +173,7 @@ func arp_new:*arp ip:i32
 		then e =o
 		end
 	end
-	o arp_free
+	o arp_free/1
 	o 0 (arp) memory.fill
 	o ip =.ip
 	o ip_now =.at
@@ -188,23 +188,23 @@ func arp_known e:*arp mac:i32
 	while e.waits :=f do
 		e f.next =.waits
 		f (frame) + mac 6 memory.copy
-		f (frame) + f.n packet_put drop
-		f heap_drop
+		f (frame) + f.n packet_put/2 drop
+		f heap_drop/1
 	end
 end
 func arp_in p:i32 n:i32
 	n 28 <u if return end
-	p arp_head 7 ip_same ! if return end
-	p 14 + be32 let ip
+	p arp_head 7 ip_same/3 ! if return end
+	p 14 + be32/1 let ip
 	ip ! ip ip_me == | if return end
-	ip arp_find let e
-	p 24 + be32 ip_me ==
+	ip arp_find/1 let e
+	p 24 + be32/1 ip_me ==
 	if
 		# who asks for us will be sent something soon
-		e ! if ip arp_new =e end
-		p i32.load8_u offset=7 1 == if 2 p 8 + ip arp_send end
+		e ! if ip arp_new/1 =e end
+		p i32.load8_u offset=7 1 == if 2 p 8 + ip arp_send/3 end
 	end
-	e if e p 8 + arp_known end
+	e if e p 8 + arp_known/2 end
 end
 func ip_same:i32 a:i32 b:i32 n:i32
 	while n do
@@ -221,16 +221,16 @@ func arp_turn
 		ip_now e.at - let s
 		e.ip let ip
 		ip if e.known
-			if s ARPLIFE >s if e arp_free end
+			if s ARPLIFE >s if e arp_free/1 end
 			else s 1000 >=s
 			then
 				e e.tries 1 + =.tries
 				e ip_now =.at
 				e.tries 3 >=u
 				if
-					e arp_free
-					ip tcp_nobody
-				else 1 0 ip arp_send end
+					e arp_free/1
+					ip tcp_nobody/1
+				else 1 0 ip arp_send/3 end
 			end
 		end
 	end
@@ -245,20 +245,20 @@ end
 # sends the n bytes at IPB, a packet with its header
 func ip_route:i32 dst:i32 n:i32
 	ip_buf 6 + net_mac 6 memory.copy
-	ip_buf 12 + 0x800 be16_put
+	ip_buf 12 + 0x800 be16_put/2
 	n 14 + =n
-	dst ip_me == if ip_self ip_buf n fr_add 1 return end
-	dst ip_all if ip_buf 0xff 6 memory.fill ip_buf n packet_put return end
+	dst ip_me == if ip_self ip_buf n fr_add/3 1 return end
+	dst ip_all/1 if ip_buf 0xff 6 memory.fill ip_buf n packet_put/2 return end
 	dst ip_me ^ IP_MASK & if ip_gate =dst end
-	dst arp_find let e
-	e ! if dst arp_new =e 1 0 dst arp_send end
+	dst arp_find/1 let e
+	e ! if dst arp_new/1 =e 1 0 dst arp_send/3 end
 	e.known !
 	if
-		e (arp.waits) + ip_buf n fr_add
+		e (arp.waits) + ip_buf n fr_add/3
 		1 return
 	end
 	ip_buf e (arp.mac) + 6 memory.copy
-	ip_buf n packet_put
+	ip_buf n packet_put/2
 end
 # n bytes at p, in parts if it's too long for one packet. Gives 0 if not all could be sent
 func ip_send:i32 dst:i32 proto:i32 p:i32 n:i32
@@ -269,17 +269,17 @@ func ip_send:i32 dst:i32 proto:i32 p:i32 n:i32
 		k (MTU 20 -) >u let more
 		more if (MTU 20 -) =k end
 		IPB 0x45 i32.store
-		IPB 2 + k 20 + be16_put
-		IPB 4 + ip_id be16_put
-		IPB 6 + at_ 3 >>u more 13 << | be16_put
+		IPB 2 + k 20 + be16_put/2
+		IPB 4 + ip_id be16_put/2
+		IPB 6 + at_ 3 >>u more 13 << | be16_put/2
 		IPB 64 i32.store8 offset=8
 		IPB proto i32.store8 offset=9
 		IPB 0 i32.store16 offset=10
-		IPB 12 + ip_me be32_put
-		IPB 16 + dst be32_put
-		IPB 0 IPB 20 ip_add ip_fold i32.store16 offset=10
+		IPB 12 + ip_me be32_put/2
+		IPB 16 + dst be32_put/2
+		IPB 0 IPB 20 ip_add/3 ip_fold/1 i32.store16 offset=10
 		IPB 20 + p at_ + k memory.copy
-		dst k 20 + ip_route ! if 0 return end
+		dst k 20 + ip_route/2 ! if 0 return end
 		at_ k + =at_
 		more br_if $l
 	end
@@ -293,26 +293,26 @@ func ip_in p:i32 n:i32
 	n 20 <u if return end
 	p i32.load8_u 4 >>u 4 != if return end
 	p i32.load8_u 15 & 2 << let h
-	p 2 + be16 let len
+	p 2 + be16/1 let len
 	h 20 <u len h <u | len n >u | if return end
-	0 p h ip_add ip_fold if return end
-	p 16 + be32 let dst
-	dst ip_me != dst ip_all ! & if return end
+	0 p h ip_add/3 ip_fold/1 if return end
+	p 16 + be32/1 let dst
+	dst ip_me != dst ip_all/1 ! & if return end
 	p =ip_head
-	p 6 + be16 0x3fff & let frag
-	frag if p p h + len h - frag ip_part return end
-	p i32.load8_u offset=9 p 12 + be32 dst p h + len h - ip_give
+	p 6 + be16/1 0x3fff & let frag
+	frag if p p h + len h - frag ip_part/4 return end
+	p i32.load8_u offset=9 p 12 + be32/1 dst p h + len h - ip_give/5
 end
 func ip_give proto:i32 src:i32 dst:i32 p:i32 n:i32
-	proto 6 == if src dst p n tcp_in return end
-	proto 17 == if src dst p n udp_in return end
-	proto 1 == if src dst p n icmp_in end
+	proto 6 == if src dst p n tcp_in/4 return end
+	proto 17 == if src dst p n udp_in/4 return end
+	proto 1 == if src dst p n icmp_in/4 end
 end
 # a part of a datagram. frag is where it goes / 8, & 0x2000 if there's more after it
 func ip_part h:i32 p:i32 n:i32 frag:i32
 	local k:i32
-	h 12 + be32 let src
-	h 4 + be16 let id
+	h 12 + be32/1 let src
+	h 4 + be16/1 let id
 	h i32.load8_u offset=9 let proto
 	frag 0x1fff & 3 << let at_
 	at_ n + 65535 >u n ! | if return end
@@ -325,7 +325,7 @@ func ip_part h:i32 p:i32 n:i32 frag:i32
 	r !
 	if
 		k NPARTED >=u if return end
-		(parts) heap_get as *parts =r
+		(parts) heap_get/1 as *parts =r
 		r ! if return end
 		r 0 (parts.data) memory.fill
 		r parted i32.load as *parts =.next
@@ -350,9 +350,9 @@ func ip_part h:i32 p:i32 n:i32 frag:i32
 	end
 	r.n =n
 	n ! r.got n 7 + 3 >>u != | if return end
-	r part_out
-	proto src h 16 + be32 r (parts.data) + n ip_give
-	r heap_drop
+	r part_out/1
+	proto src h 16 + be32/1 r (parts.data) + n ip_give/5
+	r heap_drop/1
 end
 func part_out r:*parts
 	parted let p
@@ -363,7 +363,7 @@ func parts_turn
 	parted i32.load as *parts let r
 	while r do
 		r.next let next_
-		ip_now r.at - 30000 >s if r part_out r heap_drop end
+		ip_now r.at - 30000 >s if r part_out/1 r heap_drop/1 end
 		next_ =r
 	end
 end
@@ -373,29 +373,29 @@ end
 reserve icmp_buf 64
 func icmp_in src:i32 dst:i32 p:i32 n:i32
 	n 8 <u if return end
-	0 p n ip_add ip_fold if return end
+	0 p n ip_add/3 ip_fold/1 if return end
 	p i32.load8_u let kind
 	p i32.load8_u offset=1 let code
 	# an echo
 	kind 8 == dst ip_me == &
 	if
 		p 0 i32.store
-		p 0 p n ip_add ip_fold i32.store16 offset=2
-		src 1 p n ip_send drop
+		p 0 p n ip_add/3 ip_fold/1 i32.store16 offset=2
+		src 1 p n ip_send/4 drop
 		return
 	end
 	# it couldn't go where we sent it. The start of what we sent comes after 8 bytes. Code 4 is only that it was too long for one packet
 	kind 3 != code 4 == | n 36 <u | if return end
 	p 8 + =p
-	p i32.load8_u 0x45 != p 12 + be32 ip_me != | if return end
+	p i32.load8_u 0x45 != p 12 + be32/1 ip_me != | if return end
 	ECONNREFUSED EHOSTUNREACH code 2 == code 3 == | select let e
 	p i32.load8_u offset=9 =kind
 	ns_first let s
 	while s do
-		s.rip p 16 + be32 == s.lport p 20 + be16 == & s.rport p 22 + be16 == & s.gone ! &
+		s.rip p 16 + be32/1 == s.lport p 20 + be16/1 == & s.rport p 22 + be16/1 == & s.gone ! &
 		if
-			kind 17 == s.type SOCK_DGRAM == & if s e ns_error return end
-			kind 6 == s.type SOCK_STREAM == & if s as *tcpsock e tcp_unreached return end
+			kind 17 == s.type SOCK_DGRAM == & if s e ns_error/2 return end
+			kind 6 == s.type SOCK_STREAM == & if s as *tcpsock e tcp_unreached/2 return end
 		end
 		s.next =s
 	end
@@ -406,8 +406,8 @@ func icmp_noport src:i32 p:i32
 	icmp_buf 8 + ip_head 20 memory.copy
 	icmp_buf 0x45 i32.store8 offset=8
 	icmp_buf 28 + p 8 memory.copy
-	icmp_buf 0 icmp_buf 36 ip_add ip_fold i32.store16 offset=2
-	src 1 icmp_buf 36 ip_send drop
+	icmp_buf 0 icmp_buf 36 ip_add/3 ip_fold/1 i32.store16 offset=2
+	src 1 icmp_buf 36 ip_send/4 drop
 end
 
 # UDP
@@ -425,21 +425,21 @@ layout udpsock:nsock {
 	held:i32
 }
 func udp_sock:*udpsock
-	SOCK_DGRAM (udpsock) ns_new as *udpsock
+	SOCK_DGRAM (udpsock) ns_new/2 as *udpsock
 end
 func udp_free s:*udpsock
-	while s.msgs do s udp_drop end
-	s ns_free
+	while s.msgs do s udp_drop/1 end
+	s ns_free/1
 end
 func udp_in src:i32 dst:i32 p:i32 n:i32
 	local best:*udpsock
 	n 8 <u if return end
-	p 4 + be16 let len
+	p 4 + be16/1 let len
 	len 8 <u len n >u | if return end
 	# 0 is none
-	p i32.load16_u offset=6 if src dst 17 p len ip_sum if return end end
-	p be16 let from_
-	p 2 + be16 let port
+	p i32.load16_u offset=6 if src dst 17 p len ip_sum/5 if return end end
+	p be16/1 let from_
+	p 2 + be16/1 let port
 	ns_first let s
 	while s do
 		s.type SOCK_DGRAM == s.lport port == & s.lip ! s.lip dst == | &
@@ -452,10 +452,10 @@ func udp_in src:i32 dst:i32 p:i32 n:i32
 		end
 		s.next =s
 	end
-	best ! if dst ip_me == if src p icmp_noport end return end
+	best ! if dst ip_me == if src p icmp_noport/2 end return end
 	len 8 - =len
 	best.held UDPMOST >=u if return end
-	len (udpmsg) + heap_get as *udpmsg let m
+	len (udpmsg) + heap_get/1 as *udpmsg let m
 	m ! if return end
 	m 0 =.next
 	m len =.n
@@ -471,41 +471,41 @@ func udp_drop s:*udpsock
 	s.msgs let m
 	s m.next =.msgs
 	s s.held m.n - (udpmsg) - =.held
-	m heap_drop
+	m heap_drop/1
 end
 func udp_send:i32 s:*udpsock p:i32 n:i32 to:i32 tolen:i32
-	s ns_err let e
+	s ns_err/1 let e
 	e if e return end
 	s.rip let ip
 	s.rport let port
-	to if to tolen ns_addr =e e if e return end na_ip =ip na_port =port end
+	to if to tolen ns_addr/2 =e e if e return end na_ip =ip na_port =port end
 	port ! if (0 EDESTADDRREQ -) return end
 	n 65507 >u if (0 EMSGSIZE -) return end
-	ip ip_all s.opts NO_BROADCAST & ! & if (0 EACCES -) return end
-	s.lport ! if s ns_port end
-	n 8 + heap_get let m
+	ip ip_all/1 s.opts NO_BROADCAST & ! & if (0 EACCES -) return end
+	s.lport ! if s ns_port/1 end
+	n 8 + heap_get/1 let m
 	m ! if (0 ENOMEM -) return end
-	m s.lport be16_put
-	m 2 + port be16_put
-	m 4 + n 8 + be16_put
+	m s.lport be16_put/2
+	m 2 + port be16_put/2
+	m 4 + n 8 + be16_put/2
 	m 0 i32.store16 offset=6
 	m 8 + p n memory.copy
-	ip_me ip 17 m n 8 + ip_sum =e
+	ip_me ip 17 m n 8 + ip_sum/5 =e
 	m e 0xffff e select i32.store16 offset=6
 	# what the card has no room for is lost, as on any network
-	ip 17 m n 8 + ip_send drop
-	m heap_drop
+	ip 17 m n 8 + ip_send/4 drop
+	m heap_drop/1
 	n
 end
 func udp_recv:i32 s:*udpsock p:i32 n:i32 peek:i32 name:i32
-	s ns_err let e
+	s ns_err/1 let e
 	e if e return end
 	s.msgs let m
 	m ! if (0 EAGAIN -) return end
 	n m.n n m.n <u select =n
 	p m (udpmsg) + n memory.copy
-	name if name m.ip m.port ns_name end
-	peek ! if s udp_drop end
+	name if name m.ip m.port ns_name/3 end
+	peek ! if s udp_drop/1 end
 	n
 end
 func udp_ready:i32 s:*udpsock p:i32
@@ -517,7 +517,7 @@ end
 
 # size is that of its layout
 func ns_new:*nsock type_:i32 size:i32
-	size heap_new as *nsock let s
+	size heap_new/1 as *nsock let s
 	s if
 		s ns_first =.next
 		s type_ =.type
@@ -532,7 +532,7 @@ func ns_free s:*nsock
 		while p.next s != do p.next =p end
 		p s.next =.next
 	end
-	s heap_drop
+	s heap_drop/1
 end
 func ns_error s:*nsock e:i32
 	s e =.err
@@ -549,15 +549,15 @@ global na_port:i32
 func ns_addr:i32 p:i32 n:i32
 	n 8 <u if (0 EINVAL -) return end
 	p i32.load16_u AF_INET != if (0 EAFNOSUPPORT -) return end
-	p 2 + be16 =na_port
-	p 4 + be32 =na_ip
+	p 2 + be16/1 =na_port
+	p 4 + be32/1 =na_ip
 	0
 end
 func ns_name p:i32 ip:i32 port:i32
 	p 16 i32.store
 	p AF_INET i32.store offset=4
-	p 6 + port be16_put
-	p 8 + ip be32_put
+	p 6 + port be16_put/2
+	p 8 + ip be32_put/2
 	p 0 i64.store offset=12
 end
 # Whether another has this port, for s at address ip. With SO_REUSEADDR only one that listens is in the way of a stream
@@ -567,7 +567,7 @@ func ns_taken:i32 s:*nsock ip:i32 port:i32
 		o s != o.type s.type == & o.lport port == & ip ! o.lip ! | ip o.lip == | &
 		if
 			s.opts o.opts & NO_REUSE & ! if 1 return end
-			o.type SOCK_STREAM == if o as *tcpsock tcp_listens if 1 return end end
+			o.type SOCK_STREAM == if o as *tcpsock tcp_listens/1 if 1 return end end
 		end
 		o.next =o
 	end
@@ -578,23 +578,23 @@ reserve ns_rand 8
 func ns_port s:*nsock
 	local k:i32
 	ns_rand ip_now i32.store
-	ns_rand 4 random drop
+	ns_rand 4 random/2 drop
 	ns_rand i32.load let p
 	loop $l
 		p 0x3fff & 0xc000 + =k
 		p 1 + =p
-		s s.lip k ns_taken br_if $l
+		s s.lip k ns_taken/3 br_if $l
 	end
 	s k =.lport
 end
 func ns_bind:i32 s:*nsock p:i32 n:i32
-	p n ns_addr =n
+	p n ns_addr/2 =n
 	n if n return end
-	na_ip 0 != na_ip ip_me != & na_ip ip_all ! & if (0 EADDRNOTAVAIL -) return end
-	na_port if s na_ip na_port ns_taken if (0 EADDRINUSE -) return end end
+	na_ip 0 != na_ip ip_me != & na_ip ip_all/1 ! & if (0 EADDRNOTAVAIL -) return end
+	na_port if s na_ip na_port ns_taken/3 if (0 EADDRINUSE -) return end end
 	s na_ip =.lip
 	s na_port =.lport
-	na_port ! if s ns_port end
+	na_port ! if s ns_port/1 end
 	0
 end
 func ns_opt:i32 s:*nsock opt:i32 v:i32 w:i32
@@ -612,11 +612,11 @@ func ns_named:i32 s:*nsock p:i32 its:i32
 	its
 	if
 		s.rport ! if (0 ENOTCONN -) return end
-		p s.rip s.rport ns_name
+		p s.rip s.rport ns_name/3
 	else
 		s.lip =its
 		its ! s.rport 0 != & if ip_me =its end
-		p its s.lport ns_name
+		p its s.lport ns_name/3
 	end
 	0
 end
@@ -637,11 +637,11 @@ func ip_text:i32 p:i32 ip:i32
 end
 
 func ip_call:i32 op:i32 h:i32 p:i32 n:i32 q:i32 r:i32
-	ip_clock
+	ip_clock/0
 	switch op
 	case NT_SOCK
 		n AF_INET != if (0 EAFNOSUPPORT -) return end
-		q SOCK_STREAM == if:*nsock tcp_sock else udp_sock end let s
+		q SOCK_STREAM == if:*nsock tcp_sock/0 else udp_sock/0 end let s
 		s ! if (0 ENOMEM -) return end
 		s 4 >>u return
 	case NT_NEXT
@@ -653,70 +653,70 @@ func ip_call:i32 op:i32 h:i32 p:i32 n:i32 q:i32 r:i32
 		(0 EAGAIN -) return
 	case NT_NAMES
 		n 16 <u if (0 EINVAL -) return end
-		p ip_names ip_text return
+		p ip_names ip_text/2 return
 	end
 	h 4 << as *nsock let s
 	s.type SOCK_STREAM == let stream
 	s as *tcpsock let t	# only if it's a stream
 	s as *udpsock let u	# only if it isn't
 	switch op
-	case NT_CLOSE stream if t tcp_close else u udp_free end 0 return
-	case NT_SET s n q r ns_opt return
-	case NT_BIND s p n ns_bind return
+	case NT_CLOSE stream if t tcp_close/1 else u udp_free/1 end 0 return
+	case NT_SET s n q r ns_opt/4 return
+	case NT_BIND s p n ns_bind/3 return
 	case NT_CONNECT
 		n if
-			p n ns_addr =n
+			p n ns_addr/2 =n
 			n if n return end
 			na_ip ! if ip_me =na_ip end
-			na_ip ip_all if
+			na_ip ip_all/1 if
 				stream if (0 ENETUNREACH -) return end
 				s.opts NO_BROADCAST & ! if (0 EACCES -) return end
 			end
-			stream if t tcp_connect return end
+			stream if t tcp_connect/1 return end
 		else 0 =na_ip 0 =na_port end
 		s na_ip =.rip
 		s na_port =.rport
-		s.lport ! if s ns_port end
+		s.lport ! if s ns_port/1 end
 		0 return
-	case NT_LISTEN t n tcp_listen return
-	case NT_ACCEPT t p tcp_accept return
-	case NT_NAME s p q ns_named return
-	case NT_SEND stream if t p n tcp_put return end u p n q r udp_send return
-	case NT_RECV stream if t p n q tcp_take return end u p n q r udp_recv return
-	case NT_SHUT stream if t tcp_shut end 0 return
+	case NT_LISTEN t n tcp_listen/2 return
+	case NT_ACCEPT t p tcp_accept/2 return
+	case NT_NAME s p q ns_named/3 return
+	case NT_SEND stream if t p n tcp_put/3 return end u p n q r udp_send/5 return
+	case NT_RECV stream if t p n q tcp_take/4 return end u p n q r udp_recv/5 return
+	case NT_SHUT stream if t tcp_shut/1 end 0 return
 	case NT_READY
-		stream if t p tcp_ready return end
-		u p udp_ready return
-	case NT_ERR s ns_err return
+		stream if t p tcp_ready/2 return end
+		u p udp_ready/2 return
+	case NT_ERR s ns_err/1 return
 	end
 	(0 ENOSYS -)
 end
 
 func ip_clock
-	mono 1000000 /u i32.wrap_i64 =ip_now
+	mono/0 1000000 /u i32.wrap_i64 =ip_now
 end
 func frame_in p:i32 n:i32
 	n 14 <u if return end
-	p 12 + be16 0x800 == if p 14 + n 14 - ip_in return end
-	p 12 + be16 0x806 == if p 14 + n 14 - arp_in end
+	p 12 + be16/1 0x800 == if p 14 + n 14 - ip_in/2 return end
+	p 12 + be16/1 0x806 == if p 14 + n 14 - arp_in/2 end
 end
 # Takes what came, & does what's due. Gives 1 while something is still to be sent for sockets os closed
 func ip_turn:i32
 	local n:i32 k:i32 f:*frame
-	ip_clock
+	ip_clock/0
 	# not too many, as others wait
-	while k 256 <u if:i32 ip_got 1518 packet_take :=n else 0 end do
-		ip_got n frame_in
+	while k 256 <u if:i32 ip_got 1518 packet_take/2 :=n else 0 end do
+		ip_got n frame_in/2
 		k 1 + =k
 	end
 	0 =k
 	while k 256 <u if:*frame ip_self i32.load as *frame :=f else 0 end do
 		ip_self f.next i32.store
-		f (frame) + f.n frame_in
-		f heap_drop
+		f (frame) + f.n frame_in/2
+		f heap_drop/1
 		k 1 + =k
 	end
-	arp_turn
-	parts_turn
-	tcp_turn ip_self i32.load 0 != |
+	arp_turn/0
+	parts_turn/0
+	tcp_turn/0 ip_self i32.load 0 != |
 end

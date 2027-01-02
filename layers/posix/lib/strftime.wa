@@ -27,7 +27,7 @@ func settm tm:i32 t:i64
 	t i64.const 86400 i64.div_s let d
 	t i64.const 86400 i64.rem_s i32.wrap_i64 let s
 	s 0 <s if s 86400 + =s d i64.const 1 i64.sub =d end
-	d civil
+	d civil/1
 	tm s 60 %u i32.store
 	tm s 60 /u 60 %u i32.store offset=4
 	tm s 3600 /u i32.store offset=8
@@ -36,7 +36,7 @@ func settm tm:i32 t:i64
 	tm cy i64.const 1900 i64.sub i32.wrap_i64 i32.store offset=20
 	# 1970-01-01 was a Thursday
 	tm d i64.const 4 i64.add i64.const 7 i64.rem_s i64.const 7 i64.add i64.const 7 i64.rem_s i32.wrap_i64 i32.store offset=24
-	tm d cy i64.const 1 i64.const 1 days i64.sub i32.wrap_i64 i32.store offset=28
+	tm d cy i64.const 1 i64.const 1 days/3 i64.sub i32.wrap_i64 i32.store offset=28
 end
 
 # adds the n bytes at p. Past the end it only moves on
@@ -44,12 +44,12 @@ func tf_put p:i32 n:i32
 	n tf_e tf_p - <=s if tf_p p n memory.copy end
 	tf_p n + =tf_p
 end
-func tf_digit d:i32 tf_digits d + 1 tf_put end
+func tf_digit d:i32 tf_digits d + 1 tf_put/2 end
 
 # v in at least w digits, with zeros before it, or spaces with blank
 func tf_num v:i64 w:i32 blank:i32
 	v i64.const 0 i64.lt_s if
-		tf_minus 1 tf_put
+		tf_minus 1 tf_put/2
 		i64.const 0 v i64.sub =v
 		w 1 - =w
 	end
@@ -57,11 +57,11 @@ func tf_num v:i64 w:i32 blank:i32
 	1 let n
 	while v ten i64.div_u i64.const 10 i64.ge_u do ten i64.const 10 i64.mul =ten n 1 + =n end
 	while n w <s do
-		blank if tf_space 1 tf_put else 0 tf_digit end
+		blank if tf_space 1 tf_put/2 else 0 tf_digit/1 end
 		n 1 + =n
 	end
 	while ten i64.eqz ! do
-		v ten i64.div_u i64.const 10 i64.rem_u i32.wrap_i64 tf_digit
+		v ten i64.div_u i64.const 10 i64.rem_u i32.wrap_i64 tf_digit/1
 		ten i64.const 10 i64.div_u =ten
 	end
 end
@@ -71,13 +71,13 @@ data tf_percent "%"
 data tf_ampm "AMPM"
 data tf_nl "\n\t"
 
-func tf_two v:i32 v i64.extend_i32_s 2 0 tf_num end
+func tf_two v:i32 v i64.extend_i32_s 2 0 tf_num/3 end
 
 # name i of the n in the list at l, or only its first 3 letters
 func tf_name l:i32 i:i32 n:i32 short:i32
 	i n %u =i
-	while i do l l strlen + 1 + =l i 1 - =i end
-	l short if:i32 3 else l strlen end tf_put
+	while i do l l strlen/1 + 1 + =l i 1 - =i end
+	l short if:i32 3 else l strlen/1 end tf_put/2
 end
 
 func tf_leap:i32 y:i64
@@ -87,7 +87,7 @@ end
 
 # the time of tm
 func tmtime:i64 tm:i32
-	tm i64.load32_s offset=20 i64.const 1900 i64.add tm i64.load32_s offset=16 i64.const 1 i64.add tm i64.load32_s offset=12 days
+	tm i64.load32_s offset=20 i64.const 1900 i64.add tm i64.load32_s offset=16 i64.const 1 i64.add tm i64.load32_s offset=12 days/3
 	i64.const 24 i64.mul tm i64.load32_s offset=8 i64.add
 	i64.const 60 i64.mul tm i64.load32_s offset=4 i64.add
 	i64.const 60 i64.mul tm i64.load32_s i64.add
@@ -103,70 +103,70 @@ func tf_all fmt:i32 tm:i32
 	wd 6 + 7 %s let mon
 	while $l fmt i32.load8_u =c c do
 		fmt 1 + =fmt
-		c '%' != fmt i32.load8_u ! | if fmt 1 - 1 tf_put br $l end
+		c '%' != fmt i32.load8_u ! | if fmt 1 - 1 tf_put/2 br $l end
 		fmt i32.load8_u =c
 		fmt 1 + =fmt
 		oneof c { 'E' 'O' } fmt i32.load8_u 0 != & if fmt i32.load8_u =c fmt 1 + =fmt end
 		switch c
-		case 'a' tf_days wd 7 1 tf_name br $l
-		case 'A' tf_days wd 7 0 tf_name br $l
-		case 'b' case 'h' tf_months tm i32.load offset=16 12 1 tf_name br $l
-		case 'B' tf_months tm i32.load offset=16 12 0 tf_name br $l
-		case 'c' tf_c tm tf_all br $l
-		case 'C' y i64.const 100 i64.div_s 2 0 tf_num br $l
-		case 'd' tm i32.load offset=12 tf_two br $l
-		case 'D' case 'x' tf_D tm tf_all br $l
-		case 'e' tm i64.load32_s offset=12 2 1 tf_num br $l
-		case 'F' tf_F tm tf_all br $l
-		case 'H' hour tf_two br $l
-		case 'I' hour 11 + 12 %s 1 + tf_two br $l
-		case 'j' yd 1 + i64.extend_i32_s 3 0 tf_num br $l
-		case 'm' tm i32.load offset=16 1 + tf_two br $l
-		case 'M' tm i32.load offset=4 tf_two br $l
-		case 'n' tf_nl 1 tf_put br $l
-		case 'p' tf_ampm hour 12 >=s 1 << + 2 tf_put br $l
-		case 'r' tf_r tm tf_all br $l
-		case 'R' tf_R tm tf_all br $l
-		case 's' tm tmtime 1 0 tf_num br $l
-		case 'S' tm i32.load tf_two br $l
-		case 't' tf_nl 1 + 1 tf_put br $l
-		case 'T' case 'X' tf_T tm tf_all br $l
-		case 'u' mon 1 + tf_digit br $l
-		case 'U' yd 7 + wd - 7 /s tf_two br $l
-		case 'W' yd 7 + mon - 7 /s tf_two br $l
+		case 'a' tf_days wd 7 1 tf_name/4 br $l
+		case 'A' tf_days wd 7 0 tf_name/4 br $l
+		case 'b' case 'h' tf_months tm i32.load offset=16 12 1 tf_name/4 br $l
+		case 'B' tf_months tm i32.load offset=16 12 0 tf_name/4 br $l
+		case 'c' tf_c tm tf_all/2 br $l
+		case 'C' y i64.const 100 i64.div_s 2 0 tf_num/3 br $l
+		case 'd' tm i32.load offset=12 tf_two/1 br $l
+		case 'D' case 'x' tf_D tm tf_all/2 br $l
+		case 'e' tm i64.load32_s offset=12 2 1 tf_num/3 br $l
+		case 'F' tf_F tm tf_all/2 br $l
+		case 'H' hour tf_two/1 br $l
+		case 'I' hour 11 + 12 %s 1 + tf_two/1 br $l
+		case 'j' yd 1 + i64.extend_i32_s 3 0 tf_num/3 br $l
+		case 'm' tm i32.load offset=16 1 + tf_two/1 br $l
+		case 'M' tm i32.load offset=4 tf_two/1 br $l
+		case 'n' tf_nl 1 tf_put/2 br $l
+		case 'p' tf_ampm hour 12 >=s 1 << + 2 tf_put/2 br $l
+		case 'r' tf_r tm tf_all/2 br $l
+		case 'R' tf_R tm tf_all/2 br $l
+		case 's' tm tmtime/1 1 0 tf_num/3 br $l
+		case 'S' tm i32.load tf_two/1 br $l
+		case 't' tf_nl 1 + 1 tf_put/2 br $l
+		case 'T' case 'X' tf_T tm tf_all/2 br $l
+		case 'u' mon 1 + tf_digit/1 br $l
+		case 'U' yd 7 + wd - 7 /s tf_two/1 br $l
+		case 'W' yd 7 + mon - 7 /s tf_two/1 br $l
 		case 'V' case 'G' case 'g'
 			# ISO 8601: weeks start on Monday, week 1 has the year's first Thursday
 			y let iy
 			yd mon - 10 + 7 /s let wk
 			wk 1 <s if
 				y i64.const 1 i64.sub =iy
-				yd 375 + iy tf_leap + mon - 7 /s =wk
+				yd 375 + iy tf_leap/1 + mon - 7 /s =wk
 			else
-				wk 53 == yd mon - 3 + 365 y tf_leap + >=s & if
+				wk 53 == yd mon - 3 + 365 y tf_leap/1 + >=s & if
 					1 =wk
 					y i64.const 1 i64.add =iy
 				end
 			end
-			c 'V' == if wk tf_two
-			else c 'G' == then iy 1 0 tf_num
-			else iy i64.const 100 i64.rem_s 2 0 tf_num end
+			c 'V' == if wk tf_two/1
+			else c 'G' == then iy 1 0 tf_num/3
+			else iy i64.const 100 i64.rem_s 2 0 tf_num/3 end
 			br $l
-		case 'w' wd tf_digit br $l
-		case 'y' y i64.const 100 i64.rem_s 2 0 tf_num br $l
-		case 'Y' y 1 0 tf_num br $l
-		case 'z' tf_z 5 tf_put br $l
-		case 'Z' tf_utc 3 tf_put br $l
+		case 'w' wd tf_digit/1 br $l
+		case 'y' y i64.const 100 i64.rem_s 2 0 tf_num/3 br $l
+		case 'Y' y 1 0 tf_num/3 br $l
+		case 'z' tf_z 5 tf_put/2 br $l
+		case 'Z' tf_utc 3 tf_put/2 br $l
 		end
 		# one that isn't known stays
-		tf_percent 1 tf_put
-		c '%' != if fmt 1 - 1 tf_put end
+		tf_percent 1 tf_put/2
+		c '%' != if fmt 1 - 1 tf_put/2 end
 	end
 end
 
 func strftimep:i32 p:i32 e:i32 fmt:i32 tm:i32
 	p =tf_p
 	e =tf_e
-	fmt tm tf_all
+	fmt tm tf_all/2
 	tf_p e >u if -1 return end
 	tf_p p -
 end

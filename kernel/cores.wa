@@ -26,7 +26,7 @@ func core_at:*corerec k:i32
 end
 # No other core can come between in these, & what's before them is seen first
 # at old new: puts new there if old is there, & gives what was there
-macro cas { i32.atomic.rmw.cmpxchg }
+macro cas[] { i32.atomic.rmw.cmpxchg }
 func add_at:i32 a:i32 n:i32
 	a n i32.atomic.rmw.add n +
 end
@@ -34,43 +34,43 @@ func swap:i32 a:i32 v:i32
 	a v i32.atomic.rmw.xchg
 end
 func lock_ a:i32
-	while a 0 1 cas do while a i32.load do relax end end
+	while a 0 1 cas[] do while a i32.load do relax/0 end end
 end
 func unlock_ a:i32
 	a 0 i32.atomic.store
 end
-func heap_lock (HEAPLOCK) lock_ end
-func heap_unlock (HEAPLOCK) unlock_ end
-func cache_lock (CACHELOCK) lock_ end
-func cache_unlock (CACHELOCK) unlock_ end
+func heap_lock (HEAPLOCK) lock_/1 end
+func heap_unlock (HEAPLOCK) unlock_/1 end
+func cache_lock (CACHELOCK) lock_/1 end
+func cache_unlock (CACHELOCK) unlock_/1 end
 
 # Code may be where other code was. Each core has to know before it runs that
 func cache_sync
-	SYNCS 1 add_at drop
+	SYNCS 1 add_at/2 drop
 end
 func core_synced
-	SYNCS i32.load synced != if SYNCS i32.load =synced core_sync end
-	range_sync
+	SYNCS i32.load synced != if SYNCS i32.load =synced core_sync/0 end
+	range_sync/0
 end
 
 # Adds the letter at m, whose first word is for the next one, to core k's mail. urgent: even if it runs a program
 func mail_add k:i32 m:i32 urgent:i32
-	k core_at let c
+	k core_at/1 let c
 	loop $l
 		c.mail let old
 		m old i32.store
-		c old m cas old != br_if $l
+		c old m cas[] old != br_if $l
 	end
 	# it says what it does & then looks for mail, we add mail & then see what it does. So one of us sees the other.
 	# Both look with an atomic load, as a plain one could be done before the atomic op it comes after
 	c i32.atomic.load offset=(corerec.state) let state
-	state HALTS == state RUNS == urgent & | if c.id core_wake end
+	state HALTS == state RUNS == urgent & | if c.id core_wake/1 end
 end
 # all this core's mail, the oldest first
 func mail_take:i32
 	local list:i32
-	core core_at i32.load ! if 0 return end
-	core core_at 0 swap let m
+	core core_at/1 i32.load ! if 0 return end
+	core core_at/1 0 swap/2 let m
 	while m do
 		m i32.load let next
 		m list i32.store
@@ -80,27 +80,27 @@ func mail_take:i32
 	list
 end
 func core_state v:i32
-	core core_at v i32.atomic.store offset=(corerec.state)
+	core core_at/1 v i32.atomic.store offset=(corerec.state)
 end
 # looks for mail for a while, as waking up takes longer than most waits
 const LOOKNS=50000
 const ASKNS=5000	# the same, for an answer while others wait for their turn
 func core_look most:i64
-	core core_at let c
-	cpu_ticks let t
-	while cpu_ticks t - ns_of most <u do
+	core core_at/1 let c
+	cpu_ticks/0 let t
+	while cpu_ticks/0 t - ns_of/1 most <u do
 		c i32.load if return end
-		relax
+		relax/0
 	end
 end
 # with nothing to do
 func core_rest
-	(LOOKNS) core_look
-	HALTS core_state
-	core core_at i32.atomic.load ! if core_halt end
-	LOOKS core_state
+	(LOOKNS) core_look/1
+	HALTS core_state/1
+	core core_at/1 i32.atomic.load ! if core_halt/0 end
+	LOOKS core_state/1
 	# another may wait for that
-	range_sync
+	range_sync/0
 end
 
 # What core 0 tells another core of a program, a bit each. The answer has to be at prog.msg before that
@@ -117,16 +117,16 @@ const TO_URGENT=(TO_GONE TO_STOP | TO_ANSWER | TO_WOKE |)
 func tell p:*prog bits:i32 clear:i32
 	local old:i32
 	p.core let k
-	k core == if p bits told return end
+	k core == if p bits told/2 return end
 	loop $l
 		p.told =old
-		p (prog.told) + old old clear -1 ^ & bits | cas old != br_if $l
+		p (prog.told) + old old clear -1 ^ & bits | cas[] old != br_if $l
 	end
 	# with bits there already, it's in the mail. A core that runs another program is interrupted, so that who has an answer goes on at once
-	old ! if p.core p (prog.link) + bits (TO_URGENT) & 0 != mail_add return end
+	old ! if p.core p (prog.link) + bits (TO_URGENT) & 0 != mail_add/3 return end
 	# nobody was interrupted for what's there if none of it was urgent. p can be gone by now, so this only looks at its core
 	bits (TO_URGENT) & 0 != old (TO_URGENT) & ! &
-	if k core_at i32.atomic.load offset=(corerec.state) RUNS == if k core_at .id core_wake end end
+	if k core_at/1 i32.atomic.load offset=(corerec.state) RUNS == if k core_at/1 .id core_wake/1 end end
 end
 # on the program's own core
 func told p:*prog bits:i32
@@ -135,19 +135,19 @@ func told p:*prog bits:i32
 	bits TO_STOP & if p 1 =.stopped end
 	bits TO_CONT & if p 0 =.stopped end
 	bits TO_GONE & if p 1 =.gone end
-	bits (TO_GONE TO_CONT |) & if p host_unpark end
+	bits (TO_GONE TO_CONT |) & if p host_unpark/1 end
 	bits (TO_ANSWER TO_WOKE |) &
 	if
-		core core_at (corerec.asleep) + let a
+		core core_at/1 (corerec.asleep) + let a
 		a a i32.load p.weight - i32.store
 		# it goes on at once if its time isn't up
-		p p slice_left ready_add
+		p p slice_left/1 ready_add/2
 	end
 	bits TO_NEW &
 	if
 		# it can have been here before, & have other types since
 		0 =typesof
 		p ticked i64.load =.seen
-		p 0 ready_add
+		p 0 ready_add/2
 	end
 end

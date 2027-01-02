@@ -10,13 +10,13 @@ const? K2=1	# which funcs k2jit does, see k2/: 0 none, 1 those that k1 finds hot
 const? APART=0	# whether the module is in memory `text`, which k1 can have be where the module already is. k0 has one memory, & so has what an engine runs
 const WAYS=(K2 1 == APART &)	# whether a frame can go on in k2jit's code at a loop, see k2/ways.wa
 when APART
-macro text1 { i32.load8_u mem=text }
-macro text4 { i32.load mem=text }
-macro text8 { i64.load mem=text }
+macro text1[] { i32.load8_u mem=text }
+macro text4[] { i32.load mem=text }
+macro text8[] { i64.load mem=text }
 when (APART !)
-macro text1 { i32.load8_u }
-macro text4 { i32.load }
-macro text8 { i64.load }
+macro text1[] { i32.load8_u }
+macro text4[] { i32.load }
+macro text8[] { i64.load }
 when 1
 export ram "memory"
 export room
@@ -139,8 +139,8 @@ const ZEROS=0x15c400	# a bit for each slot of a local that's read where it may n
 const SETS=0x160000	# 2 bytes for each local that was set, as that's forgotten where the block ends
 const WANTS=0x180000	# types of what an op takes
 # A compare is done when it's known what for, as a branch on it is one op. Till then what it compares is here. That's above STK, as grabof goes by address
-macro PX { 0x190000 as *val }
-macro PY { 0x190010 as *val }
+macro PX[] { 0x190000 as *val }
+macro PY[] { 0x190010 as *val }
 # What registers have at the end of each open block, & at an if's else, see meet. Only for the outermost ones
 const STATES=0x190020
 const NSTATES=512	# blocks, with 2 each
@@ -223,7 +223,7 @@ global konst:i32	# a constant expression, not a func
 global vglob:i32	# the module's first global that's a v128. Those after it aren't at a multiple of 8 from its number
 global gpart:i32	# 8 for a global_ that wants the high half of one
 global sp:*val	# the end of wasm's stack
-macro topval { sp (val) - as *val }
+macro topval[] { sp (val) - as *val }
 global ct:*ctl	# the innermost block
 global dead:i32	# as ct.dead. Code is written then too, but op drops it
 global nlocs:i32	# slots of its locals
@@ -300,21 +300,21 @@ func fail why:i32
 	1 =bad
 	why =err
 	pc =at
-	stop
+	stop/0
 end
 func todo
 	2 =bad
 	e_todo =err
 	pc =at
-	stop
+	stop/0
 end
-macro check why { if @why fail end }
+macro check[why] { if @why fail/1 end }
 # What's not done for all CPUs. A CPU's gc says which of these it does
 const EXN=1	# exceptions, & ops on segments & whole tables: those that only need m_help
 const GC=2	# all else in gc.wa
 func gated what:i32
 	1 =extra
-	gc what & ! if todo end
+	gc what & ! if todo/0 end
 end
 
 # Memory
@@ -322,22 +322,22 @@ end
 # n bytes, all 0
 func take:i32 n:i32
 	brk let a
-	n 0x10000000 >u check e_room
+	n 0x10000000 >u check[e_room]
 	a n + 7 + -8 & =brk
-	brk needs
+	brk needs/1
 	a 0 n memory.fill
 	a
 end
 func room:i32 n:i32
-	n 0x40000000 >u check e_room
+	n 0x40000000 >u check[e_room]
 	when APART
 	HEAP =brk
 	n 0xffff + 16 >>u memory.size mem=text - =n
-	n 0 >s if n memory.grow mem=text -1 == check e_room end
+	n 0 >s if n memory.grow mem=text -1 == check[e_room] end
 	0
 	when (APART !)
 	HEAP n + 7 + -8 & =brk
-	brk needs
+	brk needs/1
 	HEAP
 	when 1
 end
@@ -345,31 +345,31 @@ end
 # Reading
 
 func byte:i32
-	pc pe >=u check e_end
+	pc pe >=u check[e_end]
 	pc 1 + =pc
-	pc 1 - text1
+	pc 1 - text1[]
 end
 func peek:i32
-	pc pe >=u check e_end
-	pc text1
+	pc pe >=u check[e_end]
+	pc text1[]
 end
 # a LEB number of n bits
 func leb:i64 n:i32 signed:i32
 	local c:i32 s:i32 v:i64
 	while
-		byte =c
+		byte/0 =c
 		v c 0x7f & i64.extend_i32_u s i64.extend_i32_u << | =v
 		s 7 + =s
 		c 0x80 &
 	do
-		s n >=u check e_leb
+		s n >=u check[e_leb]
 	end
 	s n >u
 	if # what doesn't fit has to be 0, or the sign
 		n s - 7 + =n
 		signed
-		if c 25 << 25 >>s n 1 - >>s 1 + 1 >u check e_big
-		else c n >>u check e_big end
+		if c 25 << 25 >>s n 1 - >>s 1 + 1 >u check[e_big]
+		else c n >>u check[e_big] end
 	end
 	signed s 64 <u &
 	if
@@ -379,49 +379,49 @@ func leb:i64 n:i32 signed:i32
 	v
 end
 func num:i32
-	32 0 leb i32.wrap_i64
+	32 0 leb/2 i32.wrap_i64
 end
 # how many of something come, each a byte or more
 func many:i32
-	num let n
-	n pe pc - >u check e_length
+	num/0 let n
+	n pe pc - >u check[e_length]
 	n
 end
 # goes past n bytes
 func skip n:i32
-	n pe pc - >u check e_length
+	n pe pc - >u check[e_length]
 	pc n + =pc
 end
 # goes past a name, giving how long it is
 func name:i32
-	num let n
+	num/0 let n
 	pc let last
-	n skip
+	n skip/1
 	last n + =last
 	pc n - let k
 	while k last <u do
-		k text1 let c
+		k text1[] let c
 		k 1 + =k
 		c 0x80 >=u
 		if
 			# how many bytes follow, & the least they can stand for
 			0
 			c 0xc2 >=u + c 0xe0 >=u + c 0xf0 >=u + let v
-			v ! c 0xf4 >u | check e_utf8
-			last k - v <u check e_utf8
+			v ! c 0xf4 >u | check[e_utf8]
+			last k - v <u check[e_utf8]
 			c 0x3f v >>u & =c
 			v 1 - =v
 			0 =cnt
 			while
-				k text1 0xc0 & 0x80 != check e_utf8
-				c 6 << k text1 0x3f & | =c
+				k text1[] 0xc0 & 0x80 != check[e_utf8]
+				c 6 << k text1[] 0x3f & | =c
 				k 1 + =k
 				cnt 1 + =cnt
 				v
 			do v 1 - =v end
-			cnt 2 == c 0x800 <u & check e_utf8
-			cnt 3 == c 0x10000 <u & check e_utf8
-			c 11 >>u 0x1b == c 0x10ffff >u | check e_utf8
+			cnt 2 == c 0x800 <u & check[e_utf8]
+			cnt 3 == c 0x10000 <u & check[e_utf8]
+			c 11 >>u 0x1b == c 0x10ffff >u | check[e_utf8]
 		end
 	end
 	n
@@ -435,33 +435,33 @@ func count:i32 kind:i32
 end
 # item i of a kind, each of n bytes
 func item:i32 kind:i32 i:i32 n:i32
-	i kind count >=u check e_unknown
+	i kind count/1 >=u check[e_unknown]
 	OUT kind + as *listing .at i n * +
 end
 # room for n more items of sz bytes, after those there are. Only imports come before
 func more kind:i32 n:i32 sz:i32
-	kind count let have
-	n have + sz * take let a
+	kind count/1 let have
+	n have + sz * take/1 let a
 	have if a OUT kind + as *listing .at have sz * memory.copy end
 	OUT kind + as *listing a =.at
 end
 # the next item, counting it
 func add:i32 kind:i32 sz:i32
-	kind count let i
+	kind count/1 let i
 	OUT kind + as *listing i 1 + =.n
-	kind i sz item
+	kind i sz item/3
 end
 func raw:*typedef i:i32
-	(out.types) i (typedef) item as *typedef
+	(out.types) i (typedef) item/3 as *typedef
 end
 func same:i32 i:i32
-	i raw .same
+	i raw/1 .same
 end
 func type:*typedef i:i32
-	i same raw
+	i same/1 raw/1
 end
 func fun:*fundef i:i32
-	(out.funcs) i (fundef) item as *fundef
+	(out.funcs) i (fundef) item/3 as *fundef
 end
 
 # Writing code
@@ -482,7 +482,7 @@ end
 # Types
 
 func topof:i32 h:i32
-	h ABS <u if h raw .kind if:i32 H_ANY else H_FUNC end return end
+	h ABS <u if h raw/1 .kind if:i32 H_ANY else H_FUNC end return end
 	h H_FUNC == h H_NOFUNC == | if H_FUNC return end
 	h H_EXTERN == h H_NOEXTERN == | if H_EXTERN return end
 	h H_EXN == h H_NOEXN == | if H_EXN return end
@@ -496,19 +496,19 @@ func isheap:i32 a:i32 b:i32
 	if
 		b ABS <u
 		if
-			while a raw .sup :=a do
+			while a raw/1 .sup :=a do
 				a 1 - =a
 				a b == if 1 return end
 			end
 			0 return
 		end
-		a raw .kind let k
+		a raw/1 .kind let k
 		k FUNC == if b H_FUNC == return end
 		b k STRUCT == if:i32 H_STRUCT else H_ARRAY end == b H_EQ == | b H_ANY == |
 		return
 	end
-	a H_NONE == if b topof H_ANY == return end
-	a H_NOFUNC == if b topof H_FUNC == return end
+	a H_NONE == if b topof/1 H_ANY == return end
+	a H_NOFUNC == if b topof/1 H_FUNC == return end
 	a H_NOEXTERN == if b H_EXTERN == return end
 	a H_NOEXN == if b H_EXN == return end
 	a H_EQ == if b H_ANY == return end
@@ -523,15 +523,15 @@ func isa:i32 a:i32 b:i32
 	a b == a ! | b ! | if 1 return end
 	a b & REF & ! if 0 return end
 	b NONNULL & if a NONNULL & ! if 0 return end end
-	a heapof b heapof isheap
+	a heapof/1 b heapof/1 isheap/2
 end
 # a ref to type i, that can be null
 func refto:i32 i:i32
-	i same =i
-	i ABS >=u if todo end
+	i same/1 =i
+	i ABS >=u if todo/0 end
 	i REF |
 end
-macro wantref t { @t if @t REF <u check e_type end }
+macro wantref[t] { @t if @t REF <u check[e_type] end }
 # whether a local of type t has a value at first
 func defaults:i32 t:i32
 	t (REF NONNULL |) & (REF NONNULL |) !=
@@ -559,7 +559,7 @@ func widths:i32 n:i32 types:i32
 	local s:i32
 	while n do
 		n 1 - =n
-		s types n 1 << + i32.load16_u width + =s
+		s types n 1 << + i32.load16_u width/1 + =s
 	end
 	s
 end
@@ -569,11 +569,11 @@ end
 # the slot of a value at e, after those before it
 func slotat:i32 e:*val
 	e STK == if nlocs return end
-	e (val) - as *val slot e (val) - as *val .type width +
+	e (val) - as *val slot/1 e (val) - as *val .type width/1 +
 end
 # a constant's bits, with the sign of one of 32 bits above it
 func con:i64 e:*val
-	e.type wide if e.bits return end
+	e.type wide/1 if e.bits return end
 	e i64.load32_s offset=(val.bits)
 end
 func reg:i32 e:*val
@@ -581,7 +581,7 @@ func reg:i32 e:*val
 end
 func free e:*val
 	e.src REG ==
-	if used 1 e reg << -1 ^ & =used end
+	if used 1 e reg/1 << -1 ^ & =used end
 end
 # e is in register r from now
 func hold e:*val r:i32
@@ -594,7 +594,7 @@ end
 func keepas e:*val to:*val
 	to e i64.load i64.store
 	to e.bits =.bits
-	e.src REG == if e reg 2 << OWN + to i32.store end
+	e.src REG == if e reg/1 2 << OWN + to i32.store end
 end
 # register r has a copy of slot s from now on
 func copies r:i32 s:i32
@@ -616,15 +616,15 @@ func copyin:i32 s:i32
 end
 # the register that has e, or -1. It's not to be changed
 func regof:i32 e:*val
-	e.src REG == if e reg return end
-	e.src LOC == if e reg copyin return end
+	e.src REG == if e reg/1 return end
+	e.src LOC == if e reg/1 copyin/1 return end
 	-1
 end
 # puts what's in register r in its slot
 func spill r:i32
 	r 2 << OWN + i32.load as *val let e
-	e.type V128 == if r e slot vstore else e e slot m_put end
-	e free
+	e.type V128 == if r e slot/1 vstore/2 else e e slot/1 m_put/2 end
+	e free/1
 	e SLOT =.src
 end
 # the same for all that's on the stack, but not what an op has popped
@@ -632,7 +632,7 @@ func spillall
 	used let k
 	while k do
 		k i32.ctz 2 << OWN + i32.load let e
-		e STK >=u e sp <u & if k i32.ctz spill end
+		e STK >=u e sp <u & if k i32.ctz spill/1 end
 		k k 1 - & =k
 	end
 end
@@ -649,7 +649,7 @@ func grabof:i32 any_:i32
 			k i32.ctz 1 + 31 & =turn
 		end
 		k i32.ctz =r
-		r uncopy
+		r uncopy/1
 		r return
 	end
 	any_ let k
@@ -662,12 +662,12 @@ func grabof:i32 any_:i32
 		end
 		k k 1 - & =k
 	end
-	r spill
-	r uncopy
+	r spill/1
+	r uncopy/1
 	r
 end
 func grab:i32
-	pool grabof
+	pool grabof/1
 end
 # the registers for values of type t. Those of floats may be in the others too
 func poolof:i32 t:i32
@@ -677,22 +677,22 @@ end
 func dstfor:i32 e:*val t:i32
 	e.src REG ==
 	if
-		t poolof 1 e reg << & if e reg uncopy e reg return end
+		t poolof/1 1 e reg/1 << & if e reg/1 uncopy/1 e reg/1 return end
 	end
-	t poolof grabof
+	t poolof/1 grabof/1
 end
 func dst:i32 e:*val
-	e I32 dstfor
+	e I32 dstfor/2
 end
 func put e:*val s:i32
-	o 64 + needs
-	e.src SLOT == e slot s == & if return end
-	e.type V128 == if e s vput else e s m_put end
+	o 64 + needs/1
+	e.src SLOT == e slot/1 s == & if return end
+	e.type V128 == if e s vput/2 else e s m_put/2 end
 end
 # has e in its own slot
 func home e:*val
-	e e slot put
-	e free
+	e e slot/1 put/2
+	e free/1
 	e.src LOC == if lazy 1 - =lazy end
 	e SLOT =.src
 end
@@ -700,50 +700,50 @@ end
 func homes n:i32
 	sp n 4 << - as *val let e
 	while e sp <u do
-		e.src if e home end
+		e.src if e home/1 end
 		e (val) + as *val =e
 	end
 end
 # has nothing in registers or in locals, for code that's got to in more than one way
 func settle
-	spillall
+	spillall/0
 	sp let e
 	while lazy do
 		e (val) - as *val =e
-		e.src LOC == if e home end
+		e.src LOC == if e home/1 end
 	end
 end
 
 func push t:i32 src:i32 v:i64
 	sp let e
-	e 80 + ct >=u check e_deep
-	e slotat let s
-	s 0xffff >=u check e_locals
+	e 80 + ct >=u check[e_deep]
+	e slotat/1 let s
+	s 0xffff >=u check[e_locals]
 	e t s 16 << | i32.store
 	e src =.src
 	e v =.bits
 	src LOC == if lazy 1 + =lazy end
-	s t width + =s
+	s t width/1 + =s
 	s most >u if s =most end
 	e (val) + as *val =sp
 end
 func pushr t:i32 r:i32
-	t SLOT 0 push
-	topval r hold
+	t SLOT 0 push/3
+	topval[] r hold/2
 end
 # takes the top value. It can be read till the next push. Its register isn't free till then either
 func pop:*val t:i32
 	sp ct.base ==
 	if
-		ct.any ! check e_empty
+		ct.any ! check[e_empty]
 		NOTHING t i32.store
 		NOTHING SLOT =.src
 		NOTHING return
 	end
-	topval let e
+	topval[] let e
 	e =sp
 	e.type let have
-	have t isa ! check e_type
+	have t isa/2 ! check[e_type]
 	e.src LOC == if lazy 1 - =lazy end
 	e
 end
@@ -752,21 +752,21 @@ func addrtype:i32 flags:i32
 	flags ADDR64 & if:i32 I64 else I32 end
 end
 func memaddr:i32 i:i32
-	(out.mems) i (lims) item as *lims .flags addrtype
+	(out.mems) i (lims) item/3 as *lims .flags addrtype/1
 end
 func tabaddr:i32 i:i32
-	(out.tables) i (tabdef) item as *tabdef .flags addrtype
+	(out.tables) i (tabdef) item/3 as *tabdef .flags addrtype/1
 end
 # Takes an address, a t. No memory or table gets past 32 bits, so an i64 traps when its top half isn't 0, & is an i32 from then on
 func popaddr:*val t:i32 k:i32
-	t pop let e
-	t I64 == if e k lowonly end
+	t pop/1 let e
+	t I64 == if e k lowonly/2 end
 	e
 end
 func lowonly e:*val k:i32
 	e.src CON ==
-	if e i32.load offset=(val.bits 4 +) if k m_trap end
-	else e k m_high end
+	if e i32.load offset=(val.bits 4 +) if k m_trap/1 end
+	else e k m_high/2 end
 	e I32 =.type
 end
 # the same for the first n args that wanted took, which are in slots from s on. Gives s
@@ -776,7 +776,7 @@ func lowargs:i32 s:i32 n:i32 k:i32
 		WANTS n 1 << + i32.load16_u I64 ==
 		if
 			INSLOT I64 s n + 16 << | i32.store
-			INSLOT k lowonly
+			INSLOT k lowonly/2
 		end
 	end
 	s
@@ -785,31 +785,31 @@ reserve INSLOT val	# a value that's in its slot
 # has the top value, how much to grow by as a t, be an i32. More than one can say is as bad as the most it can
 func growby t:i32
 	t I64 != if return end
-	I64 topv drop
-	1 homes
-	topval slot let s
-	I64 CON i64.const 0xffffffff push
-	I64 LOC s i64.extend_i32_u push
-	I64 CON i64.const 0xffffffff push
-	I64 7 compare
-	0 select_
-	I64 I32 retype
+	I64 topv/1 drop
+	1 homes/1
+	topval[] slot/1 let s
+	I64 CON i64.const 0xffffffff push/3
+	I64 LOC s i64.extend_i32_u push/3
+	I64 CON i64.const 0xffffffff push/3
+	I64 7 compare/2
+	0 select_/1
+	I64 I32 retype/2
 end
 # what that gave, an i32, as a t. It can be -1
 func grown t:i32
-	t I64 == if 0xac number end
+	t I64 == if 0xac number/1 end
 end
 # puts a value back that was popped, as a t. s & v are where it was
 func back t:i32 s:i32 v:i64
-	s REG == if t v i32.wrap_i64 pushr else t s v push end
+	s REG == if t v i32.wrap_i64 pushr/2 else t s v push/3 end
 end
 # the top value, which has to be a t. It stays. Where the stack has whatever is asked, it's there after
 func topv:*val t:i32
-	t pop let e
+	t pop/1 let e
 	e NOTHING ==
 	if
-		0 SLOT 0 push
-		topval return
+		0 SLOT 0 push/3
+		topval[] return
 	end
 	e.src LOC == if lazy 1 + =lazy end
 	e (val) + as *val =sp
@@ -817,47 +817,47 @@ func topv:*val t:i32
 end
 # the same for any ref
 func topref:*val
-	0 topv let e
+	0 topv/1 let e
 	e.type let t
-	wantref t
+	wantref[t]
 	t ! if e (REF NONNULL | ABS |) =.type end
 	e
 end
 func drops n:i32 types:i32
 	while n do
 		n 1 - =n
-		types n 1 << + i32.load16_u pop free
+		types n 1 << + i32.load16_u pop/1 free/1
 	end
 end
 func pushes n:i32 types:i32
 	while n do
-		types i32.load16_u SLOT 0 push
+		types i32.load16_u SLOT 0 push/3
 		types 2 + =types
 		n 1 - =n
 	end
 end
 # whether the top values are of these types. Where the stack has whatever is asked, not all have to be there
 func fits n:i32 types:i32
-	n 0xffff >u check e_empty
+	n 0xffff >u check[e_empty]
 	sp let e
 	while n do
 		e ct.base ==
 		if
-			ct.any ! check e_empty
+			ct.any ! check[e_empty]
 			return
 		end
 		e (val) - as *val =e
 		n 1 - =n
-		e.type types n 1 << + i32.load16_u isa ! check e_type
+		e.type types n 1 << + i32.load16_u isa/2 ! check[e_type]
 	end
 end
 # the same, & then they're there with these types
 func tops n:i32 types:i32
-	n types fits
+	n types fits/2
 	ct.any
 	if
-		n types drops
-		n types pushes
+		n types drops/2
+		n types pushes/2
 		return
 	end
 	sp let e
@@ -869,15 +869,15 @@ func tops n:i32 types:i32
 end
 # takes the top values, once they're in their slots & all else is safe. Gives the first one's slot
 func inplace:i32 n:i32 types:i32
-	n types tops
-	n homes
-	spillall
-	n types drops
-	sp slotat
+	n types tops/2
+	n homes/1
+	spillall/0
+	n types drops/2
+	sp slotat/1
 end
 # the same for those in WANTS
 func wanted:i32
-	nwant WANTS inplace
+	nwant WANTS inplace/2
 	0 =nwant
 end
 # after a jump away: nothing gets to what follows
@@ -894,9 +894,9 @@ end
 
 func open kind:i32 np:i32 pp:i32 nr:i32 rp:i32
 	local k:*regstate
-	kind BODY != if np pp drops end
+	kind BODY != if np pp drops/2 end
 	ct (ctl) - as *ctl let c
-	c sp 80 + <=u check e_deep
+	c sp 80 + <=u check[e_deep]
 	c 0 (ctl) memory.fill
 	c np =.np
 	c pp =.pp
@@ -907,17 +907,17 @@ func open kind:i32 np:i32 pp:i32 nr:i32 rp:i32
 	c sp =.base
 	c nset =.nset
 	c b_one =.one
-	c 0 state :=k if k 0 =.seen end
-	c 1 state :=k if k 0 =.seen end
+	c 0 state/2 :=k if k 0 =.seen end
+	c 1 state/2 :=k if k 0 =.seen end
 	c =ct
-	kind BODY != if np pp pushes end
+	kind BODY != if np pp pushes/2 end
 end
 # locals that were first set in block c may not have been after it
 func unset c:*ctl
 	while nset c.nset >u do
 		nset 1 - =nset
 		SETS nset 1 << + i32.load16_u let l
-		LSET l + LTYPES l 1 << + i32.load16_u defaults i32.store8
+		LSET l + LTYPES l 1 << + i32.load16_u defaults/1 i32.store8
 	end
 end
 # whether slot s of a local has to be 0 at a func's start. It's only known after its code, so with few of them all are
@@ -935,44 +935,44 @@ global b_rp:i32
 global b_one:i32
 func gateheap h:i32
 	h H_FUNC == h H_EXTERN == | if return end
-	h H_EXN == h H_NOEXN == | if:i32 EXN else GC end gated
+	h H_EXN == h H_NOEXN == | if:i32 EXN else GC end gated/1
 end
 # as the low bits of a ref's type
 func heaptype:i32
-	33 1 leb let v
+	33 1 leb/2 let v
 	v i32.wrap_i64 let i
 	v 0 <s
 	if
-		v -23 <s v -12 >s | check e_malformed
+		v -23 <s v -12 >s | check[e_malformed]
 		i 0x7f & ABS | =i
-		i gateheap
+		i gateheap/1
 		i return
 	end
-	i tmax >=u check e_unknown
-	GC gated
+	i tmax >=u check[e_unknown]
+	GC gated/1
 	# later ones of a group aren't there yet
-	i (out.types) count <u if i same =i end
-	i ABS >=u if todo end
+	i (out.types) count/1 <u if i same/1 =i end
+	i ABS >=u if todo/0 end
 	i
 end
 func valtype:i32
-	byte let c
+	byte/0 let c
 	c I32 == c I64 == | c F32 == | c F64 == | if c return end
 	c V128 == if c return end
-	c 0x63 == if REF heaptype | return end
-	c 0x64 == if (REF NONNULL |) heaptype | return end
-	c 0x69 <u c 0x74 >u | check e_malformed
+	c 0x63 == if REF heaptype/0 | return end
+	c 0x64 == if (REF NONNULL |) heaptype/0 | return end
+	c 0x69 <u c 0x74 >u | check[e_malformed]
 	c (REF ABS |) | =c
-	c heapof gateheap
+	c heapof/1 gateheap/1
 	c
 end
 func reftype:i32
-	valtype let t
-	t REF <u check e_malformed
+	valtype/0 let t
+	t REF <u check[e_malformed]
 	t
 end
 func blocktype
-	peek let c
+	peek/0 let c
 	0 =b_np
 	0 =b_nr
 	c 0x40 == if pc 1 + =pc return end
@@ -981,21 +981,21 @@ func blocktype
 		# in the block that's about to open
 		ct (ctl ctl.one -) - =b_rp
 		1 =b_nr
-		valtype =b_one
+		valtype/0 =b_one
 		return
 	end
-	33 1 leb let v
-	v 0 <s check e_malformed
-	v i32.wrap_i64 type let t
-	t.kind check e_kind
+	33 1 leb/2 let v
+	v 0 <s check[e_malformed]
+	v i32.wrap_i64 type/1 let t
+	t.kind check[e_kind]
 	t.np =b_np
 	t.pp =b_pp
 	t.nr =b_nr
 	t.rp =b_rp
 end
 func label:*ctl
-	num let n
-	n CTLEND ct - (ctl) /u >=u check e_unknown
+	num/0 let n
+	n CTLEND ct - (ctl) /u >=u check[e_unknown]
 	ct n (ctl) * + as *ctl
 end
 # what a br to c takes: how many, & their types
@@ -1008,11 +1008,11 @@ end
 # the slot of the first value c takes
 func dest:i32 c:*ctl
 	c.kind BODY == if 0 return end
-	c.base slotat
+	c.base slotat/1
 end
 # whether a br to c has to move values, when they're in their own slots
 func moves:i32 c:*ctl
-	c arity 0 != sp c arity 4 << - as *val slot c dest != &
+	c arity/1 0 != sp c arity/1 4 << - as *val slot/1 c dest/1 != &
 end
 # Where registers' state is for the end of block c, or with else_ for the else of an if. 0 when it's too deep
 func state:*regstate c:*ctl else_:i32
@@ -1036,7 +1036,7 @@ func meet s:*regstate
 		s 1 =.seen
 		s copied =.copied
 		s memok =.memok
-		s (regstate) + COPYSLOT copied slots_
+		s (regstate) + COPYSLOT copied slots_/3
 		return
 	end
 	s.memok memok != if s 0 =.memok end
@@ -1057,116 +1057,116 @@ func met s:*regstate
 	s.seen ! if return end
 	s.copied =copied
 	s.memok =memok
-	COPYSLOT s (regstate) + copied slots_
+	COPYSLOT s (regstate) + copied slots_/3
 end
 # whether memory 0's address is in its register at each loop's start
 func loopmem:i32
 	memloop ! if 0 return end
-	(out.mems) count ! if 0 return end
+	(out.mems) count/1 ! if 0 return end
 	memi let was
 	0 =memi
-	farmem ! let r
+	farmem/0 ! let r
 	was =memi
 	r
 end
 # whether that has to be done before a jump to c
 func stale:i32 c:*ctl
-	c.kind LOOP == memok 1 != & if loopmem return end
+	c.kind LOOP == memok 1 != & if loopmem/0 return end
 	0
 end
 # where a br to c goes, or 0 when that's not known yet. The jump comes right after
 func target:i32 c:*ctl
-	c.kind BODY == if m_return return end
+	c.kind BODY == if m_return/0 return end
 	c.kind LOOP ==
 	if
-		c stale dead ! & if 0 =memi needmem end
+		c stale/1 dead ! & if 0 =memi needmem/0 end
 		c.start return
 	end
-	c 0 state meet
+	c 0 state/2 meet/1
 	0
 end
 # jumps to c with the top values. They don't move
 func jumps c:*ctl
 	memok let was
-	c (ctl.links) + c target m_go
+	c (ctl.links) + c target/1 m_go/2
 	was =memok
 end
 # jumps to c when what's in PX & PY says so
 func jumpif c:*ctl
-	c (ctl.links) + c target m_if
+	c (ctl.links) + c target/1 m_if/2
 end
 # puts the values for a br to c where it wants them. They stay as they are, as far as we know
 func bring c:*ctl
-	c arity let n
-	c dest let s
+	c arity/1 let n
+	c dest/1 let s
 	n 1 ==
-	if topval s put
+	if topval[] s put/2
 	else
-		n homes
-		c moves
+		n homes/1
+		c moves/1
 		if
 			sp n 4 << - as *val let e
 			while e sp <u do
-				e s put
-				s e.type width + =s
+				e s put/2
+				s e.type width/1 + =s
 				e (val) + as *val =e
 			end
 		end
 	end
 end
 func br_ c:*ctl
-	c bring
-	c jumps
+	c bring/1
+	c jumps/1
 end
 # has the top values fit for br_ c, in code that's not always run
 func ready c:*ctl
-	c arity c takes tops
-	c arity 1 >u if c arity homes end
+	c arity/1 c takes/1 tops/2
+	c arity/1 1 >u if c arity/1 homes/1 end
 end
 # makes e, which is popped, the compare that's in PX & PY: whether it isn't 0
 func cond e:*val
 	e.src CMP == if return end
-	e PX keepas
-	I32 iszero
+	e PX[] keepas/2
+	I32 iszero/1
 	1 =p_k
 end
 func iszero t:i32
-	PY t i32.store
-	PY CON =.src
-	PY 0 =.bits
+	PY[] t i32.store
+	PY[] CON =.src
+	PY[] 0 =.bits
 	0 =p_k
-	t wide =p_w
+	t wide/1 =p_w
 end
 func compared
-	PX free
-	PY free
+	PX[] free/1
+	PY[] free/1
 end
 func opposed
 	opposite p_k + i32.load8_u =p_k
 end
 # does the compare on top, if there's one, as the next op can't
 func flags
-	topval let e
+	topval[] let e
 	sp ct.base == if return end
 	e.src CMP != if return end
-	grab let r
-	r m_set
-	compared
-	e r hold
+	grab/0 let r
+	r m_set/1
+	compared/0
+	e r hold/2
 end
 
 func end_
 	ct let c
 	c.kind let k
 	c.nr let n
-	n c.rp tops
-	sp n 4 << - c.base != check e_left
+	n c.rp tops/2
+	sp n 4 << - c.base != check[e_left]
 	k IF ==
 	if # with no else, its params are its results
-		c.np n != check e_type
+		c.np n != check[e_type]
 		0 =k
 		while k n <u do
-			c.pp k 1 << + i32.load16_u c.rp k 1 << + i32.load16_u isa ! check e_type
+			c.pp k 1 << + i32.load16_u c.rp k 1 << + i32.load16_u isa/2 ! check[e_type]
 			k 1 + =k
 		end
 		IF =k
@@ -1174,60 +1174,60 @@ func end_
 	k BODY ==
 	if
 		# without a stub to return by, m_ret comes next, for all jumps out too
-		dead ! if m_return if c br_ else c bring end end
-		m_return ! dead ! c.links 0 != | & =returns
+		dead ! if m_return/0 if c br_/1 else c bring/1 end end
+		m_return/0 ! dead ! c.links 0 != | & =returns
 	else
-		n homes
-		spillall
-		c 0 state meet
+		n homes/1
+		spillall/0
+		c 0 state/2 meet/1
 	end
 	# with no else, what's false goes there too
 	k IF ==
 	if
-		c 1 state let s
+		c 1 state/2 let s
 		s if:i32 s.seen else 0 end
 		if
 			dead let was
 			0 =dead
-			s met
-			c 0 state meet
+			s met/1
+			c 0 state/2 meet/1
 			was =dead
 		end
 	end
-	k IF == if c.start o m_patch end
-	c.links o m_patch
-	c unset
+	k IF == if c.start o m_patch/2 end
+	c.links o m_patch/2
+	c unset/1
 	k TRY == if c.scope =me end
 	c.base =sp
 	c (ctl) + as *ctl =ct
-	c 0 state met
+	c 0 state/2 met/1
 	k BODY == if return end
 	ct.dead =dead
-	n c.rp pushes
+	n c.rp pushes/2
 end
 func else_
 	ct let c
-	c.kind IF != check e_else
-	c.nr c.rp tops
-	sp c.nr 4 << - c.base != check e_left
-	dead ! if c br_ end
-	c.start o m_patch
+	c.kind IF != check[e_else]
+	c.nr c.rp tops/2
+	sp c.nr 4 << - c.base != check[e_left]
+	dead ! if c br_/1 end
+	c.start o m_patch/2
 	c ELSE =.kind
-	c unset
-	gone
+	c unset/1
+	gone/0
 	c (ctl) + as *ctl .dead =dead
 	c dead =.dead
 	c 0 =.any
-	c 1 state met
-	c.np c.pp pushes
+	c 1 state/2 met/1
+	c.np c.pp pushes/2
 end
 
 # the list & target of a br_table's jump to c
 func caselist:i32 c:*ctl
-	c c moves c stale | if:i32 (ctl.cases) else (ctl.links) end +
+	c c moves/1 c stale/1 | if:i32 (ctl.cases) else (ctl.links) end +
 end
 func casetarget:i32 c:*ctl
-	c moves c stale | if:i32 0 else c target end
+	c moves/1 c stale/1 | if:i32 0 else c target/1 end
 end
 # The cases of a br_table next to each other that go to the same label are a run. For each: its first case, its label, & jumps to where it's looked for
 layout caserun { first:i32 label:*ctl jumps:i32 }
@@ -1238,40 +1238,40 @@ func before r:*caserun
 	r.first let i
 	# x < 1 is x == 0, which some CPUs do in less
 	i 1 == if 0 =i 0 =p_k else 3 =p_k end
-	PY i i64.extend_i32_u =.bits
+	PY[] i i64.extend_i32_u =.bits
 end
 # goes to the run of a to b that has what's in PX, by compares. It's in one of them
 func search a:*caserun b:*caserun
-	o 256 + needs
+	o 256 + needs/1
 	b a - (caserun 2 *) >u
 	if
 		b a - (caserun 2 *) /u 1 + (caserun) * a + as *caserun let mid
-		mid before
-		mid (caserun.jumps) + 0 m_if
-		mid b search
-		mid.jumps o m_patch
-		a mid (caserun) - as *caserun search
+		mid before/1
+		mid (caserun.jumps) + 0 m_if/2
+		mid b search/2
+		mid.jumps o m_patch/2
+		a mid (caserun) - as *caserun search/2
 		return
 	end
 	while a b <u do
 		a.label let c
 		a (caserun) + as *caserun =a
-		a before
-		c caselist c casetarget m_if
+		a before/1
+		c caselist/1 c casetarget/1 m_if/2
 	end
 	a.label let c
-	c caselist c casetarget m_go
+	c caselist/1 c casetarget/1 m_go/2
 end
 func brtable
 	local i:i32 c:*ctl d:*ctl k:i32 r:i32
-	many let n
-	I32 pop PX keepas
+	many/0 let n
+	I32 pop/1 PX[] keepas/2
 	pc let p
 	while i n <=u do
-		label =c
-		i ! if c arity =k end
-		c arity k != check e_type
-		c arity c takes fits
+		label/0 =c
+		i ! if c arity/1 =k end
+		c arity/1 k != check[e_type]
+		c arity/1 c takes/1 fits/2
 		c d !=
 		if
 			r few <u
@@ -1288,39 +1288,39 @@ func brtable
 	end
 	pc let q
 	# where nothing gets, they may not be on the stack yet
-	k c takes tops
-	k homes
+	k c takes/1 tops/2
+	k homes/1
 	p =pc
 	0 =i
 	r few <=u
 	if
-		I32 iszero
-		caseruns as *caserun caseruns r 1 - (caserun) * + as *caserun search
+		I32 iszero/1
+		caseruns as *caserun caseruns r 1 - (caserun) * + as *caserun search/2
 	else
-		PX n m_table
+		PX[] n m_table/2
 		while i n <=u do
-			label =c
-			c caselist c casetarget m_case
+			label/0 =c
+			c caselist/1 c casetarget/1 m_case/2
 			i 1 + =i
 		end
 	end
-	PX free
+	PX[] free/1
 	# the code for those that move values
 	p =pc
 	0 =i
 	while i n <=u do
-		label =c
+		label/0 =c
 		c.cases
 		if
-			o 1024 + needs
-			c.cases o m_patch
+			o 1024 + needs/1
+			c.cases o m_patch/2
 			c 0 =.cases
-			c br_
+			c br_/1
 		end
 		i 1 + =i
 	end
 	q =pc
-	gone
+	gone/0
 end
 
 # Numbers
@@ -1328,22 +1328,22 @@ end
 # x << y, a constant, & the i32.add after it as one
 func shladd x:*val y:*val
 	pc 1 + =pc
-	I32 pop let b
-	b.src REG == if:*val b else x end dst let r
-	r b x y con i32.wrap_i64 m_shladd
-	b free
-	x free
-	I32 r pushr
+	I32 pop/1 let b
+	b.src REG == if:*val b else x end dst/1 let r
+	r b x y con/1 i32.wrap_i64 m_shladd/4
+	b free/1
+	x free/1
+	I32 r pushr/2
 end
 # k is which one, from i32.add on
 func arith t:i32 k:i32
 	local x:*val y:*val
-	t pop =y
-	t pop =x
+	t pop/1 =y
+	t pop/1 =x
 	# by a power of 2 it's a shift
 	k 2 == y.src CON == &
 	if
-		y con let v
+		y con/1 let v
 		t I32 == if v i64.const 0xffffffff & =v end
 		v i64.popcnt 1 ==
 		if
@@ -1351,63 +1351,63 @@ func arith t:i32 k:i32
 			y v i64.ctz =.bits
 		end
 	end
-	shladds k 10 == & y.src CON == & y con 1 - 3 <u & t I32 == &
-	if peek 0x6a == if x y shladd return end end
+	shladds k 10 == & y.src CON == & y con/1 1 - 3 <u & t I32 == &
+	if peek/0 0x6a == if x y shladd/2 return end end
 	oneof k { 0 2 7 8 9 } x.src CON == x.src REG != y.src REG == & | &
 	if
 		x let z
 		y =x
 		z =y
 	end
-	x dst let r
-	k t wide r x y m_arith
-	x free
-	y free
-	t r pushr
+	x dst/1 let r
+	k t wide/1 r x y m_arith/5
+	x free/1
+	y free/1
+	t r pushr/2
 end
 func compare t:i32 k:i32
-	t pop PY keepas
-	t pop PX keepas
+	t pop/1 PY[] keepas/2
+	t pop/1 PX[] keepas/2
 	k =p_k
-	t wide =p_w
-	I32 CMP 0 push
+	t wide/1 =p_w
+	I32 CMP 0 push/3
 end
 func eqz t:i32
-	t pop let e
+	t pop/1 let e
 	e.src CMP ==
-	if opposed
+	if opposed/0
 	else
-		e PX keepas
-		t iszero
+		e PX[] keepas/2
+		t iszero/1
 	end
-	I32 CMP 0 push
+	I32 CMP 0 push/3
 end
 # the same bits as another type
 func retype from:i32 to:i32
-	from pop let e
+	from pop/1 let e
 	e.src let s
 	e.bits let v
 	s REG ==
 	if
 		v i32.wrap_i64 let r
-		e free
-		1 r << to poolof &
-		if from I64 == to I32 == & if r uncopy r m_wrap end
+		e free/1
+		1 r << to poolof/1 &
+		if from I64 == to I32 == & if r uncopy/1 r m_wrap/1 end
 		else
-			to poolof grabof =r
-			r e m_load
+			to poolof/1 grabof/1 =r
+			r e m_load/2
 		end
-		to r pushr
+		to r pushr/2
 	else
 		# a register with a copy of the local has all of the i64
-		from I64 == to I32 == & s LOC == & if:i32 v i32.wrap_i64 copyin -1 != else 0 end
+		from I64 == to I32 == & s LOC == & if:i32 v i32.wrap_i64 copyin/1 -1 != else 0 end
 		if
 			e to =.type
-			I32 poolof grabof let r
-			r e m_load
-			r m_wrap
-			to r pushr
-		else to s v push end
+			I32 poolof/1 grabof/1 let r
+			r e m_load/2
+			r m_wrap/1
+			to r pushr/2
+		else to s v push/3 end
 	end
 end
 # The other ops, in groups: the first & last one, how many values they take, their type, the result's
@@ -1424,49 +1424,49 @@ func other k:i32
 	local y:*val
 	sigs as *sig let s
 	while s.to k <u do s (sig) + as *sig =s end
-	k s.from <u k 0xff == | check e_op
-	s.takes 2 == if s.type pop =y end
-	s.type pop let x
-	x s.gives dstfor let r
-	k r x y m_num
-	x free
-	y if y free end
-	s.gives r pushr
+	k s.from <u k 0xff == | check[e_op]
+	s.takes 2 == if s.type pop/1 =y end
+	s.type pop/1 let x
+	x s.gives dstfor/2 let r
+	k r x y m_num/4
+	x free/1
+	y if y free/1 end
+	s.gives r pushr/2
 end
 func number c:i32
-	c 0x45 == if I32 eqz return end
-	c 0x50 == if I64 eqz return end
+	c 0x45 == if I32 eqz/1 return end
+	c 0x50 == if I64 eqz/1 return end
 	c 0x5b <u
 	if
-		c 0x50 <u if I32 c 0x46 - compare else I64 c 0x51 - compare end
+		c 0x50 <u if I32 c 0x46 - compare/2 else I64 c 0x51 - compare/2 end
 		return
 	end
-	c 0xa7 == if I64 I32 retype return end
-	c 0xbc == if F32 I32 retype return end
-	c 0xbd == if F64 I64 retype return end
-	c 0xbe == if I32 F32 retype return end
-	c 0xbf == if I64 F64 retype return end
+	c 0xa7 == if I64 I32 retype/2 return end
+	c 0xbc == if F32 I32 retype/2 return end
+	c 0xbd == if F64 I64 retype/2 return end
+	c 0xbe == if I32 F32 retype/2 return end
+	c 0xbf == if I64 F64 retype/2 return end
 	I32 let t
 	c 0x6a - let k
 	c 0x7c >=u if I64 =t c 0x7c - =k end
-	k 2 <=u k 7 >=u k 14 <=u & | if t k arith else c other end
+	k 2 <=u k 7 >=u k 14 <=u & | if t k arith/2 else c other/1 end
 end
 
 # Memory
 
 # the op uses memory i
 func havemem i:i32
-	(out.mems) i (lims) item drop
+	(out.mems) i (lims) item/3 drop
 	i =memi
 end
 # Whether that's shared. Its address & length are in a record of its own then, as another thread can have it grow. jinst.shared says where that is for memory 0,
 # & the item in ctx.mems for others
 func sharedmem:i32
-	(out.mems) memi (lims) item as *lims .flags SHAREDMEM &
+	(out.mems) memi (lims) item/3 as *lims .flags SHAREDMEM &
 end
 # whether its address & length aren't in the instance's own record
 func farmem:i32
-	memi 0 != sharedmem |
+	memi 0 != sharedmem/0 |
 end
 # its address & length are in their registers from now on
 func memthere
@@ -1476,14 +1476,14 @@ end
 global aligns:i32
 func memarg:i64 log:i32
 	local m:i32
-	num let a
-	a 0x40 & if a 0x40 ^ =a num =m end
-	a 0x3f >u check e_malformed
-	64 0 leb let v
-	m havemem
-	a log >u check e_align
+	num/0 let a
+	a 0x40 & if a 0x40 ^ =a num/0 =m end
+	a 0x3f >u check[e_malformed]
+	64 0 leb/2 let v
+	m havemem/1
+	a log >u check[e_align]
 	a =aligns
-	v 32 >>u ! ! if m memaddr I32 == check e_offset i64.const 0xffffffff =v end
+	v 32 >>u ! ! if m memaddr/1 I32 == check[e_offset] i64.const 0xffffffff =v end
 	v
 end
 # the size's log & the type of each load & store
@@ -1495,59 +1495,59 @@ func access c:i32
 	c 0x28 - 1 << loads + as *loadkind let d
 	d.log let log
 	d.type let t
-	log memarg let off
+	log memarg/1 let off
 	c 0x36 <u
 	if
-		memi memaddr T_MEMORY popaddr let e
-		e t dstfor let r
-		c r e off 1 log << m_read
-		e free
-		t r pushr
+		memi memaddr/1 T_MEMORY popaddr/2 let e
+		e t dstfor/2 let r
+		c r e off 1 log << m_read/5
+		e free/1
+		t r pushr/2
 	else
-		t pop let v
-		memi memaddr T_MEMORY popaddr let e
-		c e v off 1 log << m_write
-		e free
-		v free
+		t pop/1 let v
+		memi memaddr/1 T_MEMORY popaddr/2 let e
+		c e v off 1 log << m_write/5
+		e free/1
+		v free/1
 	end
 end
 func bulk copy:i32
 	local from:i32
-	num let to
-	to havemem
-	to memaddr let t
-	t want
+	num/0 let to
+	to havemem/1
+	to memaddr/1 let t
+	t want/1
 	copy
 	if
-		num =from
-		from havemem
-		from memaddr want
+		num/0 =from
+		from havemem/1
+		from memaddr/1 want/1
 		# how many is an i64 only if both have those
-		t from memaddr isa ! if I32 =t end
-	else I32 want end
-	t want
-	wanted 3 T_MEMORY lowargs let s
-	copy ! if s m_fill return end
-	to from == if s m_copy return end
-	EXN gated
-	MEMCOPY s to from help
+		t from memaddr/1 isa/2 ! if I32 =t end
+	else I32 want/1 end
+	t want/1
+	wanted/0 3 T_MEMORY lowargs/3 let s
+	copy ! if s m_fill/1 return end
+	to from == if s m_copy/1 return end
+	EXN gated/1
+	MEMCOPY s to from help/4
 end
 func memgrow
-	num havemem
-	memi memaddr let t
-	t growby
-	I32 pop let e
-	spillall
-	e sp slotat m_grow
-	e free
-	I32 SLOT 0 push
-	t grown
+	num/0 havemem/1
+	memi memaddr/1 let t
+	t growby/1
+	I32 pop/1 let e
+	spillall/0
+	e sp slotat/1 m_grow/2
+	e free/1
+	I32 SLOT 0 push/3
+	t grown/1
 end
 func memsize
-	num havemem
-	grab let r
-	r m_size
-	memi memaddr r pushr
+	num/0 havemem/1
+	grab/0 let r
+	r m_size/1
+	memi memaddr/1 r pushr/2
 end
 
 # Atomics, which come after 0xfe. From 16 on there are 7 for each op: for i32 & i64, then their parts as in atomloads.
@@ -1559,31 +1559,31 @@ data atomstores 0x36 0x37 0x3a 0x3b 0x3c 0x3d 0x3e
 const A_LOAD= A_STORE= A_ADD= A_SUB= A_AND= A_OR= A_XOR= A_XCHG= A_CMPXCHG=
 # memory.atomic.notify. os wakes them, so the runtime asks it
 func notify
-	EXN gated
-	2 memarg let off
-	aligns 2 != check e_atomic
-	memi memaddr want I32 want
-	NOTIFY wanted 1 T_MEMORY lowargs off i32.wrap_i64 memi help
-	I32 pushs
+	EXN gated/1
+	2 memarg/1 let off
+	aligns 2 != check[e_atomic]
+	memi memaddr/1 want/1 I32 want/1
+	NOTIFY wanted/0 1 T_MEMORY lowargs/3 off i32.wrap_i64 memi help/4
+	I32 pushs/1
 end
 # memory.atomic.wait32 & wait64
 func mwait wide_:i32
-	EXN gated
-	wide_ 2 + memarg let off
-	aligns wide_ 2 + != check e_atomic
-	memi memaddr want wide_ if:i32 I64 else I32 end want I64 want
-	MWAIT wanted 1 T_MEMORY lowargs off i32.wrap_i64 memi 1 << wide_ | help
-	I32 pushs
+	EXN gated/1
+	wide_ 2 + memarg/1 let off
+	aligns wide_ 2 + != check[e_atomic]
+	memi memaddr/1 want/1 wide_ if:i32 I64 else I32 end want/1 I64 want/1
+	MWAIT wanted/0 1 T_MEMORY lowargs/3 off i32.wrap_i64 memi 1 << wide_ | help/4
+	I32 pushs/1
 end
 global seventh:i32	# which of the 7
 func atomic
 	local x:*val v:*val r:i32
-	num let k
-	k 3 == if byte check e_malformed m_fence return end
-	k ! if notify return end
-	k 3 <u if k 1 - mwait return end
+	num/0 let k
+	k 3 == if byte/0 check[e_malformed] m_fence/0 return end
+	k ! if notify/0 return end
+	k 3 <u if k 1 - mwait/1 return end
 	k 16 - =k
-	k (7 9 *) >=u check e_op
+	k (7 9 *) >=u check[e_op]
 	k 7 %u =seventh
 	k 7 /u =k
 	atomloads seventh + i32.load8_u let c
@@ -1591,114 +1591,114 @@ func atomic
 	d.log let log
 	d.type let t
 	1 log << let n
-	log memarg let off
-	aligns log != check e_atomic
-	k A_LOAD != if t pop =v end
-	k A_CMPXCHG == if t pop =x end
-	memi memaddr T_MEMORY popaddr let e
+	log memarg/1 let off
+	aligns log != check[e_atomic]
+	k A_LOAD != if t pop/1 =v end
+	k A_CMPXCHG == if t pop/1 =x end
+	memi memaddr/1 T_MEMORY popaddr/2 let e
 	k A_LOAD ==
 	if
-		e dst =r
-		c r e off n m_aload
+		e dst/1 =r
+		c r e off n m_aload/5
 	else k A_STORE != then
 		# not one of theirs, so it can have the address
-		grab =r
-		k c r e x v off n m_rmw
-	else atomstores seventh + i32.load8_u e v off n m_astore end
-	e free
-	x if x free end
-	v if v free end
-	k A_STORE != if t r pushr end
+		grab/0 =r
+		k c r e x v off n m_rmw/8
+	else atomstores seventh + i32.load8_u e v off n m_astore/5 end
+	e free/1
+	x if x free/1 end
+	v if v free/1 end
+	k A_STORE != if t r pushr/2 end
 end
 
 # Calls
 
 # has the args of a func of type t in their slots, & all else safe. Gives the first one's slot
 func args:i32 t:*typedef
-	t.np t.pp inplace
+	t.np t.pp inplace/2
 end
 func results t:*typedef
-	t.nr t.rp pushes
+	t.nr t.rp pushes/2
 end
 func functype:i32
-	num let i
-	i type .kind check e_kind
+	num/0 let i
+	i type/1 .kind check[e_kind]
 	i
 end
 func call_
-	num let i
-	i fun let f
-	f.type type let t
-	t args let a
-	i (out.nimp) count <u
-	if a i m_callother
-	else a f (fundef.calls) + f.start m_call end
-	t results
+	num/0 let i
+	i fun/1 let f
+	f.type type/1 let t
+	t args/1 let a
+	i (out.nimp) count/1 <u
+	if a i m_callother/2
+	else a f (fundef.calls) + f.start m_call/3 end
+	t results/1
 end
 # where the code of a place is now
 func where:i32 p:i32
 	p 0x7fffffff & base - code +
 end
 func callind
-	functype let n
-	n type let t
-	num let k
-	(out.tables) k (tabdef) item as *tabdef .type FUNCREF isa ! check e_type
-	k tabaddr T_UNDEFINED popaddr let e
+	functype/0 let n
+	n type/1 let t
+	num/0 let k
+	(out.tables) k (tabdef) item/3 as *tabdef .type FUNCREF isa/2 ! check[e_type]
+	k tabaddr/1 T_UNDEFINED popaddr/2 let e
 	# it can be read still: args only change what's under it
-	t args let a
-	a e k n m_callind
-	e free
-	t results
+	t args/1 let a
+	a e k n m_callind/4
+	e free/1
+	t results/1
 end
 
 # Refs & tables
 
 func table:i32
-	num =tabn
-	(out.tables) tabn (tabdef) item as *tabdef let t
+	num/0 =tabn
+	(out.tables) tabn (tabdef) item/3 as *tabdef let t
 	t.type
 end
 global tabn:i32
 func tabget
-	table let t
-	tabn tabaddr T_TABLE popaddr let e
-	e dst let r
-	r e tabn m_tabget
-	e free
-	t r pushr
+	table/0 let t
+	tabn tabaddr/1 T_TABLE popaddr/2 let e
+	e dst/1 let r
+	r e tabn m_tabget/3
+	e free/1
+	t r pushr/2
 end
 func tabset
-	table pop let v
-	tabn tabaddr T_TABLE popaddr let e
-	e v tabn m_tabset
-	e free
-	v free
+	table/0 pop/1 let v
+	tabn tabaddr/1 T_TABLE popaddr/2 let e
+	e v tabn m_tabset/3
+	e free/1
+	v free/1
 end
 func tabsize
-	table drop
-	grab let r
-	r tabn m_tabsize
-	tabn tabaddr r pushr
+	table/0 drop
+	grab/0 let r
+	r tabn m_tabsize/2
+	tabn tabaddr/1 r pushr/2
 end
 func reffunc
-	num let i
-	i fun .ref 1 & ! check e_declared
-	grab let r
-	r i m_func
-	i functo r pushr
+	num/0 let i
+	i fun/1 .ref 1 & ! check[e_declared]
+	grab/0 let r
+	r i m_func/2
+	i functo/1 r pushr/2
 end
 # the type of a ref to func i
 func functo:i32 i:i32
-	i fun .type refto NONNULL |
+	i fun/1 .type refto/1 NONNULL |
 end
 
 # Locals & globals
 
 # gives which local, & has its slot in lslot
 func local_:i32
-	num let i
-	i nlocals >=u check e_unknown
+	num/0 let i
+	i nlocals >=u check[e_unknown]
 	LSLOTS i 1 << + i32.load16_u =lslot
 	i
 end
@@ -1712,12 +1712,12 @@ func keep l:i32
 		e.src LOC ==
 		if
 			left 1 - =left
-			e i32.load offset=(val.bits) l == if e home end
+			e i32.load offset=(val.bits) l == if e home/1 end
 		end
 	end
 end
 func setlocal tee:i32
-	local_ let l
+	local_/0 let l
 	LTYPES l 1 << + i32.load16_u let t
 	LSET l + i32.load8_u 2 & !
 	if
@@ -1726,75 +1726,75 @@ func setlocal tee:i32
 		nset 1 + =nset
 	end
 	lslot =l
-	t pop let e
+	t pop/1 let e
 	e.src let s
 	e.bits let v
 	s LOC == e i32.load offset=(val.bits) l == & !
 	if
-		l keep
-		e l put
+		l keep/1
+		e l put/2
 		copied let r
 		while r do
-			COPYSLOT r i32.ctz 1 << + i32.load16_u l == if r i32.ctz uncopy end
+			COPYSLOT r i32.ctz 1 << + i32.load16_u l == if r i32.ctz uncopy/1 end
 			r r 1 - & =r
 		end
-		s REG == t V128 != & if v i32.wrap_i64 l copies end
+		s REG == t V128 != & if v i32.wrap_i64 l copies/2 end
 	end
-	e free
+	e free/1
 	tee
 	if
-		s REG == if t v i32.wrap_i64 pushr
-		else s CON == then t CON v push
-		else t LOC l i64.extend_i32_u push end
+		s REG == if t v i32.wrap_i64 pushr/2
+		else s CON == then t CON v push/3
+		else t LOC l i64.extend_i32_u push/3 end
 	end
 end
 func getglobal
-	num let i
-	(out.globals) i (globdef) item as *globdef let g
+	num/0 let i
+	(out.globals) i (globdef) item/3 as *globdef let g
 	konst
 	if
-		g.mut check e_const
-		g.type SLOT 0 push
+		g.mut check[e_const]
+		g.type SLOT 0 push/3
 		return
 	end
-	g.type V128 == if i vecget return end
-	g.type poolof grabof let r
-	r i m_getglobal
-	g.type r pushr
+	g.type V128 == if i vecget/1 return end
+	g.type poolof/1 grabof/1 let r
+	r i m_getglobal/2
+	g.type r pushr/2
 end
 func setglobal
-	num let i
-	(out.globals) i (globdef) item as *globdef let g
-	g.mut ! check e_fixed
-	g.type pop let e
-	g.type V128 == if e i vecset else e i m_setglobal end
-	e free
+	num/0 let i
+	(out.globals) i (globdef) item/3 as *globdef let g
+	g.mut ! check[e_fixed]
+	g.type pop/1 let e
+	g.type V128 == if e i vecset/2 else e i m_setglobal/2 end
+	e free/1
 end
 
 func select_ t:i32
-	I32 pop cond
-	t pop let y
-	t pop let x
+	I32 pop/1 cond/1
+	t pop/1 let y
+	t pop/1 let x
 	t !
 	if
 		x.type =t
 		y.type let r
 		t ! if r =t end
-		r t != r 0 != & check e_type
-		t REF & check e_type
+		r t != r 0 != & check[e_type]
+		t REF & check[e_type]
 	end
 	t V128 ==
 	if
-		x y vecselect
-		compared
+		x y vecselect/2
+		compared/0
 		return
 	end
-	x t dstfor let r
-	r x y m_select
-	x free
-	y free
-	compared
-	t r pushr
+	x t dstfor/2 let r
+	r x y m_select/3
+	x free/1
+	y free/1
+	compared/0
+	t r pushr/2
 end
 
 # Vectors
@@ -1821,216 +1821,216 @@ data vlanes 16 I32 16 I32 16 I32 8 I32 8 I32 8 I32 4 I32 4 I32 2 I64 2 I64 4 F32
 
 func lane:i32 n:i32
 	local l:i32
-	byte :=l
-	n >=u check e_lane
+	byte/0 :=l
+	n >=u check[e_lane]
 	l
 end
 func vecmem k:i32 how:i32
 	local n:i32
 	k 0x54 >=u if:i32 vlanelogs k + 0x54 - else vlogs k + end i32.load8_u let log
-	log memarg let off
-	how 'L' == how 'S' == | if 16 log >>u lane =n end
-	k how log off n vecaccess
+	log memarg/1 let off
+	how 'L' == how 'S' == | if 16 log >>u lane/1 =n end
+	k how log off n vecaccess/5
 end
 func vector
 	local n:i32 z:*lanekind t:i32
-	num let k
-	konst if k 12 != check e_const end
-	k 0x113 >u check e_op
+	num/0 let k
+	konst if k 12 != check[e_const] end
+	k 0x113 >u check[e_op]
 	vkinds k + i32.load8_u let how
-	how ' ' == check e_op
+	how ' ' == check[e_op]
 	switch how
 	case 'l' case 's' case 'L' case 'S'
-		k how vecmem
+		k how vecmem/2
 		return
 	case 'c'
-		V128 CON pc i64.extend_i32_u push
-		16 skip
+		V128 CON pc i64.extend_i32_u push/3
+		16 skip/1
 		return
 	case 'h'
 		pc =n
-		16 skip
+		16 skip/1
 		while z 16 <u do
-			n z + text1 31 >u check e_lane
+			n z + text1[] 31 >u check[e_lane]
 			z 1 + as *lanekind =z
 		end
 	case 'p'
 		vsplats k + 15 - i32.load8_u =t
 	case 'g' case 'r'
 		vlanes k 0x15 - 1 << + as *lanekind =z
-		z.n lane =n
+		z.n lane/1 =n
 		z.type =t
 	end
-	k how t n vecop
+	k how t n vecop/4
 end
 
 func prefixed
-	num let k
-	k 8 <u if k 0xf0 + other return end
-	k 10 == if 1 bulk return end
-	k 11 == if 0 bulk return end
-	k 16 == if tabsize return end
-	k 17 >u check e_op
-	EXN gated
-	k segments
+	num/0 let k
+	k 8 <u if k 0xf0 + other/1 return end
+	k 10 == if 1 bulk/1 return end
+	k 11 == if 0 bulk/1 return end
+	k 16 == if tabsize/0 return end
+	k 17 >u check[e_op]
+	EXN gated/1
+	k segments/1
 end
 func constop:i32 c:i32
 	c 0x0b == c 0x23 == | c 0x41 >=u c 0x44 <=u & | c 0xd0 == | c 0xd2 == | c 0xfd == |
 	c 0x6a >=u c 0x6c <=u & | c 0x7c >=u c 0x7e <=u & | c 0xfb == |
 end
 func op1 c:i32
-	konst if c constop ! check e_const end
-	c 0x45 >=u c 0xc4 <=u & if c number return end
-	c 0x28 >=u c 0x3e <=u & if c access return end
+	konst if c constop/1 ! check[e_const] end
+	c 0x45 >=u c 0xc4 <=u & if c number/1 return end
+	c 0x28 >=u c 0x3e <=u & if c access/1 return end
 	switch c
 	case 0x00
-		T_UNREACHABLE m_trap
-		gone
+		T_UNREACHABLE m_trap/1
+		gone/0
 		return
 	case 0x01 return
 	case 0x02
-		blocktype
-		settle
-		b_np homes
-		BLOCK b_np b_pp b_nr b_rp open
+		blocktype/0
+		settle/0
+		b_np homes/1
+		BLOCK b_np b_pp b_nr b_rp open/5
 		return
 	case 0x03
 		when WAYS
 		pc let at_
 		when 1
-		blocktype
-		settle
-		b_np homes
-		LOOP b_np b_pp b_nr b_rp open
-		loopmem let n
-		n if 0 =memi needmem end
-		ct m_tick =.start
+		blocktype/0
+		settle/0
+		b_np homes/1
+		LOOP b_np b_pp b_nr b_rp open/5
+		loopmem/0 let n
+		n if 0 =memi needmem/0 end
+		ct m_tick/0 =.start
 		when WAYS
-		only -1 != dead ! & if at_ looplog end
+		only -1 != dead ! & if at_ looplog/1 end
 		when 1
 		0 =copied
 		n =memok
 		return
 	case 0x04
-		blocktype
-		I32 pop cond
-		settle
-		b_np homes
-		IF b_np b_pp b_nr b_rp open
-		opposed
-		ct (ctl.start) + 0 m_if
-		ct 1 state meet
-		compared
+		blocktype/0
+		I32 pop/1 cond/1
+		settle/0
+		b_np homes/1
+		IF b_np b_pp b_nr b_rp open/5
+		opposed/0
+		ct (ctl.start) + 0 m_if/2
+		ct 1 state/2 meet/1
+		compared/0
 		return
-	case 0x05 else_ return
-	case 0x0b end_ return
+	case 0x05 else_/0 return
+	case 0x0b end_/0 return
 	case 0x0c
-		label let d
-		d arity d takes tops
-		d br_
-		gone
+		label/0 let d
+		d arity/1 d takes/1 tops/2
+		d br_/1
+		gone/0
 		return
 	case 0x0d
-		label let d
-		I32 pop cond
-		d arity d takes tops
-		d arity homes
-		d moves
+		label/0 let d
+		I32 pop/1 cond/1
+		d arity/1 d takes/1 tops/2
+		d arity/1 homes/1
+		d moves/1
 		if
 			skips 0 i32.store
-			opposed
-			skips 0 m_if
-			d br_
-			skips i32.load o m_patch
-		else d jumpif end
-		compared
+			opposed/0
+			skips 0 m_if/2
+			d br_/1
+			skips i32.load o m_patch/2
+		else d jumpif/1 end
+		compared/0
 		return
-	case 0x0e brtable return
+	case 0x0e brtable/0 return
 	case 0x0f
 		CTLEND (ctl) - as *ctl let d
-		d arity d takes tops
-		d br_
-		gone
+		d arity/1 d takes/1 tops/2
+		d br_/1
+		gone/0
 		return
-	case 0x10 call_ return
-	case 0x11 callind return
-	case 0x1a 0 pop free return
-	case 0x1b 0 select_ return
+	case 0x10 call_/0 return
+	case 0x11 callind/0 return
+	case 0x1a 0 pop/1 free/1 return
+	case 0x1b 0 select_/1 return
 	case 0x1c
-		num 1 != check e_arity
-		valtype select_
+		num/0 1 != check[e_arity]
+		valtype/0 select_/1
 		return
 	case 0x20
-		local_ let d
+		local_/0 let d
 		LSET d + i32.load8_u let e
-		e ! check e_unset
+		e ! check[e_unset]
 		LTYPES d 1 << + i32.load16_u let n
 		e 2 & !
 		if
 			lslot 3 >>u ZEROS + =e
 			e e i32.load16_u n V128 == if:i32 3 else 1 end lslot 7 & << | i32.store16
 		end
-		n LOC lslot i64.extend_i32_u push
+		n LOC lslot i64.extend_i32_u push/3
 		# the first read takes a copy along, while there are registers with nothing in them
-		n V128 != lslot copyin -1 == &
+		n V128 != lslot copyin/1 -1 == &
 		if
-			n poolof used copied | -1 ^ & =e
+			n poolof/1 used copied | -1 ^ & =e
 			e
 			if
-				e i32.ctz topval m_load
-				e i32.ctz lslot copies
+				e i32.ctz topval[] m_load/2
+				e i32.ctz lslot copies/2
 			end
 		end
 		return
-	case 0x21 0 setlocal return
-	case 0x22 1 setlocal return
-	case 0x23 getglobal return
-	case 0x24 setglobal return
-	case 0x25 tabget return
-	case 0x26 tabset return
-	case 0x3f memsize return
-	case 0x40 memgrow return
-	case 0x41 I32 CON 32 1 leb push return
-	case 0x42 I64 CON 64 1 leb push return
+	case 0x21 0 setlocal/1 return
+	case 0x22 1 setlocal/1 return
+	case 0x23 getglobal/0 return
+	case 0x24 setglobal/0 return
+	case 0x25 tabget/0 return
+	case 0x26 tabset/0 return
+	case 0x3f memsize/0 return
+	case 0x40 memgrow/0 return
+	case 0x41 I32 CON 32 1 leb/2 push/3 return
+	case 0x42 I64 CON 64 1 leb/2 push/3 return
 	case 0x43
 		pc let d
-		4 skip
-		F32 CON d text4 i64.extend_i32_u push
+		4 skip/1
+		F32 CON d text4[] i64.extend_i32_u push/3
 		return
 	case 0x44
 		pc let d
-		8 skip
-		F64 CON d text8 push
+		8 skip/1
+		F64 CON d text8[] push/3
 		return
 	end
 	c 0xd0 ==
-	if heaptype REF | CON 0 push
+	if heaptype/0 REF | CON 0 push/3
 	else c 0xd1 == then
-		topref drop
-		0 pop PX keepas
-		FUNCREF iszero
-		I32 CMP 0 push
+		topref/0 drop
+		0 pop/1 PX[] keepas/2
+		FUNCREF iszero/1
+		I32 CMP 0 push/3
 	else c 0xd2 == then
-		konst if num let d d fun 1 =.ref d functo SLOT 0 push
-		else reffunc end
-	else c 0xfc == then prefixed
-	else c 0xfd == then vector
-	else c 0xfe == then atomic
+		konst if num/0 let d d fun/1 1 =.ref d functo/1 SLOT 0 push/3
+		else reffunc/0 end
+	else c 0xfc == then prefixed/0
+	else c 0xfd == then vector/0
+	else c 0xfe == then atomic/0
 	else
-		c 0xfb != c 0x08 != & c 0x0a != & c 0x1f != & c 0x12 <u c 0x15 >u | & c 0xd3 <u c 0xd6 >u | & check e_op
-		oneof c { 0x08 0x0a 0x1f } if:i32 EXN else GC end gated
-		c opgc
+		c 0xfb != c 0x08 != & c 0x0a != & c 0x1f != & c 0x12 <u c 0x15 >u | & c 0xd3 <u c 0xd6 >u | & check[e_op]
+		oneof c { 0x08 0x0a 0x1f } if:i32 EXN else GC end gated/1
+		c opgc/1
 	end
 end
 func op
-	o 2048 + needs
-	byte let c
-	c 0x04 == c 0x0d == | c 0x45 == | c 0x1b == | ! if flags end
+	o 2048 + needs/1
+	byte/0 let c
+	c 0x04 == c 0x0d == | c 0x45 == | c 0x1b == | ! if flags/0 end
 	dead let was
 	o let from
 	c 0xc5 <u c 0x06 != & c 0x08 != & c 0x0a != & c 0x10 <u c 0x15 >u | & c 0x1f != & c 0x25 != & c 0x26 != & c 0x40 != & let keeping
 	keeping ! if 0 =copied end
-	c op1
+	c op1/1
 	keeping ! if 0 =copied end
 	# there's no code for what nothing gets to
 	was dead & if from =o end
@@ -2045,14 +2045,14 @@ func init:i32 t:i32
 	CTLEND as *ctl =ct
 	0 =dead
 	inittype t i32.store16
-	BODY 0 0 1 inittype open
+	BODY 0 0 1 inittype open/5
 	while
-		o 4096 + needs
-		byte =t
+		o 4096 + needs/1
+		byte/0 =t
 		t 0x0b !=
-	do t op1 end
-	1 inittype tops
-	sp STK 16 + != check e_left
+	do t op1/1 end
+	1 inittype tops/2
+	sp STK 16 + != check[e_left]
 	CTLEND as *ctl =ct
 	0 =used
 	0 =lazy
@@ -2067,10 +2067,10 @@ end
 func locals n:i32 t:i32
 	while n do
 		LTYPES nlocals 1 << + t i32.store16
-		LSET nlocals + t defaults i32.store8
+		LSET nlocals + t defaults/1 i32.store8
 		LSLOTS nlocals 1 << + nlocs i32.store16
 		nlocals 1 + =nlocals
-		nlocs t width + =nlocs
+		nlocs t width/1 + =nlocs
 		n 1 - =n
 	end
 end
@@ -2078,33 +2078,33 @@ func body i:i32
 	local n:i32
 	only -1 == if:i32 i else onlyscope end let own
 	own =me
-	(out.scopes) count let tries
+	(out.scopes) count/1 let tries
 	0 =nset
-	i (out.nimp) count + fun let f
-	f.type type let t
+	i (out.nimp) count/1 + fun/1 let f
+	f.type type/1 let t
 	pe let last
-	num let size
-	size skip
+	num/0 let size
+	size skip/1
 	pc =pe
 	pc size - =pc
 	t.np let np
-	np NLOCALS >u check e_locals
+	np NLOCALS >u check[e_locals]
 	0 =nlocs
 	0 =nlocals
 	while n np <u do
-		1 t.pp n 1 << + i32.load16_u locals
+		1 t.pp n 1 << + i32.load16_u locals/2
 		n 1 + =n
 	end
 	LSET 3 np memory.fill
 	nlocs =np
-	many =n
+	many/0 =n
 	while n do
-		num let k
-		k i64.extend_i32_u nlocals i64.extend_i32_u + NLOCALS >u check e_locals
-		k valtype locals
+		num/0 let k
+		k i64.extend_i32_u nlocals i64.extend_i32_u + NLOCALS >u check[e_locals]
+		k valtype/0 locals/2
 		n 1 - =n
 	end
-	nlocs 0xffff >u check e_locals
+	nlocs 0xffff >u check[e_locals]
 	nlocs =most
 	STK as *val =sp
 	CTLEND as *ctl =ct
@@ -2114,46 +2114,46 @@ func body i:i32
 	0 =memok
 	0 =copied
 	0 =turn
-	o 4096 + needs
+	o 4096 + needs/1
 	nlocs np - FEWZEROS >u latest & =late
 	late if ZEROS 0 nlocs 3 >>u 2 + memory.fill end
-	m_open
+	m_open/0
 	o let from
 	f f.ref 1 & from code - 7 & 1 << | =.ref
-	late ! if f np m_enter =.start end
-	BODY 0 0 t.nr t.rp open
-	while ct CTLEND <u do op end
-	pc pe != check e_ends
+	late ! if f np m_enter/1 =.start end
+	BODY 0 0 t.nr t.rp open/5
+	while ct CTLEND <u do op/0 end
+	pc pe != check[e_ends]
 	last =pe
 	0 =dead
 	0 =used
 	0 =lazy
 	0 =copied
 	0 =memok
-	o 4096 + needs
-	returns if m_ret end
+	o 4096 + needs/1
+	returns if m_ret/0 end
 	late
 	if
-		f np m_enter =.start
-		0 from m_go
+		f np m_enter/1 =.start
+		0 from m_go/2
 	end
 	# its results are in its slots too
-	t.nr t.rp widths let k
+	t.nr t.rp widths/2 let k
 	k most >u if k =most end
-	most 0xffff >u check e_locals
-	(out.scopes) own (scopedef) item as *scopedef let s
+	most 0xffff >u check[e_locals]
+	(out.scopes) own (scopedef) item/3 as *scopedef let s
 	s -1 =.outer
 	while
 		s i =.func
 		s most =.slots
-		tries (out.scopes) count <u
+		tries (out.scopes) count/1 <u
 	do
-		(out.scopes) tries (scopedef) item as *scopedef =s
+		(out.scopes) tries (scopedef) item/3 as *scopedef =s
 		tries 1 + =tries
 	end
 
-	o 4096 + needs
-	m_leave
+	o 4096 + needs/1
+	m_leave/0
 end
 
 # Sections
@@ -2161,74 +2161,74 @@ end
 # reads limits to a. The first byte has none but these flags. min & max are at most top
 func limits a:*lims flags:i32 top:i64
 	local max:i64
-	byte let c
-	c 7 >u check e_malformed
-	c flags -1 ^ & if todo end
+	byte/0 let c
+	c 7 >u check[e_malformed]
+	c flags -1 ^ & if todo/0 end
 	c ADDR64 & if:i32 64 else 32 end let bits
-	bits 0 leb let min
-	c 1 & if bits 0 leb =max min max >u check e_limit end
-	min top >u max top >u | check e_pages
-	a min in32 =.min
+	bits 0 leb/2 let min
+	c 1 & if bits 0 leb/2 =max min max >u check[e_limit] end
+	min top >u max top >u | check[e_pages]
+	a min in32/1 =.min
 	a c =.flags
-	a max in32 =.max
+	a max in32/1 =.max
 end
 func in32:i32 v:i64
 	v 32 >>u ! if:i32 v i32.wrap_i64 else -1 end
 end
 func memtype
-	(out.mems) (lims) add as *lims let m
-	m 7 peek ADDR64 & if:i64 i64.const 0x1000000000000 else i64.const 65536 end limits
-	m.flags SHAREDMEM 1 | & SHAREDMEM == check e_shared
+	(out.mems) (lims) add/2 as *lims let m
+	m 7 peek/0 ADDR64 & if:i64 i64.const 0x1000000000000 else i64.const 65536 end limits/3
+	m.flags SHAREDMEM 1 | & SHAREDMEM == check[e_shared]
 end
 func tabtype:i32
-	reftype let c
-	(out.tables) (tabdef) add as *tabdef let t
+	reftype/0 let c
+	(out.tables) (tabdef) add/2 as *tabdef let t
 	t c =.type
-	t (tabdef.min) + as *lims ADDR64 1 | i64.const -1 limits
+	t (tabdef.min) + as *lims ADDR64 1 | i64.const -1 limits/3
 	c
 end
 func table_
-	peek 0x40 ==
+	peek/0 0x40 ==
 	if
-		GC gated
+		GC gated/1
 		pc 1 + =pc
-		byte check e_malformed
-		tabtype let t
-		(out.tinits) (tabinit) add as *tabinit let i
-		i (out.tables) count 1 - =.table
+		byte/0 check[e_malformed]
+		tabtype/0 let t
+		(out.tinits) (tabinit) add/2 as *tabinit let i
+		i (out.tables) count/1 1 - =.table
 		# it can't be named in its own init, but that has no ops for tables
-		i t init =.init
-	else tabtype defaults ! check e_type end
+		i t init/1 =.init
+	else tabtype/0 defaults/1 ! check[e_type] end
 end
 func tagtype
-	EXN gated
-	byte check e_malformed
-	functype let t
-	t type .nr check e_arity
-	(out.tags) 4 add t i32.store
+	EXN gated/1
+	byte/0 check[e_malformed]
+	functype/0 let t
+	t type/1 .nr check[e_arity]
+	(out.tags) 4 add/2 t i32.store
 end
 func globtype:i32
-	valtype let t
-	byte let m
-	m 1 >u check e_malformed
-	t V128 == if (out.globals) count vglob <u if (out.globals) count =vglob end end
-	(out.globals) (globdef) add as *globdef let g
+	valtype/0 let t
+	byte/0 let m
+	m 1 >u check[e_malformed]
+	t V128 == if (out.globals) count/1 vglob <u if (out.globals) count/1 =vglob end end
+	(out.globals) (globdef) add/2 as *globdef let g
 	g t =.type
 	g m =.mut
 	g
 end
 func addfunc
-	functype let t
-	(out.funcs) (fundef) add as *fundef t =.type
+	functype/0 let t
+	(out.funcs) (fundef) add/2 as *fundef t =.type
 end
 # reads types to a list, with how many & where it is going to t
 func typelist t:i32
-	many let n
-	n 1 << take let a
+	many/0 let n
+	n 1 << take/1 let a
 	t n i32.store
 	t a i32.store offset=4
 	while n do
-		a valtype i32.store16
+		a valtype/0 i32.store16
 		a 2 + =a
 		n 1 - =n
 	end
@@ -2243,23 +2243,23 @@ func sizelog:i32 t:i32
 end
 func fields t:*typedef n:i32
 	t n =.np
-	n 1 << take let p
-	n 3 << take as *field let a
+	n 1 << take/1 let p
+	n 3 << take/1 as *field let a
 	t p =.pp
 	t a =.rp
 	8 let at_
 	while n do
-		peek let c
-		c I8 == c I16 == | if pc 1 + =pc else valtype =c end
+		peek/0 let c
+		c I8 == c I16 == | if pc 1 + =pc else valtype/0 =c end
 		a c =.type
-		p c unpack i32.store16
-		c sizelog let log
+		p c unpack/1 i32.store16
+		c sizelog/1 let log
 		1 log 3 <u if:i32 log else 3 end << 1 - =c
 		at_ c + c -1 ^ & =at_
 		a at_ =.at
 		at_ 1 log << + =at_
-		byte =c
-		c 1 >u check e_malformed
+		byte/0 =c
+		c 1 >u check[e_malformed]
 		a c =.mut
 		a (field) + as *field =a
 		p 2 + =p
@@ -2268,45 +2268,45 @@ func fields t:*typedef n:i32
 	t at_ =.nr
 end
 func type_
-	(out.types) count let i
-	(out.types) (typedef) add as *typedef let t
+	(out.types) count/1 let i
+	(out.types) (typedef) add/2 as *typedef let t
 	t i =.same
 	t 1 =.final
-	peek let c
+	peek/0 let c
 	c 0x4f == c 0x50 == |
 	if
-		GC gated
+		GC gated/1
 		pc 1 + =pc
 		t c 0x4f == =.final
-		many =c
-		c 1 >u check e_malformed
+		many/0 =c
+		c 1 >u check[e_malformed]
 		c
 		if
-			num =c
-			c i >=u check e_unknown
-			t c same 1 + =.sup
+			num/0 =c
+			c i >=u check[e_unknown]
+			t c same/1 1 + =.sup
 		end
 	end
-	byte =c
+	byte/0 =c
 	c 0x60 ==
 	if
-		t typelist
-		t (typedef.nr) + typelist
+		t typelist/1
+		t (typedef.nr) + typelist/1
 		return
 	end
-	c 0x5e != c 0x5f != & check e_malformed
-	GC gated
+	c 0x5e != c 0x5f != & check[e_malformed]
+	GC gated/1
 	t c 0x5e == if:i32 ARRAY else STRUCT end =.kind
 	c 0x5e == if 1 =c
 	else
-		many =c
-		c 10000 >u check e_malformed
+		many/0 =c
+		c 10000 >u check[e_malformed]
 	end
-	t c fields
+	t c fields/2
 end
 # type t as it is to a group of n from type i on: one of theirs is given by where it is in it
 func rel:i32 t:i32 i:i32 n:i32
-	t heapof let h
+	t heapof/1 let h
 	t REF <u h ABS >=u | if t return end
 	h i - n <u if t h - h i - + 0x10000 + return end
 	t
@@ -2318,7 +2318,7 @@ end
 # whether the lists at a & b, of k with sz bytes each, are the same
 func samelist:i32 a:i32 b:i32 k:i32 sz:i32 i:i32 j:i32 n:i32
 	while k do
-		a i32.load16_u i n rel b i32.load16_u j n rel != if 0 return end
+		a i32.load16_u i n rel/3 b i32.load16_u j n rel/3 != if 0 return end
 		sz (field) == if a as *field .mut b as *field .mut != if 0 return end end
 		a sz + =a
 		b sz + =b
@@ -2330,19 +2330,19 @@ end
 func samegroup:i32 i:i32 j:i32 n:i32
 	local k:i32
 	while k n <u do
-		i k + raw let a
-		j k + raw let b
+		i k + raw/1 let a
+		j k + raw/1 let b
 		a.np b.np !=
 		a.nr b.nr != |
 		a.kind b.kind != |
 		a.final b.final != |
-		a.sup i n relsup b.sup j n relsup != |
+		a.sup i n relsup/3 b.sup j n relsup/3 != |
 		if 0 return end
 		a.kind
-		if a.rp b.rp a.np (field) i j n samelist ! if 0 return end
+		if a.rp b.rp a.np (field) i j n samelist/7 ! if 0 return end
 		else
-			a.pp b.pp a.np 2 i j n samelist ! if 0 return end
-			a.rp b.rp a.nr 2 i j n samelist ! if 0 return end
+			a.pp b.pp a.np 2 i j n samelist/7 ! if 0 return end
+			a.rp b.rp a.nr 2 i j n samelist/7 ! if 0 return end
 		end
 		k 1 + =k
 	end
@@ -2350,7 +2350,7 @@ func samegroup:i32 i:i32 j:i32 n:i32
 end
 func hashlist:i32 h:i32 a:i32 k:i32 i:i32 n:i32
 	while k do
-		h 33 * a i32.load16_u i n rel ^ =h
+		h 33 * a i32.load16_u i n rel/3 ^ =h
 		a 2 + =a
 		k 1 - =k
 	end
@@ -2361,29 +2361,29 @@ func known i:i32 n:i32
 	local k:i32
 	n let h
 	while k n <u do
-		i k + raw let t
+		i k + raw/1 let t
 		h 33 * t.kind ^ 33 * t.nr ^ =h
-		h t.pp t.np i n hashlist =h
-		t.kind ! if h t.rp t.nr i n hashlist =h end
+		h t.pp t.np i n hashlist/5 =h
+		t.kind ! if h t.rp t.nr i n hashlist/5 =h end
 		k 1 + =k
 	end
 	h h 8 >>u ^ h 16 >>u ^ 255 & 2 << buckets + =h
 	h i32.load let j
 	while j do
 		j 1 - =j
-		j raw let t
-		t.group n == if:i32 i j n samegroup else 0 end
+		j raw/1 let t
+		t.group n == if:i32 i j n samegroup/3 else 0 end
 		if
 			0 =k
 			while k n <u do
-				i k + raw j k + =.same
+				i k + raw/1 j k + =.same
 				k 1 + =k
 			end
 			return
 		end
 		t.next =j
 	end
-	i raw let t
+	i raw/1 let t
 	t n =.group
 	t h i32.load =.next
 	h i 1 + i32.store
@@ -2393,12 +2393,12 @@ func isfield:i32 a:*field b:*field
 	a.mut b.mut != if 0 return end
 	a.type let t
 	b.type let u
-	t u isa a.mut ! u t isa | &
+	t u isa/2 a.mut ! u t isa/2 | &
 end
 func supok:i32 t:*typedef
 	t.sup let k
 	k ! if 1 return end
-	k 1 - type let s
+	k 1 - type/1 let s
 	s.final if 0 return end
 	s.kind =k
 	k t.kind != if 0 return end
@@ -2408,18 +2408,18 @@ func supok:i32 t:*typedef
 		t.np n <u if 0 return end
 		while n do
 			n 1 - =n
-			t.rp n 3 << + as *field s.rp n 3 << + as *field isfield ! if 0 return end
+			t.rp n 3 << + as *field s.rp n 3 << + as *field isfield/2 ! if 0 return end
 		end
 	else
 		t.np n != t.nr s.nr != | if 0 return end
 		while n do
 			n 1 - =n
-			s.pp n 1 << + i32.load16_u t.pp n 1 << + i32.load16_u isa ! if 0 return end
+			s.pp n 1 << + i32.load16_u t.pp n 1 << + i32.load16_u isa/2 ! if 0 return end
 		end
 		s.nr =n
 		while n do
 			n 1 - =n
-			t.rp n 1 << + i32.load16_u s.rp n 1 << + i32.load16_u isa ! if 0 return end
+			t.rp n 1 << + i32.load16_u s.rp n 1 << + i32.load16_u isa/2 ! if 0 return end
 		end
 	end
 	1
@@ -2427,48 +2427,48 @@ end
 func group
 	local k:i32
 	1 let n
-	peek 0x4e == if GC gated pc 1 + =pc many =n end
-	(out.types) count let i
+	peek/0 0x4e == if GC gated/1 pc 1 + =pc many/0 =n end
+	(out.types) count/1 let i
 	i n + =tmax
-	while k n <u do type_ k 1 + =k end
-	n if i n known end
+	while k n <u do type_/0 k 1 + =k end
+	n if i n known/2 end
 	0 =k
 	while k n <u do
-		i k + type supok ! check e_super
+		i k + type/1 supok/1 ! check[e_super]
 		k 1 + =k
 	end
 end
 func import_
-	(out.imports) (imported) add as *imported let a
-	name let n
+	(out.imports) (imported) add/2 as *imported let a
+	name/0 let n
 	a pc n - =.mod
 	a n =.modlen
-	name =n
+	name/0 =n
 	a pc n - =.name
 	a n =.len
-	byte let k
+	byte/0 let k
 	a k =.kind
-	k 4 >u check e_malformed
-	k ! if a (out.funcs) count =.index addfunc return end
-	k 1 == if a (out.tables) count =.index tabtype drop return end
-	k 4 == if a (out.tags) count =.index tagtype return end
-	k 2 == if a (out.mems) count =.index memtype return end
-	a (out.globals) count =.index
-	globtype drop
+	k 4 >u check[e_malformed]
+	k ! if a (out.funcs) count/1 =.index addfunc/0 return end
+	k 1 == if a (out.tables) count/1 =.index tabtype/0 drop return end
+	k 4 == if a (out.tags) count/1 =.index tagtype/0 return end
+	k 2 == if a (out.mems) count/1 =.index memtype/0 return end
+	a (out.globals) count/1 =.index
+	globtype/0 drop
 end
 func export_
-	(out.exports) (exported) add as *exported let a
-	name let n
+	(out.exports) (exported) add/2 as *exported let a
+	name/0 let n
 	a pc n - =.name
 	a n =.len
-	byte let k
-	k 4 >u check e_malformed
-	num let i
+	byte/0 let k
+	k 4 >u check[e_malformed]
+	num/0 let i
 	a k =.kind
 	a i =.index
-	i k 4 == if:i32 (out.tags) else (out.funcs) k 3 << + end count >=u check e_unknown
-	k ! if i fun 1 =.ref end
-	a hash
+	i k 4 == if:i32 (out.tags) else (out.funcs) k 3 << + end count/1 >=u check[e_unknown]
+	k ! if i fun/1 1 =.ref end
+	a hash/1
 end
 global names:i32
 global mask:i32
@@ -2477,7 +2477,7 @@ func hash a:*exported
 	a.len let n
 	5381 let h
 	while i n <u do
-		h 33 * a.name i + text1 ^ =h
+		h 33 * a.name i + text1[] ^ =h
 		i 1 + =i
 	end
 	while
@@ -2488,8 +2488,8 @@ func hash a:*exported
 		b.len n ==
 		if
 			0 =i
-			while i n <u if:i32 a.name i + text1 b.name i + text1 == else 0 end do i 1 + =i end
-			i n == check e_twice
+			while i n <u if:i32 a.name i + text1[] b.name i + text1[] == else 0 end do i 1 + =i end
+			i n == check[e_twice]
 		end
 		h 1 + =h
 	end
@@ -2497,47 +2497,47 @@ func hash a:*exported
 end
 func elem_
 	local t:i32 k:i32
-	num let f
-	f 7 >u check e_malformed
-	(out.elems) (elemdef) add as *elemdef let a
-	f 3 & 2 == if num =t end
+	num/0 let f
+	f 7 >u check[e_malformed]
+	(out.elems) (elemdef) add/2 as *elemdef let a
+	f 3 & 2 == if num/0 =t end
 	f 1 & if f 2 & if:i32 2 else 1 end =k end
 	a k =.mode
 	a t =.table
 	k !
 	if
-		(out.tables) t (tabdef) item drop
-		a t tabaddr init =.offset
+		(out.tables) t (tabdef) item/3 drop
+		a t tabaddr/1 init/1 =.offset
 	end
 	f 4 & if:i32 FUNCREF else (FUNCREF NONNULL |) end let ty
 	f 3 &
 	if
-		f 4 & if reftype =ty
-		else byte check e_malformed end
+		f 4 & if reftype/0 =ty
+		else byte/0 check[e_malformed] end
 	end
-	k ! if ty (out.tables) t (tabdef) item as *tabdef .type isa ! check e_type end
+	k ! if ty (out.tables) t (tabdef) item/3 as *tabdef .type isa/2 ! check[e_type] end
 	a ty =.type
-	many let n
+	many/0 let n
 	a n =.count
 	a f 4 & 2 >>u =.inits
 	a pc =.at
 	while n do
-		f 4 & if ty init drop else num fun 1 =.ref end
+		f 4 & if ty init/1 drop else num/0 fun/1 1 =.ref end
 		n 1 - =n
 	end
 end
 func data_
 	local m:i32
-	num let f
-	f 2 >u check e_malformed
-	(out.datas) (datadef) add as *datadef let a
-	f 2 == if num =m end
+	num/0 let f
+	f 2 >u check[e_malformed]
+	(out.datas) (datadef) add/2 as *datadef let a
+	f 2 == if num/0 =m end
 	a f 1 & m 1 << | =.mode
-	f 1 & ! if a m memaddr init =.offset end
-	num let n
+	f 1 & ! if a m memaddr/1 init/1 =.offset end
+	num/0 let n
 	a pc =.at
 	a n =.len
-	n skip
+	n skip/1
 end
 # The order sections come in, by id
 data order "\x00\x01\x02\x03\x04\x05\x07\x08\x09\x0a\x0c\x0d\x0b\x06"
@@ -2546,147 +2546,147 @@ global ndatas:i32
 func section id:i32
 	id 8 ==
 	if
-		num let i
-		i fun .type type let g
-		g.np g.nr | check e_start
+		num/0 let i
+		i fun/1 .type type/1 let g
+		g.np g.nr | check[e_start]
 		OUT 1 i32.store offset=(out.start)
 		OUT i i32.store offset=(out.start 4 +)
 		return
 	end
-	id 12 == if num =ndatas return end
-	many let n
+	id 12 == if num/0 =ndatas return end
+	many/0 let n
 	id 13 ==
 	if
-		(out.tags) n 4 more
-		while n do tagtype n 1 - =n end
+		(out.tags) n 4 more/3
+		while n do tagtype/0 n 1 - =n end
 		return
 	end
 	switch $s id
 	case 1
 		# each takes 2 bytes or more
-		(out.types) pe pc - 1 >>u 1 + (typedef) more
-		while n do group n 1 - =n end
+		(out.types) pe pc - 1 >>u 1 + (typedef) more/3
+		while n do group/0 n 1 - =n end
 		br $s
 	case 2
-		(out.imports) n (imported) more
-		(out.funcs) n (fundef) more
-		(out.tables) n (tabdef) more
-		(out.mems) n (lims) more
-		(out.globals) n (globdef) more
-		(out.tags) n 4 more
-		while n do import_ n 1 - =n end
-		OUT (out.funcs) count i32.store offset=(out.nimp)
-		OUT (out.tables) count i32.store offset=(out.nimp 4 +)
-		OUT (out.mems) count i32.store offset=(out.nimp 8 +)
-		OUT (out.globals) count i32.store offset=(out.nimp 12 +)
+		(out.imports) n (imported) more/3
+		(out.funcs) n (fundef) more/3
+		(out.tables) n (tabdef) more/3
+		(out.mems) n (lims) more/3
+		(out.globals) n (globdef) more/3
+		(out.tags) n 4 more/3
+		while n do import_/0 n 1 - =n end
+		OUT (out.funcs) count/1 i32.store offset=(out.nimp)
+		OUT (out.tables) count/1 i32.store offset=(out.nimp 4 +)
+		OUT (out.mems) count/1 i32.store offset=(out.nimp 8 +)
+		OUT (out.globals) count/1 i32.store offset=(out.nimp 12 +)
 		br $s
 	case 3
-		(out.funcs) n (fundef) more
-		while n do addfunc n 1 - =n end
+		(out.funcs) n (fundef) more/3
+		while n do addfunc/0 n 1 - =n end
 		br $s
 	case 4
-		(out.tables) n (tabdef) more
-		(out.tinits) n (tabinit) more
-		while n do table_ n 1 - =n end
+		(out.tables) n (tabdef) more/3
+		(out.tinits) n (tabinit) more/3
+		while n do table_/0 n 1 - =n end
 		br $s
 	case 5
-		(out.mems) n (lims) more
-		while n do memtype n 1 - =n end
+		(out.mems) n (lims) more/3
+		while n do memtype/0 n 1 - =n end
 		br $s
 	case 6
-		(out.globals) n (globdef) more
+		(out.globals) n (globdef) more/3
 		while n do
-			globtype let g
+			globtype/0 let g
 			# it can't use itself
-			OUT (out.globals) count 1 - i32.store offset=(out.globals)
-			g g i32.load init i32.store offset=8
-			OUT (out.globals) count 1 + i32.store offset=(out.globals)
+			OUT (out.globals) count/1 1 - i32.store offset=(out.globals)
+			g g i32.load init/1 i32.store offset=8
+			OUT (out.globals) count/1 1 + i32.store offset=(out.globals)
 			n 1 - =n
 		end
 		br $s
 	case 7
-		(out.exports) n (exported) more
+		(out.exports) n (exported) more/3
 		1 32 n i32.clz - 1 + << =mask
-		mask 2 << take =names
+		mask 2 << take/1 =names
 		mask 1 - =mask
-		while n do export_ n 1 - =n end
+		while n do export_/0 n 1 - =n end
 		br $s
 	case 9
-		(out.elems) n (elemdef) more
-		while n do elem_ n 1 - =n end
+		(out.elems) n (elemdef) more/3
+		while n do elem_/0 n 1 - =n end
 		br $s
 	case 10
-		(out.funcs) count (out.nimp) count - n != check e_counts
+		(out.funcs) count/1 (out.nimp) count/1 - n != check[e_counts]
 		n =bodies
 		# & one for each try there could be
 		pc let i
 		n let g
 		while i pe <u do
-			i text1 0x1f == if g 1 + =g end
+			i text1[] 0x1f == if g 1 + =g end
 			i 1 + =i
 		end
 		0 =i
 		only -1 == if:i32 n else onlyscope 1 + end let have
-		(out.scopes) g have n - + (scopedef) more
+		(out.scopes) g have n - + (scopedef) more/3
 		OUT have i32.store offset=(out.scopes)
 		when (K2 0 != APART &)
-		n (kfunc) * take =kinfos
+		n (kfunc) * take/1 =kinfos
 		when WAYS
-		only -1 != if looplogs end
+		only -1 != if looplogs/0 end
 		when 1
 		# code goes last, so there's room for more of it
 		brk =code
 		code =o
-		o 1024 + needs
-		m_start
+		o 1024 + needs/1
+		m_start/0
 		pc let at_
 		only -1 ==
-		if while i n <u do i m_next i body i 1 + =i end
+		if while i n <u do i m_next/1 i body/1 i 1 + =i end
 		else
 			while i n <u do
-				i (out.nimp) count + let k
+				i (out.nimp) count/1 + let k
 				# its own isn't known yet
-				k fun i only == if:i32 0 else onlystarts k 2 << + i32.load end =.start
+				k fun/1 i only == if:i32 0 else onlystarts k 2 << + i32.load end =.start
 				i 1 + =i
 			end
 			0 =i
-			while i only <u do num skip i 1 + =i end
-			while o code - 7 & onlyphase != do 0 db end
-			i m_next
+			while i only <u do num/0 skip/1 i 1 + =i end
+			while o code - 7 & onlyphase != do 0 db/1 end
+			i m_next/1
 			o let from
-			i body
+			i body/1
 			when (K2 0 != APART &)
 			# only k2jit's is wanted
-			i (out.nimp) count + =i
+			i (out.nimp) count/1 + =i
 			from =o
-			vecstart
-			i fun 0 =.calls
+			vecstart/0
+			i fun/1 0 =.calls
 			OUT have i32.store offset=(out.scopes)
-			i at_ k2one ! if todo end
+			i at_ k2one/2 ! if todo/0 end
 			when 1
 			pe =pc
 		end
 		when (K2 2 == APART &)
-		at_ k2all
+		at_ k2all/1
 		when 1
-		vecend
+		vecend/0
 		when WAYS
-		only -1 != if kwaylist end
+		only -1 != if kwaylist/0 end
 		when 1
-		OUT as *listing m_end =.n
+		OUT as *listing m_end/0 =.n
 		OUT as *listing code =.at
-		(out.nimp) count =i
-		while i (out.funcs) count <u do
-			i fun let f
-			f.calls f.start where m_patch
+		(out.nimp) count/1 =i
+		while i (out.funcs) count/1 <u do
+			i fun/1 let f
+			f.calls f.start where/1 m_patch/2
 			f 0 =.calls
 			i 1 + =i
 		end
 		o 15 + -8 & =brk
 		br $s
 	case 11
-		(out.datas) n (datadef) more
-		while n do data_ n 1 - =n end
+		(out.datas) n (datadef) more/3
+		while n do data_/0 n 1 - =n end
 		br $s
 	end
 end
@@ -2698,24 +2698,24 @@ global onlystarts:i32	# where the code of each func is
 
 # where to put n places, for recompile. After room
 func starts:i32 n:i32
-	n 2 << take
+	n 2 << take/1
 end
 # Compiles only func i of a module that's been compiled, to put in place of what it has. a has the places of all funcs, from imported ones on.
 # Its scopes go from s on, & ref is what fundef has. With K2=0 the code is the same as it was but for where it is, so all places are as far from its start.
 # Else it's k2jit's, or it fails when that can't do it
 func recompile:i32 m:i32 n:i32 base_:i32 i:i32 s:i32 ref:i32 a:i32
 	when (K2 2 ==)
-	todo
+	todo/0
 	when 1
 	i =only
 	s =onlyscope
 	ref 1 >>u 7 & =onlyphase
 	a =onlystarts
-	m n base_ compile_
+	m n base_ compile_/3
 end
 func compile:i32 m:i32 n:i32 base_:i32
 	-1 =only
-	m n base_ compile_
+	m n base_ compile_/3
 end
 func compile_:i32 m:i32 n:i32 base_:i32
 	local last:i32
@@ -2737,35 +2737,35 @@ func compile_:i32 m:i32 n:i32 base_:i32
 	-1 =vglob
 	base_ =base
 	OUT 0 128 memory.fill
-	m_init
-	vecstart
+	m_init/0
+	vecstart/0
 	m =pc
 	m n + let all
 	all =pe
-	n 4 <u check e_end
-	pc text4 0x6d736100 != check e_magic
-	n 8 <u check e_end
-	pc text4 offset=4 1 != check e_version
+	n 4 <u check[e_end]
+	pc text4[] 0x6d736100 != check[e_magic]
+	n 8 <u check[e_end]
+	pc text4[] offset=4 1 != check[e_version]
 	pc 8 + =pc
 	while pc all <u do
-		byte let id
-		num let size
-		size skip
+		byte/0 let id
+		num/0 let size
+		size skip/1
 		pc =pe
 		pc size - =pc
-		id 13 >u check e_sect
+		id 13 >u check[e_sect]
 		id
 		if
 			order id + i32.load8_u let k
-			k last <=u check e_order
+			k last <=u check[e_order]
 			k =last
-			id section
-			pc pe != check e_size
-		else name drop end
+			id section/1
+			pc pe != check[e_size]
+		else name/0 drop end
 		pe =pc
 		all =pe
 	end
-	(out.funcs) count (out.nimp) count - bodies != check e_counts
-	ndatas -1 != ndatas (out.datas) count != & check e_datas
+	(out.funcs) count/1 (out.nimp) count/1 - bodies != check[e_counts]
+	ndatas -1 != ndatas (out.datas) count/1 != & check[e_datas]
 	OUT
 end

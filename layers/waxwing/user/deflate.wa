@@ -2,7 +2,7 @@
 # so the same bytes always give the same file. All of the input is in memory at once
 include "../../posix/lib/io.wa"
 
-macro dec v { @v 1 - =@v }
+macro dec[v] { @v 1 - =@v }
 data spec "\0"
 data m_use "usage: deflate [file]\0"
 # magic, deflate, no flags, no time, & from no known system
@@ -55,12 +55,12 @@ func bits v:i32 n:i32
 	acc v nbits << | =acc
 	nbits n + =nbits
 	while nbits 8 >=u do
-		acc putc
+		acc putc/1
 		acc 8 >>u =acc
 		nbits 8 - =nbits
 	end
 end
-func half v:i32 v putc v 8 >>u putc end
+func half v:i32 v putc/1 v 8 >>u putc/1 end
 
 func count freq:i32 s_:i32
 	freq s_ 2 << + =freq
@@ -74,8 +74,8 @@ func code freq:i32 n:i32 max:i32 lens:i32 codes:i32
 	for i n do freq i 2 << + i32.load 0 != k + =k end
 	0 =i
 	while k 2 <u do
-		freq i 2 << + i32.load ! if freq i count inc k end
-		inc i
+		freq i 2 << + i32.load ! if freq i count/2 inc[k] end
+		inc[i]
 	end
 	while
 		weight freq n 2 << memory.copy
@@ -102,13 +102,13 @@ func code freq:i32 n:i32 max:i32 lens:i32 codes:i32
 			weight next 2 << + weight a 2 << + i32.load weight b 2 << + i32.load + i32.store
 			parent a 2 << + next i32.store
 			parent b 2 << + next i32.store
-			inc next
+			inc[next]
 		end
 		# a parent comes after its children
 		0 let deep
 		next =i
 		while i do
-			dec i
+			dec[i]
 			parent i 2 << + i32.load =k
 			k if:i32 weight k 2 << + i32.load 1 + else 0 end let w
 			weight i 2 << + w i32.store
@@ -135,15 +135,15 @@ func code freq:i32 n:i32 max:i32 lens:i32 codes:i32
 				0 let a
 				for a k do r 1 << c a >>u 1 & | =r end
 				codes i 1 << + r i32.store16
-				inc c
+				inc[c]
 			end
 		end
 		c 1 << =c
-		inc k
+		inc[k]
 	end
 end
 func symbol lens:i32 codes:i32 s_:i32
-	codes s_ 1 << + i32.load16_u lens s_ + i32.load8_u bits
+	codes s_ 1 << + i32.load16_u lens s_ + i32.load8_u bits/2
 end
 
 # The symbol of a length - 3 or a distance - 1. Each power of 2 has 1 << part symbols. The other bits, extra of them, follow it
@@ -152,33 +152,33 @@ func extra:i32 v:i32 part:i32
 	31 v i32.clz - part -
 end
 func sym:i32 v:i32 part:i32
-	v part extra let e
+	v part extra/2 let e
 	e part << v e >>u +
 end
 func lsym:i32 len:i32
 	len LONGEST == if 285 return end
-	len 3 - 2 sym 257 +
+	len 3 - 2 sym/2 257 +
 end
 
 func run s_:i32 more:i32
 	runs nruns 1 << + s_ more 8 << | i32.store16
-	inc nruns
-	cfreq s_ count
+	inc[nruns]
+	cfreq s_ count/2
 end
 # how many of n lengths are left without the zeros at the end, but at least low
 func used:i32 lens:i32 n:i32 low:i32
-	while n low >u if:i32 lens n + 1 - i32.load8_u ! else 0 end do dec n end
+	while n low >u if:i32 lens n + 1 - i32.load8_u ! else 0 end do dec[n] end
 	n
 end
 
 # writes the block, & starts the next
 func block_ last:i32
 	local i:i32
-	lfreq 256 count
-	lfreq 286 15 llen lcode code
-	dfreq 30 15 dlen dcode code
-	llen 286 257 used let nl
-	dlen 30 1 used let nd
+	lfreq 256 count/2
+	lfreq 286 15 llen lcode code/5
+	dfreq 30 15 dlen dcode code/5
+	llen 286 257 used/3 let nl
+	dlen 30 1 used/3 let nd
 	nl nd + let n
 	sizes llen nl memory.copy
 	sizes nl + dlen nd memory.copy
@@ -186,58 +186,58 @@ func block_ last:i32
 	while i n <u do
 		sizes i + i32.load8_u let c
 		1 let k
-		while i k + n <u if:i32 sizes i + k + i32.load8_u c == else 0 end do inc k end
+		while i k + n <u if:i32 sizes i + k + i32.load8_u c == else 0 end do inc[k] end
 		c ! k 3 >=u & if
 			k 138 >u if 138 =k end
-			k 11 >=u if 18 k 11 - run else 17 k 3 - run end
+			k 11 >=u if 18 k 11 - run/2 else 17 k 3 - run/2 end
 			i k + =i
 		else
-			c 0 run
-			inc i
-			dec k
+			c 0 run/2
+			inc[i]
+			dec[k]
 			c 0 != k 3 >=u & if
 				k 6 >u if 6 =k end
-				16 k 3 - run
+				16 k 3 - run/2
 				i k + =i
 			end
 		end
 	end
-	cfreq 19 7 clen ccode code
+	cfreq 19 7 clen ccode code/5
 	19 let nc
-	while nc 4 >u if:i32 clen order nc + 1 - i32.load8_u + i32.load8_u ! else 0 end do dec nc end
-	last 1 bits
-	2 2 bits
-	nl 257 - 5 bits
-	nd 1 - 5 bits
-	nc 4 - 4 bits
+	while nc 4 >u if:i32 clen order nc + 1 - i32.load8_u + i32.load8_u ! else 0 end do dec[nc] end
+	last 1 bits/2
+	2 2 bits/2
+	nl 257 - 5 bits/2
+	nd 1 - 5 bits/2
+	nc 4 - 4 bits/2
 	0 =i
-	for i nc do clen order i + i32.load8_u + i32.load8_u 3 bits end
+	for i nc do clen order i + i32.load8_u + i32.load8_u 3 bits/2 end
 	0 =i
 	for i nruns do
 		runs i 1 << + i32.load16_u let t
 		t 255 & let c
-		clen ccode c symbol
-		c 16 >=u if t 8 >>u c 16 == if:i32 2 else c 17 == if:i32 3 else 7 end end bits end
+		clen ccode c symbol/3
+		c 16 >=u if t 8 >>u c 16 == if:i32 2 else c 17 == if:i32 3 else 7 end end bits/2 end
 	end
 	0 =i
 	for i ntoks do
 		toks i 2 << + i32.load let t
-		t 256 <u if llen lcode t symbol
+		t 256 <u if llen lcode t symbol/3
 		else
 			t 16 >>u let k
-			llen lcode k lsym symbol
+			llen lcode k lsym/1 symbol/3
 			k LONGEST != if
 				k 3 - =k
-				k 2 extra let e
-				k 1 e << 1 - & e bits
+				k 2 extra/2 let e
+				k 1 e << 1 - & e bits/2
 			end
 			t 0xffff & 1 - =k
-			dlen dcode k 1 sym symbol
-			k 1 extra let e
-			k 1 e << 1 - & e bits
+			dlen dcode k 1 sym/2 symbol/3
+			k 1 extra/2 let e
+			k 1 e << 1 - & e bits/2
 		end
 	end
-	llen lcode 256 symbol
+	llen lcode 256 symbol/3
 	0 =ntoks
 	lfreq 0 (286 4 *) memory.fill
 	dfreq 0 (30 4 *) memory.fill
@@ -245,13 +245,13 @@ func block_ last:i32
 end
 func token t:i32
 	# before it, so the last block is never written here
-	ntoks TOKENS == if 0 block_ end
+	ntoks TOKENS == if 0 block_/1 end
 	toks ntoks 2 << + t i32.store
-	inc ntoks
-	t 256 <u if lfreq t count
+	inc[ntoks]
+	t 256 <u if lfreq t count/2
 	else
-		lfreq t 16 >>u lsym count
-		dfreq t 0xffff & 1 - 1 sym count
+		lfreq t 16 >>u lsym/1 count/2
+		dfreq t 0xffff & 1 - 1 sym/2 count/2
 	end
 end
 
@@ -262,7 +262,7 @@ end
 # makes place i one that later matches can start at
 func insert i:i32
 	i 3 + size >u if return end
-	i slot let p
+	i slot/1 let p
 	prev i (WIN 1 -) & 2 << + p i32.load i32.store
 	p i 1 + i32.store
 end
@@ -274,17 +274,17 @@ func find i:i32 have:i32
 	have 2 <u if 2 =have end
 	have max >=u if return end
 	in i + let p
-	i slot i32.load let at
+	i slot/1 i32.load let at
 	TRIES let tries
 	loop $l
 		at ! tries ! | if return end
-		dec at
+		dec[at]
 		i at - WIN >u if return end
 		in at + let q
 		# it has to be right where it would get longer
 		q have + i32.load8_u p have + i32.load8_u == if
 			0 let k
-			while k max <u if:i32 q k + i32.load8_u p k + i32.load8_u == else 0 end do inc k end
+			while k max <u if:i32 q k + i32.load8_u p k + i32.load8_u == else 0 end do inc[k] end
 			k have >u if
 				k =have
 				k =mlen
@@ -292,7 +292,7 @@ func find i:i32 have:i32
 				k max == if return end
 			end
 		end
-		dec tries
+		dec[tries]
 		prev at (WIN 1 -) & 2 << + i32.load =at
 		br $l
 	end
@@ -302,34 +302,34 @@ end
 func pack
 	local i:i32 held:i32 len:i32 dist:i32
 	while i size <u do
-		len ENOUGH <u if i len find else 0 =mlen end
-		i insert
+		len ENOUGH <u if i len find/2 else 0 =mlen end
+		i insert/1
 		len 0 != mlen ! & if
 			# held is the byte before i, where the match starts
-			len 16 << dist | token
+			len 16 << dist | token/1
 			i 1 - len + let end_
-			inc i
-			while i end_ <u do i insert inc i end
+			inc[i]
+			while i end_ <u do i insert/1 inc[i] end
 			0 =held
 			0 =len
 		else
-			held if in i + 1 - i32.load8_u token end
+			held if in i + 1 - i32.load8_u token/1 end
 			1 =held
 			mlen =len
 			mdist =dist
 			# 3 bytes from far away take more bits than as they are
 			len 3 == dist 4096 >u & if 0 =len end
-			inc i
+			inc[i]
 		end
 	end
-	held if in size + 1 - i32.load8_u token end
-	1 block_
-	nbits if 0 8 nbits - bits end
+	held if in size + 1 - i32.load8_u token/1 end
+	1 block_/1
+	nbits if 0 8 nbits - bits/2 end
 end
 
 func crc:i32
 	local i:i32
-	1024 alloc let table
+	1024 alloc/1 let table
 	for i 256 do
 		i let c
 		0 let j
@@ -344,39 +344,39 @@ end
 
 func main
 	local fd:i32
-	init
-	while spec getopt -1 != do end
-	argc optind - 1 >s if m_use 0 2 die end
+	init/0
+	while spec getopt/1 -1 != do end
+	argc optind - 1 >s if m_use 0 2 die/3 end
 	m_dash let c
-	optind argc <s if optind arg =c end
-	c openin :=fd
-	-1 == if done end
-	fd slurp =size
-	size -1 == if c 8 i32.load fail done end
+	optind argc <s if optind arg/1 =c end
+	c openin/1 :=fd
+	-1 == if done/0 end
+	fd slurp/1 =size
+	size -1 == if c 8 i32.load fail/2 done/0 end
 	slurped =in
-	(WIN 4 *) alloc =last_
-	(WIN 4 *) alloc =prev
-	(TOKENS 4 *) alloc =toks
-	(286 4 *) alloc =lfreq
-	286 alloc =llen
-	(286 2 *) alloc =lcode
-	(30 4 *) alloc =dfreq
-	30 alloc =dlen
-	(30 2 *) alloc =dcode
-	(19 4 *) alloc =cfreq
-	19 alloc =clen
-	(19 2 *) alloc =ccode
-	(286 8 *) alloc =weight
-	(286 8 *) alloc =parent
-	320 alloc =sizes
-	640 alloc =runs
-	head 10 putn
-	pack
-	crc =c
-	c half
-	c 16 >>u half
-	size half
-	size 16 >>u half
-	done
+	(WIN 4 *) alloc/1 =last_
+	(WIN 4 *) alloc/1 =prev
+	(TOKENS 4 *) alloc/1 =toks
+	(286 4 *) alloc/1 =lfreq
+	286 alloc/1 =llen
+	(286 2 *) alloc/1 =lcode
+	(30 4 *) alloc/1 =dfreq
+	30 alloc/1 =dlen
+	(30 2 *) alloc/1 =dcode
+	(19 4 *) alloc/1 =cfreq
+	19 alloc/1 =clen
+	(19 2 *) alloc/1 =ccode
+	(286 8 *) alloc/1 =weight
+	(286 8 *) alloc/1 =parent
+	320 alloc/1 =sizes
+	640 alloc/1 =runs
+	head 10 putn/2
+	pack/0
+	crc/0 =c
+	c half/1
+	c 16 >>u half/1
+	size half/1
+	size 16 >>u half/1
+	done/0
 end
 export main "_start"

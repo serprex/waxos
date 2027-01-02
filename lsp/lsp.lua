@@ -141,7 +141,7 @@ local WORDS = {
 	["local"] = "local name:type ..",
 	["let"] = "let name\nA local of the type of what's on the stack, set to that. It lasts to the end of its block",
 	["oneof"] = "oneof v { A B .. }\n1 if v, one token, is one of the constants, else 0",
-	["macro"] = "macro NAME params.. { body }\n@param is the arg, @@ a number new to each expansion",
+	["macro"] = "macro NAME[params..] { body }\nNAME[args..] uses it. @param is the arg, @@ a number new to each expansion",
 	["include"] = 'include "file"\nFrom this file\'s directory, once',
 	["const"] = "const NAME=value NAME= ..\nWith no value it's 1 more than the one before, or 0",
 	["const?"] = "const? NAME=value\nA const, unless there is one",
@@ -240,7 +240,9 @@ local function scan(s, l, toks)
 			end
 			e = math.min(e, #s)
 		else
-			e = (s:find(depth > 0 and '[ \t\r#"()]' or '[ \t\r#"(]', i) or #s + 1) - 1
+			e = (s:find(depth > 0 and '[ \t\r#"()]' or '[ \t\r#"(%]]', i) or #s + 1) - 1
+			-- NAME[ & ] are words
+			if depth == 0 then e = c == "]" and i or math.min(s:find("[", i, true) or e, e) end
 			-- the ( goes with what's before it, as in offset=(
 			if s:sub(e + 1, e + 1) == "(" then
 				e = e + 1
@@ -275,7 +277,7 @@ local function parse(path, text)
 	local function join(i, j)
 		local out = {}
 		for k = i, math.min(j, #toks) do out[#out + 1] = t(k) end
-		local s = table.concat(out, " ")
+		local s = table.concat(out, " "):gsub("%[ ", "["):gsub(" %]", "]")
 		return #s > 600 and s:sub(1, 600) .. " .." or s
 	end
 	-- the comment lines right above, or else the one at the end of the line
@@ -324,6 +326,10 @@ local function parse(path, text)
 				f.declat[fd.l .. ":" .. fd.c] = fd
 			end
 		end
+	end
+	-- how func name:type.. is called, as f/2
+	local function callname(name, n)
+		return base(name) .. "/" .. n
 	end
 	-- index of a signature's last token, when it starts at i
 	local function sigend(i)
@@ -390,7 +396,7 @@ local function parse(path, text)
 			while open < #toks and t(open) ~= "{" do open = open + 1 end
 			local e = close(open)
 			add("macro", n, t(n), join(i, e), doc)
-			for k = n + 1, open - 1 do
+			for k = n + 1, open - 2 do
 				add("param", k, t(k), "macro param " .. t(k), "", { from = toks[i].l, to = toks[e].l })
 			end
 			i = e + 1
@@ -402,6 +408,7 @@ local function parse(path, text)
 			local named = ty and ty.kind == "type" and ty.params or 0
 			while toks[e + 1] and not (isdecl(e + 1) and t(e + 1) ~= "macro") do e = e + 1 end
 			local s = add("func", n, base(t(n)), join(i, sig), doc)
+			s.call = callname(t(n), named > 0 and named or sig - n)
 			s.from, s.to = inside(i, e, sig)
 			for k = n + 1, math.min(n + named, e) do
 				add("local", k, t(k), "param " .. t(k), "", { from = s.from, to = s.to })
@@ -444,7 +451,8 @@ local function parse(path, text)
 			local kind, e = t(n), n + 3
 			if kind == "func" or kind == "tag" then e = sigend(n + 4)
 			else e = lineend(i) end
-			add(kind, n + 1, base(t(n + 1)), join(i, e), doc, { ty = kind == "global" and typeof(t(n + 1)) or nil })
+			local s = add(kind, n + 1, base(t(n + 1)), join(i, e), doc, { ty = kind == "global" and typeof(t(n + 1)) or nil })
+			if kind == "func" then s.call = callname(t(n + 1), e - n - 3) end
 			i = e + 1
 		elseif w == "global" then
 			add("global", n, base(t(n)), join(i, lineend(i)), doc, { ty = typeof(t(n)) })
@@ -626,13 +634,15 @@ local function lettype(f, i)
 	if not a or not b then return end
 	if MAKES[b.t] then return "&" .. a.t:gsub("^[&?]", "") end
 	if b.t == "as" then return a.t end
+	local called = a.t:match("^([%a_][%w_]*)/")
+	if called then
+		local fn = find(f.path, called, { func = true })[1]
+		return fn and fn.detail:match("^func [%w_]+:([&?*][%w_]+)")
+	end
 	if OPS[a.t] or not a.t:find("^[%a_][%w_.]*$") then return end
 	local names = {}
 	for n in a.t:gmatch("[^.]+") do names[#names + 1] = n end
-	local ty = chaintype(f, names, a.l)
-	if ty then return ty end
-	local fn = find(f.path, a.t, { func = true })[1]
-	return fn and fn.detail:match("^func [%w_]+:([&?*][%w_]+)")
+	return (chaintype(f, names, a.l))
 end
 
 local function variable(f, name, l)
@@ -717,6 +727,8 @@ local function resolve(f, l, c)
 	if want == "field" then return { field(path, inside, s) }, tok end
 	if want == "local" then return { scoped(f, s, l, "local") }, tok end
 	if want then return find(path, s, { [want] = true }), tok end
+	local called = s:match("^([%a_][%w_]*)/")
+	if called then return find(path, called, { func = true }), tok end
 	local m = find(path, s, ANY[1])
 	if #m > 0 then return m, tok end
 	if OPS[s] or WORDS[s] then
@@ -858,7 +870,7 @@ REQ["textDocument/completion"] = function(params)
 		for _, files in ipairs(scope(f.path)) do
 			for _, x in ipairs(files) do
 				for _, s in ipairs(x.order) do
-					if not kinds or kinds[s.kind] then offer(s.name, s.kind, s.detail) end
+					if not kinds or kinds[s.kind] then offer(not kinds and s.call or s.name, s.kind, s.detail) end
 				end
 			end
 		end

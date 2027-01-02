@@ -8,7 +8,7 @@ reserve net_bytes 4
 global net_end:i32
 
 func net_do:i32 s:*socket op:i32 p:i32 n:i32 q:i32 r:i32
-	op s.h 1 - p n q r host_net
+	op s.h 1 - p n q r host_net/6
 end
 # s has the host's h from now on
 func net_has s:*socket h:i32
@@ -17,30 +17,30 @@ func net_has s:*socket h:i32
 end
 func net_drop s:*socket
 	s.h ! if return end
-	s NT_CLOSE 0 0 0 0 net_do drop
+	s NT_CLOSE 0 0 0 0 net_do/6 drop
 	s 0 =.h
 	s 0 =.hb
 	net_n net_n i32.load 1 - i32.store
 end
 # the host has option opt too. v & w are as in op_sockset
 func net_set s:*socket opt:i32 v:i32 w:i32
-	s.h if s NT_SET 0 opt v w net_do drop end
+	s.h if s NT_SET 0 opt v w net_do/6 drop end
 end
 func net_opt s:*socket opt:i32
-	s opt opt_fits if s opt s opt so_on 0 net_set end
+	s opt opt_fits/2 if s opt s opt so_on/2 0 net_set/4 end
 end
 # has the host make one for s, if it hasn't yet. Gives an errno
 func net_new:i32 s:*socket
 	s.h if 0 return end
-	NT_SOCK 0 0 s.family s.type 0 host_net let h
-	h 0 <s if h real_e return end
-	s h net_has
-	s OPT_REUSE net_opt
-	s OPT_ALIVE net_opt
-	s OPT_NODELAY net_opt
-	s OPT_BROADCAST net_opt
-	s OPT_V6ONLY net_opt
-	s.lingers if s OPT_LINGER 1 s.linger net_set end
+	NT_SOCK 0 0 s.family s.type 0 host_net/6 let h
+	h 0 <s if h real_e/1 return end
+	s h net_has/2
+	s OPT_REUSE net_opt/2
+	s OPT_ALIVE net_opt/2
+	s OPT_NODELAY net_opt/2
+	s OPT_BROADCAST net_opt/2
+	s OPT_V6ONLY net_opt/2
+	s.lingers if s OPT_LINGER 1 s.linger net_set/4 end
 	0
 end
 # whether e says that there's no network for this kind of address
@@ -50,37 +50,37 @@ end
 # What a call on s gives for errno e of the funcs here
 func net_waits:i32 s:*socket e:i32
 	e EAGAIN != if e return end
-	s pc_key
-	0 pc_wait
+	s pc_key/1
+	0 pc_wait/1
 end
 # binds the host's to ad_
 func net_put:i32 s:*socket
-	net_at s.family ad_put
-	s NT_BIND (net_at 4 +) net_at i32.load 0 0 net_do real_e
+	net_at s.family ad_put/2
+	s NT_BIND (net_at 4 +) net_at i32.load 0 0 net_do/6 real_e/1
 end
 # has the host's name for s, or for the other end
 func net_name s:*socket its:i32
 	net_at 0 NAMESZ memory.fill
-	s NT_NAME net_at 0 its 0 net_do 0 <s if return end
+	s NT_NAME net_at 0 its 0 net_do/6 0 <s if return end
 	s (socket.it) (socket.me) its select + net_at NAMESZ memory.copy
 end
 # Binds s to ad_ outside, with a port the host picks if that's 0. It has to be free in here too. Gives an errno
 func net_bind:i32 s:*socket
 	local k:i32
-	ad_port if s s.type ad_find if EADDRINUSE return end end
+	ad_port if s s.type ad_find/2 if EADDRINUSE return end end
 	loop $l
-		s net_new let e
-		e ! if s net_put =e end
+		s net_new/1 let e
+		e ! if s net_put/1 =e end
 		e EAGAIN == if e return end
-		e if s net_drop e return end
-		s 0 net_name
+		e if s net_drop/1 e return end
+		s 0 net_name/2
 		ad_port !
 		if
-			s (socket.me 4 +) + s.family ad_get
-			s s.type ad_find
+			s (socket.me 4 +) + s.family ad_get/2
+			s s.type ad_find/2
 			if
-				s net_drop
-				s name_none
+				s net_drop/1
+				s name_none/1
 				0 =ad_port
 				k 1 + =k
 				k 100 <u br_if $l
@@ -102,21 +102,21 @@ func net_ours:i32 s:*socket
 	ad_scope let scope
 	s.bound
 	if
-		s (socket.me 4 +) + s.family ad_get
+		s (socket.me 4 +) + s.family ad_get/2
 		# one that never asked for a port can have another one outside
-		s.ours if s ad_any 0 =ad_port end
-		ad_hi ad_lo is_loop if EINVAL =e
+		s.ours if s ad_any/1 0 =ad_port end
+		ad_hi ad_lo is_loop/2 if EINVAL =e
 		else
-			s net_new =e
-			e ! if s net_put =e end
+			s net_new/1 =e
+			e ! if s net_put/1 =e end
 		end
 	else s.type SOCK_STREAM ==
 	# the host picks where it's from as it connects
-	then s net_new =e
+	then s net_new/1 =e
 	else
-		s ad_any
+		s ad_any/1
 		0 =ad_port
-		s net_bind =e
+		s net_bind/1 =e
 		e ! if s OURS_PORT =.ours end
 	end
 	hi =ad_hi
@@ -126,8 +126,8 @@ func net_ours:i32 s:*socket
 	e EAGAIN == if e return end
 	e
 	if
-		s net_drop
-		ENETUNREACH e e net_none select return
+		s net_drop/1
+		ENETUNREACH e e net_none/1 select return
 	end
 	s 1 =.hb
 	0
@@ -135,31 +135,31 @@ end
 
 # s is connected to someone outside
 func net_joined s:*socket
-	s (socket.me 4 +) + s.family ad_get
-	ad_hi ad_lo is_any let any_
-	s 0 net_name
-	s 1 net_name
+	s (socket.me 4 +) + s.family ad_get/2
+	ad_hi ad_lo is_any/2 let any_
+	s 0 net_name/2
+	s 1 net_name/2
 	s SS_JOINED =.state
 	s 1 =.far
 	any_ s.type SOCK_DGRAM == & if s s.ours OURS_ADDR | =.ours end
 end
 # Connects s to ad_. Gives an errno: EINPROGRESS when a stream has to wait for it
 func net_connect:i32 s:*socket
-	s net_ours let e
+	s net_ours/1 let e
 	e if e return end
-	net_at s.family ad_put
-	s NT_CONNECT (net_at 4 +) net_at i32.load 0 0 net_do real_e =e
-	e ! if s net_joined 0 return end
+	net_at s.family ad_put/2
+	s NT_CONNECT (net_at 4 +) net_at i32.load 0 0 net_do/6 real_e/1 =e
+	e ! if s net_joined/1 0 return end
 	e EAGAIN == if e return end
 	e EINPROGRESS == if s SS_WAITS =.state e return end
-	s.type SOCK_STREAM == if s net_drop end
+	s.type SOCK_STREAM == if s net_drop/1 end
 	e
 end
 # a datagram socket isn't connected to someone outside any more
 func net_apart s:*socket
 	s.far ! if return end
 	s 0 =.far
-	s.ours OURS_PORT & if s net_drop else s NT_CONNECT 0 0 0 0 net_do drop end
+	s.ours OURS_PORT & if s net_drop/1 else s NT_CONNECT 0 0 0 0 net_do/6 drop end
 end
 # puts one that connected from outside in l's queue, if there is one. Gives an errno
 func net_accept:i32 l:*socket
@@ -167,70 +167,70 @@ func net_accept:i32 l:*socket
 	l.h ! if 0 return end
 	loop $l
 		net_at 0 NAMESZ memory.fill
-		l NT_ACCEPT net_at 0 0 0 net_do =h
+		l NT_ACCEPT net_at 0 0 0 net_do/6 =h
 		h 0 <s
 		if
-			h real_e =h
+			h real_e/1 =h
 			# it's gone already
 			h ECONNABORTED == br_if $l
 			h EAGAIN == if 0 return end
 			h return
 		end
 	end
-	l.family SOCK_STREAM so_new =s
-	s ! if NT_CLOSE h 0 0 0 0 host_net drop os_err return end
-	s h net_has
+	l.family SOCK_STREAM so_new/2 =s
+	s ! if NT_CLOSE h 0 0 0 0 host_net/6 drop os_err return end
+	s h net_has/2
 	s 1 =.hb
 	s 1 =.far
 	s SS_JOINED =.state
 	s l.opts =.opts
 	s (socket.it) + net_at NAMESZ memory.copy
-	s 0 net_name
-	l s so_enqueue
+	s 0 net_name/2
+	l s so_enqueue/2
 	0
 end
 
 # What can be done with s now, as NT_READY has it. net_bytes is how many bytes it can read
 func net_ready:i32 s:*socket
 	net_bytes 0 i32.store
-	s NT_READY net_bytes 0 0 0 net_do
+	s NT_READY net_bytes 0 0 0 net_do/6
 end
 # Reads from s till me's call has all bytes it wants. sum are there already. Gives how many it has then, & net_end if there won't be more
 func net_take:i32 s:*socket all:i32 sum:i32 peek:i32
 	0 =net_end
-	via let v
+	via/0 let v
 	v ! if s os_err =.err 1 =net_end sum return end
 	loop $l
 		sum all >=u if sum return end
-		s NT_RECV v all sum - via_most peek 0 net_do let k
+		s NT_RECV v all sum - via_most/1 peek 0 net_do/6 let k
 		k 0 >s
 		if
-			sum v k to_call
+			sum v k to_call/3
 			sum k + =sum
 			peek ! br_if $l
 			sum return
 		end
-		k real_e EAGAIN !=
+		k real_e/1 EAGAIN !=
 		if
 			1 =net_end
-			s k real_e =.err
+			s k real_e/1 =.err
 		end
 	end
 	sum
 end
 # As pipe_write, for s
 func net_write:i32 s:*socket all:i32 nb:i32 res:i32
-	via let v
+	via/0 let v
 	v ! if os_err return end
 	os_th.st i32.wrap_i64 let sum
 	loop $l
 		sum all >=u if res sum i32.store 0 return end
-		all sum - via_most let k
-		sum v k from_call
-		s NT_SEND v k 0 0 net_do =k
+		all sum - via_most/1 let k
+		sum v k from_call/3
+		s NT_SEND v k 0 0 net_do/6 =k
 		k 0 >s if sum k + =sum br $l end
-		k real_e =k
-		k EAGAIN == if sum nb s res write_waits return end
+		k real_e/1 =k
+		k EAGAIN == if sum nb s res write_waits/4 return end
 		sum ! if k return end
 		# the next call says so
 		s k =.err
@@ -240,18 +240,18 @@ func net_write:i32 s:*socket all:i32 nb:i32 res:i32
 end
 # Sends all len bytes to ad_, or with to 0 to who s is connected to. There are less than VIASZ
 func net_dgram:i32 s:*socket len:i32 nb:i32 to:i32 res:i32
-	s net_ours let e
-	e if s e net_waits return end
-	via let v
+	s net_ours/1 let e
+	e if s e net_waits/2 return end
+	via/0 let v
 	v ! if os_err return end
-	0 v len from_call
-	net_at s.family ad_put
-	s NT_SEND v len to if:i32 (net_at 4 +) else 0 end net_at i32.load net_do real_e =e
+	0 v len from_call/3
+	net_at s.family ad_put/2
+	s NT_SEND v len to if:i32 (net_at 4 +) else 0 end net_at i32.load net_do/6 real_e/1 =e
 	e EAGAIN ==
 	if
 		nb if e return end
-		s pc_key
-		os_th.due pc_wait return
+		s pc_key/1
+		os_th.due pc_wait/1 return
 	end
 	e if e return end
 	res len i32.store
@@ -260,22 +260,22 @@ end
 # has the next datagram from outside be the first in s's queue, if that's empty
 func net_pull s:*socket
 	s.h ! s.msgs 0 != | s.state SS_JOINED == s.far ! & | if return end
-	s net_ready let b
-	b 8 & if s NT_ERR 0 0 0 0 net_do real_e let n n if s n =.err return end end
+	s net_ready/1 let b
+	b 8 & if s NT_ERR 0 0 0 0 net_do/6 real_e/1 let n n if s n =.err return end end
 	b 1 & ! if return end
 	net_bytes i32.load let n
-	(dgram) n + heap_get as *dgram let m
+	(dgram) n + heap_get/1 as *dgram let m
 	m ! if return end
 	m 0 (dgram) memory.fill
-	s NT_RECV m (dgram) + n 0 m (dgram.from) + net_do =b
+	s NT_RECV m (dgram) + n 0 m (dgram.from) + net_do/6 =b
 	b 0 <s
 	if
-		m heap_drop
-		b real_e EAGAIN != if s b real_e =.err end
+		m heap_drop/1
+		b real_e/1 EAGAIN != if s b real_e/1 =.err end
 		return
 	end
 	m b =.len
-	s m dg_add
+	s m dg_add/2
 end
 
 # The host calls this when something may have happened outside
@@ -283,33 +283,33 @@ func os_net
 	local s:*socket
 	net_n i32.load ! if return end
 	while
-		NT_NEXT 0 0 0 0 0 host_net let h
+		NT_NEXT 0 0 0 0 0 host_net/6 let h
 		h 0 >=s
 	do
 		so_first i32.load as *socket =s
 		while s if:i32 s.h h 1 + != else 0 end do s.next =s end
 		s
 		if
-			s.state SS_WAITS == if:i32 s net_ready 14 & else 0 end
+			s.state SS_WAITS == if:i32 s net_ready/1 14 & else 0 end
 			if
-				s NT_ERR 0 0 0 0 net_do real_e let e
+				s NT_ERR 0 0 0 0 net_do/6 real_e/1 let e
 				e
 				if
-					s net_drop
+					s net_drop/1
 					s SS_NEW =.state
 					s e =.err
-				else s net_joined end
+				else s net_joined/1 end
 			end
-			s pc_wake
+			s pc_wake/1
 		end
 	end
-	os_settle
+	os_settle/0
 end
 
 # puts the addresses of the computer's name servers at p, as text with one a line
 func op_names:i32 p:i32 n:i32
-	NT_NAMES 0 p n 0 0 host_net =n
-	n 0 <s if n real_e return end
+	NT_NAMES 0 p n 0 0 host_net/6 =n
+	n 0 <s if n real_e/1 return end
 	n =os_used
 	0
 end

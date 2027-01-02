@@ -11,7 +11,7 @@ reserve real_buf (REALSZ)
 
 # a call that needs little
 func real_do:i32 op:i32 h:i32 p:i32 n:i32
-	op h p n 0 0 0 0 host_real
+	op h p n 0 0 0 0 host_real/8
 end
 # what the host gave as an errno, or 0 when it went well
 func real_e:i32 r:i32
@@ -35,48 +35,48 @@ end
 func in_load i:*inode
 	i ! if return end
 	i.h ! if return end
-	RL_STAT i real_h real_st 0 real_do 0 <s if return end
-	i in_put
+	RL_STAT i real_h/1 real_st 0 real_do/4 0 <s if return end
+	i in_put/1
 end
 # The inode for what the host gave, a handle or an error
 func real_in:*inode h:i32
-	h 0 <s if h real_e fs_fail return end
-	RL_STAT h real_st 0 real_do real_e let e
-	e if RL_DROP h 0 0 real_do drop e fs_fail return end
+	h 0 <s if h real_e/1 fs_fail/1 return end
+	RL_STAT h real_st 0 real_do/4 real_e/1 let e
+	e if RL_DROP h 0 0 real_do/4 drop e fs_fail/1 return end
 	real_first i32.load as *inode let i
 	while i do
 		i i64.load offset=(realinode.st) real_st i64.load == i i64.load offset=(realinode.st 8 +) real_st i64.load offset=8 == &
 		if
-			RL_DROP h 0 0 real_do drop
-			i in_put
+			RL_DROP h 0 0 real_do/4 drop
+			i in_put/1
 			i return
 		end
 		i as *realinode .next =i
 	end
-	(realinode) heap_new as *inode =i
-	i ! if RL_DROP h 0 0 real_do drop ENOMEM fs_fail return end
+	(realinode) heap_new/1 as *inode =i
+	i ! if RL_DROP h 0 0 real_do/4 drop ENOMEM fs_fail/1 return end
 	i h 1 + =.h
-	i in_put
+	i in_put/1
 	i as *realinode real_first i32.load as *inode =.next
 	real_first i i32.store
 	real_loose 1 i32.store
 	i.kind S_LNK ==
 	if
-		RL_READLINK h real_buf PATHMAX real_do =e
-		e 0 <s if e real_e fs_fail return end
-		i real_buf e copy_of =.buf
-		i.buf ! if ENOMEM fs_fail return end
+		RL_READLINK h real_buf PATHMAX real_do/4 =e
+		e 0 <s if e real_e/1 fs_fail/1 return end
+		i real_buf e copy_of/2 =.buf
+		i.buf ! if ENOMEM fs_fail/1 return end
 		i e =.size
 	end
 	i
 end
 func real_find:*inode d:*inode name:i32 n:i32
-	RL_LOOK d real_h name n real_do real_in
+	RL_LOOK d real_h/1 name n real_do/4 real_in/1
 end
 data t_up ".."
 # what's above dir i
 func in_up:*inode i:*inode
-	i.h 0 != i.parent ! & if i t_up 2 real_find return end
+	i.h 0 != i.parent ! & if i t_up 2 real_find/3 return end
 	i.parent
 end
 # forgets those that nothing has
@@ -89,23 +89,23 @@ func real_sweep
 		i.opens if i (realinode.next) + =prev
 		else
 			prev i as *realinode .next i32.store
-			RL_DROP i real_h 0 0 real_do drop
-			i.kind S_FIFO == i.buf 0 != & if i.buf as *fifo .buf heap_drop end
-			i.kind S_CHR != if i.buf heap_drop end
-			i heap_drop
+			RL_DROP i real_h/1 0 0 real_do/4 drop
+			i.kind S_FIFO == i.buf 0 != & if i.buf as *fifo .buf heap_drop/1 end
+			i.kind S_CHR != if i.buf heap_drop/1 end
+			i heap_drop/1
 		end
 	end
 end
 
 # A handle for file i's data, how as RL_OPEN has it, or an errno as a negative number. made: this call made it, & then its mode doesn't matter
 func real_open:i32 i:*inode how:i32 made:i32
-	RL_OPEN i real_h 0 0 how 0 0 0 host_real let h
+	RL_OPEN i real_h/1 0 0 how 0 0 0 host_real/8 let h
 	h (0 EACCES -) == made &
 	if
 		i.mode let mode
-		RL_MODE i real_h 0 0 mode 0x180 | 0 0 0 host_real drop
-		RL_OPEN i real_h 0 0 how 0 0 0 host_real =h
-		RL_MODE i real_h 0 0 mode 0 0 0 host_real drop
+		RL_MODE i real_h/1 0 0 mode 0x180 | 0 0 0 host_real/8 drop
+		RL_OPEN i real_h/1 0 0 how 0 0 0 host_real/8 =h
+		RL_MODE i real_h/1 0 0 mode 0 0 0 host_real/8 drop
 	end
 	h
 end
@@ -132,7 +132,7 @@ func tx_find:*inode
 	local k:i32
 	for k txs_n do
 		k (textkey) * txs + as *textkey let p
-		p (textkey.key) + 40 (tx_new textkey.key +) 40 fs_order !
+		p (textkey.key) + 40 (tx_new textkey.key +) 40 fs_order/4 !
 		if
 			tx_new p.in =.in
 			(txs textkey +) txs k (textkey) * memory.copy
@@ -145,40 +145,40 @@ end
 # keeps copy j for that key
 func tx_add j:*inode
 	local k:i32 sum:i32
-	txs_n TXN == if tx_last end
+	txs_n TXN == if tx_last/0 end
 	(txs textkey +) txs txs_n (textkey) * memory.copy
 	tx_new j =.in
 	txs tx_new (textkey) memory.copy
 	txs_n 1 + =txs_n
-	j in_hold
+	j in_hold/1
 	for k txs_n do sum k (textkey) * txs + as *textkey .in.have + =sum end
 	while sum TXMOST >u txs_n 1 >u & do
 		sum txs_n 1 - (textkey) * txs + as *textkey .in.have - =sum
-		tx_last
+		tx_last/0
 	end
 end
 # forgets the one that wasn't used for longest
 func tx_last
 	txs_n 1 - =txs_n
-	txs_n (textkey) * txs + as *textkey .in in_drop
+	txs_n (textkey) * txs + as *textkey .in in_drop/1
 end
 # the same for one on the volume, whose data has to be in one piece
 func pg_text:*inode i:*inode
 	tx_new 0 (textkey) memory.fill
 	tx_new i i64.load32_u offset=(inode.ino) i64.store offset=(textkey.key 8 +)
-	tx_new i in_size i64.store offset=(textkey.key 16 +)
+	tx_new i in_size/1 i64.store offset=(textkey.key 16 +)
 	(tx_new textkey.key 24 + +) i (inode.mtime) + 16 memory.copy
-	tx_find let j
+	tx_find/0 let j
 	j if j return end
 	i.have let n
-	S_REG i.mode in_new =j
+	S_REG i.mode in_new/2 =j
 	j ! if 0 return end
 	j 0 =.nlink
-	j n 1 + in_room if:i32 i 0 j.buf n in_copy else ENOMEM end let e
-	e if j in_free e fs_fail return end
-	j n in_have
+	j n 1 + in_room/2 if:i32 i 0 j.buf n in_copy/4 else ENOMEM end let e
+	e if j in_free/1 e fs_fail/1 return end
+	j n in_have/2
 	j n =.size
-	j tx_add
+	j tx_add/1
 	j
 end
 # A program in a real file, or a script. It's to run as it is now, so this gives a copy, which goes when nothing has it. Ours are given back,
@@ -188,39 +188,39 @@ func in_text:*inode i:*inode
 	i ! if 0 return end
 	i.h !
 	if
-		i 0 -1 map_pull let r
-		r if r fs_fail return end
-		i.paged if i pg_text return end
+		i 0 -1 map_pull/3 let r
+		r if r fs_fail/1 return end
+		i.paged if i pg_text/1 return end
 		i return
 	end
-	(tx_new textkey.key +) i (realinode.st) + tx_key
-	tx_find let j
+	(tx_new textkey.key +) i (realinode.st) + tx_key/2
+	tx_find/0 let j
 	j if j i.mode =.mode j return end
-	i i64.load offset=(realinode.st 32 +) 0x40000000 >u if ENOMEM fs_fail return end
+	i i64.load offset=(realinode.st 32 +) 0x40000000 >u if ENOMEM fs_fail/1 return end
 	i i32.load offset=(realinode.st 32 +) let n
-	RL_OPEN i real_h 0 0 1 0 0 0 host_real let h
-	h 0 <s if h real_e fs_fail return end
-	S_REG i.mode in_new =j
-	j if:i32 j 0 =.nlink j n 1 + in_room else 0 end
+	RL_OPEN i real_h/1 0 0 1 0 0 0 host_real/8 let h
+	h 0 <s if h real_e/1 fs_fail/1 return end
+	S_REG i.mode in_new/2 =j
+	j if:i32 j 0 =.nlink j n 1 + in_room/2 else 0 end
 	if
 		1 let r
 		while at_ n <u r 0 >s & do
-			RL_READ h j.buf at_ + n at_ - 0 0 0 at_ i64.extend_i32_u host_real =r
+			RL_READ h j.buf at_ + n at_ - 0 0 0 at_ i64.extend_i32_u host_real/8 =r
 			r 0 >s if at_ r + =at_ end
 		end
-		j at_ in_have
+		j at_ in_have/2
 		j at_ =.size
-		r 0 <s if r real_e =os_err j in_free 0 =j end
-	else j if j in_free 0 =j ENOMEM =os_err end end
-	RL_DROP h 0 0 real_do drop
+		r 0 <s if r real_e/1 =os_err j in_free/1 0 =j end
+	else j if j in_free/1 0 =j ENOMEM =os_err end end
+	RL_DROP h 0 0 real_do/4 drop
 	# Not if it changed just now, as the clock that files' times are from may not have moved since then
-	j if:i32 os_now i i64.load offset=(realinode.st 56 +) - 50000000 >s else 0 end
+	j if:i32 os_now/0 i i64.load offset=(realinode.st 56 +) - 50000000 >s else 0 end
 	if
 		# nor if it did while it was read
-		RL_STAT i real_h real_st 0 real_do !
+		RL_STAT i real_h/1 real_st 0 real_do/4 !
 		if
-			tx_now real_st tx_key
-			tx_now 40 (tx_new textkey.key +) 40 fs_order ! if j tx_add end
+			tx_now real_st tx_key/2
+			tx_now 40 (tx_new textkey.key +) 40 fs_order/4 ! if j tx_add/1 end
 		end
 	end
 	j
@@ -234,19 +234,19 @@ global list_n:i32
 reserve list_of 16	# which dir's they are. They're kept till it's read to its end, or another is read
 func real_list:i32 d:*inode
 	local cap:i32 used:i32 n:i32 a:i32 i:i32 next_:i64
-	list_drop
+	list_drop/0
 	1 let r
 	while r do
 		cap used - REALSZ <u
 		if
 			cap 2 * REALSZ + =cap
-			cap heap_new =a
+			cap heap_new/1 =a
 			a ! if (0 ENOMEM -) return end
 			a list_buf used memory.copy
-			list_buf heap_drop
+			list_buf heap_drop/1
 			a =list_buf
 		end
-		RL_LIST d real_h list_buf used + cap used - 0 0 0 next_ host_real =r
+		RL_LIST d real_h/1 list_buf used + cap used - 0 0 0 next_ host_real/8 =r
 		r 0 <s if r return end
 		list_buf used + =a
 		used r + =used
@@ -258,7 +258,7 @@ func real_list:i32 d:*inode
 			e i32.load offset=16 24 + e + =a
 		end
 	end
-	n 4 * heap_new =list_at
+	n 4 * heap_new/1 =list_at
 	list_at ! if (0 ENOMEM -) return end
 	list_buf let e
 	for i n do
@@ -271,7 +271,7 @@ func real_list:i32 d:*inode
 		while i n <u do
 			list_at i 2 << + i32.load =e
 			i let k
-			while k gap >=u if:i32 list_at k gap - 2 << + i32.load :=a 24 + a i32.load offset=16 e 24 + e i32.load offset=16 fs_order 0 >s else 0 end do
+			while k gap >=u if:i32 list_at k gap - 2 << + i32.load :=a 24 + a i32.load offset=16 e 24 + e i32.load offset=16 fs_order/4 0 >s else 0 end do
 				list_at k 2 << + a i32.store
 				k gap - =k
 			end
@@ -282,8 +282,8 @@ func real_list:i32 d:*inode
 	n
 end
 func list_drop
-	list_buf heap_drop
-	list_at heap_drop
+	list_buf heap_drop/1
+	list_at heap_drop/1
 	0 =list_buf
 	0 =list_at
 	0 =list_n
@@ -294,7 +294,7 @@ func real_listed:i32 d:*inode again:i32
 	list_n let r
 	again r ! | list_of i64.load e i64.load != | list_of i64.load offset=8 e i64.load offset=8 != |
 	if
-		d real_list =r
+		d real_list/1 =r
 		r =list_n
 		list_of e 16 memory.copy
 	end

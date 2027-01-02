@@ -31,7 +31,7 @@ func mo_ok:i32 p:i32 size:i32
 	p i32.load MO_MAGIC != p i32.load offset=4 0xffff0000 & | if 0 return end
 	p i32.load offset=8 let n
 	n 0 <s if 0 return end
-	p size p i32.load offset=12 n mo_list p size p i32.load offset=16 n mo_list &
+	p size p i32.load offset=12 n mo_list/4 p size p i32.load offset=16 n mo_list/4 &
 end
 
 global mo_len:i32	# how long the text mo_find gave is
@@ -40,7 +40,7 @@ func mo_find:i32 p:i32 id:i32
 	p i32.load offset=8 let high
 	while low high <u do
 		low high + 1 >>u let mid
-		id p p i32.load offset=12 + mid 3 << + i32.load offset=4 p + strcmp let c
+		id p p i32.load offset=12 + mid 3 << + i32.load offset=4 p + strcmp/2 let c
 		c !
 		if
 			p p i32.load offset=16 + mid 3 << + =mid
@@ -55,13 +55,13 @@ end
 # what comes after name in text s, or 0. It isn't the end of a longer word
 func mo_after:i32 s:i32 name:i32
 	local was:i32
-	name strlen let n
+	name strlen/1 let n
 	s let p
 	while p i32.load8_u do
-		was 'a' - 26 >=u if:i32 0 =was while was n <u if:i32 p was + i32.load8_u name was + i32.load8_u == else 0 end do inc was end was n == else 0 end
+		was 'a' - 26 >=u if:i32 0 =was while was n <u if:i32 p was + i32.load8_u name was + i32.load8_u == else 0 end do inc[was] end was n == else 0 end
 		if p n + return end
 		p i32.load8_u =was
-		inc p
+		inc[p]
 	end
 	0
 end
@@ -72,39 +72,39 @@ global mo_n:i32
 global mo_bad:i32
 global mo_deep:i32
 func mo_peek:i32
-	while mo_p i32.load8_u ' ' == mo_p i32.load8_u 9 == | do inc mo_p end
+	while mo_p i32.load8_u ' ' == mo_p i32.load8_u 9 == | do inc[mo_p] end
 	mo_p i32.load8_u
 end
 func mo_took:i32 c:i32
-	mo_peek c == if inc mo_p 1 return end
+	mo_peek/0 c == if inc[mo_p] 1 return end
 	0
 end
 func mo_unary:i32
 	local v:i32 c:i32
-	'!' mo_took if mo_unary ! return end
-	'-' mo_took if 0 mo_unary - return end
-	'+' mo_took if mo_unary return end
-	'~' mo_took if mo_unary -1 ^ return end
-	'(' mo_took
+	'!' mo_took/1 if mo_unary/0 ! return end
+	'-' mo_took/1 if 0 mo_unary/0 - return end
+	'+' mo_took/1 if mo_unary/0 return end
+	'~' mo_took/1 if mo_unary/0 -1 ^ return end
+	'(' mo_took/1
 	if
-		inc mo_deep
+		inc[mo_deep]
 		mo_deep 100 >u if 1 =mo_bad 0 return end
-		mo_cond =v
+		mo_cond/0 =v
 		mo_deep 1 - =mo_deep
-		')' mo_took ! if 1 =mo_bad end
+		')' mo_took/1 ! if 1 =mo_bad end
 		v return
 	end
-	'n' mo_took if mo_n return end
-	mo_peek '0' - 9 >u if 1 =mo_bad 0 return end
+	'n' mo_took/1 if mo_n return end
+	mo_peek/0 '0' - 9 >u if 1 =mo_bad 0 return end
 	while mo_p i32.load8_u '0' - :=c 10 <u do
 		v 10 * c + =v
-		inc mo_p
+		inc[mo_p]
 	end
 	v
 end
 # The operator that's next, as how tightly it binds, 16 times, + which one. 0 for none
 func mo_op:i32
-	mo_peek let c
+	mo_peek/0 let c
 	c ! if 0 return end
 	mo_p i32.load8_u offset=1 let d
 	c '*' == if 0x70 return end
@@ -122,13 +122,13 @@ func mo_op:i32
 end
 # those that bind at least as tightly as least
 func mo_binary:i32 least:i32
-	mo_unary let a
+	mo_unary/0 let a
 	loop $l
-		mo_op let op
+		mo_op/0 let op
 		op ! op least <u | mo_bad | if a return end
 		# two chars for <= >= == != && ||
 		mo_p 1 + op 0x60 <u op 1 & & + =mo_p
-		op 4 >>u 1 + 4 << mo_binary let b
+		op 4 >>u 1 + 4 << mo_binary/1 let b
 		# what isn't used may be a division by 0, as in n && 7 / n
 		op 0x71 == op 0x72 == | b ! & if 0 =a br $l end
 		switch $s op
@@ -151,31 +151,31 @@ func mo_binary:i32 least:i32
 	0
 end
 func mo_cond:i32
-	0x20 mo_binary let c
-	'?' mo_took ! if c return end
-	inc mo_deep
+	0x20 mo_binary/1 let c
+	'?' mo_took/1 ! if c return end
+	inc[mo_deep]
 	mo_deep 100 >u if 1 =mo_bad 0 return end
-	mo_cond let a
-	':' mo_took ! if 1 =mo_bad end
-	mo_cond let b
+	mo_cond/0 let a
+	':' mo_took/1 ! if 1 =mo_bad end
+	mo_cond/0 let b
 	mo_deep 1 - =mo_deep
 	a b c select
 end
 # which form is for n, as head says, or -1. Without a head it's as in English
 func mo_form:i32 head:i32 n:i32
 	local count:i32 k:i32
-	head if head mo_nplurals mo_after =count head mo_plural mo_after =k end
+	head if head mo_nplurals mo_after/2 =count head mo_plural mo_after/2 =k end
 	count ! k ! | if n 1 != return end
 	k =mo_p
 	n =mo_n
 	0 =mo_bad
 	0 =mo_deep
-	mo_cond =k
-	mo_peek =n
+	mo_cond/0 =k
+	mo_peek/0 =n
 	mo_bad n ';' == n 10 == | n ! | ! | if -1 return end
 	# how many there are is at count
 	0 =n
-	while count i32.load8_u '0' - 10 <u do n 10 * count i32.load8_u '0' - + =n inc count end
+	while count i32.load8_u '0' - 10 <u do n 10 * count i32.load8_u '0' - + =n inc[count] end
 	k n >=u if -1 return end
 	k
 end
@@ -183,33 +183,33 @@ end
 # The text for id in the file at p, for a reader that takes codeset out_, or 0. If plural is set it's the form for n
 func mo_get:i32 p:i32 id:i32 plural:i32 n:i32 out_:i32
 	local k:i32
-	id mo_none_ streq if 0 return end
-	p mo_none_ mo_find let head
-	p id mo_find let s
+	id mo_none_ streq/2 if 0 return end
+	p mo_none_ mo_find/2 let head
+	p id mo_find/2 let s
 	s ! if 0 return end
 	mo_len let len
 	plural
 	if
-		head n mo_form =k
+		head n mo_form/2 =k
 		k 0 <s if 0 return end
 		s len + let e
 		while k do
-			s s strlen + 1 + =s
+			s s strlen/1 + 1 + =s
 			s e >u if 0 return end
 			k 1 - =k
 		end
 	end
-	head if head mo_charset mo_after =k end
+	head if head mo_charset mo_after/2 =k end
 	k ! if s return end
 	k let e
-	while e i32.load8_u ' ' >u e i32.load8_u ';' != & do inc e end
-	k e iconvset let set_
-	out_ out_ out_ strlen + iconvset =k
+	while e i32.load8_u ' ' >u e i32.load8_u ';' != & do inc[e] end
+	k e iconvset/2 let set_
+	out_ out_ out_ strlen/1 + iconvset/2 =k
 	set_ 0 <s k 0 <s | if 0 return end
 	# all we have are ASCII & UTF-8, so nothing has to be changed, or it can't be
 	set_ k & if s return end
 	s =e
-	while e i32.load8_u do e i32.load8_s 0 <s if 0 return end inc e end
+	while e i32.load8_u do e i32.load8_s 0 <s if 0 return end inc[e] end
 	s
 end
 data mo_none_ "\0"
@@ -225,17 +225,17 @@ func mo_path:i32 out:i32 k:i32 dir:i32 langs:i32 locale:i32 cat:i32 domain:i32
 	while
 		p locale != p i32.load8_u ! & if locale =p end
 		p =e
-		while e i32.load8_u 0 != e i32.load8_u ':' != p locale == | & do inc e end
+		while e i32.load8_u 0 != e i32.load8_u ':' != p locale == | & do inc[e] end
 		c
 	do
 		p locale == if 0 return end
 		c 1 - =c
 		e e i32.load8_u ':' == + =p
 	end
-	out dir mo_add =out
+	out dir mo_add/2 =out
 	while out 1 - i32.load8_u '/' == dir i32.load8_u offset=1 0 != & do out 1 - =out end
 	out '/' i32.store8
-	inc out
+	inc[out]
 	# the parts come in the order _ . @
 	while p e <u do
 		p i32.load8_u =c
@@ -244,18 +244,18 @@ func mo_path:i32 out:i32 k:i32 dir:i32 langs:i32 locale:i32 cat:i32 domain:i32
 		c '@' == if cut 1 >u =skip_ end
 		# no way out of dir
 		c '/' == if '?' =c end
-		skip_ ! if out c i32.store8 inc out end
-		inc p
+		skip_ ! if out c i32.store8 inc[out] end
+		inc[p]
 	end
 	out '/' i32.store8
-	out 1 + cat mo_add =out
+	out 1 + cat mo_add/2 =out
 	out '/' i32.store8
-	out 1 + domain mo_add =out
+	out 1 + domain mo_add/2 =out
 	out '.mo\0' i32.store align=1
 	1
 end
 func mo_add:i32 out:i32 s:i32
-	s strlen let n
+	s strlen/1 let n
 	out s n memory.copy
 	out n +
 end

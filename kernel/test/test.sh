@@ -93,7 +93,7 @@ memory ram 1
 export ram "memory"
 export _start
 data t at=64 "one\n"
-func _start 0 64 i32.store 4 4 i32.store 1 0 1 8 fd_write drop end
+func _start 0 64 i32.store 4 4 i32.store 1 0 1 8 fd_write/4 drop end
 E1
 sed 's/"one/"two/' "$t/main/bin/one.wa" >"$t/main/bin/two.wa"
 # more code than is guessed from its size, so it's compiled twice
@@ -101,7 +101,7 @@ sed 's/"one/"two/' "$t/main/bin/one.wa" >"$t/main/bin/two.wa"
 	cat "$t/main/bin/one.wa" | sed '/^func/d'
 	echo 'func f:i32 a:i32 b:i32 a'
 	awk 'BEGIN { for (i = 0; i < 3000; i++) print "b /s" }'
-	echo 'end func _start 97 1 f 64 97 1 f i32.store8 drop 0 64 i32.store 4 4 i32.store 1 0 1 8 fd_write drop end'
+	echo 'end func _start 97 1 f/2 64 97 1 f/2 i32.store8 drop 0 64 i32.store 4 4 i32.store 1 0 1 8 fd_write/4 drop end'
 } >"$t/main/bin/fat.wa"
 cat >"$t/list" <<'E2'
 main-test m
@@ -290,7 +290,7 @@ func _start
 	local i:i32
 	0 0x10000 i32.store
 	4 1000000 i32.store
-	for i 54 do 1 0 1 8 fd_write drop end
+	for i 54 do 1 0 1 8 fd_write/4 drop end
 end
 E4
 "$host" wa "$t/fill.wa" "$t/push/bin/fill"
@@ -303,11 +303,11 @@ awk -v d="$t/push" 'BEGIN {
 			if (i % 1000 == 0) print (i ? "a end\n" : "") "func f" i / 1000 ":i32 a:i32" >f
 			c = (i * 7919 + k * 104729) % 1000003
 			sum += c
-			print "a " c " add =a" >f
+			print "a " c " add/2 =a" >f
 		}
 		print "a end\nfunc _start\n0" >f
-		for (i = 0; i < 15; i++) print "f" i >f
-		printf "%.0f - %d + proc_exit end\n", sum % 4294967296, k + 1 >f
+		for (i = 0; i < 15; i++) print "f" i "/1" >f
+		printf "%.0f - %d + proc_exit/1 end\n", sum % 4294967296, k + 1 >f
 		close(f)
 	}
 }'

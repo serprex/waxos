@@ -32,11 +32,11 @@ global os_timed:i32
 global os_monot:i64
 global os_monod:i32
 func os_now:i64
-	os_timed ! if now =os_time 1 =os_timed end
+	os_timed ! if now/0 =os_time 1 =os_timed end
 	os_time
 end
 func os_mono:i64
-	os_monod ! if mono =os_monot 1 =os_monod end
+	os_monod ! if mono/0 =os_monot 1 =os_monod end
 	os_monot
 end
 
@@ -57,21 +57,21 @@ end
 global fs_spare:i32
 # n bytes for a file or its name
 func fs_new:i32 n:i32
-	while fs_spare if:i32 heap_left n fs_spare + <u else 0 end do n heap_more ! if 0 return end end
-	n heap_new
+	while fs_spare if:i32 heap_left/0 n fs_spare + <u else 0 end do n heap_more/1 ! if 0 return end end
+	n heap_new/1
 end
 func in_new:*inode kind:i32 mode:i32
-	(inode) fs_new as *inode let i
-	i ! if ENOSPC fs_fail return end
+	(inode) fs_new/1 as *inode let i
+	i ! if ENOSPC fs_fail/1 return end
 	fs_ino fs_ino i32.load 1 + i32.store
 	fs_count fs_count i32.load 1 + i32.store
 	i fs_ino i32.load =.ino
 	i kind =.kind
 	i mode 0xfff & =.mode
 	i 1 =.nlink
-	i os_now =.atime
-	i os_now =.mtime
-	i os_now =.ctime
+	i os_now/0 =.atime
+	i os_now/0 =.mtime
+	i os_now/0 =.ctime
 	i
 end
 # frees it when nothing has it
@@ -80,20 +80,20 @@ func in_free i:*inode
 	loop $up
 		i.h if i.opens ! if real_loose 1 i32.store end return end
 		i.nlink i.opens | if return end
-		i in_changed
-		i in_clean
-		i.kind S_REG == if i.paged if i pg_free else i 0 in_have end end
+		i in_changed/1
+		i in_clean/1
+		i.kind S_REG == if i.paged if i pg_free/1 else i 0 in_have/2 end end
 		i.paged
 		if
 			orphans let at_
 			while at_ i32.load i != at_ i32.load 0 != & do at_ i32.load (inode.onext) + =at_ end
 			at_ i32.load if at_ i.onext i32.store end
 		end
-		i.kind S_FIFO == if i.buf as *fifo .buf heap_drop end
-		i.cap if i.buf heap_drop end
+		i.kind S_FIFO == if i.buf as *fifo .buf heap_drop/1 end
+		i.cap if i.buf heap_drop/1 end
 		fs_count fs_count i32.load 1 - i32.store
 		i.kind S_DIR == if:*inode i.parent else 0 end =up
-		i heap_drop
+		i heap_drop/1
 		# a removed dir had its parent, for ".."
 		up ! if return end
 		up up.opens 1 - =.opens
@@ -107,30 +107,30 @@ end
 func in_drop i:*inode
 	i ! if return end
 	i i.opens 1 - =.opens
-	i in_free
+	i in_free/1
 end
 # files on the volume with no name, that something still has open
 reserve orphans 4
 # one name less
 func in_unlink i:*inode
-	i.kind S_DIR == if i.parent in_hold end
+	i.kind S_DIR == if i.parent in_hold/1 end
 	i i.nlink 1 - =.nlink
-	i in_changes
+	i in_changes/1
 	i.nlink ! i.paged i.opens 0 != & & if i orphans i32.load as *inode =.onext orphans i i32.store end
-	i in_free
+	i in_free/1
 end
 # Whatever changes a file's data calls this, so that what's compiled of it isn't used again
 func in_changed i:*inode
-	i.slot if i.slot file_changed i 0 =.slot end
+	i.slot if i.slot file_changed/1 i 0 =.slot end
 end
 func in_touch i:*inode
-	i os_now =.mtime
-	i in_changes
+	i os_now/0 =.mtime
+	i in_changes/1
 end
 # something of it changed. All that does calls this, or in_touch
 func in_changes i:*inode
-	i os_now =.ctime
-	i in_dirty
+	i os_now/0 =.ctime
+	i in_dirty/1
 end
 
 # ---- dirs
@@ -142,7 +142,7 @@ func dir_find:*dirent d:*inode name:i32 n:i32
 	while lo hi <u do
 		lo hi + 1 >>u let mid
 		d.buf mid 3 << + as *dirent let e
-		name n e.name 4 + e.name i32.load fs_order let c
+		name n e.name 4 + e.name i32.load fs_order/4 let c
 		c ! if mid =de_at e return end
 		c 0 <s if mid =hi else mid 1 + =lo end
 	end
@@ -151,47 +151,47 @@ func dir_find:*dirent d:*inode name:i32 n:i32
 end
 # gives 0 when there's no room
 func dir_add:i32 d:*inode name:i32 n:i32 i:*inode
-	n 4 + fs_new let p
-	p ! if ENOSPC fs_fail return end
+	n 4 + fs_new/1 let p
+	p ! if ENOSPC fs_fail/1 return end
 	p n i32.store
 	p 4 + name n memory.copy
 	d.size d.cap ==
 	if
 		d.cap 2 * 4 + let cap
-		cap (dirent) * fs_new let b
-		b ! if p heap_drop ENOSPC fs_fail return end
+		cap (dirent) * fs_new/1 let b
+		b ! if p heap_drop/1 ENOSPC fs_fail/1 return end
 		b d.buf d.size (dirent) * memory.copy
-		d.buf heap_drop
+		d.buf heap_drop/1
 		d b =.buf
 		d cap =.cap
 	end
-	d name n dir_find drop
+	d name n dir_find/3 drop
 	d.buf de_at (dirent) * + as *dirent let e
 	e (dirent) + e d.size de_at - (dirent) * memory.copy
 	e p =.name
 	e i =.in
 	d d.size 1 + =.size
 	i.kind S_DIR == if i d =.parent end
-	d in_touch
-	i in_dirty
+	d in_touch/1
+	i in_dirty/1
 	1
 end
 func dir_del d:*inode name:i32 n:i32
-	d name n dir_find let e
+	d name n dir_find/3 let e
 	e ! if return end
-	e.name heap_drop
+	e.name heap_drop/1
 	d d.size 1 - =.size
 	e e (dirent) + d.size de_at - (dirent) * memory.copy
-	d in_touch
+	d in_touch/1
 end
 # removes all that's in dir d
 func fs_empty d:*inode
 	while d.size do
 		d.buf as *dirent .in let i
-		i.kind S_DIR == if i fs_empty end
+		i.kind S_DIR == if i fs_empty/1 end
 		d.buf as *dirent .name let e
-		d e 4 + e i32.load dir_del
-		i in_unlink
+		d e 4 + e i32.load dir_del/3
+		i in_unlink/1
 	end
 end
 
@@ -204,15 +204,15 @@ func in_have i:*inode n:i32
 end
 # has room for n bytes, in a buffer of its own
 func in_room:i32 i:*inode n:i32
-	i.starts if i in_part ! if 0 return end end
+	i.starts if i in_part/1 ! if 0 return end end
 	n i.cap <=u i.cap 0 != & if 1 return end
 	i.cap 2 * let cap
 	cap n cap n >u select =cap
-	cap fs_new let a
-	a ! if n =cap cap fs_new =a end
-	a ! if ENOSPC fs_fail return end
+	cap fs_new/1 let a
+	a ! if n =cap cap fs_new/1 =a end
+	a ! if ENOSPC fs_fail/1 return end
 	a i.buf i.have n i.have n <u select memory.copy
-	i.cap if i.buf heap_drop end
+	i.cap if i.buf heap_drop/1 end
 	i a =.buf
 	i cap =.cap
 	1
@@ -224,22 +224,22 @@ func in_resize:i32 i:*inode to:i64
 	n i.have <u
 	if
 		i.paged
-		if i n pg_cut
+		if i n pg_cut/2
 		else
-			i.starts if i in_part ! if os_err return end end
+			i.starts if i in_part/1 ! if os_err return end end
 			n !
 			if
-				i.cap if i.buf heap_drop end
+				i.cap if i.buf heap_drop/1 end
 				i 0 =.buf
 				i 0 =.cap
 			else i.cap then i.buf n + 0 i.have n - memory.fill end
-			i n in_have
+			i n in_have/2
 		end
 	end
 	i n =.size
-	i in_changed
-	i in_touch
-	i had map_sized
+	i in_changed/1
+	i in_touch/1
+	i had map_sized/2
 end
 # puts n bytes at at_, see bring
 func in_write:i32 i:*inode at_:i64 own:i32 n:i32
@@ -249,16 +249,16 @@ func in_write:i32 i:*inode at_:i64 own:i32 n:i32
 	end_ i32.wrap_i64 let e
 	i.paged
 	if
-		i at_ i32.wrap_i64 own n pg_write =e
-		i in_changed
+		i at_ i32.wrap_i64 own n pg_write/4 =e
+		i in_changed/1
 		e return
 	end
-	i e i.have e i.have >u select in_room ! if os_err return end
-	0 own i.buf at_ i32.wrap_i64 + n bring
-	e i.have >u if i e in_have end
+	i e i.have e i.have >u select in_room/2 ! if os_err return end
+	0 own i.buf at_ i32.wrap_i64 + n bring/4
+	e i.have >u if i e in_have/2 end
 	e i.size >u if i e =.size end
-	i in_changed
-	i in_touch
+	i in_changed/1
+	i in_touch/1
 	0
 end
 
@@ -267,7 +267,7 @@ func in_size:i64 i:*inode
 	i i64.load32_u offset=(inode.size)
 end
 func fs_init
-	S_DIR 0x1ed in_new let i
+	S_DIR 0x1ed in_new/2 let i
 	i i =.parent
 	fs_root i i32.store
 end

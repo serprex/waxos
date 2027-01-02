@@ -12,8 +12,8 @@ data s_growok "ok\n\0"
 
 func grow_check n:i32 good:i32
 	good if return end
-	s_grow say n saynum 10 term_put
-	1 quit
+	s_grow say/1 n saynum/1 10 term_put/1
+	1 quit/1
 end
 # writes to page p what no other core does, & reads it again. Its last bytes are still 0
 func grow_try p:i32
@@ -21,33 +21,33 @@ func grow_try p:i32
 	GROW i64.load p i64.extend_i32_u i64.const 16 i64.shl i64.add =a
 	p 32 * core + 1 + =v
 	grow_buf v i32.store
-	a core 4 << i64.extend_i32_u i64.add grow_buf phys 4 far_move
+	a core 4 << i64.extend_i32_u i64.add grow_buf phys/1 4 far_move/3
 	grow_buf 0 i32.store
-	grow_buf phys a core 4 << i64.extend_i32_u i64.add 4 far_move
-	(grow_buf 8 +) phys a i64.const 0xfff8 i64.add 8 far_move
-	grow_buf i32.load v == grow_buf i64.load offset=8 i64.eqz & ! if GROW G_BAD + 0 p 1 + cas drop end
+	grow_buf phys/1 a core 4 << i64.extend_i32_u i64.add 4 far_move/3
+	(grow_buf 8 +) phys/1 a i64.const 0xfff8 i64.add 8 far_move/3
+	grow_buf i32.load v == grow_buf i64.load offset=8 i64.eqz & ! if GROW G_BAD + 0 p 1 + cas[] drop end
 end
 global grow_i:i32
 global grow_seen:i32	# which round this core was in
 func grow_turn
 	local n:i32
-	GROW G_USERS + 1 add_at drop
+	GROW G_USERS + 1 add_at/2 drop
 	GROW i32.load offset=(G_PAGES) =n
 	# a range that's used again has other RAM, as when a program goes on. Not while it grows, as no core stops for that
 	n 0 != GROW i32.load offset=(G_ROUND) grow_seen != &
 	if
 		GROW i32.load offset=(G_ROUND) =grow_seen
-		range_sync
+		range_sync/0
 	end
 	# the last page most of the time
 	grow_i 1 + =grow_i
-	n if grow_i 3 & if:i32 n 1 - else grow_i 16807 * 7 >>u n %u end grow_try end
-	GROW G_USERS + -1 add_at drop
+	n if grow_i 3 & if:i32 n 1 - else grow_i 16807 * 7 >>u n %u end grow_try/1 end
+	GROW G_USERS + -1 add_at/2 drop
 end
 func grow_core
 	loop $l
-		grow_turn
-		relax
+		grow_turn/0
+		relax/0
 		br $l
 	end
 end
@@ -58,63 +58,63 @@ end
 func grow_fill
 	local list:i32 f:i32
 	while
-		0x200000 heap_get =f
+		0x200000 heap_get/1 =f
 		f
 	do
 		f -1 0x200000 memory.fill
 		f list i32.store
 		f =list
 	end
-	while list do list =f f i32.load =list f heap_drop end
+	while list do list =f f i32.load =list f heap_drop/1 end
 end
 func grow_round
 	local a:i64 r:i32 n:i32 i:i32
-	1 0 range_new =a
-	a range_of =r
+	1 0 range_new/2 =a
+	a range_of/1 =r
 	GROW a i64.store
-	GROW G_ROUND + 1 add_at drop
+	GROW G_ROUND + 1 add_at/2 drop
 	while n 200 <u do
 		n 1 & if
 			# the others are told too early. They fault, & try till it's there
 			r n 1 + i32.store16 offset=(R_HAVE)
-			n 1 + grow_tell
-			1 a n n 1 + range_more n 1 + == grow_check
+			n 1 + grow_tell/1
+			1 a n n 1 + range_more/3 n 1 + == grow_check/2
 		else
-			2 a n 1 + range_has grow_check
-			n 1 + grow_tell
+			2 a n 1 + range_has/2 grow_check/2
+			n 1 + grow_tell/1
 		end
 		n 1 + =n
-		for i 20 do grow_turn end
+		for i 20 do grow_turn/0 end
 	end
 	# till there's no RAM, sometimes with whole 2 MiB
-	while a n 45 + range_has do
+	while a n 45 + range_has/2 do
 		n 45 + =n
-		n grow_tell
-		grow_turn
+		n grow_tell/1
+		grow_turn/0
 	end
-	3 r i32.load16_u offset=(R_HAVE) n == grow_check
+	3 r i32.load16_u offset=(R_HAVE) n == grow_check/2
 	# it still has what it had, & the last few go in
-	for i 1000 do grow_turn end
-	while a n 1 + range_has do
+	for i 1000 do grow_turn/0 end
+	while a n 1 + range_has/2 do
 		n 1 + =n
-		n grow_tell
+		n grow_tell/1
 	end
-	for i 1000 do grow_turn end
-	4 n 300 >u grow_check
-	0 grow_tell
-	while GROW i32.load offset=(G_USERS) do relax end
+	for i 1000 do grow_turn/0 end
+	4 n 300 >u grow_check/2
+	0 grow_tell/1
+	while GROW i32.load offset=(G_USERS) do relax/0 end
 	GROW i32.load offset=(G_BAD) =i
-	i if i 1000 + 0 grow_check end
-	a room_drop
-	ranges_trim drop
+	i if i 1000 + 0 grow_check/2 end
+	a room_drop/1
+	ranges_trim/0 drop
 end
 func grow_test
 	local left:i32
-	RANGEHEAP if grow_fill else ranges_left 3000 i32.store end
-	grow_round
-	heap_left =left
-	grow_round
-	5 heap_left left == grow_check
-	s_growok say
-	0 quit
+	RANGEHEAP if grow_fill/0 else ranges_left 3000 i32.store end
+	grow_round/0
+	heap_left/0 =left
+	grow_round/0
+	5 heap_left/0 left == grow_check/2
+	s_growok say/1
+	0 quit/1
 end

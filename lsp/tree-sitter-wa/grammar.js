@@ -238,7 +238,9 @@ module.exports = grammar({
       seq(
         "macro",
         field("name", $.identifier),
+        token.immediate("["),
         repeat(field("param", $.identifier)),
+        "]",
         $.block,
       ),
 
@@ -254,9 +256,21 @@ module.exports = grammar({
         $.char,
         $.number,
         $.label,
+        $.macro_use,
+        $.call,
         $.identifier,
         $.word,
       ),
+    // NAME[args..], or @param[args..] in a macro
+    macro_use: ($) =>
+      seq(
+        field("name", choice($.identifier, $.word)),
+        token.immediate("["),
+        repeat($._item),
+        "]",
+      ),
+    // f/2
+    call: ($) => token(prec(1, seq(NAME, /\/[0-9]+/))),
     _value: ($) => choice($.number, $.identifier, $.expr),
     // (N 8 +). offset=(N 8 +) is a word & one of these
     expr: ($) =>
@@ -278,6 +292,6 @@ module.exports = grammar({
     label: ($) => /\$[^ \t\r\n#"()]+/,
     identifier: ($) => NAME,
     // anything else: ops with a dot, =x, x.f, offset=4, @param
-    word: ($) => token(prec(-1, /[^ \t\r\n#"()]+/)),
+    word: ($) => token(prec(-1, /[^ \t\r\n#"()\[\]]+/)),
   },
 });

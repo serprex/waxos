@@ -23,7 +23,7 @@ global sblen:i32
 func charat:i32 i:i32
 	i srclen >=u if:i32 -1 else src i array.get_u bytes end
 end
-func peekc:i32 pos charat end
+func peekc:i32 pos charat/1 end
 
 func slice:&bytes s:?bytes from:i32 len:i32
 	len array.new_default bytes let r
@@ -32,11 +32,11 @@ func slice:&bytes s:?bytes from:i32 len:i32
 end
 
 func sbput c:i32
-	sblen sb array.len >=s if sb sblen grow =sb end
+	sblen sb array.len >=s if sb sblen grow/2 =sb end
 	sb sblen c array.set bytes
-	inc sblen
+	inc[sblen]
 end
-func sbtake:&bytes sb 0 sblen slice end
+func sbtake:&bytes sb 0 sblen slice/3 end
 
 # index of the word in tab matching src[from..from+len), or -1
 func wordidx:i32 tab:?bytes from:i32 len:i32
@@ -50,15 +50,15 @@ func wordidx:i32 tab:?bytes from:i32 len:i32
 				loop $s
 					j n >=s br_if $e
 					tab j array.get_u bytes ' ' == br_if $e
-					inc j
+					inc[j]
 					br $s
 				end
 			end
 			j i - len == if
-				tab i from len sameas if k return end
+				tab i from len sameas/4 if k return end
 			end
 			j 1 + =i
-			inc k
+			inc[k]
 			br $w
 		end
 	end
@@ -88,64 +88,64 @@ end
 # @include "file": reads that file, then goes on after this. A path is from the dir of the file that has
 # it, or the current dir on the command line. A file is read once
 func readinc
-	pos 7 + srclen <=u if:i32 strlit bytes "include" 0 pos 7 sameas else 0 end
-	! if lexfail "unexpected @" end
+	pos 7 + srclen <=u if:i32 strlit bytes "include" 0 pos 7 sameas/4 else 0 end
+	! if lexfail["unexpected @"] end
 	pos 7 + =pos
-	lex0 T_STRING != if lexfail "@include wants a file in quotes" end
+	lex0/0 T_STRING != if lexfail["@include wants a file in quotes"] end
 	tokstr ref.as_non_null let p
 	srcf.name let s
-	s nonnull p 0 p array.len byteat '/' != & if
+	s nonnull[] p 0 p array.len byteat/3 '/' != & if
 		s array.len let i
 		block $dir
 			loop $l
 				i ! br_if $dir
 				s i 1 - array.get_u bytes '/' == br_if $dir
-				dec i
+				dec[i]
 				br $l
 			end
 		end
-		s 0 i slice p cat =p
+		s 0 i slice/3 p cat/2 =p
 	end
 	files let f
-	while f nonnull do
+	while f nonnull[] do
 		f.name =s
-		s nonnull if s ref.as_non_null p sameb if return end end
+		s nonnull[] if s ref.as_non_null p sameb/2 if return end end
 		f.older =f
 	end
-	p readfile =s
-	s ref.is_null if strlit bytes "can't open file " p cat synerr end
+	p readfile/1 =s
+	s ref.is_null if strlit bytes "can't open file " p cat/2 synerr/1 end
 	srcf pos struct.set source pos
 	srcf line struct.set source line
-	p s ref.as_non_null newsource =f
+	p s ref.as_non_null newsource/2 =f
 	f srcf struct.set source next
-	f readon
+	f readon/1
 end
 
 func lex0:i32
 	local c:i32
 	# blanks, backslash newline & comments
 	loop $l
-		peekc =c
+		peekc/0 =c
 		oneof c { ' ' '\t' '\r' } if
-			inc pos
+			inc[pos]
 			br $l
 		end
 		c '\\' == if
-			pos 1 + charat '\n' == if
+			pos 1 + charat/1 '\n' == if
 				pos 2 + =pos
-				inc line
+				inc[line]
 				br $l
 			end
-			pos 1 + charat '\r' == pos 2 + charat '\n' == & if
+			pos 1 + charat/1 '\r' == pos 2 + charat/1 '\n' == & if
 				pos 3 + =pos
-				inc line
+				inc[line]
 				br $l
 			end
 		end
 		c '#' == if
 			loop $cmt
-				inc pos
-				peekc =c
+				inc[pos]
+				peekc/0 =c
 				c '\n' != c -1 != & br_if $cmt
 			end
 		end
@@ -154,49 +154,49 @@ func lex0:i32
 	pos let start
 	c -1 == if
 		srcf.next ref.is_null if T_EOF return end
-		srcf.next readon
+		srcf.next readon/1
 		T_NEWLINE return
 	end
-	inc pos
+	inc[pos]
 	c '\n' == if
-		inc line
+		inc[line]
 		T_NEWLINE return
 	end
-	c isdigit if start lexnum return end
-	c '.' == peekc isdigit & if start lexnum return end
-	c isalpha if start lexword return end
-	c '"' == if lexstr return end
+	c isdigit/1 if start lexnum/1 return end
+	c '.' == peekc/0 isdigit/1 & if start lexnum/1 return end
+	c isalpha/1 if start lexword/1 return end
+	c '"' == if lexstr/0 return end
 	c '@' == if
-		readinc
+		readinc/0
 		T_NEWLINE return
 	end
-	c lexop
+	c lexop/1
 end
 
 # pos is past the number's first char
 func lexnum:i32 start:i32
-	src start srclen scannum =pos
-	src start pos start - slice =tokstr
-	src start pos strtod =toknum
+	src start srclen scannum/3 =pos
+	src start pos start - slice/3 =tokstr
+	src start pos strtod/3 =toknum
 	T_NUMBER
 end
 
 func lexword:i32 start:i32
-	while peekc isalnum do inc pos end
+	while peekc/0 isalnum/1 do inc[pos] end
 	pos start - let len
-	src start len slice =tokstr
-	kwtab start len wordidx let k
+	src start len slice/3 =tokstr
+	kwtab start len wordidx/3 let k
 	k -1 != if
 		k NKW == if T_FUNCTION return end
 		k T_BEGIN + return
 	end
-	bitab start len wordidx =k
+	bitab start len wordidx/3 =k
 	k -1 != if
 		k =tokop
 		T_BUILTIN return
 	end
 	# a user function call has no space before its (
-	peekc '(' == if T_FUNC_NAME return end
+	peekc/0 '(' == if T_FUNC_NAME return end
 	T_NAME
 end
 
@@ -204,22 +204,22 @@ func lexstr:i32
 	local c:i32
 	0 =sblen
 	loop $l
-		peekc =c
-		oneof c { -1 '\n' } if lexfail "newline in string" end
-		inc pos
+		peekc/0 =c
+		oneof c { -1 '\n' } if lexfail["newline in string"] end
+		inc[pos]
 		c '"' == if
-			sbtake =tokstr
+			sbtake/0 =tokstr
 			T_STRING return
 		end
 		c '\\' == if
-			peekc -1 == if lexfail "newline in string" end
-			peekc '\n' == if inc line end
-			src pos srclen escbyte =c
+			peekc/0 -1 == if lexfail["newline in string"] end
+			peekc/0 '\n' == if inc[line] end
+			src pos srclen escbyte/3 =c
 			escend =pos
-			c 0 >=s if c sbput end
+			c 0 >=s if c sbput/1 end
 			br $l
 		end
-		c sbput
+		c sbput/1
 		br $l
 	end
 	unreachable
@@ -228,9 +228,9 @@ end
 # next char of a regex, failing at a newline or the end
 func rxc:i32
 	local c:i32
-	peekc =c
-	oneof c { -1 '\n' } if lexfail "newline in regex" end
-	inc pos
+	peekc/0 =c
+	oneof c { -1 '\n' } if lexfail["newline in regex"] end
+	inc[pos]
 	c
 end
 
@@ -238,48 +238,48 @@ end
 # A / inside [ ] doesn't end it. haseq when the lexer read /= as one token
 func lexregex haseq:i32
 	0 =sblen
-	haseq if '=' sbput end
+	haseq if '=' sbput/1 end
 	block $done
 		loop $l
-			rxc let c
+			rxc/0 let c
 			c '/' == br_if $done
 			c '\\' == if
-				rxc =c
-				c '/' != if '\\' sbput end
-				c sbput
+				rxc/0 =c
+				c '/' != if '\\' sbput/1 end
+				c sbput/1
 				br $l
 			end
-			c sbput
-			c '[' == if bracket end
+			c sbput/1
+			c '[' == if bracket/0 end
 			br $l
 		end
 	end
-	sbtake =tokstr
+	sbtake/0 =tokstr
 end
 
 # rest of a bracket expression, after its [
 func bracket
-	peekc '^' == if '^' sbput inc pos end
-	peekc ']' == if ']' sbput inc pos end
+	peekc/0 '^' == if '^' sbput/1 inc[pos] end
+	peekc/0 ']' == if ']' sbput/1 inc[pos] end
 	block $done
 		loop $l
-			rxc let c
-			c sbput
+			rxc/0 let c
+			c sbput/1
 			c ']' == br_if $done
 			c '\\' == if
-				rxc sbput
+				rxc/0 sbput/1
 				br $l
 			end
 			# [:class:] holds a ] of its own
-			c '[' == peekc ':' == & if
-				':' sbput
-				inc pos
+			c '[' == peekc/0 ':' == & if
+				':' sbput/1
+				inc[pos]
 				loop $cls
-					rxc =c
-					c sbput
-					c ':' == peekc ']' == & if
-						']' sbput
-						inc pos
+					rxc/0 =c
+					c sbput/1
+					c ':' == peekc/0 ']' == & if
+						']' sbput/1
+						inc[pos]
 					else
 						br $cls
 					end
@@ -291,11 +291,11 @@ func bracket
 end
 
 # when the next char is ch2, it's part of the token
-macro op2 ch2 k { d @ch2 == if inc pos @k return end }
+macro op2[ch2 k] { d @ch2 == if inc[pos] @k return end }
 
 # operators, pos past c
 func lexop:i32 c:i32
-	peekc let d
+	peekc/0 let d
 	switch c
 	case '{' T_LBRACE return
 	case '}' T_RBRACE return
@@ -310,65 +310,65 @@ func lexop:i32 c:i32
 	case '~' T_MATCH return
 	case '$' T_DOLLAR return
 	case '+'
-		op2 '+' T_INCR
-		op2 '=' T_ADD_ASSIGN
+		op2['+' T_INCR]
+		op2['=' T_ADD_ASSIGN]
 		T_ADD return
 	case '-'
-		op2 '-' T_DECR
-		op2 '=' T_SUB_ASSIGN
+		op2['-' T_DECR]
+		op2['=' T_SUB_ASSIGN]
 		T_SUB return
 	# ** & **= are ^ & ^=
 	case '*'
 		d '*' == if
-			inc pos
-			peekc '=' == if
-				inc pos
+			inc[pos]
+			peekc/0 '=' == if
+				inc[pos]
 				T_POW_ASSIGN return
 			end
 			T_POW return
 		end
-		op2 '=' T_MUL_ASSIGN
+		op2['=' T_MUL_ASSIGN]
 		T_MUL return
 	case '/'
-		op2 '=' T_DIV_ASSIGN
+		op2['=' T_DIV_ASSIGN]
 		T_DIV return
 	case '%'
-		op2 '=' T_MOD_ASSIGN
+		op2['=' T_MOD_ASSIGN]
 		T_MOD return
 	case '^'
-		op2 '=' T_POW_ASSIGN
+		op2['=' T_POW_ASSIGN]
 		T_POW return
 	case '!'
-		op2 '=' T_NE
-		op2 '~' T_NOMATCH
+		op2['=' T_NE]
+		op2['~' T_NOMATCH]
 		T_NOT return
 	case '>'
-		op2 '=' T_GE
-		op2 '>' T_APPEND
+		op2['=' T_GE]
+		op2['>' T_APPEND]
 		T_GT return
 	case '<'
-		op2 '=' T_LE
+		op2['=' T_LE]
 		T_LT return
 	case '='
-		op2 '=' T_EQ
+		op2['=' T_EQ]
 		T_ASSIGN return
 	case '&'
-		op2 '&' T_AND
+		op2['&' T_AND]
 	# | getline is one token, so the parser can give it the precedence it has
 	case '|'
-		op2 '|' T_OR
+		op2['|' T_OR]
 		pos let j
-		while j charat ' ' == j charat '\t' == | do
-			inc j
+		while j charat/1 ' ' == j charat/1 '\t' == | do
+			inc[j]
 		end
 		j let k
-		while k charat isalnum do inc k end
-		kwtab j k j - wordidx (T_GETLINE T_BEGIN -) == if
+		while k charat/1 isalnum/1 do inc[k] end
+		kwtab j k j - wordidx/3 (T_GETLINE T_BEGIN -) == if
 			k =pos
 			T_PGETLINE return
 		end
 		T_PIPE return
 	end
-	lexfail "unexpected character"
+	lexfail["unexpected character"]
 	unreachable
 end

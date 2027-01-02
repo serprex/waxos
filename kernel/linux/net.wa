@@ -23,16 +23,16 @@ func net_add:i32 h:i32
 	h 0 <s if h return end
 	net_ep -1 ==
 	if
-		S_EPOLL_CREATE 0x80000 0 0 0 0 0 sys let e
-		e 0 <s if S_CLOSE h 0 0 0 0 0 sys drop e return end
+		S_EPOLL_CREATE 0x80000 0 0 0 0 0 sys/7 let e
+		e 0 <s if S_CLOSE h 0 0 0 0 0 sys/7 drop e return end
 		e =net_ep
 	end
 	# to read, to write, that the other end is closed, & only when that changes
 	sysbuf 0x80002005 i32.store
 	sysbuf h i32.store offset=4
 	sysbuf 0 i32.store offset=8
-	S_EPOLL_CTL net_ep 1 h sysbuf GUEST + 0 0 sys let e
-	e if S_CLOSE h 0 0 0 0 0 sys drop e return end
+	S_EPOLL_CTL net_ep 1 h sysbuf GUEST + 0 0 sys/7 let e
+	e if S_CLOSE h 0 0 0 0 0 sys/7 drop e return end
 	h
 end
 func net_option:i32 h:i32 opt:i32 v:i32 w:i32
@@ -43,24 +43,24 @@ func net_option:i32 h:i32 opt:i32 v:i32 w:i32
 		sysbuf v w ! & i32.store
 		sysbuf 0 i32.store offset=4
 	end
-	S_SETSOCKOPT h opt 16 >>u opt 0xffff & sysbuf GUEST + 8 4 opt OPT_LINGER == select 0 sys
+	S_SETSOCKOPT h opt 16 >>u opt 0xffff & sysbuf GUEST + 8 4 opt OPT_LINGER == select 0 sys/7
 end
 func net_state:i32 h:i32 p:i32
 	sysbuf h i32.store
 	sysbuf 0x2005 i32.store offset=4
-	S_POLL sysbuf GUEST + 1 0 0 0 0 sys drop
+	S_POLL sysbuf GUEST + 1 0 0 0 0 sys/7 drop
 	sysbuf i32.load16_u offset=6 let r
-	r 1 & if S_IOCTL h 0x541b p GUEST + 0 0 0 sys drop end
+	r 1 & if S_IOCTL h 0x541b p GUEST + 0 0 0 sys/7 drop end
 	r 1 & r 4 & 1 >>u | r 0x10 & 2 >>u | r 8 & |
 end
 data t_conf "/etc/resolv.conf\0"
 data t_conf2 "/run/systemd/resolve/resolv.conf\0"
 data t_stub "127.0.0.53"
 func net_file:i32 name:i32 p:i32 n:i32
-	S_OPEN name GUEST + 0x80000 0 0 0 0 sys let f
+	S_OPEN name GUEST + 0x80000 0 0 0 0 sys/7 let f
 	f 0 <s if f return end
-	S_READ f p GUEST + n 0 0 0 sys let r
-	S_CLOSE f 0 0 0 0 0 sys drop
+	S_READ f p GUEST + n 0 0 0 sys/7 let r
+	S_CLOSE f 0 0 0 0 0 sys/7 drop
 	r
 end
 data t_server "nameserver"
@@ -68,7 +68,7 @@ const CONFSZ=4096
 reserve conf_buf (CONFSZ)
 # the first word after nameserver in each line. Gives how many bytes that is
 func net_servers:i32 name:i32 p:i32 n:i32
-	name conf_buf CONFSZ net_file let k
+	name conf_buf CONFSZ net_file/3 let k
 	k 0 <s if k return end
 	conf_buf let at_
 	at_ k + let end_
@@ -76,7 +76,7 @@ func net_servers:i32 name:i32 p:i32 n:i32
 	while at_ end_ <u do
 		at_ let e
 		while e end_ <u if:i32 e i32.load8_u 10 != else 0 end do e 1 + =e end
-		e at_ - 10 >u if:i32 at_ t_server 10 cache_same at_ i32.load8_u offset=10 ' ' <=u & else 0 end
+		e at_ - 10 >u if:i32 at_ t_server 10 cache_same/3 at_ i32.load8_u offset=10 ' ' <=u & else 0 end
 		if
 			at_ 10 + =at_
 			while at_ e <u if:i32 at_ i32.load8_u ' ' <=u else 0 end do at_ 1 + =at_ end
@@ -95,45 +95,45 @@ func net_servers:i32 name:i32 p:i32 n:i32
 end
 # Nothing in here can reach systemd's own server, on 127.0.0.53. The other file has those it asks
 func net_names:i32 p:i32 n:i32
-	t_conf p n net_servers let r
-	r 10 >s if:i32 p t_stub 10 cache_same else 0 end if t_conf2 p n net_servers return end
+	t_conf p n net_servers/3 let r
+	r 10 >s if:i32 p t_stub 10 cache_same/3 else 0 end if t_conf2 p n net_servers/3 return end
 	r
 end
 
 func net_sys:i32 op:i32 h:i32 p:i32 n:i32 q:i32 r:i32
 	p GUEST + let to
 	switch op
-	case NT_SOCK S_SOCKET n q SOCK_FLAGS | 0 0 0 0 sys net_add return
-	case NT_CLOSE S_CLOSE h 0 0 0 0 0 sys return
-	case NT_SET h n q r net_option return
-	case NT_BIND S_BIND h to n 0 0 0 sys return
+	case NT_SOCK S_SOCKET n q SOCK_FLAGS | 0 0 0 0 sys/7 net_add/1 return
+	case NT_CLOSE S_CLOSE h 0 0 0 0 0 sys/7 return
+	case NT_SET h n q r net_option/4 return
+	case NT_BIND S_BIND h to n 0 0 0 sys/7 return
 	case NT_CONNECT
-		n if S_CONNECT h to n 0 0 0 sys return end
+		n if S_CONNECT h to n 0 0 0 sys/7 return end
 		sysbuf 0 16 memory.fill
-		S_CONNECT h sysbuf GUEST + 16 0 0 0 sys return
-	case NT_LISTEN S_LISTEN h n 0 0 0 0 sys return
+		S_CONNECT h sysbuf GUEST + 16 0 0 0 sys/7 return
+	case NT_LISTEN S_LISTEN h n 0 0 0 0 sys/7 return
 	case NT_ACCEPT
 		p 128 i32.store
-		S_ACCEPT4 h to 4 + to SOCK_FLAGS 0 0 sys net_add return
+		S_ACCEPT4 h to 4 + to SOCK_FLAGS 0 0 sys/7 net_add/1 return
 	case NT_NAME
 		p 128 i32.store
-		S_GETPEERNAME S_GETSOCKNAME q select h to 4 + to 0 0 0 sys return
+		S_GETPEERNAME S_GETSOCKNAME q select h to 4 + to 0 0 0 sys/7 return
 	# with no SIGPIPE
-	case NT_SEND S_SENDTO h to n 0x4040 q if:i32 q GUEST + else 0 end r sys return
+	case NT_SEND S_SENDTO h to n 0x4040 q if:i32 q GUEST + else 0 end r sys/7 return
 	case NT_RECV
 		r if r 128 i32.store end
-		S_RECVFROM h to n 0x40 q 1 << | r if:i32 r (GUEST 4 +) + else 0 end r if:i32 r GUEST + else 0 end sys return
-	case NT_SHUT S_SHUTDOWN h 1 0 0 0 0 sys return
-	case NT_READY h p net_state return
+		S_RECVFROM h to n 0x40 q 1 << | r if:i32 r (GUEST 4 +) + else 0 end r if:i32 r GUEST + else 0 end sys/7 return
+	case NT_SHUT S_SHUTDOWN h 1 0 0 0 0 sys/7 return
+	case NT_READY h p net_state/2 return
 	case NT_ERR
 		sysbuf 4 i32.store offset=4
-		S_GETSOCKOPT h 1 4 sysbuf GUEST + sysbuf (GUEST 4 +) + 0 sys drop
+		S_GETSOCKOPT h 1 4 sysbuf GUEST + sysbuf (GUEST 4 +) + 0 sys/7 drop
 		0 sysbuf i32.load - return
 	case NT_NEXT
 		net_ep -1 == if EAGAIN_ return end
-		S_EPOLL_WAIT net_ep sysbuf GUEST + 1 0 0 0 sys 0 <=s if EAGAIN_ return end
+		S_EPOLL_WAIT net_ep sysbuf GUEST + 1 0 0 0 sys/7 0 <=s if EAGAIN_ return end
 		sysbuf i32.load offset=4 return
-	case NT_NAMES p n net_names return
+	case NT_NAMES p n net_names/2 return
 	end
 	-38
 end
@@ -141,8 +141,8 @@ func net_turn:i32
 	0
 end
 func host_net:i32 op:i32 h:i32 p:i32 n:i32 q:i32 r:i32
-	op h p n q r net_sys =n
-	n 0 <s if 0 0 n - errno_of - return end
+	op h p n q r net_sys/6 =n
+	n 0 <s if 0 0 n - errno_of/1 - return end
 	n
 end
 

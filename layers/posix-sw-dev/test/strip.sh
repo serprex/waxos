@@ -17,7 +17,7 @@ ok 0 '' strip s
 ok 0 'u\n' readlink s
 ok 0 '' cmp u t
 # an object keeps what the linker needs
-printf 'object\nfunc quiet end\nfunc loud quiet end\nexport loud\n' >o.wa
+printf 'object\nfunc quiet end\nfunc loud quiet/0 end\nexport loud\n' >o.wa
 ok 0 '' wa o.wa o.o
 printf 'text\n' >x.o
 ok 0 '' ar -rc s.a o.o x.o

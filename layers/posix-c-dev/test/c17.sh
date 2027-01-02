@@ -778,7 +778,7 @@ end
 func count:i32 counts i32.load offset=8 end
 func name:i32 text end
 func second:i32 where end
-func both:f64 n:i32 x:i64 d:f64 n twice shared i32.load + f64.convert_i32_s x f64.convert_i64_s f64.add d f64.add end
+func both:f64 n:i32 x:i64 d:f64 n twice/1 shared i32.load + f64.convert_i32_s x f64.convert_i64_s f64.add d f64.add end
 func sum:i32 p:i32
 	local v:v128
 	p v128.load align=1 =v

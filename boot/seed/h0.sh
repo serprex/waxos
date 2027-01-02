@@ -11,7 +11,7 @@ export LC_ALL=C
 cp "$out/bin/wa" "$out/bin/h0" "$t"
 export WAXBIN="$t"
 
-# puts `N line` before what's on each line of func seed & of macros that take many lines. notes gets each N's label & comment
+# puts `N line/1` before what's on each line of func seed & of macros that take many lines. notes gets each N's label & comment
 # numbers NAME FROM: FROM is what's added to N, so that files differ
 numbers() {
 	awk -v from="$2" -v notes="$t/notes" '
@@ -20,11 +20,11 @@ numbers() {
 	on && /^\t[^#]/ {
 		n = NR + from
 		lab = note = ""
-		if (match($0, /label [a-z_]+( |$)/)) { lab = substr($0, RSTART + 6, RLENGTH - 6); sub(/ $/, "", lab) }
+		if (match($0, /label\[[a-z_]+\]/)) lab = substr($0, RSTART + 6, RLENGTH - 7)
 		if (match($0, /\t#.*/)) { note = substr($0, RSTART + 2); sub(/^ */, "", note) }
 		if (note ~ /[0-9:;<=>?]/) { print "h0.sh: h0 would read some of this comment: " note >"/dev/stderr"; exit 1 }
 		print n "\t" lab "\t" note >>notes
-		print "\t" n " line " substr($0, 2)
+		print "\t" n " line/1 " substr($0, 2)
 		next
 	}
 	{ print }' "$d/$1" >"$t/$1"

@@ -30,8 +30,8 @@ for k in 0 1 2 3; do
 			}
 		}
 		print "func _start\n\tlocal r:i32 n:i32\n\t1 let x\n\tfor r 12 do"
-		for (i = 0; i < 40; i++) print "\t\tx f" i " =x"
-		print "\tend\n\t# 8 letters\n\tfor n 8 do 64 n + x n 2 << >>u 15 & 97 + i32.store8 end\n\t72 10 i32.store8\n\t0 64 i32.store 4 9 i32.store 1 0 1 8 fd_write drop\nend"
+		for (i = 0; i < 40; i++) print "\t\tx f" i "/1 =x"
+		print "\tend\n\t# 8 letters\n\tfor n 8 do 64 n + x n 2 << >>u 15 & 97 + i32.store8 end\n\t72 10 i32.store8\n\t0 64 i32.store 4 9 i32.store 1 0 1 8 fd_write/4 drop\nend"
 	}' >"$t/hot$k.wa"
 	"$host" wa "$t/hot$k.wa" "$t/root/bin/hot$k"
 	WAXBIN="$t/root/bin" "$host" hot$k >"$t/want$k"

@@ -29,18 +29,18 @@ func bad_ n:i32
 	case 1 end_ i32.load drop
 	case 2 -4 0 i32.store
 	case 3 unreachable
-	case 4 1 0 end_ 1 host_in
-	case 5 1 0 end_ 4 - 8 host_out
-	case 6 1 0 16 -1 host_in
-	case 7 1 -1 4 con_out
-	case 8 end_ 1 random drop
-	case 9 RL_READ 0 end_ 2 - 4 0 0 0 i64.const 0 host_real drop
-	case 10 RL_STAT 0 end_ 8 - 0 0 0 0 i64.const 0 host_real drop
-	case 11 99 0 0 0 0 0 0 i64.const 0 host_real drop
-	case 12 NT_SEND 0 0 4 end_ 4 net_theirs drop
-	case 13 99 0 0 0 0 0 net_theirs drop
-	case 14 end_ 1 packet_put drop
-	case 15 end_ 1 packet_take drop
+	case 4 1 0 end_ 1 host_in/4
+	case 5 1 0 end_ 4 - 8 host_out/4
+	case 6 1 0 16 -1 host_in/4
+	case 7 1 -1 4 con_out/3
+	case 8 end_ 1 random/2 drop
+	case 9 RL_READ 0 end_ 2 - 4 0 0 0 i64.const 0 host_real/8 drop
+	case 10 RL_STAT 0 end_ 8 - 0 0 0 0 i64.const 0 host_real/8 drop
+	case 11 99 0 0 0 0 0 0 i64.const 0 host_real/8 drop
+	case 12 NT_SEND 0 0 4 end_ 4 net_theirs/6 drop
+	case 13 99 0 0 0 0 0 net_theirs/6 drop
+	case 14 end_ 1 packet_put/2 drop
+	case 15 end_ 1 packet_take/2 drop
 	end
 end
 E1
@@ -76,7 +76,7 @@ for k in bad small; do
 		/^# Does a call of process pid/ { while ((getline l <f) > 0) print l; n++ }
 		{ print }
 		/^func call:/ { c = 1 }
-		c && /^\tos_enter/ { print "\top OP_UMASK == if a i32.load bad_ end"; c = 0; n++ }
+		c && /^\tos_enter/ { print "\top OP_UMASK == if a i32.load bad_/1 end"; c = 0; n++ }
 		END { exit n != 2 }' "$t/init.wa" ;;
 	small) awk '
 		/^\tn 0x20000 \+ 16 >>u let want/ { sub(/0x20000/, "0x1001f"); n++ }

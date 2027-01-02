@@ -4,10 +4,10 @@ const LOW=(0 GUEST -)
 const ENTRIES=0x2000
 const PAGEBITS=0x83
 func pte:i64 a:i32
-	a GUEST + real i64.extend_i32_u
+	a GUEST + real/1 i64.extend_i32_u
 end
 func pte_at:i32 v:i32
-	v -0x1000 & at_real
+	v -0x1000 & at_real/1
 end
 const FORGETNEW=0
 include "../pages.wa"
@@ -25,7 +25,7 @@ include "../tables.wa"
 
 # k0's is right. But this core can still write to pages that are only to be read, which the others are started without
 func top_init
-	write_checks
+	write_checks/0
 end
 func write_checks
 end
@@ -43,82 +43,82 @@ const GIVENTABLES=0x600
 # 4 GiB, with 4 levels as k0 has them: f was copied from those, so only what points to a table changes
 func tables_new f:i32
 	local i:i32
-	f f 0x1000 + pte (TABLEBITS) | i64.store
-	for i 4 do f 0x1000 + i 3 << + f 0x2000 + i 12 << + pte (TABLEBITS) | i64.store end
+	f f 0x1000 + pte/1 (TABLEBITS) | i64.store
+	for i 4 do f 0x1000 + i 3 << + f 0x2000 + i 12 << + pte/1 (TABLEBITS) | i64.store end
 end
 # x86 does that by itself
 func store_sync
 end
 func pause_ us:i32
-	cpu_ticks let t
-	while cpu_ticks t - ns_of us 1000 * i64.extend_i32_u <u do relax end
+	cpu_ticks/0 let t
+	while cpu_ticks/0 t - ns_of/1 us 1000 * i64.extend_i32_u <u do relax/0 end
 end
 # The other cores there are, by the ids of their APICs
 reserve core_ids (MAXCORES 4 *)
 global ids_n:i32
 global ids_known:i32	# whether ACPI says which there are
 func core_found id:i32 flags:i32
-	flags 1 & ! id apic_id == | id 255 >=u x2apic ! & | ids_n (MAXCORES 1 -) >=u | if return end
+	flags 1 & ! id apic_id/0 == | id 255 >=u x2apic ! & | ids_n (MAXCORES 1 -) >=u | if return end
 	ids_n 2 << core_ids + id i32.store
 	ids_n 1 + =ids_n
 end
 func cores_find
-	'APIC' acpi_table let t
+	'APIC' acpi_table/1 let t
 	t ! if return end
 	1 =ids_known
 	t t i32.load offset=4 + let e
 	t 44 + =t
 	while t 2 + e <=u if:i32 t i32.load8_u offset=1 2 >=u else 0 end do
 		t i32.load8_u let kind
-		kind ! if t i32.load8_u offset=3 t i32.load offset=4 core_found end
-		kind 9 == if t i32.load offset=4 t i32.load offset=8 core_found end
+		kind ! if t i32.load8_u offset=3 t i32.load offset=4 core_found/2 end
+		kind 9 == if t i32.load offset=4 t i32.load offset=8 core_found/2 end
 		t t i32.load8_u offset=1 + =t
 	end
 end
 # See Intel's volume 3, 11.4.4
 func to_others how:i32
 	local i:i32
-	ids_known ! if -1 how apic_send return end
-	for i ids_n do i 2 << core_ids + i32.load how apic_send end
+	ids_known ! if -1 how apic_send/2 return end
+	for i ids_n do i 2 << core_ids + i32.load how apic_send/2 end
 end
 global called_at:i64
 const COMENS=20000000	# how long they have to come
 # clock_init has reset them, & they need 10 ms after that. They wait at GIVEN, so not long before cores_start, as two can share what a core has
 func cores_call
 	low_page ! if return end
-	low_at let at_
+	low_at/0 let at_
 	at_ 0 4096 memory.fill
 	at_ on_start CAME memory.copy
 	# the addresses in it: where it jumps to, its GDT, & core 0's page tables
 	at_ at_ i32.load offset=4 low_page + i32.store offset=4
 	at_ at_ i32.load offset=14 low_page + i32.store offset=14
-	at_ (0x200000) real i32.store offset=20
+	at_ (0x200000) real/1 i32.store offset=20
 	at_ 1 i32.store offset=(CAME)
-	mtrrs_keep
-	low_page 12 >>u 0x4600 | to_others
-	200 pause_
-	low_page 12 >>u 0x4600 | to_others
-	cpu_ticks =called_at
+	mtrrs_keep/0
+	low_page 12 >>u 0x4600 | to_others/1
+	200 pause_/1
+	low_page 12 >>u 0x4600 | to_others/1
+	cpu_ticks/0 =called_at
 end
 # Starts the other cores, once all else is set up. There are as many as it finds, but no more than one for each 32 MiB
 func cores_start
 	local f:i32
-	ranges_init
-	0 core_at apic_id =.id
+	ranges_init/0
+	0 core_at/1 apic_id/0 =.id
 	low_page ! if NCORES 1 i32.store return end
-	low_at let at_
-	while cpu_ticks called_at - ns_of COMENS <u do relax end
+	low_at/0 let at_
+	while cpu_ticks/0 called_at - ns_of/1 COMENS <u do relax/0 end
 	at_ i32.load offset=(CAME) let n
-	heap_left 25 >>u let most
+	heap_left/0 25 >>u let most
 	n most >u if most =n end
 	1 let k
-	while k n <u k MAXCORES <u & if:i32 k core_new :=f else 0 end do
+	while k n <u k MAXCORES <u & if:i32 k core_new/1 :=f else 0 end do
 		at_ k 3 << + (BORNAT) i32.store offset=(GIVEN 4 +)
-		at_ k 3 << + f GUEST + real i32.store offset=(GIVENTABLES)
+		at_ k 3 << + f GUEST + real/1 i32.store offset=(GIVENTABLES)
 		at_ k 3 << + f GUEST + i32.store offset=(GIVEN)
 		k 1 + =k
 	end
-	k cores_wait
+	k cores_wait/1
 	NCORES k i32.store
 end
 # What kind of memory is where. The firmware should have set all cores the same, but if not they get core 0's, see Intel's volume 3, 12.11.8
@@ -135,40 +135,40 @@ func mtrr:i32 i:i32
 end
 func mtrrs_keep
 	local i:i32
-	MTRRCAP msr_get i32.wrap_i64 255 & 1 << 12 + =mtrrs_n
+	MTRRCAP msr_get/1 i32.wrap_i64 255 & 1 << 12 + =mtrrs_n
 	mtrrs_n MTRRMOST >u if MTRRMOST =mtrrs_n end
-	for i mtrrs_n do i 3 << mtrrs + i mtrr msr_get i64.store end
+	for i mtrrs_n do i 3 << mtrrs + i mtrr/1 msr_get/1 i64.store end
 end
 # turns this core's cache off, or on again
 func caches on:i32
 end
 func mtrrs_same
 	local i:i32
-	while i mtrrs_n <u if:i32 i 3 << mtrrs + i64.load i mtrr msr_get == else 0 end do i 1 + =i end
+	while i mtrrs_n <u if:i32 i 3 << mtrrs + i64.load i mtrr/1 msr_get/1 == else 0 end do i 1 + =i end
 	i mtrrs_n == if return end
-	0 caches
-	MTRRS 0 msr_put
+	0 caches/1
+	MTRRS 0 msr_put/2
 	1 =i
-	while i mtrrs_n <u do i mtrr i 3 << mtrrs + i64.load msr_put i 1 + =i end
-	MTRRS mtrrs i64.load msr_put
-	1 caches
+	while i mtrrs_n <u do i mtrr/1 i 3 << mtrrs + i64.load msr_put/2 i 1 + =i end
+	MTRRS mtrrs i64.load msr_put/2
+	1 caches/1
 end
 # what a core does first
 func core_init
-	idt_ptr lidt
-	apic_on
-	timer_on
-	core core_at apic_id =.id
-	mtrrs_same
-	scr if pat_init end
+	idt_ptr lidt/1
+	apic_on/0
+	timer_on/0
+	core core_at/1 apic_id/0 =.id
+	mtrrs_same/0
+	scr if pat_init/0 end
 end
 # interrupts the core with this id
 func core_wake id:i32
-	id (0x4000 TIMER_INT |) apic_send
+	id (0x4000 TIMER_INT |) apic_send/2
 end
 # till it's interrupted by another core
 func core_halt
-	0x320 0x10000 apic_put
-	halt
-	timer_on
+	0x320 0x10000 apic_put/2
+	halt/0
+	timer_on/0
 end

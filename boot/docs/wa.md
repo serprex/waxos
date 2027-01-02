@@ -32,9 +32,11 @@ func check ..
 when 1
 ```
 
-- `macro NAME p1 p2 { body }` defines a macro. `NAME x y` puts in its body with `@p1` replaced by `x` & `@p2` by `y`,
-  also within a token: `=@p1`, `$@p2.top`. An arg written `{ tokens }` is several tokens, used where a body token is just `@p`.
+- `macro NAME[p1 p2] { body }` defines a macro. `NAME[x y]` puts in its body with `@p1` replaced by `x` & `@p2` by `y`,
+  also within a token: `=@p1`, `$@p2.top`, `@p1/2`. An arg written `{ tokens }` is several tokens, used where a body token is just `@p`, & so is another macro's `NAME[..]`.
   `@@` becomes a number new to each expansion, for labels. Macros are expanded wherever they appear, including in args
+- There's no blank before the `[`, & one with no params is used as `NAME[]`. Without the `[` it isn't the macro, so a func or local can have the same name.
+  That's also how to give a macro as an arg: `each[inc]`, where the body has `@f[x]`
 - `oneof v { A B C }` is 1 when v, one token, equals one of the constants, else 0. With 3 or more constants
   within 32 of each other it tests a bit of a mask, else it compares v with each
 
@@ -174,8 +176,10 @@ Ops with no `$label` use numbers for depth. On top of those:
 - Ops have short names, & go by the types they're given: see below
 - `5` `-1` `0x10` `1_000` `'a'` push an i32, or an i64 where one is wanted, `1.5` `1e22` `0x1.8p3` an f64. `f64.const` & `f32.const` also take `inf`, `nan` & `nan:0x4`, which has the NaN's bits. `'ab'`, up to 4 bytes, is the number a load of
   those bytes gives: `p i32.load16_u '--' ==`
-- `x` gets local or global x, or calls function x, or pushes the address of reserve x, or of data x.
-  A local hides data of the same name, a global or function can't share its name
+- `x` gets local or global x, or pushes the address of reserve x, or of data x.
+  A local hides globals & data of the same name
+- `f/2` calls function f, which takes 2 values. The 2 has to be right.
+  Only calls are written so, `ref.func f`, `call f`, `export f` & the like aren't
 - `x.f` gets field f of the struct in local or global x, by x's type. `x.f.g` goes on to field g of that, & so on.
   `.f` gets it from the ref on the stack: `v ref.cast &str .s`. `=.f` sets it, `n v =.next` being `n v struct.set node next`.
   With x a `*line` these load & store field f of the layout

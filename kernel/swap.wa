@@ -13,7 +13,7 @@ global swap_seen:i32	# have what goes on next stop at its next tick
 
 # whether what runs is compiled code of a program that can have its code changed
 func swap_here:i32
-	pr.place TOPBIT <u pr.inst -1 == | program ! | compiler_m i32.load ! | !
+	pr.place TOPBIT <u pr.inst -1 == | program/0 ! | compiler_m i32.load ! | !
 end
 
 # New code goes in areas of its module, each a block of the heap. Funcs are next to each other there: if each started a page, they'd all want the same
@@ -40,7 +40,7 @@ end
 # the area of m with most room, if that's for n bytes, or else a new one. 0 when the heap has none. Who calls it has swaps_.busy
 func swap_room:*swaparea m:*mod n:i32
 	local best:*swaparea most:i32
-	m swaps let w
+	m swaps/1 let w
 	w.blocks as *swaparea let a
 	while a do
 		a.end_ a.free - let left
@@ -50,55 +50,55 @@ func swap_room:*swaparea m:*mod n:i32
 	most n >=s if best return end
 	n (swaparea) + (swapcode) + 63 + let len
 	len SWAPLEN <u if SWAPLEN =len end
-	len heap_get as *swaparea =a
+	len heap_get/1 as *swaparea =a
 	a ! if a return end
 	a w.blocks as *swaparea =.next
-	a a as i32 (swaparea) + swap_line =.free
+	a a as i32 (swaparea) + swap_line/1 =.free
 	a a as i32 len + =.end_
 	w a as i32 =.blocks
 	a
 end
 # Drops m's newest area if it has no code, for when a func couldn't be done. Who calls it has swaps_.busy
 func swap_unused m:*mod
-	m swaps let w
+	m swaps/1 let w
 	w.blocks as *swaparea let a
 	a ! if return end
-	a.free a as i32 (swaparea) + swap_line != if return end
+	a.free a as i32 (swaparea) + swap_line/1 != if return end
 	w a.next as i32 =.blocks
-	a as i32 heap_drop
+	a as i32 heap_drop/1
 end
 # Compiles func i again & puts that in place. Ends in stop when it can't
 func swap_make m:*mod f:*fundef i:i32
 	local a:*swaparea
 	SWAPLEAST let len
 	loop $again
-		m len swap_room =a
-		a ! if e_room fail end
-		m a.free i comp_recompile
-		(out.code) count =len
+		m len swap_room/2 =a
+		a ! if e_room fail/1 end
+		m a.free i comp_recompile/3
+		(out.code) count/1 =len
 		len a.end_ a.free - >u
 		if
-			comp_done
+			comp_done/0
 			br $again
 		end
 	end
-	m f i a swap_put ! if e_room fail end
-	comp_done
+	m f i a swap_put/4 ! if e_room fail/1 end
+	comp_done/0
 end
 reserve new_fun fundef
 # Puts the code in OUT in place, which was made for the area's free place. Who calls it has swaps_.busy. Gives 0 when there's no room for its scopes
 func swap_put:i32 m:*mod f:*fundef i:i32 area:*swaparea
 	m.info let info
-	info (out.scopes) many_ let s
+	info (out.scopes) many_/2 let s
 	area.free let at_
-	(out.code) count let n
-	(out.scopes) count s - let k
-	m swaps let w
+	(out.code) count/1 let n
+	(out.scopes) count/1 s - let k
+	m swaps/1 let w
 	k w.left >u if 0 return end
-	new_fun OUT (out.funcs) list_ info (out.nimp) many_ i + 4 << + (fundef) from_out
+	new_fun OUT (out.funcs) list_/2 info (out.nimp) many_/2 i + 4 << + (fundef) from_out/3
 	# scopes nothing uses yet
-	info (out.scopes) list_ s 4 << + let a
-	a OUT (out.scopes) list_ s 4 << + k 4 << from_out
+	info (out.scopes) list_/2 s 4 << + let a
+	a OUT (out.scopes) list_/2 s 4 << + k 4 << from_out/3
 	w w.left k - =.left
 	info (out.scopes) + as *listing s k + =.n
 	while k do
@@ -108,23 +108,23 @@ func swap_put:i32 m:*mod f:*fundef i:i32 area:*swaparea
 		a (scopedef) + =a
 		k 1 - =k
 	end
-	at_ CODEAT + OUT (out.code) list_ n from_out
+	at_ CODEAT + OUT (out.code) list_/2 n from_out/3
 	at_ CODEAT + let c
-	c swap_head w.codes =.prev
-	c swap_head c n + =.end_
+	c swap_head/1 w.codes =.prev
+	c swap_head/1 c n + =.end_
 	w c =.codes
-	area at_ n + swap_line =.free
-	at_ CODEAT + n code_at
+	area at_ n + swap_line/1 =.free
+	at_ CODEAT + n code_at/2
 	when PROFILE
-	at_ n f.start prof_swap
+	at_ n f.start prof_swap/3
 	when 1
 	# who sees calls changed needs the new start
 	f.start let old
 	f new_fun as *fundef .ref =.ref
 	f (fundef.start) + new_fun as *fundef .start i32.atomic.store
 	f (fundef.calls) + old i32.atomic.store
-	old f.start swap_jump
-	cache_sync
+	old f.start swap_jump/2
+	cache_sync/0
 	1
 end
 # a jump from place old to new. Another core may run what's there, but the 5 bytes are within 8 that are aligned, so x86 has them there all at once
@@ -138,24 +138,24 @@ func swap_jump old:i32 new:i32
 	i64.store
 end
 func swap_try:i32 m:*mod f:*fundef i:i32
-	mark if 0 return end
-	m f i swap_make
+	mark/0 if 0 return end
+	m f i swap_make/3
 	1
 end
 # Gives the func that runs new code right now, unless it has some or another core is at it
 func swap_func
-	running let i let f
+	running/0 let i let f
 	f.calls UNFIT >=u if return end
-	pr.inst inst .module let m
-	m swaps let w
-	w (swaps_.busy) + 0 1 cas if return end
+	pr.inst inst/1 .module let m
+	m swaps/1 let w
+	w (swaps_.busy) + 0 1 cas[] if return end
 	f.calls UNFIT <u
 	if
 		0 =typesof
-		m f i swap_try !
+		m f i swap_try/3 !
 		if
-			comp_done
-			m swap_unused
+			comp_done/0
+			m swap_unused/1
 			f (UNFIT) =.calls
 		else 1 =swap_seen end
 	end
@@ -164,29 +164,29 @@ end
 # At a tick in the old code of f, of module m: goes on in k2jit's if that has a way in there, & the frame has room
 func swap_way m:*mod f:*fundef
 	f.start 0x7fffffff & CODEAT + let a
-	m swaps .codes let c
-	while a c - c swap_head .end_ c - >=u do c swap_head .prev =c end
-	c swap_head .end_ 8 - let e
+	m swaps/1 .codes let c
+	while a c - c swap_head/1 .end_ c - >=u do c swap_head/1 .prev =c end
+	c swap_head/1 .end_ 8 - let e
 	e i32.load offset=4 let n
 	e n 3 << - let w
 	pr.place let was
 	was f.calls - let from
 	while w e <u if:i32 w i32.load from != else 0 end do w 8 + =w end
 	w e == if return end
-	scope_ .slots 3 << let size
+	scope_/0 .slots 3 << let size
 	pr w i32.load offset=4 =.place
-	pr.frame scope_ .slots + stack_room ! if pr was =.place return end
-	pr.frame slot_at let s
+	pr.frame scope_/0 .slots + stack_room/1 ! if pr was =.place return end
+	pr.frame slot_at/1 let s
 	s e i32.load 3 << + s size memory.copy
 end
 # At a tick: if its func has new code it goes on in that, if it can
 func swap_move
-	swap_here ! if return end
-	running drop let f
+	swap_here/0 ! if return end
+	running/0 drop let f
 	f.calls TOPBIT <u if return end
-	pr.inst inst .module let m
+	pr.inst inst/1 .module let m
 	pr.place 0x7fffffff & m.at - m.len >=u if return end
-	f.ref NEWSLOTS & if m f swap_way return end
+	f.ref NEWSLOTS & if m f swap_way/2 return end
 	pr pr.place f.start + f.calls - =.place
 end
 when AGAIN

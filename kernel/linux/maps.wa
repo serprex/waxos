@@ -10,101 +10,101 @@ reserve turns_seen (NRANGES 4 *)
 reserve page_link 4
 
 func pages_map
-	S_MEMFD s_memory GUEST + 1 0 0 0 0 sys =segs_fd
-	S_MMAP i64.const (SEGSAT) i64.const (SEGSZ) 3 0x4011 segs_fd 0 sys64 if 125 quit end
+	S_MEMFD s_memory GUEST + 1 0 0 0 0 sys/7 =segs_fd
+	S_MMAP i64.const (SEGSAT) i64.const (SEGSZ) 3 0x4011 segs_fd 0 sys64/7 if 125 quit/1 end
 end
 func page_phys:i64 p:i32
 	p 1 - i64.extend_i32_u 16 << i64.const (SEGSAT) +
 end
 func page_new:i32
 	local p:i32
-	RANGELOCK lock_
+	RANGELOCK lock_/1
 	ranges_left i32.load 0 >s
 	if
 		page_spare i32.load =p
 		p
 		if
-			page_spare p page_phys far_word i32.store
-			p page_phys 4 far_zero
+			page_spare p page_phys/1 far_word/1 i32.store
+			p page_phys/1 4 far_zero/2
 		else
 			page_last i32.load 1 + =p
-			S_FTRUNCATE segs_fd i64.extend_i32_u p i64.extend_i32_u 16 << 0 0 0 0 sys64
+			S_FTRUNCATE segs_fd i64.extend_i32_u p i64.extend_i32_u 16 << 0 0 0 0 sys64/7
 			if 0 =p else page_last p i32.store end
 		end
 		p if ranges_left ranges_left i32.load 1 - i32.store end
 	end
-	RANGELOCK unlock_
+	RANGELOCK unlock_/1
 	p
 end
 func page_drop p:i32
 	# Linux has its RAM back, but for what the next one's number takes
-	S_MADVISE p page_phys 0x10000 S_MADVISE_REMOVE 0 0 0 sys64 drop
-	RANGELOCK lock_
+	S_MADVISE p page_phys/1 0x10000 S_MADVISE_REMOVE 0 0 0 sys64/7 drop
+	RANGELOCK lock_/1
 	page_link page_spare i32.load i32.store
-	p page_phys page_link phys 4 far_move
+	p page_phys/1 page_link phys/1 4 far_move/3
 	page_spare p i32.store
 	ranges_left ranges_left i32.load 1 + i32.store
-	RANGELOCK unlock_
+	RANGELOCK unlock_/1
 end
 func page_ready:i32 b:i32 i:i32 own_:i32
 	1
 end
 func range_num:i32 a:i64
-	a range_of range_list - RSZ /u
+	a range_of/1 range_list - RSZ /u
 end
 # These are for who has MAPLOCK. The range of book b has a new turn
 func turn_new:i32 b:*book
-	b.base range_num 2 << range_turns + 1 add_at
+	b.base range_num/1 2 << range_turns + 1 add_at/2
 end
 func pages_own b:*book
-	b.base range_num 2 << range_whole + b turn_new i32.store
+	b.base range_num/1 2 << range_whole + b turn_new/1 i32.store
 end
 func page_put b:*book i:i32
-	b i entry_at b turn_new =.own
+	b i entry_at/2 b turn_new/1 =.own
 end
 func page_of:i64 b:*book i:i32
 	b.base i i64.extend_i32_u 16 << +
 end
 func page_own:i64 b:*book i:i32
-	b i entry_at let e
+	b i entry_at/2 let e
 	e.how
 	if
-		S_MPROTECT b i page_of 0x10000 3 0 0 0 sys64 if 125 quit end
+		S_MPROTECT b i page_of/2 0x10000 3 0 0 0 sys64/7 if 125 quit/1 end
 		# as if this core hadn't seen the turn that changed it
-		b.base range_num 2 << turns_seen + let r
+		b.base range_num/1 2 << turns_seen + let r
 		e.own 1 - let seen
 		seen r i32.load - 0 <s if r seen i32.store end
 	end
-	b i page_of
+	b i page_of/2
 end
 # maps page k of book b as its entry says. Gives whether Linux didn't
 func page_again:i32 b:*book k:i32
 	local f:i32 at_:i32
-	b k entry_at let e
-	e page_how let how
+	b k entry_at/2 let e
+	e page_how/1 let how
 	e.seg 0 != how NOUSE & ! &
-	if segs_fd =f e.seg e.at seg_page 1 - =at_
-	else range_fds b.base range_num 2 << + i32.load =f k =at_ end
-	S_MMAP b k page_of 0x10000 how NOUSE & if:i64 0 else 1 i64.const 3 how NOWRITE & select end
-	0x4011 f i64.extend_i32_u at_ i64.extend_i32_u 16 << sys_all
-	b k page_of i32.wrap_i64 !=
+	if segs_fd =f e.seg e.at seg_page/2 1 - =at_
+	else range_fds b.base range_num/1 2 << + i32.load =f k =at_ end
+	S_MMAP b k page_of/2 0x10000 how NOUSE & if:i64 0 else 1 i64.const 3 how NOWRITE & select end
+	0x4011 f i64.extend_i32_u at_ i64.extend_i32_u 16 << sys_all/7
+	b k page_of/2 i32.wrap_i64 !=
 end
 # maps what changed in range i since turn seen
 func range_again i:i32 seen:i32
 	local k:i32 bad:i32
-	i range_at let a
+	i range_at/1 let a
 	i 2 << range_whole + i32.load seen - 0 >s let all_
-	all_ if S_MMAP a i64.const (1 RANGEBITS <<) 3 0x4011 i 2 << range_fds + i32.load 0 sys64 =bad end
-	a book_of let b
+	all_ if S_MMAP a i64.const (1 RANGEBITS <<) 3 0x4011 i 2 << range_fds + i32.load 0 sys64/7 =bad end
+	a book_of/1 let b
 	b
 	if
 		for k b.n do
-			b k entry_at let e
+			b k entry_at/2 let e
 			all_ if:i32 e.seg e.how | else e.own seen - 0 >s end
-			if b k page_again bad | =bad end
+			if b k page_again/2 bad | =bad end
 		end
 	end
-	bad if 125 quit end
+	bad if 125 quit/1 end
 end
 func tables_forget
 	local i:i32
@@ -113,10 +113,10 @@ func tables_forget
 		r turns_seen + i32.load let seen
 		r range_turns + i32.load seen !=
 		if
-			MAPLOCK lock_
+			MAPLOCK lock_/1
 			turns_seen r + r range_turns + i32.load i32.store
-			i seen range_again
-			MAPLOCK unlock_
+			i seen range_again/2
+			MAPLOCK unlock_/1
 		end
 	end
 end
